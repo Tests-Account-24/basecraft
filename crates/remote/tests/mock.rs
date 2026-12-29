@@ -19,11 +19,17 @@ struct Seen {
     body: String,
 }
 
+type Route = (&'static str, &'static str, u16, String);
+
 /// Serves `routes` (method, path prefix, status, body, extra headers) on
 /// 127.0.0.1; returns its URL and the requests it got.
-fn serve(
-    routes: Vec<(&'static str, &'static str, u16, String)>,
-) -> (String, Arc<Mutex<Vec<Seen>>>) {
+fn serve(routes: Vec<Route>) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    serve_live(Arc::new(Mutex::new(routes)))
+}
+
+/// [`serve`], with routes the test may change. The reply `CUT`: the
+/// connection closes without an answer.
+fn serve_live(routes: Arc<Mutex<Vec<Route>>>) -> (String, Arc<Mutex<Vec<Seen>>>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -60,9 +66,14 @@ fn serve(
                 body: String::from_utf8(body).unwrap(),
             });
             let (status, reply) = routes
+                .lock()
+                .unwrap()
                 .iter()
                 .find(|(m, p, _, _)| *m == method && path.starts_with(p))
                 .map_or((404, "{}".to_string()), |(_, _, s, b)| (*s, b.clone()));
+            if reply == "CUT" {
+                continue;
+            }
             let head = if let Some(to) = reply.strip_prefix("REDIRECT ") {
                 format!(
                     "HTTP/1.1 302 Found\r\nLocation: {to}\r\nSet-Cookie: X-FMS-Session-Key=abc; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -466,9 +477,10 @@ fn source_loads_and_syncs() {
         )],
     );
     db.delete_record(t, 2);
-    assert!(remote.sync(&db).is_empty());
+    let not_sent = [remote::Error::NotSendable("Total".into())];
+    assert_eq!(remote.sync(&mut db), not_sent);
     // Nothing more to send.
-    assert!(remote.sync(&db).is_empty());
+    assert_eq!(remote.sync(&mut db), not_sent);
     drop(remote);
 
     let seen = seen.lock().unwrap().clone();
@@ -572,10 +584,19 @@ fn source_portals_related_fields_value_lists() {
         .collect();
     assert_eq!(items, ["Pen", "Ink"]);
     assert!(db.related(lto, 1, pto).is_empty());
-    // Editing the related field sends nothing (read-only through the API).
+    // The related field and the portal's are read-only in the form; an edit
+    // that reaches one all the same is not sent, and said so.
     let total = field(&db, "Orders::Total");
+    let selectable = |f: (u32, u32)| {
+        let mut all = db.layouts[0].objects.iter();
+        let o = all.find(|o| o.field.is_some_and(|x| (x.0 as u32, x.1 as u32) == f));
+        o.unwrap().field_flags & fmp12::layouts::field_flags::FO_BROWSE_SELECT != 0
+    };
+    assert!(selectable((lto, total)) && selectable((pto, item)));
+    assert!(!selectable((lto, field(&db, "Name"))));
     db.set_values(t, 0, &[(total, "99".into())]);
-    assert!(remote.sync(&db).is_empty());
+    let e = remote.sync(&mut db);
+    assert_eq!(e, [remote::Error::NotSendable("Orders::Total".into())]);
     assert!(seen.lock().unwrap().iter().all(|s| s.method != "PATCH"));
 }
 
@@ -628,7 +649,7 @@ fn source_containers_fetch_and_upload() {
         v => panic!("{v:?}"),
     }
     // Downloaded: nothing to send.
-    assert!(remote.sync(&db).is_empty());
+    assert!(remote.sync(&mut db).is_empty());
     assert!(
         seen.lock()
             .unwrap()
@@ -637,7 +658,7 @@ fn source_containers_fetch_and_upload() {
     );
     // A file put in Grace's Photo is uploaded.
     db.insert_file(t, 1, photo, 1, "new.txt", b"abc".to_vec());
-    assert!(remote.sync(&db).is_empty());
+    assert!(remote.sync(&mut db).is_empty());
     let up = seen
         .lock()
         .unwrap()
@@ -647,7 +668,7 @@ fn source_containers_fetch_and_upload() {
         .unwrap();
     assert_eq!(up.method, "POST");
     assert!(up.body.contains("filename=\"new.txt\"") && up.body.contains("\r\n\r\nabc\r\n"));
-    assert!(remote.sync(&db).is_empty());
+    assert!(remote.sync(&mut db).is_empty());
 }
 
 /// A file that does not go up leaves its record on the server: the next
@@ -700,12 +721,12 @@ fn failed_upload_does_not_create_the_record_again() {
     let r = db.new_record(t).unwrap();
     db.set_values(t, r, &[(name, "Ada".into())]);
     db.insert_file(t, r, photo, 1, "a.pdf", b"abc".to_vec());
-    assert_eq!(remote.sync(&db).len(), 1);
+    assert_eq!(remote.sync(&mut db).len(), 1);
     // Showing the record downloads nothing: the file still has to go.
     assert_eq!(remote.fetch_containers(&mut db, t, r).unwrap(), 0);
-    assert_eq!(remote.sync(&db).len(), 1);
+    assert_eq!(remote.sync(&mut db).len(), 1);
     db.set_values(t, r, &[(name, "Ada L".into())]);
-    assert_eq!(remote.sync(&db).len(), 1);
+    assert_eq!(remote.sync(&mut db).len(), 1);
     let sent = |method: &str, end: &str| -> Vec<Seen> {
         let all = seen.lock().unwrap();
         (all.iter())
@@ -729,7 +750,6 @@ fn failed_upload_does_not_create_the_record_again() {
 /// there next carries the modification id the server gave for the first
 /// (with the older one FileMaker Server answers 306).
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn two_layouts_of_one_table_share_an_edit() {
     let base = "/fmi/data/vLatest/databases/BC%20Remote/layouts";
     let records = |layout: &str| {
@@ -743,6 +763,15 @@ fn two_layouts_of_one_table_share_an_edit() {
     let path = |tail: &str| -> &'static str { format!("{base}/{tail}").leak() };
     let (url, seen) = serve(vec![
         login_route(),
+        // Once edited through the list.
+        (
+            "GET",
+            path("Detail/records/1"),
+            200,
+            records("Detail")
+                .replace("London", "Paris")
+                .replace(r#""modId":"0""#, r#""modId":"1""#),
+        ),
         ("GET", path("List/records"), 200, records("List")),
         ("GET", path("Detail/records"), 200, records("Detail")),
         ("GET", path("List"), 200, meta.clone()),
@@ -780,12 +809,14 @@ fn two_layouts_of_one_table_share_an_edit() {
         |db: &engine::Database, t: u32, n: &str| db.table(t).unwrap().field_by_name(n).unwrap().id;
     // The list layout: Ada moves to Paris.
     db.set_values(list, 0, &[(field(&db, list, "City"), "Paris".into())]);
-    assert!(remote.sync(&db).is_empty());
-    // The detail layout, with no Refresh in between.
+    assert!(remote.sync(&mut db).is_empty());
+    // The detail layout, with no Refresh in between: shown, it reads the
+    // record again.
+    remote.freshen(&mut db, detail).unwrap();
     let city = field(&db, detail, "City");
     let on_detail = db.value(detail, 0, city).to_text();
     db.set_values(detail, 0, &[(field(&db, detail, "Name"), "Ada L.".into())]);
-    assert!(remote.sync(&db).is_empty());
+    assert!(remote.sync(&mut db).is_empty());
     drop(remote);
     let seen = seen.lock().unwrap().clone();
     let patches: Vec<String> = (seen.iter().filter(|s| s.method == "PATCH"))
@@ -797,4 +828,260 @@ fn two_layouts_of_one_table_share_an_edit() {
         ("Paris", r#"{"fieldData":{"Name":"Ada L."},"modId":"1"}"#),
         "City on the detail layout after the list's edit; the detail layout's edit as sent"
     );
+}
+
+const DB: &str = "/fmi/data/vLatest/databases/BC%20Remote/layouts/Clients";
+
+/// Reply with these records of Clients: (id, modification id, Name, No).
+fn clients(records: &[(u32, u32, &str, &str)]) -> String {
+    let n = records.len();
+    let data: Vec<String> = (records.iter())
+        .map(|(id, m, name, no)| {
+            format!(
+                r#"{{"fieldData":{{"Name":"{name}","No":"{no}","Photo":""}},"portalData":{{}},"recordId":"{id}","modId":"{m}"}}"#
+            )
+        })
+        .collect();
+    ok(&format!(
+        r#"{{"dataInfo":{{"totalRecordCount":{n},"foundCount":{n},"returnedCount":{n}}},"data":[{}]}}"#,
+        data.join(",")
+    ))
+}
+
+struct Shop {
+    remote: remote::source::Remote,
+    db: engine::Database,
+    t: u32,
+    name: u32,
+    no: u32,
+    routes: Arc<Mutex<Vec<Route>>>,
+    seen: Arc<Mutex<Vec<Seen>>>,
+}
+
+impl Shop {
+    /// The layout Clients (Name, No, Photo) with Ada, record 1, open.
+    fn open() -> Shop {
+        let routes = Arc::new(Mutex::new(vec![
+            login_route(),
+            (
+                "GET",
+                leak("/records?"),
+                200,
+                clients(&[(1, 0, "Ada", "A1")]),
+            ),
+            (
+                "GET",
+                DB,
+                200,
+                ok(
+                    r#"{"fieldMetaData":[{"name":"Name","type":"normal","result":"text","global":false,"maxRepeat":1},{"name":"No","type":"normal","result":"text","global":false,"maxRepeat":1},{"name":"Photo","type":"normal","result":"container","global":false,"maxRepeat":1}],"portalMetaData":{}}"#,
+                ),
+            ),
+            (
+                "GET",
+                "/fmi/data/vLatest/databases/BC%20Remote/layouts",
+                200,
+                ok(r#"{"layouts":[{"name":"Clients","table":"Clients"}]}"#),
+            ),
+        ]));
+        let (url, seen) = serve_live(routes.clone());
+        let c = Client::login(&target(&url), "api", "test123", Options::default()).unwrap();
+        let (remote, db) = remote::source::Remote::open(c).unwrap();
+        let t = &db.tables[0];
+        let field = |n: &str| t.field_by_name(n).unwrap().id;
+        let (t, name, no) = (t.id, field("Name"), field("No"));
+        Shop {
+            remote,
+            db,
+            t,
+            name,
+            no,
+            routes,
+            seen,
+        }
+    }
+
+    /// From now on `method` on `DB` + `tail` gets this reply.
+    fn answer(&self, method: &'static str, tail: &str, status: u16, reply: String) {
+        let mut all = self.routes.lock().unwrap();
+        all.insert(0, (method, leak(tail), status, reply));
+    }
+
+    fn sync(&mut self) -> Vec<remote::Error> {
+        self.remote.sync(&mut self.db)
+    }
+
+    /// The writes the server got since the last call.
+    fn writes(&self) -> Vec<String> {
+        let mut seen = self.seen.lock().unwrap();
+        let all = std::mem::take(&mut *seen).into_iter();
+        all.filter(|s| s.method != "GET" && !s.path.ends_with("/sessions"))
+            .map(|s| format!("{} {} {}", s.method, &s.path[DB.len()..], s.body))
+            .collect()
+    }
+
+    fn value(&self, r: usize, f: u32) -> String {
+        self.db.value(self.t, r, f).to_text()
+    }
+
+    fn add(&mut self, name: &str) -> usize {
+        let r = self.db.new_record(self.t).unwrap();
+        self.db.set_values(self.t, r, &[(self.name, name.into())]);
+        r
+    }
+}
+
+fn leak(tail: &str) -> &'static str {
+    format!("{DB}{tail}").leak()
+}
+
+/// The reply to a creation is lost and nothing was added on the server:
+/// the record is created by the next sync, then shows what the server
+/// filled in.
+#[test]
+fn a_creation_that_did_not_happen_is_sent_again() {
+    let mut s = Shop::open();
+    s.answer("POST", "/records", 200, "CUT".into());
+    s.add("Bea");
+    let e = s.sync();
+    assert!(matches!(e[..], [remote::Error::Lost(_)]), "{e:?}");
+    assert_eq!(s.writes().len(), 1);
+    s.answer(
+        "POST",
+        "/records",
+        200,
+        ok(r#"{"recordId":"2","modId":"0"}"#),
+    );
+    s.answer("GET", "/records/2", 200, clients(&[(2, 0, "Bea", "A2")]));
+    assert!(s.sync().is_empty());
+    assert_eq!(
+        s.writes(),
+        [r#"POST /records {"fieldData":{"Name":"Bea"}}"#]
+    );
+    s.remote.freshen(&mut s.db, s.t).unwrap();
+    assert_eq!(
+        (s.value(1, s.name), s.value(1, s.no)),
+        ("Bea".into(), "A2".into())
+    );
+    assert!(s.sync().is_empty() && s.writes().is_empty());
+}
+
+/// The reply to a creation is lost and the server has a record more: not
+/// sent again before the user says which it is.
+#[test]
+fn a_creation_that_may_have_happened_is_asked_about() {
+    for mine in [true, false] {
+        let mut s = Shop::open();
+        s.answer("POST", "/records", 200, "CUT".into());
+        let r = s.add("Bea");
+        assert_eq!(s.sync().len(), 1);
+        let now = clients(&[(1, 0, "Ada", "A1"), (2, 0, "Bea", "A2")]);
+        s.answer("GET", "/records?", 200, now);
+        s.answer(
+            "POST",
+            "/records",
+            200,
+            ok(r#"{"recordId":"3","modId":"0"}"#),
+        );
+        s.answer("PATCH", "/records/2", 200, ok(r#"{"modId":"1"}"#));
+        s.writes();
+        assert_eq!(s.sync(), [remote::Error::Unconfirmed]);
+        assert_eq!(s.sync(), [remote::Error::Unconfirmed]);
+        assert_eq!(s.writes(), [""; 0], "nothing before the answer");
+        let asked: Vec<_> = (s.remote.doubts())
+            .map(|(t, id, found)| (t, id, found.iter().map(|r| r.id).collect::<Vec<_>>()))
+            .collect();
+        let id = s.db.table(s.t).unwrap().records[r].id;
+        assert_eq!(asked, [(s.t, id, vec![2])]);
+        // Typed since: sent once the answer is given.
+        s.db.set_values(s.t, r, &[(s.name, "Bea B".into())]);
+        s.remote.settle(&mut s.db, s.t, id, mine.then_some(2));
+        assert!(s.sync().is_empty());
+        let sent = match mine {
+            true => r#"PATCH /records/2 {"fieldData":{"Name":"Bea B"},"modId":"0"}"#,
+            false => r#"POST /records {"fieldData":{"Name":"Bea B"}}"#,
+        };
+        assert_eq!(s.writes(), [sent]);
+    }
+}
+
+/// The reply to an edit is lost: the record is read before anything more
+/// is sent. Done, it is not sent again; not done, it is; changed by
+/// someone else, it goes with the old modification id (306).
+#[test]
+fn an_edit_whose_reply_was_lost_is_checked() {
+    let edit =
+        |m: u32| format!(r#"PATCH /records/1 {{"fieldData":{{"Name":"Bea"}},"modId":"{m}"}}"#);
+    for (now, sent, name) in [
+        ((1, 1, "Bea", "A1"), None, "Bea"),
+        ((1, 3, "Ada", "A9"), Some(edit(3)), "Bea"),
+        ((1, 3, "Cy", "A1"), Some(edit(0)), "Bea"),
+    ] {
+        let mut s = Shop::open();
+        s.answer("PATCH", "/records/1", 200, "CUT".into());
+        s.db.set_values(s.t, 0, &[(s.name, "Bea".into())]);
+        assert_eq!(s.sync().len(), 1);
+        s.writes();
+        s.answer("PATCH", "/records/1", 200, ok(r#"{"modId":"4"}"#));
+        s.answer("GET", "/records/1", 200, clients(&[now]));
+        assert!(s.sync().is_empty());
+        assert_eq!(s.writes(), sent.into_iter().collect::<Vec<_>>());
+        assert_eq!(s.value(0, s.name), name);
+    }
+}
+
+/// A delete the server refuses is sent again; a record no longer there is
+/// deleted.
+#[test]
+fn a_refused_delete_is_sent_again() {
+    let mut s = Shop::open();
+    s.db.delete_record(s.t, 0);
+    s.answer("DELETE", "/records/1", 500, error(301, "Record is in use"));
+    assert_eq!(s.sync()[0].code(), Some(301));
+    assert_eq!(s.sync()[0].code(), Some(301));
+    s.answer("DELETE", "/records/1", 500, error(101, "Record is missing"));
+    assert!(s.sync().is_empty());
+    assert_eq!(s.writes().len(), 3);
+    assert!(s.sync().is_empty() && s.writes().is_empty());
+}
+
+/// A container emptied here is emptied on the server; one that holds a
+/// file's path only is refused with a message.
+#[test]
+fn an_emptied_container_is_sent() {
+    let mut s = Shop::open();
+    let photo = s.db.tables[0].field_by_name("Photo").unwrap().id;
+    s.answer(
+        "POST",
+        "/records/1/containers/Photo/1",
+        200,
+        ok(r#"{"modId":"1"}"#),
+    );
+    s.db.insert_file(s.t, 0, photo, 1, "a.txt", b"abc".to_vec());
+    assert!(s.sync().is_empty());
+    s.writes();
+    s.db.set_values(s.t, 0, &[(photo, String::new())]);
+    s.answer("PATCH", "/records/1", 500, error(9, "refused"));
+    assert_eq!(s.sync().len(), 1, "refused: said");
+    s.answer("PATCH", "/records/1", 200, ok(r#"{"modId":"2"}"#));
+    assert!(s.sync().is_empty());
+    let clear = r#"PATCH /records/1 {"fieldData":{"Photo":""},"modId":"1"}"#;
+    assert_eq!(s.writes(), [clear, clear]);
+    s.db.set_values(s.t, 0, &[(photo, "file:a.txt".into())]);
+    assert_eq!(s.sync(), [remote::Error::NotSendable("Photo".into())]);
+    assert_eq!(s.sync().len(), 1, "still said");
+}
+
+/// A refresh that fails leaves the records, and what waits to be sent.
+#[test]
+fn a_failed_refresh_keeps_the_records() {
+    let mut s = Shop::open();
+    s.db.set_values(s.t, 0, &[(s.name, "Bea".into())]);
+    s.answer("GET", "/records?", 401, error(952, "Invalid token"));
+    let e = s.remote.refresh(&mut s.db, s.t).unwrap_err();
+    assert_eq!(e.kind(), Kind::Expired);
+    assert_eq!(s.value(0, s.name), "Bea");
+    s.answer("PATCH", "/records/1", 200, ok(r#"{"modId":"1"}"#));
+    assert!(s.sync().is_empty());
+    assert_eq!(s.writes().len(), 1);
 }

@@ -603,6 +603,9 @@ impl App {
 
     /// File › File Options… (its Spelling tab).
     pub(crate) fn open_file_options(&mut self) {
+        if self.remote_refuses(l("Options de fichier", "File Options")) {
+            return;
+        }
         let Some(d) = self.doc.as_ref() else { return };
         let on = fmstore::file_options::read_underline_questionable(d.file.bytes())
             .ok()

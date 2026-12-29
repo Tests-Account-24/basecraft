@@ -125,6 +125,9 @@ impl App {
 
     /// Tools › Add-ons…
     pub(crate) fn open_addons(&mut self) {
+        if self.remote_refuses(l("Extensions", "Add-ons")) {
+            return;
+        }
         if let Some(d) = dir() {
             self.open_addons_in(d);
         }

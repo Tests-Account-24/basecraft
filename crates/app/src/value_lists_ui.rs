@@ -429,6 +429,9 @@ fn fields_text(db: &engine::Database, s: &Source) -> String {
 impl App {
     /// Opens Manage Value Lists for the open file.
     pub(crate) fn open_value_lists(&mut self, ctx: &egui::Context) {
+        if self.remote_refuses(t("Value Lists")) {
+            return;
+        }
         let Some(d) = self.doc.as_ref() else { return };
         let rows: Vec<Row> =
             d.db.value_lists

@@ -493,6 +493,9 @@ const MODE_BITS: [u32; 3] = [opt::BROWSE, opt::FIND, opt::PREVIEW];
 impl App {
     /// Opens *Gérer les menus personnalisés* for the open file.
     pub(crate) fn open_custom_menus(&mut self, ctx: &egui::Context) {
+        if self.remote_refuses(t("Manage Custom Menus")) {
+            return;
+        }
         let mut dlg = Dialog {
             tab: 1,
             ..Dialog::default()

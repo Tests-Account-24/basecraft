@@ -14,19 +14,29 @@
 //!
 //! ponytail: a snapshot of each layout's records (up to [`MAX_RECORDS`]);
 //! find and sort run on it locally. Server-side find for files larger than
-//! that, and live refresh, come later. Portal rows are not written back.
+//! that, and live refresh, come later. Portal rows are not written back:
+//! what the Data API layout does not let write is read-only in the form,
+//! and an edit that reached one all the same is an error of the sync.
+//!
+//! No edit is lost in silence: what [`Remote::sync`] could not send stays
+//! different from [`Known`], so the next sync sends it again. When a
+//! reply was lost, the record is read again before anything more of it is
+//! sent; a new record is looked for on the server, and created again only
+//! when nothing was added there since ([`Remote::doubts`] else).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use engine::{Database, Field, Table};
-use fmp12::layouts::{Bounds, Layout, LayoutObject, Part, anchor};
+use fmp12::layouts::{Bounds, Layout, LayoutObject, Part, anchor, field_flags};
 
 use crate::{Client, Error, LayoutMeta, Query, RemoteRecord, Result};
 
 /// Records loaded per layout.
 pub const MAX_RECORDS: usize = 50_000;
 const PAGE: usize = 1_000;
+/// Above this many records to read again, the layout's pages are read.
+const ONE_BY_ONE: usize = 20;
 
 /// First table occurrence id (FileMaker's ids start at 128).
 const TO_BASE: u32 = 128;
@@ -39,11 +49,44 @@ struct Known {
     values: BTreeMap<u32, String>,
 }
 
+/// Why a record is to be read again ([`Remote::freshen`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stale {
+    /// Written through this layout: the server may have filled in other
+    /// fields (serial numbers, calculations).
+    Filled,
+    /// Written through another layout of the table, or the reply to a
+    /// write was lost: read before anything more is sent.
+    Unsure,
+    /// Deleted through another layout of the table.
+    Gone,
+}
+
+/// A new record sent, whose reply was lost.
+#[derive(Debug, Clone)]
+struct Unanswered {
+    /// Its values as sent.
+    sent: BTreeMap<u32, String>,
+    /// The highest record id known on the server before.
+    after: u32,
+    /// The records found there since: it may be one of them.
+    found: Vec<RemoteRecord>,
+}
+
 /// One layout of the hosted file and its engine table.
 #[derive(Debug, Clone)]
 pub struct RemoteLayout {
     pub name: String,
     pub table: u32,
+    /// The table the server names for it: layouts with the same one show
+    /// the same records.
+    /// ponytail: those of another occurrence of the table are not known as
+    /// such; an edit there gets 306 until Refresh from Server.
+    source: String,
+    /// Server record id → why it is to be read again.
+    stale: BTreeMap<u32, Stale>,
+    /// Engine record id → the creation that got no answer.
+    unanswered: BTreeMap<u32, Unanswered>,
     /// Engine field id → Data API field name and whether it is written
     /// back (normal, not global, not a container; related fields are not
     /// loaded).
@@ -116,8 +159,20 @@ fn field(id: u32, name: &str, kind: u8, dt: u8, reps: u32) -> Field {
     }
 }
 
+/// The flags of a field entered to copy from it only, or of any field.
+fn read_only(on: bool) -> u64 {
+    if on { field_flags::FO_BROWSE_SELECT } else { 0 }
+}
+
 /// A plain form layout: one label and one edit box per field.
-fn form(id: u32, name: &str, to: u32, fields: &[(u32, String, bool)]) -> Layout {
+/// The fields but `editable` are read-only.
+fn form(
+    id: u32,
+    name: &str,
+    to: u32,
+    fields: &[(u32, String, bool)],
+    editable: impl Fn(u32) -> bool,
+) -> Layout {
     let row = 28.0;
     let mut objects = Vec::new();
     for (i, (f, n, _)) in fields.iter().enumerate() {
@@ -144,6 +199,7 @@ fn form(id: u32, name: &str, to: u32, fields: &[(u32, String, bool)]) -> Layout 
                 right: 460.0,
             },
             field: Some((to as u64, *f as u64, 1)),
+            field_flags: read_only(!editable(*f)),
             ..Default::default()
         });
     }
@@ -164,7 +220,11 @@ fn form(id: u32, name: &str, to: u32, fields: &[(u32, String, bool)]) -> Layout 
 }
 
 /// Engine table and layout for one Data API layout.
-fn layout_table(i: usize, name: &str, meta: &LayoutMeta) -> (RemoteLayout, Table, Layout) {
+fn layout_table(
+    i: usize,
+    (name, source): (&str, &str),
+    meta: &LayoutMeta,
+) -> (RemoteLayout, Table, Layout) {
     let table = i as u32 + 1;
     let mut fields = Vec::new();
     let mut engine_fields = Vec::new();
@@ -186,7 +246,7 @@ fn layout_table(i: usize, name: &str, meta: &LayoutMeta) -> (RemoteLayout, Table
             m.kind == "normal" && !m.global && m.result != "container" && !related,
         ));
     }
-    let containers = meta
+    let containers: Vec<u32> = meta
         .fields
         .iter()
         .zip(&fields)
@@ -198,11 +258,16 @@ fn layout_table(i: usize, name: &str, meta: &LayoutMeta) -> (RemoteLayout, Table
     let key = engine_fields.len() as u32 + 1;
     engine_fields.push(field(key, "__key", 1, 1, 1));
     let to = TO_BASE + i as u32;
+    let editable = |f| containers.contains(&f) || fields.iter().any(|x| x.0 == f && x.2);
+    let layout = form(i as u32 + 1, name, to, &fields, editable);
     (
         RemoteLayout {
             name: name.into(),
             table,
-            fields: fields.clone(),
+            source: source.into(),
+            stale: BTreeMap::new(),
+            unanswered: BTreeMap::new(),
+            fields,
             known: BTreeMap::new(),
             truncated: false,
             key,
@@ -210,7 +275,7 @@ fn layout_table(i: usize, name: &str, meta: &LayoutMeta) -> (RemoteLayout, Table
             portals: Vec::new(),
         },
         Table::new(table, name, engine_fields),
-        form(i as u32 + 1, name, to, &fields),
+        layout,
     )
 }
 
@@ -338,6 +403,8 @@ fn add_portals(meta: &LayoutMeta, l: &mut RemoteLayout, layout: &mut Layout, db:
                 right: 470.0,
             },
             portal: Some((pto as u64, rows, 1)),
+            // Its rows are not deleted from here.
+            portal_flags: fmp12::layouts::portal_flags::NEW,
             ..Default::default()
         });
         for (k, (fid, _)) in names.iter().enumerate() {
@@ -354,6 +421,7 @@ fn add_portals(meta: &LayoutMeta, l: &mut RemoteLayout, layout: &mut Layout, db:
                     right: left + width - 2.0,
                 },
                 field: Some((pto as u64, *fid as u64, 1)),
+                field_flags: read_only(true),
                 ..Default::default()
             });
         }
@@ -405,6 +473,23 @@ fn api_name(l: &RemoteLayout, key: u32) -> Option<(String, bool)> {
     })
 }
 
+/// The value of `key`, "" without one.
+fn at(values: &BTreeMap<u32, String>, key: u32) -> &str {
+    values.get(&key).map_or("", String::as_str)
+}
+
+/// The keys of the values `row` has otherwise than `known`, but the
+/// hidden one: what is not on the server yet.
+fn pending(
+    l: &RemoteLayout,
+    row: &BTreeMap<u32, String>,
+    known: &BTreeMap<u32, String>,
+) -> Vec<u32> {
+    let keys: BTreeSet<u32> = row.keys().chain(known.keys()).copied().collect();
+    let differs = |k: &u32| *k != l.key && at(row, *k) != at(known, *k);
+    keys.into_iter().filter(differs).collect()
+}
+
 impl Remote {
     /// Loads every layout of the file (fields and records) into a new
     /// engine database. Layouts the account cannot read are skipped.
@@ -415,7 +500,7 @@ impl Remote {
     /// [`Remote::open`], counting the records loaded in `loaded` (for a
     /// progress indicator while it runs on another thread).
     pub fn open_counting(client: Client, loaded: &AtomicUsize) -> Result<(Remote, Database)> {
-        let names = client.layouts()?;
+        let names = client.layout_tables()?;
         let mut db = Database {
             tables: Vec::new(),
             occurrences: Vec::new(),
@@ -432,7 +517,11 @@ impl Remote {
                 ..Default::default()
             },
             data_entry: Default::default(),
-            access: Default::default(),
+            // Its schema is the server's.
+            access: engine::Access {
+                hosted: true,
+                ..Default::default()
+            },
             custom_functions: Default::default(),
             base_folder: String::new(),
             container_dir: None,
@@ -453,14 +542,14 @@ impl Remote {
             typed: Default::default(),
         };
         let mut layouts = Vec::new();
-        for name in names {
+        for (name, source) in names {
             let meta = match client.layout(&name) {
                 Ok(m) => m,
                 Err(e) if e.code().is_some() => continue,
                 Err(e) => return Err(e),
             };
             let i = layouts.len();
-            let (mut rl, table, mut layout) = layout_table(i, &name, &meta);
+            let (mut rl, table, mut layout) = layout_table(i, (&name, &source), &meta);
             db.occurrences.push(fmp12::graph::TableOccurrence {
                 id: TO_BASE + i as u32,
                 name: name.clone(),
@@ -483,124 +572,449 @@ impl Remote {
 
     /// Sends the changes made to `db` since the last load or sync. Returns
     /// the errors (a record changed on the server meanwhile: 306); the
-    /// other changes still go through.
-    pub fn sync(&mut self, db: &Database) -> Vec<Error> {
+    /// other changes still go through, unless the server cannot be reached
+    /// or the session expired. What failed is sent again by the next sync.
+    pub fn sync(&mut self, db: &mut Database) -> Vec<Error> {
         let mut errors = Vec::new();
-        for l in &mut self.layouts {
+        for i in 0..self.layouts.len() {
+            self.look_for_unanswered(i, &mut errors);
+            if errors.last().is_some_and(Error::stops) {
+                return errors;
+            }
+            let l = &self.layouts[i];
             let Some(t) = db.table(l.table) else { continue };
-            let present: Vec<u32> = t.records.iter().map(|r| r.id).collect();
-            let gone: Vec<u32> = l
-                .known
-                .keys()
-                .filter(|k| !present.contains(k))
-                .copied()
+            let present: BTreeSet<u32> = t.records.iter().map(|r| r.id).collect();
+            let gone: Vec<(u32, u32)> = (l.known.iter())
+                .filter(|(id, _)| !present.contains(id))
+                .map(|(id, k)| (*id, k.remote_id))
                 .collect();
-            for id in gone {
-                if let Some(k) = l.known.remove(&id)
-                    && let Err(e) = self.client.delete(&l.name, k.remote_id)
-                {
-                    errors.push(e);
+            let changed: Vec<usize> = (t.records.iter().enumerate())
+                .filter(|(_, r)| match l.known.get(&r.id) {
+                    Some(k) => r.values != k.values && !pending(l, &r.values, &k.values).is_empty(),
+                    None => !l.unanswered.contains_key(&r.id),
+                })
+                .map(|(index, _)| index)
+                .collect();
+            for (id, remote_id) in gone {
+                match self.client.delete(&self.layouts[i].name, remote_id) {
+                    // Deleted, or no longer there (101).
+                    Err(e) if e.code() != Some(101) => errors.push(e),
+                    _ => {
+                        self.layouts[i].known.remove(&id);
+                        self.written(i, remote_id, Stale::Gone);
+                    }
+                }
+                if errors.last().is_some_and(Error::stops) {
+                    return errors;
                 }
             }
-            for (index, r) in t.records.iter().enumerate() {
-                let old = l.known.get(&r.id);
-                let empty = BTreeMap::new();
-                let before = old.map_or(&empty, |o| &o.values);
-                let mut keys: Vec<u32> = r.values.keys().chain(before.keys()).copied().collect();
-                keys.sort_unstable();
-                keys.dedup();
-                let changed: Vec<(String, String)> = keys
-                    .into_iter()
-                    .filter_map(|k| {
-                        let now = r.values.get(&k).map_or("", String::as_str);
-                        let was = before.get(&k).map_or("", String::as_str);
-                        let (name, writable) = api_name(l, k)?;
-                        (now != was && writable).then(|| (name, now.to_string()))
-                    })
-                    .collect();
-                // Files put in container fields: uploaded once the record
-                // exists on the server.
-                let uploads: Vec<(u32, String, u32, String, Vec<u8>)> = r
-                    .values
-                    .iter()
-                    .filter(|(k, v)| {
-                        let (f, _) = engine::split_rep_key(**k);
-                        l.containers.contains(&f)
-                            && !v.is_empty()
-                            && !v.starts_with("http")
-                            && before.get(*k) != Some(*v)
-                    })
-                    .filter_map(|(k, _)| {
-                        let (f, rep) = engine::split_rep_key(*k);
-                        let (_, name, _) = l.fields.iter().find(|x| x.0 == f)?;
-                        match db.value_rep(l.table, index, f, rep) {
-                            calc::Value::Container(c) if !c.data.is_empty() => {
-                                Some((*k, name.clone(), rep, c.name.clone(), c.data.clone()))
-                            }
-                            _ => None,
-                        }
-                    })
-                    .collect();
-                if old.is_some() && changed.is_empty() && uploads.is_empty() {
-                    continue;
+            for index in changed {
+                self.send(i, db, index, &mut errors);
+                if errors.last().is_some_and(Error::stops) {
+                    return errors;
                 }
-                let done = match old {
-                    Some(o) if changed.is_empty() => Ok((o.remote_id, o.mod_id)),
-                    Some(o) => self
-                        .client
-                        .edit(&l.name, o.remote_id, &changed, Some(o.mod_id))
-                        .map(|m| (o.remote_id, m)),
-                    None => self.client.create(&l.name, &changed),
-                };
-                let (remote_id, mut mod_id) = match done {
-                    Ok(d) => d,
-                    Err(e) => {
-                        errors.push(e);
-                        continue;
-                    }
-                };
-                // The server has the record now, whatever its files do: one
-                // that does not go keeps its old value here and is sent
-                // again, alone, by the next sync.
-                let mut values = r.values.clone();
-                for (k, field, rep, name, data) in &uploads {
-                    let sent = (self.client).upload(&l.name, remote_id, field, *rep, name, data);
-                    match sent {
-                        Ok(m) => mod_id = m,
-                        Err(e) => {
-                            errors.push(e);
-                            match before.get(k) {
-                                Some(v) => values.insert(*k, v.clone()),
-                                None => values.remove(k),
-                            };
-                        }
-                    }
-                }
-                let known = Known {
-                    remote_id,
-                    mod_id,
-                    values,
-                };
-                l.known.insert(r.id, known);
             }
         }
         errors
     }
 
+    /// Record `remote_id` was written through layout `i`: the layouts of
+    /// the same table read it again.
+    fn written(&mut self, i: usize, remote_id: u32, how: Stale) {
+        let source = self.layouts[i].source.clone();
+        for (j, l) in self.layouts.iter_mut().enumerate() {
+            if j == i && how == Stale::Gone {
+                l.stale.remove(&remote_id);
+            } else if j == i {
+                l.stale.insert(remote_id, how);
+            } else if !source.is_empty() && l.source == source {
+                let how = match how {
+                    Stale::Gone => Stale::Gone,
+                    _ => Stale::Unsure,
+                };
+                l.stale.insert(remote_id, how);
+            }
+        }
+    }
+
+    /// The server's record ids known through the layouts of `i`'s table.
+    fn known_ids(&self, i: usize) -> BTreeSet<u32> {
+        let source = &self.layouts[i].source;
+        let same = |j: usize, l: &RemoteLayout| j == i || !source.is_empty() && l.source == *source;
+        (self.layouts.iter().enumerate())
+            .filter(|(j, l)| same(*j, l))
+            .flat_map(|(_, l)| l.known.values().map(|k| k.remote_id))
+            .collect()
+    }
+
+    /// New records of layout `i` whose creation got no answer: when nothing
+    /// was added on the server since, the creation did not happen and the
+    /// record is sent again; else it is for the user to say
+    /// ([`Self::doubts`]).
+    /// ponytail: the last page of the records only; more were added since
+    /// the loss when none of it was known before.
+    fn look_for_unanswered(&mut self, i: usize, errors: &mut Vec<Error>) {
+        if self.layouts[i].unanswered.is_empty() {
+            return;
+        }
+        let page = |offset, limit| {
+            let q = Query {
+                offset,
+                limit: Some(limit),
+                ..Default::default()
+            };
+            self.client.records(&self.layouts[i].name, &q)
+        };
+        let last = page(1, 1).and_then(|p| page(p.found.saturating_sub(PAGE / 2).max(1), PAGE));
+        let last = match last {
+            Ok(p) => p.records,
+            Err(e) => return errors.push(e),
+        };
+        let known = self.known_ids(i);
+        let l = &mut self.layouts[i];
+        l.unanswered.retain(|_, u| {
+            let new = |r: &&RemoteRecord| r.id > u.after && !known.contains(&r.id);
+            u.found = last.iter().filter(new).cloned().collect();
+            if !u.found.is_empty() {
+                errors.push(Error::Unconfirmed);
+            }
+            !u.found.is_empty()
+        });
+    }
+
+    /// Sends what record `index` of layout `i` has that the server has not.
+    fn send(&mut self, i: usize, db: &mut Database, index: usize, errors: &mut Vec<Error>) {
+        let table = self.layouts[i].table;
+        let row = |db: &Database| -> Option<(u32, BTreeMap<u32, String>)> {
+            let r = db.table(table)?.records.get(index)?;
+            Some((r.id, r.values.clone()))
+        };
+        let Some((id, _)) = row(db) else { return };
+        // Someone, or a lost reply, may have changed it: where it stands.
+        if let Some(rid) = self.layouts[i].known.get(&id).map(|k| k.remote_id)
+            && matches!(
+                self.layouts[i].stale.get(&rid),
+                Some(Stale::Unsure | Stale::Gone)
+            )
+        {
+            match self.client.record(&self.layouts[i].name, rid) {
+                Ok(r) => self.take(i, db, rid, Some(&r)),
+                Err(e) => {
+                    errors.push(e);
+                    return;
+                }
+            };
+        }
+        let Some((_, values)) = row(db) else { return };
+        let l = &self.layouts[i];
+        let old = l.known.get(&id).cloned();
+        let empty = BTreeMap::new();
+        let before = old.as_ref().map_or(&empty, |k| &k.values);
+        // The server's values once this is sent; what does not go keeps its
+        // old value here, and is sent again by the next sync.
+        let mut now = values.clone();
+        let keep_old = |now: &mut BTreeMap<u32, String>, k: u32| match before.get(&k) {
+            Some(v) => now.insert(k, v.clone()),
+            None => now.remove(&k),
+        };
+        let mut fields = Vec::new();
+        // Files: uploaded (or taken out) once the record is on the server.
+        let mut files = Vec::new();
+        for k in pending(l, &values, before) {
+            let Some((name, writable)) = api_name(l, k) else {
+                continue;
+            };
+            let (f, rep) = engine::split_rep_key(k);
+            let v = at(&values, k);
+            if writable {
+                fields.push((name, v.to_string()));
+            } else if l.containers.contains(&f) {
+                let data = match db.value_rep(table, index, f, rep) {
+                    calc::Value::Container(c) if !c.data.is_empty() => {
+                        Some((c.name.clone(), c.data.clone()))
+                    }
+                    _ => None,
+                };
+                if v.is_empty() || data.is_some() {
+                    files.push((k, name, data.filter(|_| !v.is_empty())));
+                } else {
+                    errors.push(Error::NotSendable(name));
+                    keep_old(&mut now, k);
+                }
+            } else if old.is_some() {
+                // A new record's are the server's to fill in.
+                errors.push(Error::NotSendable(name));
+                keep_old(&mut now, k);
+            }
+        }
+        let name = l.name.clone();
+        let done = match &old {
+            Some(o) if fields.is_empty() => Ok((o.remote_id, o.mod_id)),
+            Some(o) => (self.client)
+                .edit(&name, o.remote_id, &fields, Some(o.mod_id))
+                .map(|m| (o.remote_id, m)),
+            None => self.client.create(&name, &fields),
+        };
+        let (remote_id, mut mod_id) = match done {
+            Ok(d) => d,
+            Err(e) => {
+                match &old {
+                    Some(o) if e.unsure() => self.written(i, o.remote_id, Stale::Unsure),
+                    None if e.unsure() => {
+                        let after = self.known_ids(i).last().copied().unwrap_or(0);
+                        for (k, ..) in &files {
+                            now.remove(k);
+                        }
+                        let u = Unanswered {
+                            sent: now,
+                            after,
+                            found: Vec::new(),
+                        };
+                        self.layouts[i].unanswered.insert(id, u);
+                    }
+                    _ => {}
+                }
+                errors.push(e);
+                return;
+            }
+        };
+        let (mut wrote, mut how) = (old.is_none() || !fields.is_empty(), Stale::Filled);
+        for (k, field, data) in files {
+            let (f, rep) = engine::split_rep_key(k);
+            let plain = |l: &RemoteLayout| l.fields.iter().find(|x| x.0 == f).map(|x| x.1.clone());
+            let sent = match data {
+                Some((file, data)) => {
+                    let to = plain(&self.layouts[i]).unwrap_or_default();
+                    self.client.upload(&name, remote_id, &to, rep, &file, &data)
+                }
+                None => {
+                    (self.client).edit(&name, remote_id, &[(field, String::new())], Some(mod_id))
+                }
+            };
+            match sent {
+                Ok(m) => {
+                    wrote = true;
+                    // Some servers give no modification id for an upload.
+                    if m == 0 {
+                        how = Stale::Unsure;
+                    } else {
+                        mod_id = m;
+                    }
+                }
+                Err(e) => {
+                    if e.unsure() {
+                        (wrote, how) = (true, Stale::Unsure);
+                    }
+                    errors.push(e);
+                    keep_old(&mut now, k);
+                }
+            }
+        }
+        let known = Known {
+            remote_id,
+            mod_id,
+            values: now,
+        };
+        self.layouts[i].known.insert(id, known);
+        if wrote {
+            self.written(i, remote_id, how);
+        }
+    }
+
+    /// Record `rid` of layout `i` as the server has it now (`None`: no
+    /// longer there), taken into `db`. Edits not sent yet stay, and stay to
+    /// be sent; when the server's value of one changed meanwhile, nothing
+    /// is taken: the edit is then refused (306) for the user to see.
+    fn take(&mut self, i: usize, db: &mut Database, rid: u32, fresh: Option<&RemoteRecord>) {
+        let l = &mut self.layouts[i];
+        let Some(t) = db.tables.iter_mut().find(|t| t.id == l.table) else {
+            return;
+        };
+        let id = l.known.iter().find(|(_, k)| k.remote_id == rid);
+        let id = id.map(|(id, _)| *id);
+        let place = id.and_then(|id| t.records.iter().position(|r| r.id == id));
+        let edits = match (id, place) {
+            (Some(id), Some(p)) => pending(l, &t.records[p].values, &l.known[&id].values),
+            _ => Vec::new(),
+        };
+        let Some(fresh) = fresh else {
+            // With an edit waiting it stays, for the sync to say 101.
+            if !edits.is_empty() {
+                return;
+            }
+            l.stale.remove(&rid);
+            if let Some(id) = id {
+                l.known.remove(&id);
+            }
+            if let Some(p) = place {
+                t.records.remove(p);
+                portal_rows(l, db, rid, None);
+            }
+            return;
+        };
+        let (Some(id), Some(p)) = (id, place) else {
+            l.stale.remove(&rid);
+            // Deleted here: that is still to be sent.
+            if id.is_none() {
+                put(l, db, fresh);
+            }
+            return;
+        };
+        let old = &l.known[&id];
+        // Older than what is here: not the last word on it.
+        if fresh.mod_id < old.mod_id {
+            l.stale.remove(&rid);
+            return;
+        }
+        let was = &t.records[p].values;
+        let mut known = values(l, fresh);
+        known.insert(l.key, rid.to_string());
+        let mut row = known.clone();
+        let set = |m: &mut BTreeMap<u32, String>, k: u32, v: &str| match v.is_empty() {
+            true => m.remove(&k),
+            false => m.insert(k, v.to_string()),
+        };
+        let file = |k: u32| l.containers.contains(&engine::split_rep_key(k).0);
+        for k in &edits {
+            if file(*k) {
+                // An upload carries no modification id: it is sent again.
+                set(&mut known, *k, at(&old.values, *k));
+            } else if at(&known, *k) != at(was, *k) && at(&known, *k) != at(&old.values, *k) {
+                return;
+            }
+            set(&mut row, *k, at(was, *k));
+        }
+        // Files downloaded, or just uploaded, are the server's still.
+        if fresh.mod_id == old.mod_id {
+            for (k, v) in was.iter().filter(|(k, v)| file(**k) && !v.is_empty()) {
+                if !edits.contains(k) && known.contains_key(k) {
+                    known.insert(*k, v.clone());
+                    row.insert(*k, v.clone());
+                }
+            }
+        }
+        if t.records[p].values != row {
+            t.records[p].values = row;
+        }
+        let known = Known {
+            remote_id: rid,
+            mod_id: fresh.mod_id,
+            values: known,
+        };
+        l.known.insert(id, known);
+        l.stale.remove(&rid);
+        portal_rows(l, db, rid, Some(fresh));
+    }
+
+    /// Whether [`Self::freshen`] has something to read for this table.
+    pub fn stale(&self, table: u32) -> bool {
+        self.layout_of(table).is_some_and(|l| !l.stale.is_empty())
+    }
+
+    /// Reads again the records of a table written since they were loaded,
+    /// through its layout (what the server filled in) or through another
+    /// one of the same table. To call when the layout is shown and nothing
+    /// waits to be sent. Records may leave the table, or join it.
+    /// ponytail: on the caller's thread.
+    pub fn freshen(&mut self, db: &mut Database, table: u32) -> Result<()> {
+        let Some(i) = self.layouts.iter().position(|l| l.table == table) else {
+            return Ok(());
+        };
+        let name = self.layouts[i].name.clone();
+        let stale = self.layouts[i].stale.clone();
+        let (gone, mut read): (Vec<_>, Vec<_>) =
+            stale.into_iter().partition(|(_, how)| *how == Stale::Gone);
+        for (rid, _) in gone {
+            self.take(i, db, rid, None);
+        }
+        if read.len() > ONE_BY_ONE {
+            let mut found = BTreeMap::new();
+            let wanted: BTreeSet<u32> = read.iter().map(|r| r.0).collect();
+            pages(&self.client, &name, &AtomicUsize::new(0), |r| {
+                if wanted.contains(&r.id) {
+                    found.insert(r.id, r.clone());
+                }
+            })?;
+            for (rid, r) in &found {
+                self.take(i, db, *rid, Some(r));
+            }
+            read.retain(|r| !found.contains_key(&r.0));
+        }
+        for (rid, _) in read {
+            let fresh = match self.client.record(&name, rid) {
+                Ok(r) => Some(r),
+                Err(e) if e.code() == Some(101) => None,
+                Err(e) => return Err(e),
+            };
+            self.take(i, db, rid, fresh.as_ref());
+        }
+        Ok(())
+    }
+
+    /// The new records the server did not confirm, with what was added
+    /// there since: (table, record id, records found). The user says which
+    /// one it is, if any ([`Self::settle`]).
+    pub fn doubts(&self) -> impl Iterator<Item = (u32, u32, &[RemoteRecord])> {
+        self.layouts.iter().flat_map(|l| {
+            let asked = l.unanswered.iter().filter(|(_, u)| !u.found.is_empty());
+            asked.map(|(id, u)| (l.table, *id, &u.found[..]))
+        })
+    }
+
+    /// The answer to one of [`Self::doubts`]: the new record is `found` on
+    /// the server, or it is not there and the next sync creates it.
+    pub fn settle(&mut self, db: &mut Database, table: u32, id: u32, found: Option<u32>) {
+        let Some(i) = self.layouts.iter().position(|l| l.table == table) else {
+            return;
+        };
+        let Some(u) = self.layouts[i].unanswered.remove(&id) else {
+            return;
+        };
+        let Some(r) = found.and_then(|rid| u.found.iter().find(|r| r.id == rid)) else {
+            return;
+        };
+        let known = Known {
+            remote_id: r.id,
+            mod_id: r.mod_id,
+            values: u.sent,
+        };
+        self.layouts[i].known.insert(id, known);
+        self.written(i, r.id, Stale::Filled);
+        self.take(i, db, r.id, Some(r));
+    }
+
     /// Reloads one layout's records from the server (after a conflict, or
-    /// to see other users' changes).
+    /// to see other users' changes). What was not sent is dropped. On an
+    /// error the records stay as they were.
     pub fn refresh(&mut self, db: &mut Database, table: u32) -> Result<()> {
         let Some(l) = self.layouts.iter_mut().find(|l| l.table == table) else {
             return Ok(());
         };
         let mut ids: Vec<u32> = l.portals.iter().map(|p| p.table).collect();
         ids.push(table);
+        let was = l.clone();
+        let mut records = Vec::new();
         for t in db.tables.iter_mut().filter(|t| ids.contains(&t.id)) {
-            t.records.clear();
+            records.push((t.id, std::mem::take(&mut t.records)));
         }
         l.known.clear();
-        l.truncated = load(&self.client, l, db, &AtomicUsize::new(0))?;
-        Ok(())
+        l.stale.clear();
+        l.unanswered.clear();
+        match load(&self.client, l, db, &AtomicUsize::new(0)) {
+            Ok(more) => {
+                l.truncated = more;
+                Ok(())
+            }
+            Err(e) => {
+                *l = was;
+                for (id, r) in records {
+                    if let Some(t) = db.tables.iter_mut().find(|t| t.id == id) {
+                        t.records = r;
+                    }
+                }
+                Err(e)
+            }
+        }
     }
 
     /// The layout of an engine table.
@@ -653,6 +1067,37 @@ impl Remote {
     }
 }
 
+/// Calls `each` on a layout's records, page by page; true when there were
+/// more than [`MAX_RECORDS`].
+fn pages(
+    client: &Client,
+    layout: &str,
+    loaded: &AtomicUsize,
+    mut each: impl FnMut(&RemoteRecord),
+) -> Result<bool> {
+    let mut offset = 1;
+    loop {
+        let page = client.records(
+            layout,
+            &Query {
+                offset,
+                limit: Some(PAGE),
+                ..Default::default()
+            },
+        )?;
+        let n = page.records.len();
+        page.records.iter().for_each(&mut each);
+        loaded.fetch_add(n, Ordering::Relaxed);
+        offset += n;
+        if n < PAGE || offset > page.found {
+            return Ok(false);
+        }
+        if offset > MAX_RECORDS {
+            return Ok(true);
+        }
+    }
+}
+
 /// Loads a layout's records into its table, and their portal rows into
 /// the portals' tables; true when there were more records.
 fn load(
@@ -661,57 +1106,58 @@ fn load(
     db: &mut Database,
     loaded: &AtomicUsize,
 ) -> Result<bool> {
-    let mut offset = 1;
-    loop {
-        let page = client.records(
-            &l.name,
-            &Query {
-                offset,
-                limit: Some(PAGE),
-                ..Default::default()
-            },
-        )?;
-        let n = page.records.len();
-        for r in &page.records {
-            let key = r.id.to_string();
-            for p in &l.portals {
-                let Some(pt) = db.tables.iter_mut().find(|t| t.id == p.table) else {
-                    continue;
-                };
-                for row in r.portals.get(&p.name).into_iter().flatten() {
-                    let j = pt.new_record();
-                    let mut v = BTreeMap::from([(1, key.clone())]);
-                    for (fid, name) in &p.fields {
-                        if let Some(x) = row.fields.get(name).filter(|x| !x.is_empty()) {
-                            v.insert(*fid, x.clone());
-                        }
-                    }
-                    pt.records[j].values = v;
+    let name = l.name.clone();
+    pages(client, &name, loaded, |r| put(l, db, r))
+}
+
+/// A record of the server, new here.
+fn put(l: &mut RemoteLayout, db: &mut Database, r: &RemoteRecord) {
+    add_portal_rows(l, db, r);
+    let Some(t) = db.tables.iter_mut().find(|t| t.id == l.table) else {
+        return;
+    };
+    let i = t.new_record();
+    let mut v = values(l, r);
+    v.insert(l.key, r.id.to_string());
+    t.records[i].values = v.clone();
+    l.known.insert(
+        t.records[i].id,
+        Known {
+            remote_id: r.id,
+            mod_id: r.mod_id,
+            values: v,
+        },
+    );
+}
+
+/// The portal rows of record `rid` replaced by those of `fresh`.
+fn portal_rows(l: &RemoteLayout, db: &mut Database, rid: u32, fresh: Option<&RemoteRecord>) {
+    let key = rid.to_string();
+    for p in &l.portals {
+        if let Some(pt) = db.tables.iter_mut().find(|t| t.id == p.table) {
+            pt.records.retain(|r| r.values.get(&1) != Some(&key));
+        }
+    }
+    if let Some(r) = fresh {
+        add_portal_rows(l, db, r);
+    }
+}
+
+fn add_portal_rows(l: &RemoteLayout, db: &mut Database, r: &RemoteRecord) {
+    let key = r.id.to_string();
+    for p in &l.portals {
+        let Some(pt) = db.tables.iter_mut().find(|t| t.id == p.table) else {
+            continue;
+        };
+        for row in r.portals.get(&p.name).into_iter().flatten() {
+            let j = pt.new_record();
+            let mut v = BTreeMap::from([(1, key.clone())]);
+            for (fid, name) in &p.fields {
+                if let Some(x) = row.fields.get(name).filter(|x| !x.is_empty()) {
+                    v.insert(*fid, x.clone());
                 }
             }
-            let Some(t) = db.tables.iter_mut().find(|t| t.id == l.table) else {
-                return Ok(false);
-            };
-            let i = t.new_record();
-            let mut v = values(l, r);
-            v.insert(l.key, key);
-            t.records[i].values = v.clone();
-            l.known.insert(
-                t.records[i].id,
-                Known {
-                    remote_id: r.id,
-                    mod_id: r.mod_id,
-                    values: v,
-                },
-            );
-        }
-        loaded.fetch_add(n, Ordering::Relaxed);
-        offset += n;
-        if n < PAGE || offset > page.found {
-            return Ok(false);
-        }
-        if offset > MAX_RECORDS {
-            return Ok(true);
+            pt.records[j].values = v;
         }
     }
 }

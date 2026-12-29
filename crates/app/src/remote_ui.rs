@@ -50,6 +50,22 @@ pub fn t(key: &'static str) -> &'static str {
         }
         "Opening" => "Ouverture de",
         "records loaded" => "enregistrements chargés",
+        "Log In Again" => "Se reconnecter",
+        "Send Again" => "Envoyer à nouveau",
+        "Changes that could not be saved on the server will be lost on this layout." => {
+            "Les modifications non enregistrées sur le serveur seront perdues sur ce modèle."
+        }
+        "Refresh and Discard" => "Actualiser et abandonner",
+        "The server did not confirm this new record:" => {
+            "Le serveur n'a pas confirmé ce nouvel enregistrement :"
+        }
+        "Records added on the server since then. Is it one of them?" => {
+            "Enregistrements ajoutés depuis sur le serveur. Est-ce l'un d'eux ?"
+        }
+        "This One" => "Celui-ci",
+        "None of Them: Create It" => "Aucun : le créer",
+        "Later" => "Plus tard",
+        "(empty record)" => "(enregistrement vide)",
         _ => key,
     }
 }
@@ -96,6 +112,9 @@ pub(crate) struct State {
     run: Option<RunDialog>,
     #[cfg(not(target_arch = "wasm32"))]
     session: Option<Session>,
+    /// The dialog logs in again to the open file, whose session expired.
+    #[cfg(not(target_arch = "wasm32"))]
+    renew: bool,
 }
 
 /// What [`App::remote_command`] does.
@@ -122,10 +141,23 @@ impl State {
 struct Session {
     remote: remote::source::Remote,
     insecure: bool,
-    /// Data as last sent to (or loaded from) the server.
+    /// The account name, to log in again.
+    account: String,
+    /// Data as of the last sync (or load), whether it all went or not.
     synced: u64,
-    /// Errors of the last sync, shown until the next one.
+    /// Errors of the last sync, shown until the next one: with any, there
+    /// are edits the server does not have. They are sent again with the
+    /// next edit, by Save, and as the file closes.
     errors: Vec<String>,
+    /// The error of the last reading (a refresh, a container).
+    notice: Option<String>,
+    /// The table whose records could not be read again: not retried at
+    /// each frame.
+    unread: Option<u32>,
+    /// The user is asked about the new records the server did not confirm.
+    ask_new: bool,
+    /// The user is asked whether to refresh and drop what was not sent.
+    ask_discard: bool,
     /// Records whose containers were downloaded (table, record).
     fetched: std::collections::BTreeSet<(u32, usize)>,
 }
@@ -158,6 +190,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         match c {
             RemoteCommand::Open => {
+                self.remote.renew = false;
                 self.remote.dialog = Some(Dialog {
                     host: "https://".into(),
                     ..Default::default()
@@ -180,10 +213,16 @@ impl App {
         if self.or_later(ok, |a| {
             a.remote_save();
         }) {
-            #[cfg(not(target_arch = "wasm32"))]
-            self.remote_sync();
+            self.remote_flush();
         }
         true
+    }
+
+    /// Sends what a hosted file still has to send (its last edits, those
+    /// that failed before); `dirty` says whether anything is left.
+    pub(crate) fn remote_flush(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.remote_sync(true);
     }
 
     /// Each frame: the dialogs, the "Hosted on" bar, and changes committed
@@ -193,15 +232,21 @@ impl App {
         {
             let ctx = ui.ctx().clone();
             self.open_remote_ui(&ctx);
-            self.run_dialog_ui(&ctx);
-            if self.editing.is_none() {
-                self.remote_sync();
+            if self.remote.dialog.is_none() {
+                self.run_dialog_ui(&ctx);
+                self.discard_ui(&ctx);
+                self.new_record_ui(&ctx);
+            }
+            if self.editing.is_none() && self.remote_sync(false) {
+                self.freshen();
             }
             self.fetch_containers();
             if let Some(s) = &self.remote.session {
                 let host = s.remote.client.target.host.clone();
                 let insecure = s.insecure;
                 let errors = s.errors.clone();
+                let notice = s.notice.clone();
+                let mut again = false;
                 let truncated = s.remote.layouts.iter().any(|l| l.truncated);
                 egui::Panel::bottom("remote_status").show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -223,7 +268,14 @@ impl App {
                             format!("{}: {e}", t("Changes not saved on the server")),
                         );
                     }
+                    again = !errors.is_empty() && ui.button(t("Send Again")).clicked();
+                    if let Some(e) = notice {
+                        ui.colored_label(egui::Color32::RED, e);
+                    }
                 });
+                if again {
+                    self.remote_save();
+                }
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -237,13 +289,21 @@ impl App {
         if self.remote.opening.is_some() {
             return self.opening_ui(ctx);
         }
+        // The question of the close comes first.
+        if self.ask_close {
+            return;
+        }
+        let renew = self.remote.renew;
         let Some(d) = self.remote.dialog.as_mut() else {
             return;
         };
         let (mut submit, mut cancel) = (false, false);
         egui::Modal::new(egui::Id::NULL.with("open_remote")).show(ctx, |ui| {
             ui.set_max_width(460.0);
-            ui.heading(t("Open Remote File"));
+            ui.heading(t(match renew {
+                true => "Log In Again",
+                false => "Open Remote File",
+            }));
             egui::Grid::new("remote_grid")
                 .num_columns(2)
                 .show(ui, |ui| {
@@ -253,7 +313,7 @@ impl App {
                         ("Account Name:", &mut d.account, "remote_account"),
                     ] {
                         let lab = ui.label(t(label));
-                        ui.add(egui::TextEdit::singleline(v).id_salt(id))
+                        ui.add_enabled(!renew, egui::TextEdit::singleline(v).id_salt(id))
                             .labelled_by(lab.id);
                         ui.end_row();
                     }
@@ -270,7 +330,9 @@ impl App {
                     }
                     ui.end_row();
                 });
-            ui.checkbox(&mut d.insecure, t("Accept a self-signed certificate"));
+            ui.add_enabled_ui(!renew, |ui| {
+                ui.checkbox(&mut d.insecure, t("Accept a self-signed certificate"));
+            });
             if d.insecure {
                 ui.colored_label(
                     egui::Color32::from_rgb(190, 90, 0),
@@ -295,6 +357,9 @@ impl App {
         }
         if !submit {
             return;
+        }
+        if renew {
+            return self.log_in_again();
         }
         // Login and loading run on another thread: the window stays
         // responsive and shows the records loaded so far.
@@ -377,16 +442,31 @@ impl App {
                     }
                 };
                 let synced = crate::data_fingerprint(&db);
-                self.opened(op.database, db, file);
-                // A hosted file's scripts run on the server only.
-                self.engine = None;
-                self.remote.session = Some(Session {
+                let account = self.remote.dialog.take().map(|d| d.account);
+                let session = Session {
                     remote,
                     insecure: op.insecure,
+                    account: account.unwrap_or_default(),
                     synced,
                     errors: Vec::new(),
+                    notice: None,
+                    unread: None,
+                    ask_new: false,
+                    ask_discard: false,
                     fetched: Default::default(),
-                });
+                };
+                let open = move |a: &mut App| {
+                    a.opened(op.database, db, file);
+                    // A hosted file's scripts run on the server only.
+                    a.engine = None;
+                    a.remote.session = Some(session);
+                };
+                // A file is open here: it stays, as with File › Open.
+                if self.busy() {
+                    self.open_other(open);
+                } else {
+                    open(self);
+                }
             }
             Err(e) => {
                 if let Some(d) = self.remote.dialog.as_mut() {
@@ -410,50 +490,245 @@ impl App {
         match s.remote.fetch_containers(&mut d.db, t, r) {
             Ok(0) => {}
             Ok(_) => s.synced = d.related_cache.fingerprint(&d.db),
-            Err(e) => s.errors = vec![e.to_string()],
+            Err(e) => self.read_failed(&e),
         }
     }
 
-    /// Sends committed changes when the data differs from the server's.
-    fn remote_sync(&mut self) {
-        let (Some(s), Some(d)) = (self.remote.session.as_mut(), self.doc.as_ref()) else {
+    /// Sends committed changes when the data differs from what was last
+    /// sent; `again`: also what failed then. True when the server has
+    /// everything.
+    fn remote_sync(&mut self, again: bool) -> bool {
+        let (Some(s), Some(d)) = (self.remote.session.as_mut(), self.doc.as_mut()) else {
+            return true;
+        };
+        let changed = d.related_cache.fingerprint(&d.db) != s.synced;
+        if changed || again && !s.errors.is_empty() {
+            let errors = s.remote.sync(&mut d.db);
+            s.synced = d.related_cache.fingerprint(&d.db);
+            s.errors = errors.iter().map(|e| e.to_string()).collect();
+            s.ask_new = s.remote.doubts().next().is_some();
+            s.ask_discard &= !s.errors.is_empty();
+            s.unread = None;
+            s.notice = None;
+            s.fetched.clear();
+            if errors.iter().any(|e| e.kind() == remote::Kind::Expired) {
+                self.ask_login_again();
+            }
+        }
+        let all = (self.remote.session.as_ref()).is_none_or(|s| s.errors.is_empty());
+        self.dirty = !all;
+        all
+    }
+
+    /// The records of the layout shown, written since they were loaded, as
+    /// the server has them now.
+    fn freshen(&mut self) {
+        let Some(t) = self.table() else { return };
+        let (Some(s), Some(d)) = (self.remote.session.as_mut(), self.doc.as_mut()) else {
             return;
         };
-        let now = d.related_cache.fingerprint(&d.db);
-        if now == s.synced {
+        if s.unread == Some(t) || !s.remote.stale(t) {
             return;
         }
-        s.errors = s
-            .remote
-            .sync(&d.db)
-            .into_iter()
-            .map(|e| e.to_string())
-            .collect();
-        s.synced = now;
-        self.dirty = false;
+        let ids = |db: &engine::Database| -> Vec<u32> {
+            let records = db.table(t).map(|t| t.records.iter().map(|r| r.id));
+            records.into_iter().flatten().collect()
+        };
+        let was = ids(&d.db);
+        let r = s.remote.freshen(&mut d.db, t);
+        let now = ids(&d.db);
+        s.synced = d.related_cache.fingerprint(&d.db);
+        s.fetched.clear();
+        if r.is_err() {
+            s.unread = Some(t);
+        }
+        if was != now {
+            self.found_moved(t, &script::Moved::new(&was, &now));
+        }
+        if let Err(e) = r {
+            self.read_failed(&e);
+        }
+    }
+
+    fn read_failed(&mut self, e: &remote::Error) {
+        if let Some(s) = self.remote.session.as_mut() {
+            s.notice = Some(e.to_string());
+        }
+        if e.kind() == remote::Kind::Expired {
+            self.ask_login_again();
+        }
+    }
+
+    /// The session expired: the dialog, on the same file and account (the
+    /// password is not kept).
+    fn ask_login_again(&mut self) {
+        let Some(s) = self.remote.session.as_ref() else {
+            return;
+        };
+        let target = &s.remote.client.target;
+        self.remote.renew = true;
+        self.remote.dialog = Some(Dialog {
+            host: target.host.clone(),
+            database: target.database.clone(),
+            account: s.account.clone(),
+            password: String::new(),
+            insecure: s.insecure,
+            error: None,
+        });
+    }
+
+    /// The dialog's password opens a new session for the open file, and
+    /// what waited is sent.
+    // ponytail: on the UI's thread, as the sync that follows.
+    fn log_in_again(&mut self) {
+        let (Some(s), Some(d)) = (self.remote.session.as_mut(), self.remote.dialog.as_mut()) else {
+            return;
+        };
+        let password = std::mem::take(&mut d.password);
+        let options = remote::Options {
+            insecure: s.insecure,
+        };
+        match remote::Client::login(&s.remote.client.target, &s.account, &password, options) {
+            Ok(c) => {
+                s.remote.client = c;
+                s.notice = None;
+                s.unread = None;
+                s.fetched.clear();
+                self.remote.dialog = None;
+                self.remote_save();
+            }
+            Err(e) => d.error = Some(e.to_string()),
+        }
     }
 
     /// Reloads the current layout's records (other users' changes, or
-    /// after a conflict).
+    /// after a conflict). What the server did not take is dropped only
+    /// once the user says so.
     fn remote_refresh(&mut self) {
         if !self.commit_then(Self::remote_refresh) {
             return;
         }
-        self.remote_sync();
+        if self.remote_sync(true) {
+            self.remote_reload();
+        } else if let Some(s) = self.remote.session.as_mut() {
+            s.ask_discard = true;
+        }
+    }
+
+    fn remote_reload(&mut self) {
         let Some(t) = self.table() else { return };
         let (Some(s), Some(d)) = (self.remote.session.as_mut(), self.doc.as_mut()) else {
             return;
         };
         match s.remote.refresh(&mut d.db, t) {
-            Ok(()) => s.errors.clear(),
-            Err(e) => s.errors = vec![e.to_string()],
+            Ok(()) => {
+                s.notice = None;
+                s.synced = d.related_cache.fingerprint(&d.db);
+                s.fetched.clear();
+                if let Some(o) = self.occ() {
+                    self.found.remove(&o);
+                    self.sorted.remove(&o);
+                    self.current.insert(o, 0);
+                }
+                // What other layouts still have to send.
+                self.remote_sync(true);
+            }
+            Err(e) => self.read_failed(&e),
         }
-        s.synced = d.related_cache.fingerprint(&d.db);
-        s.fetched.clear();
-        if let Some(o) = self.occ() {
-            self.found.remove(&o);
-            self.sorted.remove(&o);
-            self.current.insert(o, 0);
+    }
+
+    /// Refresh from Server with edits the server did not take.
+    fn discard_ui(&mut self, ctx: &egui::Context) {
+        let Some(s) = self.remote.session.as_mut().filter(|s| s.ask_discard) else {
+            return;
+        };
+        let mut discard = false;
+        egui::Modal::new(egui::Id::NULL.with("remote_discard")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(t(
+                "Changes that could not be saved on the server will be lost on this layout.",
+            ));
+            for e in &s.errors {
+                ui.label(e);
+            }
+            ui.horizontal(|ui| {
+                if ui.button(t("Cancel")).clicked() {
+                    s.ask_discard = false;
+                }
+                discard = ui.button(t("Refresh and Discard")).clicked();
+            });
+        });
+        if discard {
+            s.ask_discard = false;
+            self.remote_reload();
+        }
+    }
+
+    /// A new record whose creation got no answer, and those added on the
+    /// server since: the user says whether it is one of them.
+    fn new_record_ui(&mut self, ctx: &egui::Context) {
+        if self.ask_close {
+            return;
+        }
+        let (Some(s), Some(d)) = (self.remote.session.as_mut(), self.doc.as_mut()) else {
+            return;
+        };
+        if !s.ask_new || s.ask_discard {
+            return;
+        }
+        let Some((table, id, found)) = s.remote.doubts().next() else {
+            s.ask_new = false;
+            return;
+        };
+        // ponytail: the values cut at one line's length.
+        let line = |values: Vec<(&str, &str)>| -> String {
+            let shown = values.into_iter().filter(|(_, v)| !v.is_empty());
+            let all: Vec<String> = shown.map(|(k, v)| format!("{k}: {v}")).collect();
+            match all.is_empty() {
+                true => t("(empty record)").to_string(),
+                false => all.join(", ").chars().take(120).collect(),
+            }
+        };
+        let mine = d.db.table(table).map(|t| {
+            let r = t.records.iter().find(|r| r.id == id);
+            let name = |f: &u32| t.field(*f).map_or("", |f| f.name.as_str());
+            let values = r.into_iter().flat_map(|r| &r.values);
+            let shown = values.map(|(f, v)| (name(f), v.as_str()));
+            line(shown.filter(|(n, _)| !n.starts_with("__")).collect())
+        });
+        let mut answer = None;
+        egui::Modal::new(egui::Id::NULL.with("remote_new")).show(ctx, |ui| {
+            ui.set_max_width(520.0);
+            ui.label(t("The server did not confirm this new record:"));
+            ui.strong(mine.unwrap_or_default());
+            ui.label(t(
+                "Records added on the server since then. Is it one of them?",
+            ));
+            egui::ScrollArea::vertical()
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    for r in found.iter().rev() {
+                        ui.horizontal(|ui| {
+                            if ui.button(t("This One")).clicked() {
+                                answer = Some(Some(r.id));
+                            }
+                            let values = r.fields.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+                            ui.label(line(values.collect()));
+                        });
+                    }
+                });
+            ui.horizontal(|ui| {
+                if ui.button(t("None of Them: Create It")).clicked() {
+                    answer = Some(None);
+                }
+                if ui.button(t("Later")).clicked() {
+                    s.ask_new = false;
+                }
+            });
+        });
+        if let Some(found) = answer {
+            s.remote.settle(&mut d.db, table, id, found);
+            self.remote_sync(true);
         }
     }
 
@@ -469,6 +744,7 @@ impl App {
                     ..Default::default()
                 })
             }
+            Err(e) if e.kind() == remote::Kind::Expired => self.read_failed(&e),
             Err(e) => self.messages.push((String::new(), e.to_string())),
         }
     }
@@ -520,7 +796,22 @@ impl App {
             self.remote.run = None;
             return;
         }
-        if !perform {
+        if perform {
+            self.perform_on_server();
+        }
+    }
+
+    /// Runs the dialog's script, once the server has every edit made here
+    /// (the script may read them, or change the same records).
+    fn perform_on_server(&mut self) {
+        if !self.commit_then(Self::perform_on_server) {
+            return;
+        }
+        if !self.remote_sync(true) {
+            if let (Some(s), Some(r)) = (self.remote.session.as_ref(), self.remote.run.as_mut()) {
+                let why = s.errors.join("\n");
+                r.result = Some(format!("{}: {why}", t("Changes not saved on the server")));
+            }
             return;
         }
         let layout = self
@@ -701,13 +992,32 @@ mod tests {
         for v in ["\"Ada\"", "\"12\"", "\"Pen\"", "\"Ink\"", "\"5\""] {
             assert!(shown.iter().any(|s| s.contains(v)), "{v} not shown");
         }
+        // The related field and the portal's take no typing: the server
+        // would not get it.
+        for v in ["12", "Pen"] {
+            use egui_kittest::kittest::NodeT;
+            let at = h
+                .get_all_by_role(egui::accesskit::Role::TextInput)
+                .find(|n| n.accesskit_node().value().as_deref() == Some(v))
+                .unwrap()
+                .rect()
+                .center();
+            crate::journey_tests::press(&mut h, at);
+            h.run_steps(2);
+            h.event(egui::Event::Text("99".into()));
+            h.run_steps(3);
+            let tables = &h.state().doc.as_ref().unwrap().db.tables;
+            let mut all = tables.iter().flat_map(|t| t.records.iter());
+            assert!(!all.any(|r| r.values.values().any(|x| x.contains("99"))));
+        }
     }
 
+    type Routes = std::sync::Arc<std::sync::Mutex<Vec<(&'static str, &'static str, u16, String)>>>;
     type Log = std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>;
 
     /// [`serve`] with the status of each reply; returns the requests it
     /// got too (method, path, body).
-    fn serve_logged(routes: Vec<(&'static str, &'static str, u16, String)>) -> (String, Log) {
+    fn serve_logged(routes: Routes) -> (String, Log) {
         use std::io::{BufRead, BufReader, Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
@@ -742,6 +1052,8 @@ mod tests {
                     .unwrap()
                     .push((method.clone(), path.clone(), body));
                 let (status, reply) = routes
+                    .lock()
+                    .unwrap()
                     .iter()
                     .find(|(m, p, _, _)| *m == method && path.starts_with(p))
                     .map_or((200, "{}".to_string()), |(_, _, s, b)| (*s, b.clone()));
@@ -759,18 +1071,22 @@ mod tests {
     /// fields Name and City and the record Ada of London. `patch`: the
     /// server's reply to an edit of that record.
     fn hosted_shop(patch: (u16, String)) -> (Harness<'static, App>, Log) {
-        hosted_shop_from(App::default(), patch)
+        let (h, log, _) = hosted_shop_from(App::default(), patch);
+        (h, log)
     }
 
     /// [`hosted_shop`], opened from `app` (which may have a file open).
-    fn hosted_shop_from(mut app: App, patch: (u16, String)) -> (Harness<'static, App>, Log) {
+    fn hosted_shop_from(
+        mut app: App,
+        patch: (u16, String),
+    ) -> (Harness<'static, App>, Log, Routes) {
         let records = ok(
             r#"{"dataInfo":{"totalRecordCount":1,"foundCount":1,"returnedCount":1},"data":[{"fieldData":{"Name":"Ada","City":"London"},"portalData":{},"recordId":"1","modId":"0"}]}"#,
         );
         let meta = ok(
             r#"{"fieldMetaData":[{"name":"Name","type":"normal","displayType":"editText","result":"text","global":false,"maxRepeat":1},{"name":"City","type":"normal","displayType":"editText","result":"text","global":false,"maxRepeat":1}],"portalMetaData":{}}"#,
         );
-        let (url, log) = serve_logged(vec![
+        let routes = Routes::new(std::sync::Mutex::new(vec![
             (
                 "POST",
                 "/fmi/data/vLatest/databases/Shop/sessions",
@@ -801,7 +1117,8 @@ mod tests {
                 patch.0,
                 patch.1,
             ),
-        ]);
+        ]));
+        let (url, log) = serve_logged(routes.clone());
         app.remote.dialog = Some(Dialog {
             host: url,
             database: "Shop".into(),
@@ -814,8 +1131,9 @@ mod tests {
         h.run_steps(2);
         h.get_by_label(t("Open")).click();
         wait_open(&mut h);
-        assert!(h.state().hosted());
-        (h, log)
+        let a = h.state();
+        assert!(a.hosted() || a.others.iter().any(App::hosted));
+        (h, log, routes)
     }
 
     /// A click in the field showing `value`, then `text` typed over it;
@@ -848,7 +1166,6 @@ mod tests {
     /// file opens in a window of its own, as a file opened from the disk
     /// does, and the first file stays open.
     #[test]
-    #[ignore = "defect found 2026-12-29"]
     fn opening_a_hosted_file_keeps_the_file_already_open() {
         let names = |a: &App| -> Vec<String> {
             let all = std::iter::once(a).chain(&a.others);
@@ -865,7 +1182,7 @@ mod tests {
         let mut app = App::default();
         app.open_more("Local".into(), new());
         assert!(app.doc.as_ref().unwrap().path.is_none(), "never saved");
-        let (h, _) = hosted_shop_from(app, (200, "{}".into()));
+        let (h, ..) = hosted_shop_from(app, (200, "{}".into()));
         let mut open = names(h.state());
         open.sort();
         assert_eq!(open, ["Local", "Shop"], "the files open after Open Remote");
@@ -875,7 +1192,6 @@ mod tests {
     /// is sent to the server before the file closes, as one committed
     /// before is.
     #[test]
-    #[ignore = "defect found 2026-12-29"]
     fn closing_a_hosted_file_sends_the_open_record() {
         let (mut h, log) = hosted_shop((200, ok(r#"{"modId":"1"}"#)));
         // Committed, then a frame: sent.
@@ -903,29 +1219,35 @@ mod tests {
     /// the app logs in again by itself or asks for it, and the edit is
     /// not given up.
     #[test]
-    #[ignore = "defect found 2026-12-29"]
     fn an_expired_session_can_be_renewed() {
         let expired = r#"{"messages":[{"code":"952","message":"Invalid FileMaker Data API token (*)"}],"response":{}}"#;
-        let (mut h, log) = hosted_shop((401, expired.into()));
+        let (mut h, log, routes) = hosted_shop_from(App::default(), (401, expired.into()));
         type_over(&mut h, "Ada", "Bea");
         assert!(h.state_mut().commit_then(|_| {}));
         h.run_steps(6);
         let errors = h.state().remote.session.as_ref().unwrap().errors.clone();
         let said = |e: &String| e.starts_with("The session expired: log in again.");
         assert!(errors.len() == 1 && said(&errors[0]), "shown: {errors:?}");
-        let logins = (log.lock().unwrap().iter())
-            .filter(|(m, p, _)| m == "POST" && p.ends_with("/sessions"))
-            .count();
-        let asks = h.state().remote.dialog.is_some();
-        // A later edit of another field: is the first one sent again?
-        type_over(&mut h, "London", "Paris");
-        assert!(h.state_mut().commit_then(|_| {}));
-        h.run_steps(6);
-        let sent = patches(&log);
-        assert!(
-            logins > 1 || asks,
-            "no new login ({logins} in all) and no login dialog; edits sent: {sent:?}"
-        );
+        let logins = || {
+            let all = log.lock().unwrap();
+            let login =
+                |(m, p, _): &&(String, String, String)| m == "POST" && p.ends_with("/sessions");
+            all.iter().filter(login).count()
+        };
+        // The password is asked for, the edit waits.
+        h.get_by_label(t("Log In Again"));
+        assert_eq!((logins(), patches(&log).len()), (1, 1));
+        let patched = ok(r#"{"modId":"1"}"#);
+        let path = "/fmi/data/vLatest/databases/Shop/layouts/Clients/records/1";
+        (routes.lock().unwrap()).insert(0, ("PATCH", path, 200, patched));
+        h.state_mut().remote.dialog.as_mut().unwrap().password = "test123".into();
+        h.get_by_label(t("Open")).click();
+        h.run_steps(4);
+        assert!(h.state().remote.dialog.is_none());
+        assert_eq!((logins(), patches(&log).len()), (2, 2));
+        assert_eq!(patches(&log)[0], patches(&log)[1]);
+        assert!(h.state().remote.session.as_ref().unwrap().errors.is_empty());
+        assert!(!h.state().dirty);
     }
 
     #[test]
@@ -1046,7 +1368,6 @@ mod tests {
     /// the server refuses it, the refusal stays on screen after the
     /// records are reloaded.
     #[test]
-    #[ignore = "defect found 2026-12-29"]
     fn refresh_keeps_the_error_of_a_refused_edit() {
         let refused = r#"{"messages":[{"code":"306","message":"Record modification ID does not match"}],"response":{}}"#;
         let (mut h, log) = hosted_shop((500, refused.into()));
@@ -1056,22 +1377,136 @@ mod tests {
         assert_eq!(patches(&log).len(), 1, "the edit was sent once");
         let errors = h.state().remote.session.as_ref().unwrap().errors.clone();
         let a = h.state();
-        let t = a.table().unwrap();
-        let name = a.doc.as_ref().unwrap().db.table(t).unwrap().records[0]
+        let table = a.table().unwrap();
+        let name = a.doc.as_ref().unwrap().db.table(table).unwrap().records[0]
             .values
             .values()
             .cloned()
             .collect::<Vec<_>>();
         assert!(
             !errors.is_empty(),
-            "the server refused « Bea »; the record now holds {name:?} and no error is shown"
+            "the server refused \"Bea\"; the record now holds {name:?} and no error is shown"
         );
+        // The edit is dropped only once the user says so.
+        assert!(name.contains(&"Bea".to_string()), "{name:?}");
+        h.get_by_label(t("Refresh and Discard")).click();
+        h.run_steps(4);
+        let s = h.state().remote.session.as_ref().unwrap();
+        assert!(s.errors.is_empty(), "{:?}", s.errors);
+        let shown = |h: &Harness<'static, App>, v: &str| {
+            use egui_kittest::kittest::NodeT;
+            h.get_all_by_role(egui::accesskit::Role::TextInput)
+                .any(|n| n.accesskit_node().value().as_deref() == Some(v))
+        };
+        assert!(shown(&h, "Ada") && !shown(&h, "Bea"));
+    }
+
+    /// Perform Script on Server: the edits go first; one the server refuses
+    /// keeps the script from running.
+    #[test]
+    fn a_script_on_the_server_waits_for_the_edits() {
+        for (patch, runs) in [
+            ((200, ok(r#"{"modId":"1"}"#)), true),
+            ((503, "{}".to_string()), false),
+        ] {
+            let (mut h, log) = hosted_shop(patch);
+            type_over(&mut h, "Ada", "Bea");
+            h.state_mut().remote.run = Some(RunDialog {
+                script: "Echo".into(),
+                ..Default::default()
+            });
+            h.state_mut().perform_on_server();
+            let all = log.lock().unwrap();
+            let at = |x: &str| all.iter().position(|(m, p, _)| m == x || p.contains(x));
+            assert!(at("PATCH").is_some());
+            assert_eq!(at("/script/Echo").is_some(), runs);
+            assert!(!runs || at("PATCH") < at("/script/Echo"));
+        }
+    }
+
+    /// The schema is the server's: Manage's dialogs are refused with a
+    /// message, and the hosted records stay.
+    #[test]
+    fn schema_dialogs_are_refused_for_a_hosted_file() {
+        let (mut h, _) = hosted_shop((200, "{}".into()));
+        let ctx = h.ctx.clone();
+        let a = h.state_mut();
+        a.open_value_lists(&ctx);
+        a.open_manage_database();
+        a.open_manage_layouts(&ctx);
+        a.open_custom_functions(&ctx);
+        a.open_custom_menus(&ctx);
+        a.open_data_sources(&ctx);
+        a.open_containers();
+        a.open_manage_themes();
+        a.open_file_options();
+        a.open_addons();
+        let why = t("not available for a file opened through the Data API");
+        assert_eq!(a.messages.len(), 10, "{:?}", a.messages);
+        assert!(a.messages.iter().all(|(_, m)| m.contains(why)));
+        // Whatever else edits the schema.
+        let d = a.doc.as_mut().unwrap();
+        let b = d.file.bytes().to_vec();
+        assert!(d.db.reload_schema(&mut d.file, b).is_err());
+        assert_eq!(d.db.tables[0].records.len(), 1);
+    }
+
+    /// Quitting with a hosted file among the other open ones: its edits go
+    /// first; those that do not go are asked about.
+    #[test]
+    fn quitting_sends_the_edits_of_a_hosted_file_behind() {
+        for (patch, quits) in [
+            ((200, ok(r#"{"modId":"1"}"#)), true),
+            ((503, "{}".to_string()), false),
+        ] {
+            let mut app = App::default();
+            app.open_more(
+                "Local".into(),
+                fmp12::schema_edit::new_file("Notes").unwrap(),
+            );
+            let (mut h, log, _) = hosted_shop_from(app, patch);
+            let a = &mut h.state_mut().others[0];
+            let t = a.table().unwrap();
+            let d = a.doc.as_mut().unwrap();
+            let name = d.db.table(t).unwrap().field_by_name("Name").unwrap().id;
+            d.db.set_values(t, 0, &[(name, "Bea".into())]);
+            assert_eq!(h.state_mut().quit(), quits);
+            assert_eq!(h.state().others[0].ask_close, !quits);
+            assert_eq!(patches(&log).len(), 1);
+        }
+    }
+
+    /// The reply to a new record is lost, and the server has a record more:
+    /// the user says it is that one, and no second one is created.
+    #[test]
+    fn a_new_record_the_server_did_not_confirm_is_asked_about() {
+        let (mut h, log, routes) = hosted_shop_from(App::default(), (200, "{}".into()));
+        let path = "/fmi/data/vLatest/databases/Shop/layouts/Clients/records";
+        (routes.lock().unwrap()).insert(0, ("POST", path, 504, "{}".into()));
+        h.state_mut().new_record();
+        h.run_steps(4);
+        assert_eq!(h.state().remote.session.as_ref().unwrap().errors.len(), 1);
+        let two = ok(
+            r#"{"dataInfo":{"totalRecordCount":2,"foundCount":2,"returnedCount":2},"data":[{"fieldData":{"Name":"Ada","City":"London"},"portalData":{},"recordId":"1","modId":"0"},{"fieldData":{"Name":"","City":"Oslo"},"portalData":{},"recordId":"2","modId":"0"}]}"#,
+        );
+        (routes.lock().unwrap()).insert(0, ("GET", path, 200, two));
+        h.get_by_label(t("Send Again")).click();
+        h.run_steps(4);
+        h.get_by_label("City: Oslo");
+        h.get_by_label(t("This One")).click();
+        h.run_steps(4);
+        let s = h.state().remote.session.as_ref().unwrap();
+        assert!(s.errors.is_empty(), "{:?}", s.errors);
+        let posts = |(m, p, _): &&(String, String, String)| m == "POST" && p == path;
+        assert_eq!(log.lock().unwrap().iter().filter(posts).count(), 1);
+        let d = h.state().doc.as_ref().unwrap();
+        let r = &d.db.tables[0].records[1];
+        assert!(r.values.values().any(|v| v == "Oslo"), "{r:?}");
     }
 
     /// An edit the server did not take (a failed request): Save sends it
     /// again, and closing the file does not drop it without a word.
     #[test]
-    #[ignore = "defect found 2026-12-29"]
     fn save_sends_again_an_edit_that_failed() {
         let (mut h, log) = hosted_shop((503, "{}".into()));
         type_over(&mut h, "Ada", "Bea");

@@ -110,6 +110,9 @@ fn dialog_id() -> egui::Id {
 impl App {
     /// Opens Manage Custom Functions for the open file.
     pub(crate) fn open_custom_functions(&mut self, ctx: &egui::Context) {
+        if self.remote_refuses(t("Manage Custom Functions")) {
+            return;
+        }
         let Some(d) = self.doc.as_ref() else { return };
         let cf = &d.db.custom_functions;
         let mut folders: Vec<String> = Vec::new();
