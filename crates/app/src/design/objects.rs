@@ -1058,7 +1058,7 @@ pub(crate) fn compile(doc: &Doc, src: &str) -> Result<Vec<u8>, String> {
     names(doc)
         .compile_typed(src)
         .map(|c| c.0)
-        .map_err(|e| e.to_string())
+        .map_err(|e| crate::i18n::calc_error(&e))
 }
 
 fn color32(c: theme::Rgba) -> Color32 {

@@ -42,7 +42,6 @@ pub mod sid {
     pub const SAVE_AS_ADDON: u16 = 96;
     pub const SET_ZOOM_LEVEL: u16 = 97;
     pub const COPY_ALL_RECORDS: u16 = 98;
-    pub const GO_TO_PORTAL_ROW: u16 = 99;
     pub const COPY_RECORD: u16 = 101;
     pub const FLUSH_CACHE: u16 = 102;
     pub const OPEN_URL: u16 = 111;
@@ -185,13 +184,21 @@ pub(crate) struct PortalRows {
     pub shown: (u32, u32),
     /// An empty row that creates a record follows them.
     pub creates: bool,
+    /// It has the vertical scroll bar.
+    pub scrolls: bool,
 }
 
 impl PortalRows {
     /// The first and last row a step reaches (SCR-11 §2.3), the creation
-    /// row included.
+    /// row included. 🔸 The spec did not try a portal with a scroll bar: its
+    /// user can bring every row into view, so a step reaches them all.
     fn reach(&self) -> (u32, u32) {
         let (rows, first) = self.shown;
+        let rows = if self.scrolls {
+            u32::MAX - first.max(1)
+        } else {
+            rows
+        };
         navsteps::reachable(first, rows, self.rows.len() + usize::from(self.creates))
     }
 }
@@ -281,11 +288,13 @@ impl Engine {
                 Ok(Flow::Next)
             }
             SET_ERROR_LOGGING => {
-                self.error_logging = (o & bit::ON != 0).then(|| p.calc(0));
-                Ok(Flow::Next)
+                // BaseCraft writes no error log: 3 when it is asked for.
+                match o & bit::ON != 0 {
+                    true => Err(error::UNAVAILABLE),
+                    false => Ok(Flow::Next),
+                }
             }
             // Navigation.
-            GO_TO_PORTAL_ROW => self.go_to_portal_row(host, frame, s),
             GO_TO_RELATED_RECORD => self.go_to_related(host, frame, s),
             NEXT_FIELD | PREVIOUS_FIELD => {
                 let fields = layout_fields(host);
@@ -429,7 +438,11 @@ impl Engine {
                 self.insert(host, f, &v, o & bit::SELECT != 0)?;
                 Ok(Flow::Next)
             })(),
-            EXPORT_FIELD | SAVE_AS_EXCEL if !host.db().can_export() => Err(engine::PRIVILEGES),
+            EXPORT_FIELD | SAVE_AS_EXCEL | COPY_ALL_RECORDS | SAVE_AS_SNAPSHOT
+                if !host.db().can_export() =>
+            {
+                Err(engine::PRIVILEGES)
+            }
             // 🔸 Which right governs it: printing, as `print-pdf`.
             SAVE_AS_PDF | PRINT if !host.db().can_print() => Err(engine::PRIVILEGES),
             EXPORT_FIELD => (|| {
@@ -1094,6 +1107,7 @@ impl Engine {
                     records,
                     visited: host.db().visited.clone(),
                     level: 0,
+                    run: 0,
                     skip_auto: o & 0x1000 != 0,
                     skip_validation: o & 0x100 != 0,
                     entered: Vec::new(),
@@ -1122,14 +1136,14 @@ impl Engine {
                     false => host.save_external(),
                 };
                 if let Err((c, why)) = r.and_then(save) {
-                    let Some(level) = self.revert_transaction(host) else {
+                    let Some(opener) = self.revert_transaction(host) else {
                         return Err(c);
                     };
                     self.error_detail = crate::location(frame, s);
                     if !why.is_empty() {
                         self.error_detail += &format!("\r{why}");
                     }
-                    return Ok(Flow::Reverted(level, c));
+                    return Ok(Flow::Reverted(opener, c));
                 }
                 self.transaction = None;
                 Ok(Flow::Next)
@@ -1163,9 +1177,9 @@ impl Engine {
                     &message,
                     &crate::location(frame, s),
                 );
-                let level = self.revert_transaction(host).unwrap_or(1);
+                let opener = self.revert_transaction(host).unwrap_or_default();
                 self.error_detail = detail;
-                Ok(Flow::Reverted(level, code.into()))
+                Ok(Flow::Reverted(opener, code.into()))
             })(),
             SET_ALLOWED_ORIENTATIONS => Err(err::UNKNOWN_COMMAND),
             // iOS notifications and AI accounts: 5 with no parameters
@@ -1446,18 +1460,20 @@ impl Engine {
             rows: related,
             shown,
             creates,
+            scrolls: portal.portal_flags & fmp12::layouts::portal_flags::SCROLL_BAR != 0,
         }
     }
 
     /// Go to Portal Row: the portal holding the active field, or the
     /// layout's first portal; the rows it shows (SCR-11 §2.3) and its
-    /// creation row. The record stays open (FileMaker 26).
-    fn go_to_portal_row(
+    /// creation row. The record stays open (FileMaker 26). `false`: no row
+    /// further that way and « exit after last » is on, the loop is left.
+    pub(crate) fn go_to_portal_row(
         &mut self,
         host: &mut dyn Host,
         frame: &mut Frame,
         s: &Step,
-    ) -> Result<Flow, u32> {
+    ) -> Result<bool, u32> {
         use fmstore::runtime::foundsteps::Dest;
         let rows = self.active_portal_rows(host)?;
         let (reach, portal) = (rows.reach(), rows.portal);
@@ -1478,10 +1494,10 @@ impl Engine {
         };
         let cur = u32::try_from(host.window().portal_row).unwrap_or(u32::MAX);
         let Some(row) = navsteps::portal_row(to, cur, reach) else {
-            let exit = s.options & bit::EXIT_AFTER_LAST != 0;
-            if navsteps::leaves_portal(to, exit, cur, reach.1) {
+            // As Go to Record's: also when there is no row at all.
+            if s.options & bit::EXIT_AFTER_LAST != 0 && matches!(to, Dest::Previous | Dest::Next) {
                 host.window().portal_row = 0;
-                return Ok(Flow::Next);
+                return Ok(false);
             }
             return Err(error::RECORD_MISSING);
         };
@@ -1504,7 +1520,7 @@ impl Engine {
         w.field = field;
         w.object.clear();
         w.selection = (len.map_or(0, |v| v.chars().count()), 0);
-        Ok(Flow::Next)
+        Ok(true)
     }
 
     /// Makes row `row` (0: none) of portal `p` the active one.

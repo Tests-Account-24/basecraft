@@ -2477,7 +2477,7 @@ impl StepEditor {
                 self.errors.remove(&slot);
             }
             Err(e) => {
-                self.errors.insert(slot, e.to_string());
+                self.errors.insert(slot, crate::i18n::calc_error(&e));
             }
         }
         self.bufs.insert(slot, src.to_string());
@@ -3311,7 +3311,7 @@ impl StepEditor {
                 if !src.trim().is_empty()
                     && let Err(e) = names.compile_typed(&src)
                 {
-                    d.error = Some(e.to_string());
+                    d.error = Some(crate::i18n::calc_error(&e));
                     return false;
                 }
                 let slot = d.slot;

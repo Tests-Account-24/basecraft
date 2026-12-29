@@ -6474,6 +6474,48 @@ fn layout_mode_and_workspace_need_modifiable() {
     }
 }
 
+/// « Allow exporting » off: Snapshot Link… is refused with the privilege
+/// alert, as Excel… beside it is.
+#[test]
+fn snapshot_link_needs_the_right_to_export() {
+    let (mut app, ..) = dates_app();
+    restrict(&mut app, |s| {
+        s.set_flag(fmp12::security::flag::EXPORT, false)
+    });
+    let mut h = harness_for(app);
+    h.run_steps(2);
+    h.state_mut().save_snapshot();
+    h.run_steps(3);
+    h.get_by_label(security_ui::denied());
+}
+
+/// A refused formula says why in the interface's language, the position
+/// too: in a layout's calculation boxes and in the Data Viewer.
+#[test]
+fn formula_errors_in_the_interfaces_language() {
+    for (fr, want) in [
+        (
+            false,
+            "The specified table cannot be found. (at character 1)",
+        ),
+        (true, "La table indiquée est introuvable. (au caractère 1)"),
+    ] {
+        i18n::set_french(Some(fr));
+        let (mut app, ..) = dates_app();
+        let d = app.doc.as_ref().unwrap();
+        let e = crate::design::objects::compile(d, " Nowhere::x").unwrap_err();
+        assert_eq!(e, want);
+        app.watches = vec![" Nowhere::x".into()];
+        app.data_viewer = true;
+        app.debugger.current_tab = false;
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        let shown = crate::lay02_tests::painted(&h);
+        i18n::set_french(None);
+        assert!(shown.iter().any(|x| x.contains(&want[..20])), "{shown:?}");
+    }
+}
+
 /// SEC-02 §2.5: Browse, Preview and Table view draw `<No Access>`, not the
 /// value of a field the account cannot see.
 #[test]
@@ -6870,7 +6912,6 @@ fn debugging_controls_menu() {
 /// and the Data Viewer: no stop on its steps, no step text, no local
 /// variable, no Set Next Step over a step.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn the_debugger_shows_no_script_to_an_account_that_only_runs_them() {
     i18n::set_french(Some(false));
     let mut h = harness_for(shop_app());
@@ -7263,8 +7304,9 @@ fn disable_script_triggers() {
     restrict(h.state_mut(), |_| {});
     assert!(!h.state().triggers_off());
     assert!(from_script(&mut h));
-    // The debugger closed, the trigger's script does not stop.
-    h.state_mut().run_item(&ctx, &["Tools", "Script Debugger"]);
+    // The debugger closes for it, the trigger's script does not stop.
+    h.run_steps(2);
+    assert!(!h.state().debugger.open);
     h.state_mut().fire(event::RECORD_LOAD);
     h.run_steps(3);
     assert_eq!(global(&h, "$$n").as_deref(), Some("1"));

@@ -789,9 +789,6 @@ pub trait Host {
     fn file_confirm(&mut self, path: &str) {
         let _ = path;
     }
-    /// What a headless host answers to a [`UiRequest`] when the run is
-    /// finished with [`Run::finish`]: nothing is shown, the step goes on
-    /// (pickers are cancelled).
     /// Script triggers fired by steps (`triggers.rs`): the script and
     /// parameter of the trigger set for `event` (`fmp12::triggers::event`)
     /// on layout object `object` of the window's layout, else on the
@@ -819,10 +816,21 @@ pub trait Host {
     fn background_requests(&self) -> bool {
         false
     }
+    /// What a headless host answers to a [`UiRequest`] when the run is
+    /// finished with [`Run::finish`]: what only concerns the window goes
+    /// on, pickers are cancelled, and the rest, not done, answers 3.
     fn ui(&mut self, r: &UiRequest) -> Answer {
+        use UiRequest as U;
         match r {
-            UiRequest::Index { .. } | UiRequest::FolderPath { .. } => Answer::Cancel,
-            _ => Answer::Continue,
+            U::Index { .. } | U::FolderPath { .. } => Answer::Cancel,
+            // Without a screen there is nothing to do.
+            U::Sort | U::CloseFile | U::ShowFile { .. } | U::ClosePopover => Answer::Continue,
+            U::Adjust(_) | U::Arrange(_) | U::Scroll(_) => Answer::Continue,
+            U::ConfirmFile { .. } | U::Fetch { .. } => Answer::Continue,
+            // As if the user had closed it at once.
+            U::Dialog(_) => Answer::Continue,
+            // Something the script counts on was not done.
+            _ => Answer::Error(error::UNAVAILABLE),
         }
     }
     /// Set Web Viewer and Perform JavaScript in Web Viewer on the web
@@ -1253,6 +1261,11 @@ pub struct Run {
     halted: bool,
     /// Error before anything ran (script missing).
     early: Option<u32>,
+    /// Which run of the engine it is ([`Transaction::run`]).
+    id: u32,
+    /// [`Engine::revert_on_error`] of the paused run it was started in,
+    /// back when it ends.
+    outer_revert_on_error: bool,
     /// Debugger: breakpoints (script id, step index); how it goes on and
     /// the stack depth when it last stopped; `resumed` lets the step it
     /// stopped on run.
@@ -1285,6 +1298,8 @@ impl Run {
             result: Value::empty(),
             halted: false,
             early: None,
+            id: 0,
+            outer_revert_on_error: true,
             breakpoints: Default::default(),
             stepping: None,
             resumed: false,
@@ -1307,8 +1322,19 @@ impl Run {
         e.leave_open(host);
         e.take_globals(host.db());
         e.publish_globals(host);
-        if let Some(p) = self.pending.take() {
-            e.answer(self, host, p, answer);
+        let pending = self.pending.take();
+        match e.reverted.remove(&self.id) {
+            // Another run reverted this one's block while it waited: on
+            // after its end, as after a sub-script that did (REC-07 §2.7).
+            Some(level) if !matches!(answer, Answer::Cancel) => {
+                self.seen = None;
+                e.after_revert(self, (self.id, level));
+            }
+            _ => {
+                if let Some(p) = pending {
+                    e.answer(self, host, p, answer);
+                }
+            }
         }
         let st = e.drive(self, host);
         // Between two runs the account's own privileges hold.
@@ -1510,8 +1536,6 @@ pub struct Engine {
     pub timer: Option<Timer>,
     /// Set Layout Object Animation (`Get ( ScriptAnimationState )`).
     animation: bool,
-    /// Set Error Logging: on, and the custom debug information.
-    pub error_logging: Option<Option<Calc>>,
     /// Record committed or left last (Insert from Last Visited).
     last_visited: Option<(u32, usize)>,
     /// APP-04: the field-editing undo history, shared with the app's
@@ -1522,6 +1546,13 @@ pub struct Engine {
     pub clipboard: Option<String>,
     /// Open Transaction: the records as they were before it.
     transaction: Option<Transaction>,
+    /// Runs started so far ([`Run::id`]).
+    runs: u32,
+    /// The paused runs whose block another run reverted, and the call
+    /// level that opened it: each goes on after its block.
+    // ponytail: a run started in the block by a button, paused in its turn
+    // while a third one reverts it, goes on; end it too if that matters.
+    reverted: BTreeMap<u32, usize>,
     /// Set Revert Transaction on Error: on at the start of every script,
     /// the caller's again when it returns (REC-07 §2.4, X12).
     revert_on_error: bool,
@@ -1589,6 +1620,10 @@ struct Transaction {
     /// [`Database::visited`] before it.
     visited: BTreeMap<u32, u32>,
     level: usize,
+    /// The run that opened it ([`Run::id`]). One started by a button while
+    /// it is paused works in the block as a sub-script does (🔸), and does
+    /// not end it by ending.
+    run: u32,
     /// Open Transaction's "Skip auto-enter options" (`0x1000`) and "Skip
     /// data entry validation" (`0x100`).
     skip_auto: bool,
@@ -1608,9 +1643,10 @@ struct Transaction {
 
 enum Flow {
     Next,
-    /// Revert Transaction (the opening script's call level, the custom
-    /// error code or 0): on after that script's Commit Transaction.
-    Reverted(usize, u32),
+    /// Revert Transaction (the run and call level of the script that opened
+    /// the block, the custom error code or 0): on after that script's
+    /// Commit Transaction.
+    Reverted((u32, usize), u32),
     Jump(usize),
     Exit(Value),
     Halt,
@@ -1844,11 +1880,12 @@ impl Engine {
             windows: Vec::new(),
             timer: None,
             animation: true,
-            error_logging: None,
             last_visited: None,
             edits: FieldHistory::default(),
             clipboard: None,
             transaction: None,
+            runs: 0,
+            reverted: BTreeMap::new(),
             revert_on_error: true,
             error_detail: String::new(),
             entry_skip: false,
@@ -2026,7 +2063,7 @@ impl Engine {
     pub fn start(&mut self, host: &mut dyn Host, id: u32, parameter: Option<Value>) -> Run {
         self.adopt_open(host);
         self.session.launch();
-        let mut run = Run::new(Vec::new());
+        let mut run = self.new_run(Vec::new());
         match self.scripts.iter().position(|s| s.id == id) {
             // SEC-02 §2.2: not with the account's « Accès refusé ».
             Some(_) if host.db().script_access(id) == fmp12::security::NO_ACCESS => {
@@ -2038,6 +2075,14 @@ impl Engine {
         run
     }
 
+    fn new_run(&mut self, frames: Vec<Frame>) -> Run {
+        self.runs += 1;
+        let mut run = Run::new(frames);
+        run.id = self.runs;
+        run.outer_revert_on_error = std::mem::replace(&mut self.revert_on_error, true);
+        run
+    }
+
     /// Starts one step outside a script: a layout button's action
     /// (`LayoutObject::button`).
     pub fn start_step(&mut self, host: &mut dyn Host, step: &Step) -> Run {
@@ -2045,7 +2090,7 @@ impl Engine {
         self.session.launch();
         let mut frame = bare_frame(host.window().layout);
         frame.body.code = Code::new(vec![step.clone()]);
-        Run::new(vec![frame])
+        self.new_run(vec![frame])
     }
 
     /// Runs script `id` to the end (Perform Script): dialogs are answered
@@ -2131,8 +2176,8 @@ impl Engine {
             let Some(top) = run.stack.top_mut() else {
                 // A block left open when the run ends (Exit Script, Halt
                 // Script, a cancel) is reverted (REC-07 v1.2 §2.7, X20, X21).
-                self.revert_transaction(host);
-                self.revert_on_error = true;
+                self.close_block(host, run);
+                self.revert_on_error = run.outer_revert_on_error;
                 return Status::Finished(Outcome {
                     result: std::mem::replace(&mut run.result, Value::empty()),
                     last_error: self.last_error(),
@@ -2175,7 +2220,7 @@ impl Engine {
             }
             let r = self.exec(host, &code, pc, top);
             if let Some(t) = self.transaction.as_mut().filter(|t| t.level == 0) {
-                t.level = run.stack.depth();
+                (t.run, t.level) = (run.id, run.stack.depth());
             }
             // An action the account's privileges refused (FileMaker's 200,
             // 201): the step's error.
@@ -2185,6 +2230,12 @@ impl Engine {
             };
             match r {
                 Ok(Flow::Suspend(s, p)) => {
+                    // Pause/Resume Script changes nothing: what the window
+                    // shows after it is the user's doing, whose triggers
+                    // the application fires.
+                    if code.steps[pc].id == id::PAUSE_RESUME {
+                        run.seen = None;
+                    }
                     run.pending = Some(p);
                     return Status::Suspended(s);
                 }
@@ -2203,6 +2254,9 @@ impl Engine {
         top.body.pres = None;
         self.confirmed = false;
         self.chosen = None;
+        self.more.rename_to = None;
+        // A cancelled background request: its response is dropped.
+        self.fetch = Default::default();
         // Those of the calculations the step's changes evaluated.
         self.take_globals(host.db());
         let code = Rc::clone(&top.body.code);
@@ -2243,14 +2297,14 @@ impl Engine {
             // the step.
             if reverts_on_error(err as u16)
                 && self.revert_on_error
-                && let Some(level) = self.revert_transaction(host)
+                && let Some(opener) = self.revert_transaction(host)
             {
                 self.error_detail = location;
-                return self.after_revert(run, level);
+                return self.after_revert(run, opener);
             }
         }
         match flow {
-            Flow::Reverted(level, _) => self.after_revert(run, level),
+            Flow::Reverted(opener, _) => self.after_revert(run, opener),
             Flow::Next => top.pc += 1,
             Flow::Jump(j) => top.pc = j,
             Flow::Exit(v) => self.ret(run, host, Some(v), false),
@@ -2263,12 +2317,12 @@ impl Engine {
     }
 
     /// Puts the data back as it was at Open Transaction; the opening
-    /// script's call level, `None` when no transaction is open. The found
+    /// script's run and call level, `None` when no transaction is open. The found
     /// sets stay the script's (FileMaker 26): what it found, omitted or
     /// deleted from a found set stays out, while a set of every record is
     /// every record again; the current record stays, or is the last one
     /// when it was a new record.
-    fn revert_transaction(&mut self, host: &mut dyn Host) -> Option<usize> {
+    fn revert_transaction(&mut self, host: &mut dyn Host) -> Option<(u32, usize)> {
         let t = self.transaction.take()?;
         // The front window's open records go; another window's stay open
         // there (X16).
@@ -2287,7 +2341,7 @@ impl Engine {
                 self.moved(host, id, &was);
             }
         }
-        Some(t.level)
+        Some((t.run, t.level))
     }
 
     /// `Get ( RecordOpenCount )`: every record being edited, the related
@@ -2654,15 +2708,23 @@ impl Engine {
 
     /// The script that opened a block returned without closing it: the
     /// block is reverted (REC-07 v1.2 §2.7).
-    fn close_block(&mut self, host: &mut dyn Host, depth: usize) {
-        if self.transaction.as_ref().is_some_and(|t| t.level > depth) {
+    fn close_block(&mut self, host: &mut dyn Host, run: &Run) {
+        let ended = |t: &Transaction| t.run == run.id && t.level > run.stack.depth();
+        if self.transaction.as_ref().is_some_and(ended) {
             self.revert_transaction(host);
         }
     }
 
     /// After a revert: back in the script that opened the transaction
-    /// (call `level`), on after its Commit Transaction.
-    fn after_revert(&mut self, run: &mut Run, level: usize) {
+    /// (call `level`), on after its Commit Transaction. When a paused run
+    /// opened it, `run` ends, as a sub-script would, and that run goes on
+    /// there once resumed.
+    fn after_revert(&mut self, run: &mut Run, (opener, level): (u32, usize)) {
+        if opener != run.id {
+            self.reverted.insert(opener, level);
+            run.stack.frames.clear();
+            return;
+        }
         let keep = level.max(1);
         if let Some(f) = run.stack.frames.get(keep) {
             self.revert_on_error = f.body.caller_revert_on_error;
@@ -2671,6 +2733,7 @@ impl Engine {
         let Some(top) = run.stack.top_mut() else {
             return;
         };
+        top.body.pres = None;
         let steps = &top.body.code.steps;
         // A failing Commit Transaction is itself the block's end (v1.3
         // §2.10).
@@ -2713,12 +2776,15 @@ impl Engine {
             self.popped(f);
             run.result = result;
             run.halted = halted;
+            // Now, not at the run's end: a run left by a button's « exit »
+            // ends after the button's script.
+            self.close_block(host, run);
             return;
         }
         if kind != Some(triggers::Kind::Script) {
             let f = run.stack.pop();
             self.popped(f);
-            self.close_block(host, run.stack.depth());
+            self.close_block(host, run);
             let kind = kind.unwrap_or_default();
             return self.trigger_returned(run, host, kind, &result);
         }
@@ -2728,7 +2794,7 @@ impl Engine {
             .stack
             .ret((!result.is_empty()).then_some(result).or(kept));
         self.popped(f);
-        self.close_block(host, run.stack.depth());
+        self.close_block(host, run);
         if let Some(top) = run.stack.top_mut() {
             top.pc += 1;
             top.body.pres = None;
@@ -2747,8 +2813,6 @@ impl Engine {
             (Pending::Break, Answer::Cancel) => Self::halt(run),
             (Pending::Break, _) => run.resumed = true,
             (Pending::Ui(_), Answer::Cancel) => {
-                // A cancelled background request: its response is dropped.
-                self.fetch = Default::default();
                 self.complete(run, host, Flow::Next, error::USER_CANCELED)
             }
             (Pending::Ui(_), Answer::Error(e)) => self.complete(run, host, Flow::Next, e),
@@ -4363,6 +4427,13 @@ impl Engine {
                 | accounts::ENABLE_ACCOUNT
                 | accounts::RE_LOGIN,
             ) => self.account_step(host, frame, s)?,
+            (_, id::GO_TO_PORTAL_ROW) => {
+                if !self.go_to_portal_row(host, frame, s)?
+                    && let Some(end) = l.end_loop(steps, pc)
+                {
+                    return Ok(after(Some(end)));
+                }
+            }
             // Export Field Contents goes through the host UI (`exec_more`).
             (_, INSERT_PICTURE | INSERT_FILE) => self.container_step(host, frame, s)?,
             (_, x) if datafiles::handles(x) => return self.exec_files(host, frame, s),

@@ -87,18 +87,22 @@ pub fn decode_path_list(b: &[u8]) -> Vec<String> {
     out
 }
 
+/// The prefix of a FileMaker path and what follows its colon.
+pub(crate) fn prefixed(p: &str) -> Option<(&'static str, &str)> {
+    [
+        "file", "filewin", "filemac", "image", "imagewin", "imagemac",
+    ]
+    .into_iter()
+    .find_map(|k| Some((k, p.strip_prefix(k)?.strip_prefix(':')?)))
+}
+
 /// The inverse of [`decode_path_list`]: `file:a.txt` is kind `file`,
 /// path `a.txt`; a path without a known prefix has no kind.
 pub fn encode_path_list(paths: &[&str]) -> Vec<u8> {
     let x = |v: &str| v.bytes().map(|c| c ^ 0x5A).collect::<Vec<u8>>();
     let mut b = (paths.len() as u32).to_be_bytes().to_vec();
     for p in paths {
-        let (kind, path) = [
-            "file", "filewin", "filemac", "image", "imagewin", "imagemac",
-        ]
-        .iter()
-        .find_map(|k| p.strip_prefix(k)?.strip_prefix(':').map(|r| (*k, r)))
-        .unwrap_or(("", p));
+        let (kind, path) = prefixed(p).unwrap_or(("", p));
         b.push(kind.len() as u8);
         b.extend(x(kind));
         b.extend((path.len() as u16).to_be_bytes());

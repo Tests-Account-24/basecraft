@@ -348,7 +348,11 @@ fn control_steps() {
         e.timer.as_ref().map(|t| (t.script, t.interval)),
         Some((2, 5.0))
     );
-    assert!(e.error_logging.is_some());
+    // BaseCraft writes no error log: 3, not a success; Off is one.
+    for (on, code) in [(0x3_4000, error::UNAVAILABLE), (0x1_4000, 0)] {
+        let s = rawp(sid::SET_ERROR_LOGGING, &[calc(&h, "\"ctx\"")], on, 0);
+        assert_eq!(e.run_step(&mut h, &s).last_error, code);
+    }
     // Halt Script stops every level.
     let mut e = Engine::new(vec![
         script(1, vec![perform(2, None), var("$x", "1")]),
@@ -2067,7 +2071,6 @@ fn a_french_computer_and_an_english_file() {
 /// [`Host::ui`] left as it is): Print, Save Records as PDF and Save a Copy
 /// as do nothing there, so they must not end with error 0.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn steps_for_the_app_are_no_success_without_a_screen() {
     let mut wrong = Vec::new();
     for s in [

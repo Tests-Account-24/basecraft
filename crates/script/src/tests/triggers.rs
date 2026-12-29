@@ -578,3 +578,21 @@ fn a_go_to_record_that_fails_enters_nothing() {
     assert_eq!(global(&e, "$$err"), "101");
     assert_eq!(global(&e, "$$log"), "AAAA", "the field, then three records");
 }
+
+/// The user's move to another record during Pause/Resume Script is not the
+/// step's: OnRecordLoad is the application's to fire. The next step's own
+/// move fires it.
+#[test]
+fn a_pause_fires_no_trigger_for_the_users_move() {
+    let pause = step(id::PAUSE_RESUME, StepParams::Pause(None));
+    let mut h = host(&[(event::RECORD_LOAD, None, 2)]);
+    let mut e = engine(vec![pause, var("$$log", "$$log & \"-\"")], true);
+    let mut run = e.start(&mut h, 1, None);
+    let st = run.resume(&mut e, &mut h, Answer::Start);
+    assert_eq!(st, Status::Suspended(Suspend::Pause(None)));
+    h.h.win.current = 2;
+    let st = run.resume(&mut e, &mut h, Answer::Continue);
+    assert!(matches!(st, Status::Finished(_)), "{st:?}");
+    let log = &e.session.globals[&("$$log".to_string(), 1)];
+    assert_eq!(log.to_text(), "-");
+}

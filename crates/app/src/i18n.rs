@@ -32,6 +32,16 @@ pub fn shown(text: &str) -> String {
     }
 }
 
+/// Why a formula is refused, in the interface's language.
+pub fn calc_error(e: &fmp12::calc::CompileError) -> String {
+    let at = if french() {
+        "au caractère"
+    } else {
+        "at character"
+    };
+    format!("{} ({at} {})", shown(&e.message), e.at)
+}
+
 /// The system's language is French.
 pub fn system_french() -> bool {
     static FR: OnceLock<bool> = OnceLock::new();

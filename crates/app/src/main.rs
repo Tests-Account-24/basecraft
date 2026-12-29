@@ -1751,7 +1751,7 @@ impl App {
         }
         // Tools › Script Debugger open: stop at the first step and at
         // the scripts' breakpoints.
-        let debug = self.debugger.open.then(|| self.breakpoints());
+        let debug = (self.debugger.open && self.may_debug()).then(|| self.breakpoints());
         let r = self.with_host(|e, h| {
             let mut run = start(e, h);
             if let Some(bps) = debug {
@@ -1783,9 +1783,6 @@ impl App {
     /// callers go on afterwards), 3 resume it after the button's script,
     /// 4 leave it paused. Other buttons, and any while a dialog waits, do
     /// nothing until the run ends.
-    // ponytail: the engine has one transaction slot, so a paused script's
-    // open transaction is reverted when the button's script ends; keep one
-    // per run if a spec shows FileMaker keeping it.
     fn run_button(&mut self, step: fmp12::scripts::Step, now: f64) {
         let again = step.clone();
         if self.active.is_none()
@@ -2135,6 +2132,8 @@ impl App {
 
     /// Tools › Data Viewer: watch expressions evaluated on the current record.
     fn data_viewer_window(&mut self, ctx: &egui::Context) {
+        // Another account may have logged in since it was opened.
+        self.data_viewer = self.data_viewer && self.may_debug();
         if !self.data_viewer {
             return;
         }
@@ -2176,7 +2175,7 @@ impl App {
                                 |code| format!("{} {code}", tr("Error")),
                                 |v| v.to_text(),
                             ),
-                            Err(err) => err.to_string(),
+                            Err(err) => i18n::calc_error(&err),
                         }
                     })
                     .collect()
