@@ -623,7 +623,11 @@ impl App {
                     cell_text(ui, cell, tr(engine::NO_ACCESS_TEXT), &name, f);
                     continue;
                 }
-                if is_calc || !d.db.can_edit_field(t, rec, f) {
+                // No text goes into a container: it would take the place of
+                // its picture or file.
+                let container = (d.db.table(t).and_then(|x| x.field(f)))
+                    .is_some_and(|x| x.data_type == fmp12::schema::DataType::Container);
+                if is_calc || container || !d.db.can_edit_field(t, rec, f) {
                     // As the window sees it: summaries over the found set.
                     let fs = engine::FoundSet {
                         table: t,
@@ -657,8 +661,6 @@ impl App {
                 let edit_id = ui.scope_id().with(("cell", rec, f));
                 let refusing = crate::refusing(ui, edit_id);
                 let prohibited = d.db.entry_prohibited(t, f);
-                let container = (d.db.table(t).and_then(|x| x.field(f)))
-                    .is_some_and(|x| x.data_type == fmp12::schema::DataType::Container);
                 let Some(s) = d.db.table_mut(t, rec).and_then(|x| x.raw_edit(rec, f)) else {
                     continue;
                 };
@@ -707,21 +709,18 @@ impl App {
                     record: Some((t, rec, f)),
                     find: None,
                 };
-                // (No text goes into a container: not the toolbar's field.)
-                if !container {
-                    let info = infos.get(k).and_then(Option::as_ref);
-                    context::offer_field(&r, focus, f, info, size);
-                    if r.has_focus() {
-                        crate::toolbar::set_focus(ui.ctx(), focus);
-                        if let Some(lk) = look(Some(f)) {
-                            crate::textstyle::remember(ui.ctx(), edit_id, lk);
-                        }
+                let info = infos.get(k).and_then(Option::as_ref);
+                context::offer_field(&r, focus, f, info, size);
+                if r.has_focus() {
+                    crate::toolbar::set_focus(ui.ctx(), focus);
+                    if let Some(lk) = look(Some(f)) {
+                        crate::textstyle::remember(ui.ctx(), edit_id, lk);
                     }
                 }
                 crate::fonts::note(ui.ctx(), r.id, &family, size);
                 // (egui says so of a read-only text too.)
                 let mut changed = r.changed() && !prohibited;
-                if changed && !container {
+                if changed {
                     let after = (s.clone(), crate::editing::selection(ui.ctx(), edit_id));
                     crate::editing::record(ui.ctx(), (t, rec, f), typed_from, after);
                 }
