@@ -1247,8 +1247,8 @@ impl Database {
         let mut fresh = Database::load_except(&new, self.access.session.clone(), &kept)?;
         // Calculations defined or changed, by table (CAL-03 §2.1).
         let mut defined = Vec::new();
-        // The formulas before the edit, with the names after it: read when
-        // one is spelled otherwise.
+        // The formulas before the edit, with the names after it: the same
+        // text may name another field once two were renamed.
         let mut was = None;
         for t in fresh.tables.iter_mut() {
             let Some(old) = self.tables.iter_mut().find(|o| o.id == t.id) else {
@@ -1266,7 +1266,7 @@ impl Database {
                 .filter(|f| {
                     old.field(f.id).is_none_or(|o| {
                         o.kind != f.kind
-                            || (o.calc != f.calc && reworded(f))
+                            || reworded(f)
                             || o.def.stored() != f.def.stored()
                             || o.def.global() != f.def.global()
                             || repetitions(o) != repetitions(f)
@@ -1281,6 +1281,31 @@ impl Database {
             t.records = std::mem::take(&mut old.records);
             for r in t.records.iter_mut() {
                 r.values.retain(|f, _| ids.contains(&split_rep_key(*f).0));
+            }
+            // Repetitions a field has now hold what the file kept there when
+            // it had fewer: else the next save empties them.
+            let more: BTreeMap<u32, u32> = (t.fields.iter())
+                .filter_map(|f| Some((f.id, repetitions(old.field(f.id)?))))
+                .filter(|(f, was)| t.field(*f).is_some_and(|f| repetitions(f) > *was))
+                .collect();
+            if !more.is_empty()
+                && let Some(def) = fmp12::schema::tables(&new)?.iter().find(|s| s.id == t.id)
+            {
+                let mut held = fmp12::schema::records_counted(&new, def)?;
+                for r in t.records.iter_mut() {
+                    let Some((values, _, styles)) = held.remove(&r.id) else {
+                        continue;
+                    };
+                    let hidden = |k: &u32| {
+                        let (f, n) = split_rep_key(*k);
+                        more.get(&f).is_some_and(|was| n > *was) && !r.values.contains_key(k)
+                    };
+                    let keys: Vec<u32> = values.keys().copied().filter(hidden).collect();
+                    for k in keys {
+                        r.values.insert(k, values[&k].clone());
+                        r.styles.extend(styles.get(&k).map(|s| (k, s.clone())));
+                    }
+                }
             }
             t.containers = std::mem::take(&mut old.containers);
             // Global values typed since the last save stay (REC-02 §2.3),
@@ -1331,6 +1356,10 @@ impl Database {
         fresh.access.elevated = self.access.elevated;
         fresh.access.layout = self.access.layout;
         fresh.access.read_only = self.access.read_only;
+        fresh.access.hosted = self.access.hosted;
+        // Where container files lie, and what the user agreed to.
+        fresh.container_dir = self.container_dir.take();
+        fresh.container_folders = std::mem::take(&mut self.container_folders);
         *self = fresh;
         *file = new;
         for (t, fields) in defined {
@@ -2224,7 +2253,17 @@ impl Database {
                     None => {
                         // ponytail: a store id freed by FileMaker above the
                         // highest one kept may be handed out again.
-                        let id = t.containers.keys().max().map_or(1, |m| m + 1);
+                        // Never one a global value still names: BaseCraft
+                        // 0.1.2 dropped the files of global containers and
+                        // kept the values.
+                        let named = t.globals.values().filter_map(|v| {
+                            match fmstore::containers::Value::parse(v) {
+                                Some(fmstore::containers::Value::Entry(id)) => Some(id),
+                                _ => None,
+                            }
+                        });
+                        let last = t.containers.keys().copied().chain(named).max();
+                        let id = last.map_or(1, |m| m + 1);
                         t.containers.insert(id, s);
                         id
                     }
@@ -4652,7 +4691,8 @@ impl ContainerPlaces {
         ContainerPlaces {
             root: full_path(&dir.join(".")),
             base: full_path(&dir.join(".").join(base)),
-            agreed: agreed.to_vec(),
+            // One given as `../files` too.
+            agreed: agreed.iter().map(|f| full_path(f)).collect(),
         }
     }
 

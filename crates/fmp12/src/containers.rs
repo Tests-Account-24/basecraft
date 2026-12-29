@@ -448,6 +448,23 @@ pub fn save_containers(
         for reps in globals.fields.values() {
             reps.values().for_each(|v| count(v));
         }
+        // One nothing shows goes, unless a repetition the field no longer
+        // has still names it: its value stays in the record.
+        // ponytail: read on one core, only when a container would go.
+        if old.keys().any(|id| !uses.contains_key(id)) {
+            let mut hidden: BTreeMap<u32, u32> = BTreeMap::new();
+            let items = fmstore::records::scan_records(file.bytes(), t).map_err(Error::Record)?;
+            for (_, rec) in fmstore::records::group_records(items) {
+                for v in rec.fields.values().flat_map(BTreeMap::values) {
+                    if let Some(rec08::Value::Entry(id)) = rec08::Value::parse(v)
+                        && !uses.contains_key(&id)
+                    {
+                        *hidden.entry(id).or_default() += 1;
+                    }
+                }
+            }
+            uses.append(&mut hidden);
+        }
         // Containers whose streams changed (re-keyed for an encrypted
         // copy, [`Stored::into_secure`]) are written anew under their id.
         let replaced: std::collections::BTreeSet<u32> = given
