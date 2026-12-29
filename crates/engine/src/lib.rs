@@ -1988,6 +1988,7 @@ impl Database {
                 Some(fs) => summary::kept_at(self, (table, field), record, fs.records, fs.sort),
                 None => {
                     let all: Vec<usize> = (0..t.records.len()).collect();
+                    let _held = list(&all);
                     summary::kept_at(self, (table, field), record, &all, &[])
                 }
             };
@@ -4443,7 +4444,11 @@ impl Database {
                 let by = (forward, rel.predicates.as_slice(), read.as_slice());
                 self.kept_set(tb, by, keys, proposed, fits)
             }
-            _ => proposed().into_iter().filter(|&j| fits(j)).collect(),
+            _ => {
+                let all = proposed();
+                let _held = list(&all);
+                all.into_iter().filter(|&j| fits(j)).collect()
+            }
         };
         self.retain_viewable(tb.id, &mut out);
         out
@@ -4818,6 +4823,11 @@ pub struct Scope<'a> {
     pub self_value: Option<Value>,
 }
 
+/// Counts a list of records kept while calculations are evaluated.
+fn list(records: &[usize]) -> calc::Held {
+    calc::hold(size_of_val(records))
+}
+
 /// Evaluation context bound to one record.
 struct RecordContext<'a, 'e> {
     db: &'a Database,
@@ -5020,6 +5030,7 @@ impl RecordContext<'_, '_> {
             return Ok(Value::empty());
         }
         let (t, records, f, own) = self.resolve(table, name)?;
+        let _held = list(&records);
         if own && self.pending.contains(&f.id) {
             return Ok(Value::empty());
         }
@@ -5112,6 +5123,7 @@ impl calc::Context for RecordContext<'_, '_> {
                 .map(|n| self.db.text_kept(t, self.record, f, n, None))
                 .collect());
         }
+        let _held = calc::hold(records.len() * (size_of::<usize>() + size_of::<Value>()));
         Ok(records
             .into_iter()
             .map(|r| self.db.text_kept(t, r, f, 1, None))
@@ -5185,15 +5197,15 @@ impl calc::Context for RecordContext<'_, '_> {
         if table.is_some()
             && let Ok((t, records, f, false)) = self.resolve(table, name)
         {
-            return Ok(records
-                .get(n.wrapping_sub(1))
-                .map_or_else(Value::empty, |r| self.db.text_kept(t, *r, f, 1, None)));
+            let r = records.get(n.wrapping_sub(1)).copied();
+            drop(records);
+            return Ok(r.map_or_else(Value::empty, |r| self.db.text_kept(t, r, f, 1, None)));
         }
         let (t, _, f, _) = self.resolve(table, name)?;
-        Ok(self
-            .found_records()
-            .get(n.wrapping_sub(1))
-            .map_or_else(Value::empty, |r| self.db.text_kept(t, *r, f, 1, self.found)))
+        // (The list is not kept meanwhile: a running total comes back here
+        // for each record.)
+        let r = self.found_records().get(n.wrapping_sub(1)).copied();
+        Ok(r.map_or_else(Value::empty, |r| self.db.text_kept(t, r, f, 1, self.found)))
     }
 
     fn denied(&mut self, table: Option<&str>, name: &str, n: Option<usize>) -> bool {
@@ -5252,6 +5264,7 @@ impl calc::Context for RecordContext<'_, '_> {
         };
         let (sf, bf) = (field(summary.1)?, field(break_field.1)?);
         let found = self.found_records();
+        let _held = list(&found);
         let sort = self.found.map_or(&[][..], |f| f.sort);
         if sf == bf {
             return Ok(summary::kept_over(self.db, (t.id, sf), &found, sort));

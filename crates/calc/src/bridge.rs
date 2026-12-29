@@ -142,10 +142,54 @@ pub(crate) fn run(e: &cal01::Expr, ctx: &mut dyn Context) -> Result<(Value, u32)
 /// `Evaluate`s, custom functions, calculations reading each other) grows it
 /// instead of overflowing. Not on wasm, where stacker does not build.
 pub fn with_stack<T>(f: impl FnOnce() -> T) -> T {
+    with_room(256 * 1024, f)
+}
+
+/// [`with_stack`] for what may take `room` bytes of it.
+pub(crate) fn with_room<T>(room: usize, f: impl FnOnce() -> T) -> T {
     #[cfg(not(target_arch = "wasm32"))]
-    return stacker::maybe_grow(256 * 1024, 16 * 1024 * 1024, f);
+    {
+        const MORE: usize = 16 * 1024 * 1024;
+        if stacker::remaining_stack().is_some_and(|left| left >= room) {
+            return f();
+        }
+        let _more = hold(MORE);
+        stacker::grow(MORE, f)
+    }
     #[cfg(target_arch = "wasm32")]
-    f()
+    {
+        let _ = room;
+        f()
+    }
+}
+
+/// The most memory calculations evaluated one inside the other may hold on
+/// a thread: past it the whole one is `?`.
+pub const MOST_HELD: usize = 512 * 1024 * 1024;
+
+thread_local! {
+    static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// While kept, its bytes count as [`held`].
+pub struct Held(usize);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD.with(|h| h.set(h.get() - self.0));
+    }
+}
+
+/// Counts `bytes` kept while other calculations are evaluated.
+pub fn hold(bytes: usize) -> Held {
+    HELD.with(|h| h.set(h.get() + bytes));
+    Held(bytes)
+}
+
+/// What the calculations being evaluated on this thread hold: the stack
+/// they made grow, and the lists of records ([`hold`]).
+pub fn held() -> usize {
+    HELD.with(std::cell::Cell::get)
 }
 
 /// Runs one nested `Evaluate`, or custom function called in the argument of
@@ -155,7 +199,9 @@ pub fn with_stack<T>(f: impl FnOnce() -> T) -> T {
 /// expression `?`, `UNCATCHABLE`) instead of overflowing the stack.
 fn nested(f: &mut dyn FnMut()) {
     #[cfg(not(target_arch = "wasm32"))]
-    with_stack(f);
+    if held() <= MOST_HELD {
+        with_stack(f);
+    }
     #[cfg(target_arch = "wasm32")]
     {
         thread_local! {

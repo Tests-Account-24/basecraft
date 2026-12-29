@@ -13,12 +13,13 @@ use calc::Value;
 
 use crate::{Database, access, rep_key};
 
-/// Calculations evaluated one inside the other: past it, the whole one is
-/// `?`, as FileMaker's own recursion limits give (SCH-07 §2.5).
+/// Calculations evaluated one inside the other: past it, or past the memory
+/// they may hold ([`calc::MOST_HELD`]), the whole one is `?`, as
+/// FileMaker's own recursion limits give (SCH-07 §2.5: 50,000 too).
 /// 🔸 FileMaker's limit here is not measured. In the browser the stack does
 /// not grow ([`calc::with_stack`]).
 #[cfg(not(target_arch = "wasm32"))]
-const DEEPEST: usize = 10_000;
+const DEEPEST: usize = 50_000;
 #[cfg(target_arch = "wasm32")]
 const DEEPEST: usize = 64;
 
@@ -29,9 +30,26 @@ const DEEPEST: usize = 64;
 // back, is `?` too; count per record if a real file has one.
 const CUTS: u32 = 200_000;
 
+/// The most bytes of results kept in one evaluation, and what one takes.
+const KEPT: usize = 128 * 1024 * 1024;
+const ENTRY: usize = 2 * size_of::<((Key, bool, Option<Circle>), Value)>();
+
+/// The bytes `v` has besides its own.
+fn size(v: &Value) -> usize {
+    match v {
+        Value::Text(s) => s.len(),
+        Value::Number(_) | Value::Date(_) => 0,
+        v => v.to_text().len(),
+    }
+}
+
 /// A repetition of a calculation on a record: the database, the table, the
 /// record, the value's key.
 type Key = (usize, u32, usize, u32);
+
+/// Calculations of a table that name each other: the database, the table,
+/// and [`Database::circle`].
+type Circle = (usize, u32, u32);
 
 struct Now {
     /// Being evaluated, and how many were before it.
@@ -43,12 +61,21 @@ struct Now {
     /// in `open`: what is worked out meanwhile is not whole before that one
     /// is. `usize::MAX`: none was.
     back_to: usize,
+    /// The calculations naming each other that did come back to themselves:
+    /// evaluated in their order meanwhile (CAL-03 §2.5).
+    ordered: Option<Circle>,
+    /// Where the one that did so just now is in `open`: it is evaluated
+    /// again, `ordered`, and nothing until then.
+    again: Option<usize>,
+    /// The bytes `done` takes, about: at [`KEPT`] nothing more is put in.
+    kept: usize,
     /// Results met inside the outermost evaluation, which writes nothing:
     /// of calculations that read only records, and are whole. By key, and
     /// for the file or an account.
-    done: HashMap<(Key, bool), Value>,
-    /// The calculations (database, table, field) past a limit, and the
-    /// data's stamp then: not tried again on each record.
+    done: HashMap<(Key, bool, Option<Circle>), Value>,
+    /// The calculations (database, table, field) past [`CUTS`], and the
+    /// data's stamp then: not tried again on each record. (Not those past
+    /// [`DEEPEST`]: the records before in a running total have theirs.)
     lost: HashMap<(usize, u32, u32), u64>,
 }
 
@@ -58,6 +85,9 @@ thread_local! {
         cuts: 0,
         spent: false,
         back_to: usize::MAX,
+        ordered: None,
+        again: None,
+        kept: 0,
         done: HashMap::new(),
         lost: HashMap::new(),
     });
@@ -72,9 +102,10 @@ impl Drop for Open {
             n.open.remove(&self.0);
             if n.open.is_empty() {
                 (n.cuts, n.spent, n.back_to) = (0, false, usize::MAX);
+                (n.ordered, n.again) = (None, None);
                 // (Clearing takes as long as it once was large.)
                 if !n.done.is_empty() {
-                    n.done = HashMap::new();
+                    (n.done, n.kept) = (HashMap::new(), 0);
                 }
             }
         });
@@ -87,6 +118,7 @@ fn apart<T>(f: impl FnOnce() -> T) -> (T, usize) {
     let v = f();
     let to = NOW.with_borrow_mut(|n| {
         let to = if n.spent { 0 } else { n.back_to };
+        let to = to.min(n.again.unwrap_or(usize::MAX));
         n.back_to = before.min(to);
         to
     });
@@ -105,13 +137,18 @@ pub(crate) fn whole<T>(f: impl FnOnce() -> T) -> (T, bool) {
     (v, to == usize::MAX)
 }
 
+/// Whether the calculations of `circle` are evaluated in their order.
+pub(crate) fn ordered(circle: Circle) -> bool {
+    NOW.with_borrow(|n| n.ordered == Some(circle))
+}
+
 impl Database {
     /// The value `eval` gives calculation `field` on a record, unless it is
     /// being evaluated already.
     pub(crate) fn once(
         &self,
         (table, record, field, rep): (u32, usize, u32, u32),
-        eval: impl FnOnce() -> Value,
+        eval: impl Fn() -> Value,
     ) -> Value {
         let db = std::ptr::from_ref(self) as usize;
         let key = (db, table, record, rep_key(field, rep));
@@ -125,20 +162,27 @@ impl Database {
             }
         }
         let keep = depth > 0 && self.only_records(table, field);
+        let circle = self.circle(table, field).map(|c| (db, table, c));
         let known = NOW.with_borrow_mut(|n| {
             if n.spent {
                 return Some(refused());
+            }
+            if n.again.is_some() {
+                return Some(Value::empty());
             }
             if let Some(&at) = n.open.get(&key) {
                 n.back_to = n.back_to.min(at);
                 n.cuts += 1;
                 n.spent = n.cuts > CUTS;
+                if circle.is_some() && circle != n.ordered {
+                    n.again = Some(at);
+                }
                 return Some(Value::empty());
             }
-            if let Some(v) = n.done.get(&(key, file)).filter(|_| keep) {
+            if let Some(v) = n.done.get(&(key, file, n.ordered)).filter(|_| keep) {
                 return Some(v.clone());
             }
-            if depth == DEEPEST {
+            if depth == DEEPEST || calc::held() > calc::MOST_HELD {
                 n.spent = true;
                 return Some(refused());
             }
@@ -149,10 +193,21 @@ impl Database {
             return v;
         }
         let _open = Open(key);
-        let (v, to) = apart(|| calc::with_stack(eval));
+        let (mut v, mut to) = apart(|| calc::with_stack(&eval));
+        let again = NOW.with_borrow_mut(|n| {
+            let again = !n.spent && n.again == Some(depth);
+            again.then(|| {
+                n.again = None;
+                std::mem::replace(&mut n.ordered, circle)
+            })
+        });
+        if let Some(was) = again {
+            (v, to) = apart(|| calc::with_stack(&eval));
+            NOW.with_borrow_mut(|n| n.ordered = was);
+        }
         NOW.with_borrow_mut(|n| {
             if n.spent {
-                if depth == 0 {
+                if depth == 0 && n.cuts > CUTS {
                     // (One per calculation that is asked for.)
                     n.lost.insert((db, table, field), self.data_stamp());
                 }
@@ -162,8 +217,9 @@ impl Database {
             if to >= depth && n.back_to >= depth {
                 n.back_to = usize::MAX;
             }
-            if keep && to >= depth {
-                n.done.insert((key, file), v.clone());
+            if keep && to >= depth && n.kept < KEPT {
+                n.kept += ENTRY + size(&v);
+                n.done.insert((key, file, n.ordered), v.clone());
             }
             v
         })

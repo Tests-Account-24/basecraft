@@ -314,10 +314,7 @@ fn run(ev: &mut Evaluator, a: &[Value]) -> Result<String, cal01::SqlError> {
         )
     };
     // cal01 takes a chain of 2 000 operators, one call deeper each.
-    #[cfg(not(target_arch = "wasm32"))]
-    return stacker::maybe_grow(8 * 1024 * 1024, 16 * 1024 * 1024, exec);
-    #[cfg(target_arch = "wasm32")]
-    exec()
+    crate::bridge::with_room(8 * 1024 * 1024, exec)
 }
 
 /// ExecuteSQL ( query ; fieldSeparator ; rowSeparator { ; arguments... } ):
