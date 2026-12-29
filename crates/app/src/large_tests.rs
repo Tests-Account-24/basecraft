@@ -168,6 +168,54 @@ fn a_merged_summary_in_preview_is_its_groups() {
     assert_eq!(seen, want.into());
 }
 
+/// In List view too, a summary in a sub-summary part shows its group's
+/// value, as a field and merged in text; a running one, the value at the
+/// group's last record. In the body they show the found set's.
+#[test]
+fn a_summary_in_a_list_views_sub_summary_is_its_groups() {
+    let (mut app, i, group, _) = grouped(300, 0);
+    let d = app.doc.as_mut().unwrap();
+    let mut run = FieldSpec::summary("Run", SummaryOp::Total, i.amount);
+    if let fmp12::schema_edit::FieldType::Summary { running, .. } = &mut run.field_type {
+        *running = true;
+    }
+    d.db.add_field(&mut d.file, i.big.0, &run).unwrap();
+    // Two groups, r0 and r1 then r120, each sorted by name.
+    app.found.insert(app.on(i.big.0), vec![0, 1, 120]);
+    let sort = [group, i.name].map(|f| (f, Order::Ascending));
+    app.last_sort.insert(app.on(i.big.0), sort.to_vec());
+    let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+    let sub = |top, by| Part {
+        kind: part::LEADING_SUB_SUMMARY,
+        top,
+        height: 24.0,
+        break_field: Some((i.big.1, by)),
+        ..Default::default()
+    };
+    l.parts[0].top = 48.0;
+    l.parts.splice(0..0, [sub(0.0, group), sub(24.0, i.name)]);
+    for (top, text) in [(2.0, "G"), (26.0, "N"), (50.0, "B")] {
+        let o = place(&mut app, (i.big.1, i.total), 10.0);
+        (o.bounds.top, o.bounds.bottom) = (top, top + 20.0);
+        let o = place(&mut app, (i.big.1, i.total), 130.0);
+        (o.kind, o.field) = (fmp12::layouts::kind::TEXT, None);
+        o.text = Some(format!("{text} <<Sum>> <<Run>>"));
+        (o.bounds.top, o.bounds.bottom) = (top, top + 20.0);
+    }
+    let mut h = shown_as(app, View::List);
+    for mode in [Mode::Browse, Mode::Preview] {
+        h.state_mut().mode = Some(mode);
+        h.run_steps(3);
+        // Below the toolbars, row by row: the field, then the text.
+        let mut seen = drawn(&h);
+        seen.retain(|t| t.1.y > 100.0);
+        seen.sort_by(|a, b| (a.1.y, a.1.x).partial_cmp(&(b.1.y, b.1.x)).unwrap());
+        let seen: Vec<_> = seen.iter().map(|t| t.0.as_str()).collect();
+        let want = "2 G 2 2 1 N 1 1 3 B 3 1 1 N 1 2 3 B 3 2 1 G 1 3 1 N 1 3 3 B 3 3";
+        assert_eq!(seen.join(" "), want, "{mode:?}");
+    }
+}
+
 /// Summaries in Preview, merged in text or in a field object, are not for
 /// an account that sees no record through the layout, nor the table.
 #[test]

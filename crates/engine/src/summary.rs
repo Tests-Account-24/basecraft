@@ -362,7 +362,7 @@ impl Summaries {
 
     /// GetSummary on `record`: summary field `field` over the record's
     /// group by the sort's field at `level`; empty outside the found set.
-    fn of_group(
+    pub fn of_group(
         &self,
         db: &Database,
         (table, field): (u32, u32),
