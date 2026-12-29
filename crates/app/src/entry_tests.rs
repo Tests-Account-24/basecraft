@@ -5098,3 +5098,88 @@ fn a_date_in_a_custom_dialog_is_the_systems() {
     assert_eq!(values(&h, "Bills", "Ne"), ["4/3/2026"]);
     calc::functions::set_use_system_formats(false);
 }
+
+/// A script paused inside Open Transaction … Commit Transaction, and a
+/// button's Perform Script (« current script: Resume ») clicked meanwhile:
+/// once the paused script has gone on to its Commit Transaction, what it
+/// set before the pause and after it is all there, or none of it. (Without
+/// the button, all of it.)
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn a_buttons_script_keeps_the_paused_scripts_transaction() {
+    use fmp12::scripts::{FieldRef, Script, Step, StepParams, id};
+    for button in [false, true] {
+        let mut app = bills(1, 0, 1);
+        let d = app.doc.as_mut().unwrap();
+        let shown = d.layouts[app.layout].clone();
+        let l = d.db.layouts.iter_mut().find(|l| l.id == shown.id).unwrap();
+        *l = shown;
+        let to = d.db.occurrences.iter().find(|o| o.name == "Bills").unwrap();
+        let t = d.db.table(to.base_table).unwrap();
+        let names = script::text::Names {
+            db: &d.db,
+            scripts: &[],
+        };
+        let set = |field: &str, value: &str| {
+            let mut step = Step::new(id::SET_FIELD);
+            step.params = StepParams::SetField {
+                field: Some(FieldRef {
+                    to: to.id,
+                    field: t.field_by_name(field).unwrap().id,
+                    repetition: 1,
+                }),
+                value: Some(names.compile(value).unwrap()),
+                repetition: None,
+            };
+            step
+        };
+        let mut pause = Step::new(id::PAUSE_RESUME);
+        pause.params = StepParams::Pause(None);
+        let mut ran = Step::new(id::SET_VARIABLE);
+        ran.params = StepParams::SetVariable {
+            name: "$$ran".into(),
+            value: Some(names.compile("1").unwrap()),
+            repetition: None,
+        };
+        let a = vec![
+            Step::new(id::OPEN_TRANSACTION),
+            set("Nom", "\"before\""),
+            pause,
+            set("Ville", "\"after\""),
+            Step::new(id::COMMIT_TRANSACTION),
+        ];
+        let script = |id, name: &str, steps| Script {
+            id,
+            name: name.into(),
+            steps,
+            ..Default::default()
+        };
+        app.engine.as_mut().unwrap().scripts = vec![script(1, "A", a), script(2, "B", vec![ran])];
+        let mut h = run(app);
+        h.state_mut().start_run(move |e, x| e.start(x, 1, None));
+        h.run_steps(3);
+        assert!(h.state().active.is_some(), "not paused");
+        if button {
+            // Perform Script [B], the current script resumed afterwards.
+            let mut b = Step::new(id::PERFORM_SCRIPT);
+            b.params = StepParams::PerformScript {
+                script: Some(2),
+                parameter: None,
+            };
+            b.arg = 3;
+            h.state_mut().run_button(b, 0.0);
+            let e = h.state().engine.as_ref().unwrap();
+            let ran = e.session.globals.get(&("$$ran".to_string(), 1));
+            assert_eq!(ran.map(|v| v.to_text()).as_deref(), Some("1"), "B ran");
+        } else {
+            h.state_mut().answer(script::Answer::Continue, 0.0);
+        }
+        h.run_steps(3);
+        assert!(h.state().active.is_none(), "A has not ended");
+        let got = [values(&h, "Bills", "Nom"), values(&h, "Bills", "Ville")].concat();
+        assert!(
+            got == ["before", "after"] || got == ["B1", "V1"],
+            "button {button}: {got:?}"
+        );
+    }
+}

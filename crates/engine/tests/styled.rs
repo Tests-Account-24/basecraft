@@ -172,3 +172,38 @@ fn every_calculated_style_is_saved() {
     assert_eq!(back.styled_rep(t, 0, cf, 1), Some(s));
     assert_eq!(css(&back), want);
 }
+
+/// Duplicate Record keeps the text formatting of the values it copies: the
+/// copy shows the same runs and is saved with them.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn duplicate_keeps_the_style_runs() {
+    let (file, mut db, t, ids) = file_with(&[("t", DataType::Text, false)]);
+    let tf = ids[0];
+    let r = db.new_record(t).unwrap();
+    db.set_values(t, r, &[(tf, "abcd".into())]);
+    let tb = db.tables.iter_mut().find(|x| x.id == t).unwrap();
+    tb.set_styled(r, tf, Some(bold("abcd", 1..3)));
+    assert_eq!(db.styled_rep(t, r, tf, 1), Some(bold("abcd", 1..3)));
+
+    let copy = db.duplicate_record(t, r).unwrap();
+    assert_eq!(db.value(t, copy, tf).to_text(), "abcd");
+    assert_eq!(
+        db.styled_rep(t, r, tf, 1),
+        Some(bold("abcd", 1..3)),
+        "the original"
+    );
+    assert_eq!(
+        db.styled_rep(t, copy, tf, 1),
+        Some(bold("abcd", 1..3)),
+        "the copy"
+    );
+
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let back = Database::load(&file).unwrap();
+    assert_eq!(
+        back.styled_rep(t, copy, tf, 1),
+        Some(bold("abcd", 1..3)),
+        "the copy, saved"
+    );
+}

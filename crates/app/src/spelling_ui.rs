@@ -1740,6 +1740,36 @@ monde
         );
     }
 
+    /// LOC-01 §2.3 item 2, ST-C: « Always use file's saved settings »
+    /// chosen in File Options takes effect on the open file at once: Use
+    /// System Formats is off, without closing the file.
+    #[test]
+    #[ignore = "defect found 2026-12-29"]
+    fn data_entry_choice_takes_effect_at_once() {
+        use fmstore::file_options::TextEntry;
+        let mut h = harness_for(notes_app("x"));
+        h.run_steps(2);
+        // Opened with « Always use current system settings ».
+        let entry = |h: &egui_kittest::Harness<'_, App>| {
+            format!("{:?}", h.state().doc.as_ref().unwrap().db.data_entry)
+        };
+        let state = || calc::functions::use_system_formats().0;
+        assert_eq!((entry(&h).as_str(), state()), ("AlwaysSystem", true));
+        let app = h.state_mut();
+        app.open_file_options();
+        app.spell.file_opts.as_mut().unwrap().flags.text_entry = TextEntry::File;
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        // Written in the file: reopened, it is read so.
+        let d = h.state().doc.as_ref().unwrap();
+        let read = fmstore::file_options::read_data_entry(d.file.bytes());
+        let read = format!("{:?}", read.ok().flatten());
+        let got = (read.as_str(), entry(&h), state());
+        calc::functions::set_use_system_formats(false);
+        assert_eq!(got, ("Some(File)", "AlwaysFile".to_string(), false));
+    }
+
     /// SCR-12 / SCR-20: the Spelling and Open Menu Item steps open what
     /// their menu command opens; Check Selection checks the characters
     /// the script selected.
