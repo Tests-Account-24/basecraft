@@ -4,6 +4,8 @@
 
 <h1 align="center">BaseCraft</h1>
 
+> **⚠️ Do not save FileMaker files that contain pictures or other files with BaseCraft 0.1.2 or earlier, or with the web version before 30 December 2026.** In a table where FileMaker has numbered an embedded container 128 or higher, saving removes that container's content without a message. If you have saved such a file, go back to a copy made before. Version 0.1.3 will fix this.
+
 <p align="center">
   <b>Databases you design, browse and script; an open-source desktop database built from scratch in pure Rust.</b>
 </p>
