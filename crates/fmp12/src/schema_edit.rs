@@ -3282,7 +3282,8 @@ impl Editor {
         if indexed && records && !same_index {
             // From the records, as a save does (REC-05 §2.4); an index that
             // cannot be made is left to FileMaker, its bits cleared.
-            let built = self.store(&[&[3, 16], &[t]], |b, _| {
+            // `[2]`: the formats numbers and dates are read in (REC-04).
+            let built = self.store(&[&[2], &[3, 16], &[t]], |b, _| {
                 fmstore::index::rebuild_indexes(b, t, storage())
                     .map_err(|e| EditError::Invalid(e.to_string()))
             });
