@@ -2595,7 +2595,7 @@ fn new_window_styles_run() {
         let mut h = harness_for(shop_app());
         h.run_steps(3);
         let page = h.ctx.content_rect();
-        let parent = h.state().front_name();
+        let (parent, parent_id) = (h.state().front_name(), h.state().win.id);
         let app = h.state_mut();
         let d = app.doc.as_ref().unwrap();
         let names = script::text::Names {
@@ -2636,7 +2636,7 @@ fn new_window_styles_run() {
         let want = if k == 3 { "33" } else { &format!("{k}1") };
         assert_eq!(global(&h, "$$style").as_deref(), Some(want), "style {k}");
         assert_eq!(h.state().front_name(), "S");
-        let blocked = h.state().modal_child(&parent).is_some();
+        let blocked = h.state().modal_child(parent_id).is_some();
         assert_eq!(blocked, k >= 2, "style {k}");
         let windows: Vec<_> = h
             .get_all_by_role(egui::accesskit::Role::Window)

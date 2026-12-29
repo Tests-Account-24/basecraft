@@ -134,6 +134,7 @@ impl App {
     /// The user stays in the record: the field he was in, or the one at
     /// `fault`, is active again and the action is dropped.
     fn stay(&mut self, ctx: &egui::Context, fault: bool) {
+        windows::forget_closing();
         self.leaving.again = None;
         self.leaving.was_in = None;
         let at = |id: egui::Id| ctx.data(|d| d.get_temp::<(egui::Id, Option<usize>)>(id));
@@ -219,6 +220,16 @@ impl App {
         ctx.request_repaint();
     }
 
+    /// The record is reverted, OnRecordRevert runs on it, then the action
+    /// kept is done, unless the script opened a record.
+    fn revert_and_go_on(&mut self) {
+        self.revert_record();
+        for _ in 0..self.trigger_queue.len() {
+            self.run_triggers();
+        }
+        self.go_on(self.editing.is_none());
+    }
+
     /// The save alert's answer: 0 Don't Save, 1 Save, 2 Cancel.
     pub(crate) fn save_answer(&mut self, ctx: &egui::Context, i: usize) {
         match i {
@@ -226,11 +237,7 @@ impl App {
                 let ok = self.commit_record();
                 self.go_on(ok);
             }
-            0 => {
-                self.revert_record();
-                // OnRecordRevert's False keeps it open.
-                self.go_on(self.editing.is_none());
-            }
+            0 => self.revert_and_go_on(),
             _ => self.stay(ctx, false),
         }
     }
@@ -292,8 +299,7 @@ impl App {
         let tabbed = self.leaving.tabbed.take();
         match i {
             0 if edits.is_empty() => {
-                self.revert_record();
-                self.go_on(self.editing.is_none());
+                self.revert_and_go_on();
                 return;
             }
             0 => {

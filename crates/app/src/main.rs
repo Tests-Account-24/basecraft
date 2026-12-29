@@ -4537,7 +4537,7 @@ impl script::Host for AppHost<'_> {
         if s.id == script_ui::PRINT && code == engine::PRIVILEGES {
             return vec![script_ui::alert(security_ui::denied(), &["OK"])];
         }
-        script_ui::error_alerts(code)
+        script_ui::step_alerts(s, code)
     }
     fn other_windows(&mut self) -> Vec<(String, String, u64)> {
         self.other_windows.clone()

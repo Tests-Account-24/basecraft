@@ -199,11 +199,18 @@ fn mode_exit_cancels() {
     assert_eq!(h.state().mode(), Mode::Find);
 }
 
-/// OnRecordRevert runs before Revert Record…; False keeps the changes.
+/// SCR-04 §2.4: OnRecordRevert runs once the values are back; False keeps
+/// nothing.
 #[test]
 fn record_revert_trigger() {
     let mut app = shop_app();
-    script(&mut app, 90, "reverts", "$$reverts + 1", Some("$$allow"));
+    script(
+        &mut app,
+        90,
+        "reverts",
+        "$$reverts & Invoices::Size",
+        Some("$$allow"),
+    );
     on_layout(&mut app, trigger(event::RECORD_REVERT, 90));
     app.engine
         .as_mut()
@@ -234,8 +241,8 @@ fn record_revert_trigger() {
         h.run_steps(3);
     };
     revert(&mut h);
-    assert_eq!(global(&h, "$$reverts"), "1");
-    assert_eq!(invoice(&h, "Size"), "L");
+    assert_eq!(global(&h, "$$reverts"), "M");
+    assert_eq!(invoice(&h, "Size"), "M");
     h.state_mut()
         .engine
         .as_mut()
@@ -244,7 +251,7 @@ fn record_revert_trigger() {
         .globals
         .insert(("$$allow".into(), 1), calc::Value::int(1));
     revert(&mut h);
-    assert_eq!(global(&h, "$$reverts"), "2");
+    assert_eq!(global(&h, "$$reverts"), "MM");
     assert_eq!(invoice(&h, "Size"), "M");
 }
 
@@ -566,7 +573,13 @@ fn web_calls_run_in_their_window() {
     let root = egui::ViewportId::ROOT;
     let first = a.window_at(root, root, false).unwrap();
     let second = names.into_iter().find(|n| *n != first).unwrap();
-    let vp = egui::ViewportId::from_hash_of(("bc_window", a.wins.file, second.as_str()));
+    let id = a.engine.as_ref().unwrap().windows[0].id;
+    let id = if second == a.front_name() {
+        a.win.id
+    } else {
+        id
+    };
+    let vp = egui::ViewportId::from_hash_of(("bc_window", a.wins.file, id));
     assert_eq!(a.window_at(root, root, true), Some(a.front_name()));
     assert_eq!(a.window_at(vp, root, false), Some(second.clone()));
     assert_eq!(
@@ -875,7 +888,8 @@ fn a_keystroke_waits_for_a_dialog() {
     assert_eq!(global(&h, "$$x"), "", "the field was not left");
 }
 
-/// OnRecordRevert's script asks: the values stay until Yes.
+/// OnRecordRevert's script asks: the values are back already (SCR-04
+/// §2.4), whatever the answer.
 #[test]
 fn revert_waits_for_a_dialog() {
     let mut app = shop_app();
@@ -883,17 +897,18 @@ fn revert_waits_for_a_dialog() {
     on_layout(&mut app, trigger(event::RECORD_REVERT, 90));
     let mut h = harness_for(app);
     h.run_steps(3);
-    retype(&mut h, 2, "S");
-    h.key_press(egui::Key::Tab);
-    h.run_steps(3);
-    for (answer, size) in [("No", "S"), ("Yes", "M")] {
-        h.state_mut().revert_record();
+    for answer in ["No", "Yes"] {
+        retype(&mut h, 2, "S");
+        h.key_press(egui::Key::Tab);
         h.run_steps(3);
         assert_eq!(invoice(&h, "Size"), "S");
+        h.state_mut().revert_record();
+        h.run_steps(3);
+        assert_eq!(invoice(&h, "Size"), "M");
         choose(&mut h, answer);
-        assert_eq!(invoice(&h, "Size"), size);
+        assert_eq!(invoice(&h, "Size"), "M");
+        assert!(h.state().editing.is_none());
     }
-    assert!(h.state().editing.is_none());
     assert_eq!(global(&h, "$$r"), "2");
 }
 

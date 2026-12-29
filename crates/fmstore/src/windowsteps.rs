@@ -48,11 +48,21 @@ pub fn resize_to_fit(cur: [i32; 4], size: Option<(i32, i32)>) -> [i32; 4] {
 }
 
 /// The name of a window New Window opens without one (SCR-11 §2.5:
-/// `nav - 2`): the front window's name, less a ` - …` suffix, then ` - `
-/// and the number of windows it makes (`open` + 1).
-pub fn new_window_name(front: &str, open: usize) -> String {
-    let base = front.rsplit_once(" - ").map_or(front, |b| b.0);
-    format!("{base} - {}", open + 1)
+/// `nav - 2`): the front window's name, less the number New Window gave
+/// it, then ` - ` and the number of windows it makes, `open` being the
+/// names of all the open ones; the next free number when a window has that
+/// name. A name that ends in a number of its own (`Orders - 2026`) keeps
+/// it, unless it is the name of the file `file` or of a window, numbered.
+pub fn new_window_name<S: AsRef<str>>(front: &str, open: &[S], file: &str) -> String {
+    let taken = |n: &str| open.iter().any(|w| w.as_ref().eq_ignore_ascii_case(n));
+    let base = front
+        .rsplit_once(" - ")
+        .filter(|(b, n)| n.parse::<u32>().is_ok() && (*b == file || taken(b)))
+        .map_or(front, |b| b.0);
+    (open.len() + 1..)
+        .map(|n| format!("{base} - {n}"))
+        .find(|n| !taken(n))
+        .unwrap_or_default()
 }
 
 /// Show Custom Dialog writes its input only for a button (pressed, from
@@ -257,8 +267,19 @@ mod tests {
 
     #[test]
     fn new_windows_and_fit() {
-        assert_eq!(new_window_name("nav", 1), "nav - 2");
-        assert_eq!(new_window_name("nav - 2", 2), "nav - 3");
+        assert_eq!(new_window_name("nav", &["nav"], "nav"), "nav - 2");
+        let two = ["nav", "nav - 2"];
+        assert_eq!(new_window_name("nav - 2", &two, "nav"), "nav - 3");
+        // `nav` was closed; then `nav - 2`, with `nav - 3` open.
+        assert_eq!(new_window_name("nav - 2", &two[1..], "nav"), "nav - 3");
+        let kept = ["nav", "nav - 3"];
+        assert_eq!(new_window_name("nav", &kept, "nav"), "nav - 4");
+        // A name's own number or words stay.
+        let named = ["Orders - 2026"];
+        assert_eq!(
+            new_window_name("Orders - 2026", &named, "nav"),
+            "Orders - 2026 - 2"
+        );
         assert_eq!(resize_to_fit([984, 1400, 5, 7], None), [984, 1400, 0, 0]);
         assert_eq!(
             resize_to_fit([1, 2, 5, 7], Some((300, 400))),

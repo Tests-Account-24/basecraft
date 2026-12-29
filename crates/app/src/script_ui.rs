@@ -37,11 +37,20 @@ pub fn t(key: &'static str) -> &'static str {
 pub enum After {
     New,
     Open,
+    /// Close Window on the last one: its triggers ran in the script.
+    CloseLast,
     Close,
+    Quit,
 }
 
 #[derive(Default)]
 pub struct State {
+    /// Open URL's dialog: the URL as the user edits it.
+    url: Option<String>,
+    /// The dialog of Save Records as PDF is open, in [`Self::print_dialog`].
+    pub(crate) pdf: Option<PdfAsk>,
+    /// Its answer, for the step.
+    pdf_done: Option<Answer>,
     /// Insert from Index: the value picked.
     pick: Option<usize>,
     /// Sort Records [With dialog]: the dialog was opened.
@@ -100,6 +109,18 @@ pub struct PrintChoice {
     pub setup: Option<print::PageSetup>,
 }
 
+/// The dialog of Save Records as PDF (PRN-01 §2.9).
+#[derive(Default)]
+pub(crate) struct PdfAsk {
+    /// The step's file, and whether its pages are added to it.
+    path: Option<String>,
+    append: bool,
+    /// « Ouverture automatique du fichier ».
+    open: bool,
+    /// The step waits for the answer.
+    step: bool,
+}
+
 impl PrintChoice {
     /// The Save Records as PDF step's stored source (PRN-02 v1.4 §2.1a):
     /// 2 the current record, 3–6 a blank record as formatted, with boxes,
@@ -155,6 +176,82 @@ pub(crate) fn alert(message: &str, buttons: &[&str]) -> script::Dialog {
     }
 }
 
+/// « Continuer l'exécution du script ? » after step `id` failed.
+fn goes_on(id: u16) -> script::Dialog {
+    let name = match i18n::french() {
+        true => script::text::step_name_fr(id),
+        false => fmp12::scripts::step_name(id),
+    }
+    .unwrap_or_default();
+    let text = match i18n::french() {
+        true => format!(
+            "L'action précédente du script “{name}” n'a pu être effectuée suite à une erreur. Continuer l'exécution du script ?"
+        ),
+        false => format!(
+            "The previous script step, “{name}”, could not be completed because of an error. Continue running the script?"
+        ),
+    };
+    alert(&text, &GO_ON.map(|(fr, en)| l(fr, en)))
+}
+
+const GO_ON: [(&str, &str); 2] = [("Continuer", "Continue"), ("Annuler", "Cancel")];
+
+/// [`error_alerts`], and those that depend on the step: a find's (FND-01
+/// §2.8), a folder import's (IO-06 §2.4), the PDF steps' (SCR-23 §2.5).
+// 🔸 A find's « Autre requête » is left out: its button would leave the
+// script in Find mode.
+// ponytail: 700 needs the number of files left out, which the engine drops.
+pub(crate) fn step_alerts(s: &fmp12::scripts::Step, code: u32) -> Vec<script::Dialog> {
+    use fmp12::scripts::id;
+    use fmstore::pdfsteps as pdf;
+    let own = |fr: &str| match i18n::french() {
+        true => fr.to_string(),
+        false => fmstore::english::english(fr),
+    };
+    let ok = |fr: &str| vec![alert(&own(fr), &["OK"])];
+    let find = matches!(
+        s.id,
+        id::PERFORM_FIND | CONSTRAIN_FOUND_SET | EXTEND_FOUND_SET | PERFORM_QUICK_FIND
+    );
+    let pdf_step = (pdf::CREATE_PDF..=pdf::OPEN_PDF).contains(&s.id);
+    // ponytail: a path in a variable shows as the variable's name.
+    let file = || {
+        let list = s.raw_params.get(&[128], 130);
+        let list = list.map(|b| script::files::decode_path_list(&b));
+        let first = list.unwrap_or_default().into_iter().next();
+        let first = first.unwrap_or_default();
+        let name = first.rsplit(['/', ':']).next().unwrap_or_default();
+        name.to_string()
+    };
+    let code16 = u16::try_from(code).unwrap_or(u16::MAX);
+    match code16 {
+        401 | 400 if find => {
+            let text = match code {
+                401 => "Aucun enregistrement ne correspond à ces critères de recherche.",
+                _ => {
+                    "Les critères de recherche fournis ne sont pas valides. Entrer une demande valide avant de poursuivre."
+                }
+            };
+            vec![alert(&own(text), &GO_ON.map(|(fr, en)| l(fr, en)))]
+        }
+        708 => ok(fmstore::folderimport::NONE_FOUND_ALERT),
+        pdf::NO_PDF_OPEN if pdf_step => ok(pdf::NO_PDF_OPEN_TEXT),
+        pdf::NOT_A_PDF if pdf_step => ok(pdf::NOT_A_PDF_TEXT),
+        pdf::PDF_ALREADY_OPEN if pdf_step => ok(pdf::PDF_ALREADY_OPEN_TEXT),
+        100 if pdf_step => {
+            let mut v = ok(&pdf::missing_text(&file()));
+            v.push(goes_on(s.id));
+            v
+        }
+        800 if pdf_step => ok(&pdf::cannot_create_text(&file())),
+        _ => error_alerts(code),
+    }
+}
+
+const CONSTRAIN_FOUND_SET: u16 = 126;
+const EXTEND_FOUND_SET: u16 = 127;
+const PERFORM_QUICK_FIND: u16 = 150;
+
 /// SCR-05 v1.1 §2.1: the alerts of a step's error with error capture
 /// off. 503 (and the codes the spec has not shown) give none.
 pub(crate) fn error_alerts(code: u32) -> Vec<script::Dialog> {
@@ -167,13 +264,7 @@ pub(crate) fn error_alerts(code: u32) -> Vec<script::Dialog> {
                 ),
                 &["OK"],
             ),
-            alert(
-                l(
-                    "L'action précédente du script “Exécuter script” n'a pu être effectuée suite à une erreur. Continuer l'exécution du script ?",
-                    "The previous script step, “Perform Script”, could not be completed because of an error. Continue running the script?",
-                ),
-                &[l("Continuer", "Continue"), l("Annuler", "Cancel")],
-            ),
+            goes_on(1),
         ],
         201 => vec![alert(
             l(
@@ -193,7 +284,7 @@ impl App {
     /// Does what `r` asks; the answer once done (`None`: next frame).
     pub fn ui_request(&mut self, ctx: &egui::Context, r: &UiRequest) -> Option<Answer> {
         match r {
-            UiRequest::OpenUrl { url, .. } => self.confirm_url(ctx, url),
+            UiRequest::OpenUrl { url, dialog } => self.confirm_url(ctx, url, *dialog),
             UiRequest::Sort => {
                 if !self.steps_ui.sort_open {
                     self.steps_ui.sort_open = true;
@@ -281,7 +372,19 @@ impl App {
                     pages: *pages,
                     ..PrintChoice::of_pdf_source(*source)
                 };
-                Some(self.save_pdf_as(ctx, path.as_deref(), *dialog, *append, &c))
+                if !dialog {
+                    return Some(self.save_pdf_as(ctx, path.as_deref(), false, *append, &c));
+                }
+                if self.steps_ui.pdf.is_none() && self.steps_ui.pdf_done.is_none() {
+                    self.steps_ui.print_dialog = Some(c);
+                    self.steps_ui.pdf = Some(PdfAsk {
+                        path: path.clone(),
+                        append: *append,
+                        step: true,
+                        ..PdfAsk::default()
+                    });
+                }
+                self.steps_ui.pdf_done.take()
             }
             UiRequest::SaveExcel {
                 path,
@@ -295,7 +398,7 @@ impl App {
                 Some(self.write_output(ctx, path.as_deref(), *dialog, "xlsx", bytes))
             }
             UiRequest::ExportField { path, text } => {
-                let bytes = text.replace('\r', "\r\n").into_bytes();
+                let bytes = script::io::utf16_text(text);
                 Some(self.write_output(ctx, path.as_deref(), path.is_none(), "txt", bytes))
             }
             // A stored path is used with no dialog.
@@ -359,17 +462,13 @@ impl App {
             }
             UiRequest::NewFile => self.after_run(After::New),
             UiRequest::OpenFile => self.after_run(After::Open),
-            UiRequest::CloseFile => self.after_run(After::Close),
+            UiRequest::CloseFile => self.after_run(self.what_closes()),
             // SCH-05 v1.2 X10: the file's window opens in front; the script
             // goes on in this file's window.
             UiRequest::ShowFile { path } => {
                 #[cfg(not(target_arch = "wasm32"))]
-                if !self.others.iter().chain([&*self]).any(|a| a.is_file(path)) {
-                    let mut a = App::default();
-                    a.load_path(path);
-                    // SCH-05 v1.4: in front of every file's windows.
-                    a.win.z = script::stack_stamp();
-                    self.others.push(a);
+                if !self.is_file(path) {
+                    self.show_file(path);
                 }
                 #[cfg(target_arch = "wasm32")]
                 let _ = path;
@@ -404,20 +503,21 @@ impl App {
                 ctx.request_repaint();
                 Some(Answer::Continue)
             }
-            UiRequest::Adjust(a) if ctx.embed_viewports() => {
-                // The page stays as it is; a window drawn in it follows.
-                self.wins.adjust = Some((self.front_name(), *a));
-                Some(Answer::Continue)
-            }
+            // Done when the window is next drawn (`App::windows_frame`); in
+            // the browser the page stays as it is, a window in it follows.
             UiRequest::Adjust(a) => {
-                let cmd = match a {
-                    Adjust::Maximize => egui::ViewportCommand::Maximized(true),
-                    Adjust::Minimize | Adjust::Hide => egui::ViewportCommand::Minimized(true),
-                    Adjust::Restore | Adjust::ResizeToFit => {
-                        egui::ViewportCommand::Maximized(false)
+                match a {
+                    // SCR-16 §2.3: hidden, not minimised, and still the
+                    // current window.
+                    Adjust::Hide => drop(self.wins.hidden.insert(self.win.id)),
+                    a => {
+                        self.wins.hidden.remove(&self.win.id);
+                        if *a == Adjust::ResizeToFit {
+                            self.fit_window(ctx);
+                        }
+                        self.wins.adjust = Some((self.win.id, *a));
                     }
-                };
-                ctx.send_viewport_cmd(cmd);
+                }
                 Some(Answer::Continue)
             }
         }
@@ -482,20 +582,40 @@ impl App {
         Some(Answer::Continue)
     }
 
+    /// What the waiting step closes. A button's own step is not known here:
+    /// Close File.
+    // ponytail: Exit Application on a button closes this file only; a
+    // request of its own from the engine would tell.
+    fn what_closes(&self) -> After {
+        use fmstore::scripts as id;
+        let at = self.active.as_ref().and_then(|a| a.run.current());
+        let step = at.and_then(|(s, pc)| {
+            let mut all = self.engine.iter().flat_map(|e| &e.scripts);
+            all.find(|x| x.id == s)?.steps.get(pc)
+        });
+        match step.map(|s| s.id) {
+            Some(id::CLOSE_WINDOW) => After::CloseLast,
+            // No window of the browser's to close.
+            Some(id::EXIT_APPLICATION) if !cfg!(target_arch = "wasm32") => After::Quit,
+            _ => After::Close,
+        }
+    }
+
     /// New / Open / Close File once the script has ended (they replace
     /// the open file).
     pub fn script_ui_frame(&mut self, ctx: &egui::Context) {
+        self.measure_windows(ctx);
         if self.active.is_some() {
             return;
         }
+        // Of a script that was stopped meanwhile.
+        (self.steps_ui.url, self.steps_ui.pdf_done) = (None, None);
         match self.steps_ui.after.take() {
             Some(After::Open) => self.open_dialog(ctx),
-            Some(After::Close) => {
-                *self = App {
-                    incoming: self.incoming.clone(),
-                    ..Default::default()
-                };
-            }
+            // As the user does: changes are written, or asked about.
+            Some(After::CloseLast) => self.close_file(),
+            Some(After::Close) => self.close_all(),
+            Some(After::Quit) => self.leaving.quit = true,
             Some(After::New) => match crate::prefs::new_file("Table 1") {
                 Ok(b) => self.open("Untitled".into(), b),
                 Err(e) => self.error = Some(e),
@@ -504,29 +624,56 @@ impl App {
         }
     }
 
-    /// Open URL: FileMaker hands the URL to the OS; BaseCraft asks first.
-    fn confirm_url(&mut self, ctx: &egui::Context, url: &str) -> Option<Answer> {
-        let lower = url.trim().to_lowercase();
-        if !SCHEMES.iter().any(|s| lower.starts_with(s)) {
+    /// Open URL: FileMaker hands the URL to the OS, after its dialog when
+    /// the step has one; without, BaseCraft asks first all the same.
+    fn confirm_url(&mut self, ctx: &egui::Context, url: &str, dialog: bool) -> Option<Answer> {
+        let opens = |url: &str| {
+            let lower = url.trim().to_lowercase();
+            SCHEMES.iter().any(|s| lower.starts_with(s))
+        };
+        if !opens(url) {
             return Some(Answer::Cancel);
         }
+        let mut shown = self.steps_ui.url.take().unwrap_or_else(|| url.to_string());
+        let answer = match dialog {
+            true => Self::url_dialog(ctx, &mut shown),
+            false => allow(
+                ctx,
+                l("Ouvrir une adresse", "Open an address"),
+                l(
+                    "Un script veut ouvrir cette adresse :",
+                    "A script wants to open this address:",
+                ),
+                url,
+            ),
+        };
+        let Some(yes) = answer else {
+            self.steps_ui.url = Some(shown);
+            return None;
+        };
+        // What the user typed is checked as the step's URL is.
+        if !yes || !opens(&shown) {
+            return Some(Answer::Cancel);
+        }
+        if !open_url(shown.trim()) {
+            self.error = Some(url_refused());
+            return Some(Answer::Cancel);
+        }
+        self.steps_ui.opened = Some(shown.trim().to_string());
+        Some(Answer::Continue)
+    }
+
+    /// VIS-74: FileMaker's « Options « Ouvrir URL » », a 366 × 99 px WPF
+    /// dialog; the URL can be changed in its box. True for OK.
+    fn url_dialog(ctx: &egui::Context, shown: &mut String) -> Option<bool> {
         let mut answer = None;
-        // VIS-74: FileMaker's « Options « Ouvrir URL » », a 366 × 99 px
-        // WPF dialog; the URL shown in its box (edits are not kept).
         let title = t("“Open URL” Options");
         let shut = crate::wpf::dialog(ctx, "open_url", title, [366.0, 99.0], |ui| {
             use crate::wpf::{self, at};
             let o = wpf::origin(ui);
             crate::chrome::region(ui, at(o, [11.0, 35.0, 343.0, 52.0]), "URL");
             wpf::group(ui, o, [11.0, 35.0, 343.0, 52.0], "URL", wpf::BG);
-            let mut shown = url.to_string();
-            wpf::text_box(
-                ui,
-                at(o, [23.0, 53.0, 318.0, 22.0]),
-                &mut shown,
-                "URL",
-                true,
-            );
+            wpf::text_box(ui, at(o, [23.0, 53.0, 318.0, 22.0]), shown, "URL", true);
             if wpf::button(ui, at(o, [214.0, 97.0, 66.0, 22.0]), t("OK"), true, true).clicked() {
                 answer = Some(true);
             }
@@ -535,42 +682,16 @@ impl App {
                 answer = Some(false);
             }
         });
-        if shut {
-            answer = Some(false);
-        }
-        let yes = answer?;
-        if yes {
-            if !open_url(url.trim()) {
-                self.error = Some(url_refused());
-                return Some(Answer::Cancel);
-            }
-            self.steps_ui.opened = Some(url.trim().to_string());
-        }
-        Some(if yes {
-            Answer::Continue
-        } else {
-            Answer::Cancel
-        })
+        if shut { Some(false) } else { answer }
     }
 
     /// A data file step writes outside the file's folder: ask first.
     fn confirm_file(&mut self, ctx: &egui::Context, path: &str) -> Option<Answer> {
-        let mut answer = None;
-        egui::Modal::new(egui::Id::NULL.with("confirm_file")).show(ctx, |ui| {
-            ui.set_max_width(480.0);
-            ui.heading(t("Write a file"));
-            ui.label(t("A script wants to write outside the file's folder:"));
-            ui.monospace(path);
-            ui.horizontal(|ui| {
-                if ui.button(t("Allow")).clicked() {
-                    answer = Some(Answer::Continue);
-                }
-                if ui.button(t("Cancel")).clicked() {
-                    answer = Some(Answer::Cancel);
-                }
-            });
-        });
-        answer
+        let what = t("A script wants to write outside the file's folder:");
+        Some(match allow(ctx, t("Write a file"), what, path)? {
+            true => Answer::Continue,
+            false => Answer::Cancel,
+        })
     }
 
     fn pick_index(&mut self, ctx: &egui::Context, values: &[String]) -> Option<Answer> {
@@ -693,14 +814,33 @@ impl App {
         }
     }
 
-    /// Save Records as PDF; `append`: after the pages of the PDF already
-    /// at `path` (a new file when there is none).
-    fn save_pdf(&mut self, ctx: &egui::Context, path: Option<&str>, dialog: bool, append: bool) {
-        self.save_pdf_as(ctx, path, dialog, append, &PrintChoice::default());
+    /// Save Records as PDF, after its dialog: asks where.
+    fn save_pdf_asked(&mut self, ctx: &egui::Context, p: &PdfAsk, c: &PrintChoice) -> Answer {
+        #[cfg(not(target_arch = "wasm32"))]
+        if p.open {
+            let name = self.doc.as_ref().map_or("Untitled", |d| d.name.as_str());
+            let d = rfd::FileDialog::new()
+                .add_filter("pdf", &["pdf"])
+                .set_file_name(format!("{name}.pdf"));
+            let Some(at) = crate::launch::save_file(d) else {
+                return Answer::Cancel;
+            };
+            let a = self.save_pdf_as(ctx, at.to_str(), false, false, c);
+            if matches!(a, Answer::Continue) {
+                if let Err(e) = print_file(&at, true) {
+                    self.error = Some(e);
+                }
+                self.steps_ui.printed = Some((at, true));
+            }
+            return a;
+        }
+        self.save_pdf_as(ctx, p.path.as_deref(), true, p.append, c)
     }
 
-    /// [`Self::save_pdf`] of the records and appearance `c`. A PDF pages
-    /// cannot be added to is left as it is: SCR-23 §2.5's error 830.
+    /// Save Records as PDF of the records and appearance `c`; `append`:
+    /// after the pages of the PDF already at `path` (a new file when there
+    /// is none). A PDF pages cannot be added to is left as it is: SCR-23
+    /// §2.5's error 830.
     pub(crate) fn save_pdf_as(
         &mut self,
         ctx: &egui::Context,
@@ -778,17 +918,28 @@ impl App {
 
     /// File › Print…: FileMaker's own controls (PRN-01 v1.9 §2.8), then on
     /// OK the PDF goes to the system viewer, whose Print dialog has the
-    /// printer, the range and the copies.
+    /// printer, the range and the copies. Save Records as PDF has the same
+    /// controls ([`State::pdf`]); its e-mail box and *Options...* are left
+    /// out.
     pub(crate) fn print_dialog(&mut self, ctx: &egui::Context) {
         let Some(c) = self.steps_ui.print_dialog.as_mut() else {
             return;
         };
+        let mut pdf = self.steps_ui.pdf.as_mut();
         let mut close = None;
-        let shut = crate::wpf::dialog(ctx, "print", l("Imprimer", "Print"), [430.0, 180.0], |ui| {
+        let title = match pdf {
+            Some(_) => l("Enregistrer en PDF", "Save Records as PDF"),
+            None => l("Imprimer", "Print"),
+        };
+        let shut = crate::wpf::dialog(ctx, "print", title, [430.0, 180.0], |ui| {
             use crate::wpf::{self, INK, at};
             // Client coordinates (the title bar is above them).
             let o = ui.max_rect().min;
-            wpf::text(ui, o, 16.0, 20.0, l("Imprimer :", "Print:"), INK);
+            let what = match pdf {
+                Some(_) => l("Enregistrer :", "Save:"),
+                None => l("Imprimer :", "Print:"),
+            };
+            wpf::text(ui, o, 16.0, 20.0, what, INK);
             let choices = [
                 (
                     PrintRecords::Found,
@@ -850,7 +1001,18 @@ impl App {
                 "L'imprimante, l'étendue et les copies : dans la boîte Imprimer du système.",
                 "Printer, range and copies: in the system's Print dialog.",
             );
-            wpf::text(ui, o, 16.0, 116.0, note, wpf::INK_OFF);
+            match &mut pdf {
+                // An added page changes the step's own file, not opened.
+                Some(p) if !p.append && !cfg!(target_arch = "wasm32") => {
+                    let open = l(
+                        "Ouverture automatique du fichier",
+                        "Automatically open file",
+                    );
+                    wpf::check(ui, o, 16.0, 116.0, open, &mut p.open, true);
+                }
+                Some(_) => {}
+                None => drop(wpf::text(ui, o, 16.0, 116.0, note, wpf::INK_OFF)),
+            }
             if wpf::button(ui, at(o, [254.0, 146.0, 75.0, 22.0]), "OK", true, true).clicked() {
                 close = Some(true);
             }
@@ -863,9 +1025,18 @@ impl App {
             close = Some(false);
         }
         let Some(ok) = close else { return };
-        let c = self.steps_ui.print_dialog.take();
-        if let Some(c) = c.filter(|_| ok) {
-            self.print_as(ctx, true, &c);
+        let c = self.steps_ui.print_dialog.take().filter(|_| ok);
+        let pdf = self.steps_ui.pdf.take();
+        let done = match (&c, &pdf) {
+            (Some(c), Some(p)) => self.save_pdf_asked(ctx, p, c),
+            (Some(c), None) => {
+                self.print_as(ctx, true, c);
+                Answer::Continue
+            }
+            (None, _) => Answer::Cancel,
+        };
+        if pdf.is_some_and(|p| p.step) {
+            self.steps_ui.pdf_done = Some(done);
         }
     }
 
@@ -1026,7 +1197,7 @@ impl App {
     }
 
     /// File › Save/Send Records As › Excel… or PDF…: asks where.
-    pub(crate) fn save_records_as(&mut self, ctx: &egui::Context, excel: bool) {
+    pub(crate) fn save_records_as(&mut self, _ctx: &egui::Context, excel: bool) {
         // The set's « Autoriser l'exportation », and for a PDF 🔸 « Autoriser
         // l'impression » (as the CLI's print-pdf); the steps check theirs.
         if self.doc.as_ref().is_some_and(|d| match excel {
@@ -1036,7 +1207,8 @@ impl App {
             return self.deny();
         }
         if !excel {
-            self.save_pdf(ctx, None, true, false);
+            self.steps_ui.print_dialog = Some(PrintChoice::default());
+            self.steps_ui.pdf = Some(PdfAsk::default());
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1167,6 +1339,26 @@ impl App {
             }
         }
     }
+}
+
+/// BaseCraft's own question before a script acts on `it` outside the file.
+fn allow(ctx: &egui::Context, title: &str, what: &str, it: &str) -> Option<bool> {
+    let mut answer = None;
+    egui::Modal::new(egui::Id::NULL.with("confirm_file")).show(ctx, |ui| {
+        ui.set_max_width(480.0);
+        ui.heading(title);
+        ui.label(what);
+        ui.monospace(it);
+        ui.horizontal(|ui| {
+            if ui.button(t("Allow")).clicked() {
+                answer = Some(true);
+            }
+            if ui.button(t("Cancel")).clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    answer
 }
 
 /// The portal of `l` that `o` is in, directly or in a group.

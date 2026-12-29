@@ -1979,20 +1979,8 @@ recherche enregistrée ou en modifier les critères de recherche.",
         if !self.revertible() {
             return;
         }
-        if !self.record_revert() {
-            // What was to follow the revert follows it then.
-            let next = self.leaving.again.take();
-            self.or_later(false, move |a| {
-                a.revert_record();
-                a.leaving.again = next;
-                a.go_on(a.editing.is_none());
-            });
-            return;
-        }
-        // OnRecordRevert's script may move, commit or delete the record.
-        if !self.revertible() {
-            return;
-        }
+        // Its script runs once the values are back (SCR-04 §2.4).
+        self.fire(fmp12::triggers::event::RECORD_REVERT);
         self.revert_typing();
         self.m8.drafts.clear();
         // Other files' records go back with it (a portal's rows), or alone.
