@@ -846,12 +846,12 @@ fn content(page: &PdfPage, setup: &PageSetup, fonts: &mut [FontUse], sizes: Size
         sizes,
         ..Out::default()
     };
-    o.s += &rect(&Bounds {
+    o.s += &rect(&setup.printable.unwrap_or(Bounds {
         top: setup.margin,
         left: setup.margin,
         bottom: setup.height - setup.margin,
         right: setup.width - setup.margin,
-    });
+    }));
     for g in &page.groups {
         let b = &g.bounds;
         o.s += "q\r\n";
@@ -1809,7 +1809,7 @@ fn emit_fonts(w: &mut Writer, fonts: &[FontUse]) {
                 ("Type", "/Font".into()),
                 ("Subtype", "/CIDFontType2".into()),
                 ("BaseFont", name.clone()),
-                ("DW", "1000".into()),
+                ("DW", "750".into()),
                 ("W", wa),
                 ("CIDSystemInfo", r(info)),
                 ("FontDescriptor", r(desc)),

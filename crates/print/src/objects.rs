@@ -5,6 +5,7 @@
 use calc::Value;
 use engine::Database;
 use fmp12::layouts::{Condition, LayoutObject, op};
+use fmp12::schema::{DataType, FieldKind};
 use fmp12::theme::{self, prop};
 use fmstore::layouts::{CondStyle, Effects};
 
@@ -82,7 +83,14 @@ fn self_value(db: &Database, o: &LayoutObject, c: Context) -> Value {
 /// formula, or a value condition testing `Self` against its stored
 /// operand (key `05`) through [`value_test`]. A failed evaluation is false;
 /// so is a condition without `05` (pasted as XML, LAY-05 v1.3 §2.6).
-pub fn holds(db: &Database, k: &Condition, value: &Value, c: Context) -> bool {
+/// `ty`: the type of the object's field, which the values typed are read by.
+pub fn holds(
+    db: &Database,
+    k: &Condition,
+    value: &Value,
+    ty: Option<DataType>,
+    c: Context,
+) -> bool {
     let Some(calc) = &k.calc else {
         return false;
     };
@@ -98,13 +106,13 @@ pub fn holds(db: &Database, k: &Condition, value: &Value, c: Context) -> bool {
                 .calc_source(calc, c.to)
                 .ok()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| literal(&k.value1));
+                .unwrap_or_else(|| typed(&k.value1, ty));
             // A whole test on `Self`: value conditions BaseCraft wrote
             // before LAY-05 (FileMaker stores the operand only).
             if x.contains("Self") {
                 Some(x)
             } else {
-                value_test(k.op, &x, &literal(&k.value2))
+                value_test(k.op, &x, &typed(&k.value2, ty))
             }
         }
     };
@@ -119,8 +127,27 @@ pub fn holds(db: &Database, k: &Condition, value: &Value, c: Context) -> bool {
     .is_some_and(|v| v.truth())
 }
 
-/// A stored value (`01`, `06`) as an operand: a month/day/year date as
-/// `Date`, a number as it is, else quoted text.
+/// A stored value (`01`, `06`) as an operand for a field of type `ty`
+/// (LAY-05 §2.2): read in the file's formats, as `fmformula::script_calc`
+/// builds it; a date is stored as month/day/year (§2.4).
+fn typed(s: &str, ty: Option<DataType>) -> String {
+    let number = s.bytes().any(|b| b.is_ascii_digit());
+    let read = match ty {
+        Some(DataType::Text) => return quoted(s),
+        Some(DataType::Number) if number => "GetAsNumber",
+        Some(DataType::Time) if number => "GetAsTime",
+        Some(DataType::Timestamp) if number => "GetAsTimestamp",
+        _ => return literal(s),
+    };
+    format!("{read} ( {} )", quoted(s))
+}
+
+fn quoted(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// [`typed`] without a type: a month/day/year date as `Date`, a number as
+/// it is, else quoted text.
 fn literal(s: &str) -> String {
     let t = s.trim();
     let digits = |p: &&str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
@@ -132,7 +159,7 @@ fn literal(s: &str) -> String {
     if !t.is_empty() && t.parse::<f64>().is_ok() {
         return t.to_string();
     }
-    format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\""))
+    quoted(t)
 }
 
 /// LAY-05 §2.2: « Value is » operator `op` between `Self` and `x` (`y`:
@@ -165,11 +192,16 @@ fn value_test(op: u64, x: &str, y: &str) -> Option<String> {
 /// icon colour is never applied (🔸).
 pub fn conditional_style(db: &Database, o: &LayoutObject, value: &Value, c: Context) -> Vec<u8> {
     let mut style = CondStyle::default();
+    let ty = o.field.and_then(|(to, f, _)| {
+        let f = db.table_of((to & 0xFFF) as u32)?.field(f as u32)?;
+        // (A summary's is not known.)
+        (f.kind != FieldKind::Summary).then_some(f.data_type)
+    });
     for k in &o.conditions {
         let Some(fx) = Effects::decode(&k.format).filter(Effects::is_on) else {
             continue;
         };
-        if holds(db, k, value, c) {
+        if holds(db, k, value, ty, c) {
             style = style.then(fx.style());
         }
     }

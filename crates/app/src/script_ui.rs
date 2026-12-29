@@ -659,6 +659,7 @@ impl App {
         let opts = print::PrintOptions {
             first_page: c.first_page.trim().parse().unwrap_or(1),
             appearance,
+            blank: c.records == PrintRecords::Blank,
             pages: c.pages,
             references: Some(&references),
             tr,
