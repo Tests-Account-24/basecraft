@@ -975,9 +975,10 @@ mod tests {
         let text = "Ceci est un texte assez long pour passer sur plusieurs lignes \
                     Anticonstitutionnellementanticonstitutionnellement fin";
         let mut styled = engine::Styled::plain(text);
-        let mut bold = fmstore::styled::CharStyle::default();
+        let mut bold = fmstore::styled::CharStyle::plain(12, [0, 0, 0, 255]);
         bold.set_face_attr(fmstore::styled::mask::BOLD, true);
-        styled.chars = vec![(0, bold), (4, Default::default())];
+        let plain = fmstore::styled::CharStyle::plain(12, [0, 0, 0, 255]);
+        styled.chars = vec![(0, bold), (4, plain)];
         let r = Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(200.0, 160.0));
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(Default::default(), |ui| {
@@ -996,7 +997,8 @@ mod tests {
         for (t, clip) in texts {
             assert!(t.galley.rows.len() >= 4, "{} rows", t.galley.rows.len());
             assert!(t.galley.rect.width() <= inner.width() + 0.5);
-            assert!((t.pos.x + t.galley.rect.left() - inner.left()).abs() < 0.6);
+            // (Bold without a bold face: a second copy 0.6 to the right.)
+            assert!((t.pos.x + t.galley.rect.left() - inner.left()).abs() < 0.7);
             assert!((t.pos.y + t.galley.rect.top() - inner.top()).abs() < 0.6);
             assert!(clip.right() <= inner.right() && clip.bottom() <= r.bottom() - 4.0);
         }

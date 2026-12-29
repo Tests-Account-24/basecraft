@@ -882,7 +882,7 @@ fn symbol(
 ) -> Option<String> {
     // LAY-09 §2.3: FileMaker stores the symbols it inserts as numbers.
     let number = name.parse().ok().and_then(fmp12::layouts::symbol_get);
-    let name = number.or(Some(name).filter(|_| by_name))?;
+    let name = number.or(by_name.then_some(name))?;
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric()) {
         return None;
     }
