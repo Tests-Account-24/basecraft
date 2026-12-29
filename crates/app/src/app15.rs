@@ -19,7 +19,11 @@ use crate::{App, Mode, View, i18n};
 pub const REPO: &str = "https://github.com/ripleyXLR8/basecraft#readme";
 pub const DOCS: &str = "https://github.com/ripleyXLR8/basecraft/tree/main/docs";
 pub const ISSUES: &str = "https://github.com/ripleyXLR8/basecraft/issues";
+#[cfg(not(target_arch = "wasm32"))]
 const LICENSE_URL: &str = "https://github.com/ripleyXLR8/basecraft/blob/main/LICENSE";
+/// Published beside the page, with the crates' and fonts' licences (pages.yml).
+#[cfg(target_arch = "wasm32")]
+const LICENSE_URL: &str = "LICENSE.txt";
 const THANKS_URL: &str = "https://github.com/ripleyXLR8/basecraft/blob/main/ATTRIBUTION.md";
 
 fn l(fr: &'static str, en: &'static str) -> &'static str {

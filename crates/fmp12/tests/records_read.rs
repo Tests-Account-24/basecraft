@@ -140,12 +140,6 @@ fn files() -> Vec<PathBuf> {
             }
         }
     }
-    // The 36 MB fixture of `perf_large_file` (30 000 + 4 × 10 000
-    // records), when a run built it.
-    let perf = std::env::temp_dir().join("basecraft_perf_fixture_v3.fmp12");
-    if perf.is_file() {
-        out.push(perf);
-    }
     out
 }
 

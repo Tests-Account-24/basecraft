@@ -1225,7 +1225,10 @@ fn print_file(path: &std::path::Path, dialog: bool) -> Result<(), String> {
         use std::process::Command;
         if !dialog {
             #[cfg(target_os = "windows")]
+            use std::os::windows::process::CommandExt;
+            #[cfg(target_os = "windows")]
             let r = Command::new("powershell")
+                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW: no console flashes
                 .args([
                     "-NoProfile",
                     "-NonInteractive",

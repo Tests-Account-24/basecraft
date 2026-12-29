@@ -8,6 +8,12 @@
 | `crates/fmp12/tests/fixtures/ear/*.fmp12` | Encrypted test files (encryption at rest) | BaseCraft contributors | MIT (this repository) | `blank.fmp12` above, encrypted by FileMaker Server 26's `FMDeveloperTool --enableEncryption` with test passphrases (see `crates/fmp12/tests/ear.rs`) |
 | `crates/fmp12/tests/fixtures/secure/**` | Test files with secure container storage, plain and encrypted, and their container files | BaseCraft contributors | MIT (this repository) | Built with `basecraft-cli` (three small container files), then `FMDeveloperTool --enableEncryption` / `--removeEncryption` (see `docs/FORMAT.md`, secure storage) |
 | `crates/fmp12/src/collate.rs` weights, `crates/fmp12/tests/fixtures/compiled.tsv` | Collation weights of names, compiled calculations | BaseCraft contributors | MIT (this repository) | Measured by giving FileMaker Pro 26 our own field names and calculation expressions (`tools/oracle/compile_snippet.py`, `compile_exprs.txt`, `crates/calc/tests/oracle.tsv`) and reading the bytes it wrote |
+| `crates/collate/data/*.tsv`, except `compositions.tsv` | Collation weights of 63,487 characters, the differences of the index languages, contractions and language names; built into the programs | Values: FileMaker Pro 26's behaviour. Tables: BaseCraft contributors | MIT (this repository) | Observed by the clean-room analyst (specification REC-03c): characters indexed by FileMaker Pro 26 in each index language, and the keys read from the index of the file; no Unicode collation data was used. The names of the languages come from Claris's public help pages |
+| `crates/collate/data/compositions.tsv` | Canonical compositions of Latin, Greek and Cyrillic letters; built into the programs | Unicode Character Database 15.0 | Unicode's own licence | Written out with Python's `unicodedata` |
+| `crates/print/src/chart_themes.rs` | The 40 colours and the name of each of FileMaker Pro 26's 20 chart colour themes; built into the programs | Colours: FileMaker Pro 26 (Claris). Table: BaseCraft contributors | MIT (this repository) for the table | Measured by the clean-room analyst (specification CHT-02); the English names are translations of the French ones |
+| `docs/reference/functions.txt`, `get_functions.txt`, `script_triggers.txt`, `layout_objects.txt`, `control_styles.txt` | Names of FileMaker Pro 26's functions, `Get` flags, triggers, layout objects and control styles, with ids for the last three; the two function lists are built into the programs, the others are read by tests | FileMaker Pro 26 (Claris) | Names used for compatibility; not BaseCraft's work | Names taken from the text strings of FileMaker Pro's `DBEngine.dll`; ids decoded from files (see "How each list was made" in `docs/COVERAGE.md`) |
+| `docs/reference/script_steps.txt` | Ids and names of FileMaker Pro 26's script steps; built into the programs | FileMaker Pro 26 (Claris) | Names used for compatibility; not BaseCraft's work | Read from the XML FileMaker Pro 26 exports of a file holding every step id (`tools/oracle/step_ids.py`) |
+| `docs/reference/error_codes.txt` | FileMaker Pro 26's error codes, numbers only; read by tests | FileMaker Pro 26 (Claris) | Numbers used for compatibility; not BaseCraft's work | The code column of Claris's public error code page, compared with the error messages in `DBEngine.dll`; no description copied |
 | `crates/fmp12` sector and chunk layer | Format notes | [fmptools](https://github.com/evanmiller/fmptools) by Evan Miller | MIT | Public notes and source used as a starting point; see `docs/FORMAT.md` |
 
 Rust dependencies (listed in `Cargo.lock`) keep their own licences; CI's
@@ -15,6 +21,8 @@ cargo-deny step checks them against `deny.toml`. They include egui's
 bundled fonts (Ubuntu Light under the Ubuntu Font Licence 1.0, Hack under
 MIT and Bitstream Vera terms, Noto Emoji under the OFL 1.1), which the web version and PDF output use.
 
-BaseCraft contains no Claris code, binaries, artwork, themes, templates or
+BaseCraft contains no Claris code, binaries, artwork, layout themes, templates or
 documentation text. Test fixtures derived from FileMaker starter templates
 are never committed; the tests that use them are skipped when they are absent.
+Names, numbers and colours BaseCraft shares with FileMaker Pro for compatibility,
+such as those of the lists above, do come from it.

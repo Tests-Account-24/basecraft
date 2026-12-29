@@ -40,7 +40,8 @@
 //! - **Recovery output.** Every mode is rebuilt compactly with
 //!   [`build_items`] (full pages, counter restarted at
 //!   [`crate::copies::LOW_COUNTER`]), except *Analyser les blocs* with both
-//!   analysis boxes off: the kept pages are then copied as they are, in key
+//!   analysis boxes, the index and the cache box off (🔸 one of these two
+//!   on: rebuilt, so that it is done): the kept pages are then copied as they are, in key
 //!   order, with their stamps, under a new page 1 (not compacted, the
 //!   counter below the stamps, R14). 🔸 The spec's default output (51) is
 //!   less dense than its logical copy (48); no fill rule is given, so both
@@ -571,7 +572,13 @@ impl Options {
     }
 
     fn compacted(&self) -> bool {
-        self.mode != Mode::Rebuild || self.schema || self.structure
+        // A copy of the pages as they are holds neither new indexes nor the
+        // cleared settings.
+        self.mode != Mode::Rebuild
+            || self.schema
+            || self.structure
+            || self.indexes
+            || self.clear_cache
     }
 }
 

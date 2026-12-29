@@ -375,13 +375,15 @@ fn command_within(program: &str, args: &[&str], limit: Duration) -> Option<Strin
     if cfg!(target_arch = "wasm32") {
         return None;
     }
-    let mut child = std::process::Command::new(program)
-        .args(args)
+    let mut run = std::process::Command::new(program);
+    run.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(Stdio::null());
+    // The app has no console on Windows: `reg` would open one.
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut run, 0x0800_0000); // CREATE_NO_WINDOW
+    let mut child = run.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     let (done, wait) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

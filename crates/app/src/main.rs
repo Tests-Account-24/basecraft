@@ -8,6 +8,10 @@
 //! Workspace (`workspace.rs`) edits scripts. File › Save writes records,
 //! layouts and scripts back to the `.fmp12`.
 
+// No console window beside the released app; its messages go to `crash.log`
+// ([`log_failure`]).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
@@ -7423,6 +7427,15 @@ fn creator(app: App) -> eframe::AppCreator<'static> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
+    let log = prefs::dir().map(|d| d.join("crash.log"));
+    let crash = log.clone();
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |why| {
+        if let Some(f) = &crash {
+            log_failure(f, &why.to_string());
+        }
+        print(why);
+    }));
     calc::functions::read_system_locale();
     let mut app = App::default();
     let start = prefs::get();
@@ -7438,14 +7451,52 @@ fn main() -> eframe::Result {
     if let Some(icon) = icon() {
         viewport = viewport.with_icon(icon);
     }
-    eframe::run_native(
+    let ran = eframe::run_native(
         "BaseCraft",
         eframe::NativeOptions {
             viewport,
             ..Default::default()
         },
         creator(app),
-    )
+    );
+    if let Err(e) = &ran {
+        if let Some(f) = &log {
+            log_failure(f, &e.to_string());
+        }
+        // Started from the desktop, nothing else would tell the user.
+        #[cfg(any(windows, target_os = "macos"))]
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("BaseCraft")
+            .set_description(e.to_string())
+            .show();
+    }
+    ran
+}
+
+/// Adds why BaseCraft stopped to `log`; what it prints is lost without a
+/// console. A file past 1 MB starts again.
+#[cfg(not(target_arch = "wasm32"))]
+fn log_failure(log: &std::path::Path, why: &str) {
+    use std::io::Write;
+    if let Some(dir) = log.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let long = std::fs::metadata(log).is_ok_and(|m| m.len() > 1 << 20);
+    let mut open = std::fs::OpenOptions::new();
+    match long {
+        true => open.write(true).truncate(true),
+        false => open.append(true).create(true),
+    };
+    if let Ok(mut f) = open.open(log) {
+        let (version, os) = (env!("CARGO_PKG_VERSION"), std::env::consts::OS);
+        // UTC: the local offset asks another program, not from a panic.
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let at = fmstore::recover::LogTime::from_unix_millis(ms, 0);
+        let _ = writeln!(f, "{at} BaseCraft {version} {os}: {why}");
+    }
 }
 
 /// Browser entry point: runs in the `<canvas id="basecraft">` of index.html.
@@ -7507,6 +7558,25 @@ pub(crate) mod tests {
         let mut app = App::default();
         app.open(name.into(), bytes);
         Some(app)
+    }
+
+    /// What stops the program is kept in a file: the release for Windows has
+    /// no console to print it to.
+    #[test]
+    fn a_failure_leaves_a_trace() {
+        let dir = std::env::temp_dir().join(format!("basecraft_crash_{}", std::process::id()));
+        let log = dir.join("BaseCraft").join("crash.log");
+        log_failure(&log, "first");
+        log_failure(&log, "second");
+        let text = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].starts_with("20") && lines[0].ends_with(": first"));
+        assert!(lines[1].contains(env!("CARGO_PKG_VERSION")) && lines[1].ends_with(": second"));
+        std::fs::write(&log, vec![b'x'; (1 << 20) + 1]).unwrap();
+        log_failure(&log, "third");
+        assert!(std::fs::metadata(&log).unwrap().len() < 200);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Contacts opens on the layout its file options name, Contact Details

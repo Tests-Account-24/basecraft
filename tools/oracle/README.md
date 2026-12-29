@@ -36,9 +36,6 @@ from files we authored ourselves.
   the XML exports (`docs/reference/script_steps.txt`).
 * `mutate.py`, `xmldiff.py`, `attrib_fields.py`: reverse oracle. Flip bits in copies, export XML, attribute the differences.
 * `token_sweep_analyze.py`: reads the XML of files whose calculation token bytes were overwritten (one way calc_tables.rs was built).
-* Index and leaf experiments are Rust examples of `fmp12`:
-  `cargo run -p fmp12 --example index -- <file>` (separators next to each child's first entry),
-  `swaproot <in> <out>` (rebuild only the root index), `releaf <in> [out]` (re-pack every leaf in place).
 * Saving records: `cargo run -p engine --example edit -- <in> <out> new:Products "set:Products:+:Name=x" del:Products:3 …`
   writes a copy through `Database::save`; open it with `Test-FmOpen` and read
   fields back through UI Automation (`Edit` controls named `Field: Table::Field`).
@@ -89,8 +86,7 @@ from files we authored ourselves.
   bisecting what FileMaker needs), `namekeys` (name-index keys next to the
   names), `schemaops` / `schemademo` (schema edits), `mkblank` (makes
   `assets/blank.fmp12` from a new file FileMaker created, or gives another
-  file BaseCraft's theme), `themedump` (a file's theme rules), `chartdump`
-  (charts and their settings records).
+  file BaseCraft's theme), `themedump` (a file's theme rules).
 * `BASECRAFT_BLANK_DEMO=<out.fmp12> cargo test -p basecraft blank_demo_file`: a new
   file with a field, a text and a button drawn with the theme's default styles
   (open it with `Test-FmLayout <out> -Layouts "Contacts:1"`).

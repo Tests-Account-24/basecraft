@@ -5,8 +5,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-  pages: write
-  id-token: write
 concurrency:
   group: pages
   cancel-in-progress: true
@@ -21,6 +19,8 @@ jobs:
       - uses: jetli/trunk-action@v0.5.0
       - run: trunk build --release --public-url /basecraft/
         working-directory: crates/app
+      # The licences of the crates and fonts in the app, linked from the page.
+      - run: python3 tools/licenses.py && cp LICENSE crates/app/dist/LICENSE.txt
       # The loading bar's total: the app's uncompressed size.
       - run: sed -i "s/__WASM_SIZE__/$(stat -c%s dist/*_bg.wasm)/" dist/index.html
         working-directory: crates/app
@@ -30,6 +30,9 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

@@ -177,7 +177,8 @@ fn script_workspace_flow() {
     // File › Save to a copy (Ctrl+S sorts, as in FileMaker): the new
     // script is written with the script catalog digest (key 8), so
     // FileMaker opens the file.
-    let out = std::env::temp_dir().join("basecraft_ui_ws_save.fmp12");
+    let out =
+        std::env::temp_dir().join(format!("basecraft_ui_ws_save_{}.fmp12", std::process::id()));
     h.state_mut().doc.as_mut().unwrap().path = Some(out.clone());
     // (the workspace's window is over the menu bar)
     let ctx = h.ctx.clone();
@@ -4026,7 +4027,10 @@ fn encrypted_copy() {
         p.confirm = "test123".into();
         security_ui::encrypt_options(p).unwrap()
     };
-    let out = std::env::temp_dir().join("basecraft_ui_encrypted_copy.fmp12");
+    let out = std::env::temp_dir().join(format!(
+        "basecraft_ui_encrypted_copy_{}.fmp12",
+        std::process::id()
+    ));
     let ctx = h.ctx.clone();
     h.state_mut()
         .save_copy_encrypted(&ctx, Some(opts), false, Some(out.clone()));
@@ -4786,7 +4790,7 @@ fn find_appears_in_recent_finds() {
     assert_eq!(finds(&h).finds.len(), 2, "not duplicated");
     // Clear Recent Finds: the menu empties, the file keeps them.
     let before = finds(&h);
-    let path = std::env::temp_dir().join("bc_fnd08_v12.fmp12");
+    let path = std::env::temp_dir().join(format!("bc_fnd08_v12_{}.fmp12", std::process::id()));
     h.state_mut().doc.as_mut().unwrap().path = Some(path.clone());
     saved_finds_menu(&mut h);
     h.get_by_label(fr_en(

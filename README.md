@@ -22,7 +22,7 @@
   <img alt="Agent-drivable over MCP and CLI" src="https://img.shields.io/badge/agents-MCP%20%C2%B7%20CLI-8a5cc2?style=flat-square">
   <br>
   <a href="https://github.com/ripleyXLR8/basecraft/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ripleyXLR8/basecraft/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="#progress-to-10"><img alt="Progress to 1.0" src="https://img.shields.io/badge/progress%20to%201.0-87%25-orange?style=flat-square"></a>
+  <a href="#progress-to-10"><img alt="Progress to 1.0" src="https://img.shields.io/badge/progress%20to%201.0-88%25-orange?style=flat-square"></a>
 </p>
 
 <p align="center">
@@ -62,7 +62,7 @@ Early development. See **[PROGRESS.md](PROGRESS.md)** for the live feature matri
 | `.fmp12` reading: field options, relationships, scripts, value lists, layouts, calculations | ✅ (verified against FileMaker's XML) |
 | Calculation engine (`crates/calc`): 221 full + 15 partial of 236 functions ([COVERAGE.md](docs/COVERAGE.md)); 2,003 of 2,022 oracle expressions match FileMaker Pro 26 (19 listed as known differences) | 🚧 |
 | Data engine (`crates/engine`): records, find, sort, calculated fields | 🚧 |
-| GUI (egui): Browse, Find, Layout and Preview modes; 65 of 86 user capabilities usable from the UI ([USABILITY.md](docs/USABILITY.md)) | 🚧 |
+| GUI (egui): Browse, Find, Layout and Preview modes; 65 of 87 user capabilities usable from the UI ([USABILITY.md](docs/USABILITY.md)) | 🚧 |
 | `.fmp12` writing: new files, schema, layouts, scripts and records, saved in place page by page; FileMaker Pro opens the files written | 🚧 |
 | Look of the windows next to FileMaker Pro 26 ([VISUAL.md](docs/VISUAL.md)) | Visually verified: 92 of 110 windows |
 
@@ -83,15 +83,16 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 | M1 Read `.fmp12` | 15 | 95 % | schema, scripts, layouts checked against FileMaker's XML on 66 templates |
 | M2 Calculation engine | 12 | 92 % | 221 full + 15 partial of 236 functions; 2,003 of 2,022 oracle rows |
 | M3 Data engine | 12 | 91 % | find/sort/summaries spec-backed; validation, lookups, relookup and import walked through the UI (QA round 2) |
-| M4 GUI (browse/find/views) | 15 | 85 % | 92 of 110 windows visually verified against FileMaker Pro; 65 of 86 capabilities usable from the UI |
+| M4 GUI (browse/find/views) | 15 | 85 % | 92 of 110 windows visually verified against FileMaker Pro; 65 of 87 capabilities usable from the UI |
 | M5 Script engine | 12 | 88 % | 162 full + 15 partial of 222 steps (45 more give FileMaker's own desktop error); 135 + 3 of 138 `Get` flags; 22 of 26 triggers (the 4 others are FileMaker Go events) |
 | M6 Layout mode | 10 | 88 % | 15 + 4 of 19 object types, 5 + 2 of 7 control styles; groups, guides, format painter, tab order, themes |
 | M7 Write `.fmp12` | 10 | 85 % | FileMaker Pro opens the files written; saves write the open file in place, page by page, as FileMaker does (STO-05 v1.1, the default; `in_place_saves=false` in the settings file or CLI `--whole-file` writes a whole new file instead) |
-| M8 Import/export, print, security… | 12 | 78 % | printing hands a PDF to the OS (no direct printer output); portal rows in Preview and PDF without pictures or data formatting; 91 of 300 error codes raised |
+| M8 Import/export, print, security… | 12 | 78 % | printing hands a PDF to the OS (no direct printer output); 92 of 300 error codes raised |
 
 The clean-room rework (below) is a second, separate measure: how much of the
-code is re-derived from black-box specifications. 130 of 133 milestones are
-specified, and 125 are already integrated (fully or in part) into the engine.
+code is re-derived from black-box specifications. The table below has 129
+specifications, some covering several milestones; 124 are already integrated
+(fully or in part) into the engine.
 
 ## Clean-room rework
 
@@ -101,15 +102,15 @@ writes each spec. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
-**Specified: 130 of 133 milestones** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░) · started 2026-11-28
+**Integrated: 124 of 129 specifications**, fully or in part · started 2026-11-28
 
-**Usable: 65 of 86 capabilities** through the UI, checked by a from-scratch user
+**Usable: 65 of 87 capabilities** through the UI, checked by a from-scratch user
 journey test: [docs/USABILITY.md](docs/USABILITY.md)
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
 | CAL-15 Date and time | ✅ v1.3 | ✅ `cal15`: 1143 vectors | ✅ |
-| LOC-01 File locale | ✅ v1.3 | ✅ `locale`: all vectors | 🟡 partial: file locale for conversions and `Evaluate`; typed formulas read with the active locale from the file's Data entry choice (system locale read from Windows; on macOS and Linux de-DE, en-US, fr-FR and ja-JP, else the file's (day/month/year for an en-US file); numbers, dates and times typed under system formats are stored in the file's form; the CLI still fr-FR) |
+| LOC-01 File locale | ✅ v1.3 | ✅ `locale`: all vectors | 🟡 partial: file locale for conversions and `Evaluate`; typed formulas read with the active locale from the file's Data entry choice (system locale read from Windows; on macOS and Linux de-DE, en-US, fr-FR, ja-JP and 28 more regions, else the file's (day/month/year for an en-US file); numbers, dates and times typed under system formats are stored in the file's form; the CLI reads and writes in the file's formats) |
 | CAL-02 Numbers and conversions | ✅ v1.4 | ✅ `cal02`: 923 cells | ✅ |
 | CAL-01 Formula syntax | ✅ v1.1 | ✅ `cal01`: 472 vectors (v1.0) | ✅ every formula read through `cal01::parse` |
 | CAL-04 Calculation errors | ✅ v1.1 | ✅ in `cal01`: 127 vectors (v1.0) | ✅ error values on cal01's evaluator; stored `?` |
@@ -300,8 +301,9 @@ cargo build --release -p basecraft --features odbc
   are not supported (FORMAT.md §17).
 - **Accounts and privilege sets** are read, enforced and written (File › Manage ›
   Security, `accounts`/`privileges` commands); external-server and OAuth accounts
-  are listed but cannot log in. Opening a protected file always needs its account name and
-  password: BaseCraft has no way around them.
+  are listed but cannot log in. The app and `basecraft-cli` open a protected file only with
+  its account name and password. Accounts and privileges do not encrypt a file: only
+  encryption at rest keeps its content from someone who has a copy of it.
 
 ## Web viewers
 
@@ -428,7 +430,8 @@ basecraft-cli schema delete           Shop.fmp12 relationship Customers Large --
 * Calculations use FileMaker's syntax (fields of other tables as `Occurrence::Field`) and are
   compiled the way FileMaker stores them, so FileMaker evaluates them.
 * A new table gets a table occurrence and an empty layout of the same name. Deleting a table
-  also deletes its occurrences and their relationships.
+  keeps its occurrences, which then have no table; `--with-occurrences` deletes them and
+  their relationships too.
 
 ### Import, export and PDF
 
@@ -578,6 +581,14 @@ these files (`<v>` is the version), with a `SHA256SUMS.txt` to check them:
 
 This is an early test version: open copies of your files, never the originals.
 
+The tests run on Windows x64 and Linux x86_64. The arm64 and aarch64 packages are built
+but not tested; on macOS the tests are run without a pass being required, and the web
+version is only compiled.
+
+The Windows installer adds BaseCraft to « Open with » for `.fmp12` files and leaves the
+program that opens them by a double-click as it is. On macOS, open files from BaseCraft
+(File › Open…) or drop them on its window: Finder does not offer BaseCraft for them.
+
 Every package holds the app (`basecraft`) and the command line (`basecraft-cli`).
 The builds are not signed: Windows SmartScreen and macOS Gatekeeper warn on first
 launch: on Windows, More info › Run anyway; on macOS, System Settings › Privacy &
@@ -591,6 +602,11 @@ version needs no install.
 ```sh
 cargo run -p basecraft -- MyDatabase.fmp12   # GUI (set BASECRAFT_LANG=fr for French)
 ```
+
+If BaseCraft stops by itself, the reason is added to `crash.log` in its settings folder
+(`%APPDATA%\BaseCraft` on Windows, `~/.config/basecraft` elsewhere). Read it before you
+share it: the message can quote text of the open file. The Windows release has no console,
+so what it prints is seen only when redirected (`basecraft.exe 2> messages.txt`).
 
 ```sh
 cargo run -p fmdump -- MyDatabase.fmp12 tables

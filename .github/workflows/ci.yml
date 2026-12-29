@@ -3,12 +3,18 @@ on:
   push:
     branches: [main]
   pull_request:
+permissions:
+  contents: read
 jobs:
   test:
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
+      # A failure on macOS does not cancel the others.
+      fail-fast: false
     runs-on: ${{ matrix.os }}
+    # Not run on macOS before 2026-12-29: remove once it has passed.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
@@ -16,6 +22,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -23,6 +30,9 @@ jobs:
       # unixODBC too.
       - if: runner.os == 'Linux'
         run: cargo clippy -p engine --features odbc --all-targets -- -D warnings
+      # The web version, only compiled.
+      - if: runner.os == 'Linux'
+        run: cargo check -p basecraft --target wasm32-unknown-unknown
   deny:
     runs-on: ubuntu-latest
     steps:
