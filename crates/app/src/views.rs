@@ -15,7 +15,7 @@ use fmp12::theme::{self, Length, ObjectStyle, PropsExt, Rgba, Unit, Value, prop}
 use crate::chrome::{self, rgb};
 use crate::look::Look;
 use crate::menus::context;
-use crate::{App, Doc, i18n, tr};
+use crate::{App, Doc, controls, i18n, tr};
 
 pub fn tv(key: &'static str) -> &'static str {
     if !i18n::french() {
@@ -82,14 +82,32 @@ fn column_object(layout: &Layout, f: Option<u32>) -> Option<usize> {
     first(f).or_else(|| first(None))
 }
 
-/// Whether `layout` conceals field `f` of occurrence `to`: its column then
-/// shows bullets too.
-fn concealed(d: &Doc, layout: &Layout, (to, f): (u32, u32)) -> bool {
+/// Whether a layout's object shows `field` (occurrence, field) of its table.
+fn shows(d: &Doc, field: (u32, u32)) -> impl Fn(&LayoutObject) -> bool {
     // (Two tables' fields can have the same id.)
-    let table = |to: u32| d.db.table_of(to).map(|x| x.id);
-    let of = |x: (u64, u64, u64)| (table((x.0 & 0xFFF) as u32), x.1 as u32);
-    let own = |o: &&LayoutObject| o.field.is_some_and(|x| of(x) == (table(to), f));
-    (layout.objects.iter().filter(own)).any(crate::controls::concealed)
+    let of = |(to, f): (u32, u32)| (d.db.table_of(to).map(|x| x.id), f);
+    move |o| {
+        let own = |x: (u64, u64, u64)| of(((x.0 & 0xFFF) as u32, x.1 as u32));
+        o.field.is_some_and(|x| own(x) == of(field))
+    }
+}
+
+/// Whether `layout` conceals `field`: its column then shows bullets too.
+fn concealed(d: &Doc, layout: &Layout, field: (u32, u32)) -> bool {
+    let shows = shows(d, field);
+    (layout.objects.iter()).any(|o| shows(o) && controls::concealed(o))
+}
+
+/// `field` on `layout` where it is a drop-down list or a pop-up menu, as its
+/// column then is too (LAY-15): the object, and its value list.
+fn column_list<'a>(
+    d: &Doc,
+    layout: &'a Layout,
+    field: (u32, u32),
+) -> Option<(&'a LayoutObject, u32)> {
+    let shows = shows(d, field);
+    let o = layout.objects.iter().find(|o| shows(o))?;
+    matches!(o.display, 1 | 2).then_some((o, o.value_list?))
 }
 
 /// The portals' fields of other tables than `t`: (occurrence, field,
@@ -274,6 +292,9 @@ impl App {
                 ..Default::default()
             };
             cell(0, &[centre, room(0), room(2)], title);
+            // (A portal's column has no list on the screen either.)
+            let own = to == (layout.table_occurrence & 0xFFF) as u32;
+            let list = column_list(d, layout, (to, f)).filter(|_| own);
             let value = LayoutObject {
                 kind: kind::FIELD,
                 field: Some((0x104000 | u64::from(to), u64::from(f), 1)),
@@ -281,6 +302,8 @@ impl App {
                     true => field_flags::CONCEALED,
                     false => 0,
                 },
+                display: list.map_or(0, |(o, _)| o.display),
+                value_list: list.map(|(_, vl)| vl),
                 format: Some(fmp12::formats::Format::new_default()),
                 ..Default::default()
             };
@@ -540,6 +563,14 @@ impl App {
         let infos: Vec<_> = (cols.iter())
             .map(|f| context::field_info(&d.db, layout_to, *f))
             .collect();
+        let lists: Vec<_> = (cols.iter())
+            .map(|f| column_list(d, layout, (layout_to, *f)))
+            .collect();
+        let lang = crate::file_language(d);
+        // LAY-15 §2.4: after a pick, the next cell, as Tab goes.
+        if controls::leaving(ui.ctx()).is_some() {
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::Next));
+        }
         let mut clicked_row = None;
         let mut dirty = false;
         let row_w = MARGIN + total_w;
@@ -585,8 +616,10 @@ impl App {
         let focus = ui.memory(|m| m.focused());
         let entered = focus.and_then(|id| {
             let cell = |rec: usize| {
-                cols.iter()
-                    .any(|f| ui.scope_id().with(("cell", rec, *f)) == id)
+                cols.iter().any(|f| {
+                    let cell = ui.scope_id().with(("cell", rec, *f));
+                    cell == id || controls::pop_button(cell) == id
+                })
             };
             // The entered row is the current one, found without a search.
             (found.get(cur).is_some_and(|r| cell(*r))).then_some(cur)
@@ -674,6 +707,58 @@ impl App {
                 let edit_id = ui.scope_id().with(("cell", rec, f));
                 let refusing = crate::refusing(ui, edit_id);
                 let prohibited = d.db.entry_prohibited(t, f);
+                let more = lists[k].map(|(o, _)| {
+                    let more = crate::list_more(ui.ctx(), d, o, edit_id, &mut dirty);
+                    (more, o.field_flags)
+                });
+                let more = more.unwrap_or_default();
+                // LAY-15 §2.7: a pop-up menu fills its cell.
+                if let Some((o, vl)) = lists[k].filter(|(o, _)| o.display == 2)
+                    && let Some(lk) = look(Some(f))
+                {
+                    let open = controls::pop_open(ui.ctx(), edit_id);
+                    let items = if open || d.db.shows_second_only(vl) {
+                        d.list_items(vl, Some((layout_to, rec)))
+                    } else {
+                        Default::default()
+                    };
+                    let was = d.db.field_text(t, rec, f, 1);
+                    let arrow = o.field_flags & field_flags::ARROW != 0;
+                    let at = (edit_id, cell, arrow, open);
+                    let (r, pick) = controls::pop_up(ui, lk, at, (&items, &was), &more.0);
+                    if r.gained_focus() {
+                        clicked_row = Some(i);
+                    }
+                    let other = controls::dialog(ui.ctx(), edit_id, controls::Ask::Other, "");
+                    let mut v = other.map(|v| controls::with_other(2, &was, &items.0, &v));
+                    match pick {
+                        Some(controls::Pick::Value(x)) => v = Some(x),
+                        Some(controls::Pick::Ask(a)) => crate::ask(ui.ctx(), edit_id, a, &was),
+                        None => {}
+                    }
+                    if v.is_some() && prohibited {
+                        crate::editing::refuse(ui.ctx(), None);
+                    } else if let Some(v) = v
+                        && let Some(tb) = d.db.table_mut(t, rec)
+                        && let Some(s) = tb.raw_edit(rec, f)
+                    {
+                        *s = v;
+                        tb.changed_at(rec, f);
+                        crate::typed(ui.ctx(), t, &mut dirty);
+                        d.db.touch(t, rec);
+                        let read = !calc::functions::use_system_formats().0;
+                        let edit = (edit_id, None, Some(was), sys_loc.as_ref());
+                        let state = (true, true, read, false);
+                        crate::commit_entry(ui.ctx(), &mut d.db, (t, rec, f), state, edit);
+                    }
+                    continue;
+                }
+                // A drop-down list is typed in, its list under it.
+                let drop = lists[k].filter(|(o, _)| o.display == 1).map(|(o, vl)| {
+                    let list = (vl, Some((layout_to, rec)));
+                    crate::drop_items(ui, d, o, edit_id, list)
+                });
+                let keys = controls::drop_keys(ui, edit_id);
                 let Some(s) = d.db.table_mut(t, rec).and_then(|x| x.raw_edit(rec, f)) else {
                     continue;
                 };
@@ -697,6 +782,10 @@ impl App {
                     .then_some(sys_loc.as_ref())
                     .flatten()
                     .map(|(ty, loc)| crate::system_form(s, *ty, loc));
+                // Showing only its second field, a list names the value there.
+                if let Some((list, _)) = drop.as_ref().filter(|_| !focused) {
+                    form = list.1.get(&*s).cloned().or(form);
+                }
                 let copy = form.clone().unwrap_or_else(|| s.clone());
                 let mut ro = copy.as_str();
                 let buf: &mut dyn egui::TextBuffer = match &mut form {
@@ -734,7 +823,30 @@ impl App {
                 crate::fonts::note(ui.ctx(), r.id, &family, size);
                 // (egui says so of a read-only text too.)
                 let mut changed = r.changed() && !prohibited;
-                if changed {
+                let typed = changed;
+                if let Some((list, auto)) = &drop {
+                    let form = |v: &String| match &sys_loc {
+                        Some((ty, loc)) if held.is_some() => crate::system_form(v, *ty, loc),
+                        _ => v.clone(),
+                    };
+                    let at = (edit_id, cell, more.1);
+                    let (list, keys) = ((list, *auto && !prohibited), (&keys[..], lang));
+                    let of = ((t, rec, f), &mut *s);
+                    let (other, _) = crate::after_drop_down(
+                        ui,
+                        &r,
+                        at,
+                        list,
+                        keys,
+                        &more.0,
+                        of,
+                        typed_from.clone(),
+                        form,
+                        (prohibited, false),
+                    );
+                    changed |= other;
+                }
+                if typed {
                     let after = (s.clone(), crate::editing::selection(ui.ctx(), edit_id));
                     crate::editing::record(ui.ctx(), (t, rec, f), typed_from, after);
                 }
