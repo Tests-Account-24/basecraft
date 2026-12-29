@@ -2010,6 +2010,46 @@ fn pdf_checkbox_set_of_related_values() {
     assert!(has(&bytes, "(Ada) Tj"));
 }
 
+/// SCH-06 §2.3.1 in print: a pop-up menu whose value list shows only its
+/// second field's values prints that value, as Browse mode shows it, not
+/// the stored one.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn pdf_pop_up_menu_prints_the_second_field() {
+    let mut db = db(&PEOPLE);
+    let to = db.layouts[0].table_occurrence as u32 & 0xFFF;
+    // Name as a pop-up menu: the name is stored, the city shown.
+    let o = db.layouts[0].objects.iter_mut().find(|o| o.id == 4);
+    let o = o.unwrap();
+    (o.display, o.value_list) = (2, Some(1));
+    db.value_lists.push(fmp12::valuelists::ValueList {
+        id: 1,
+        name: "cities".into(),
+        source: fmp12::valuelists::Source::Field {
+            to,
+            field: NAME,
+            second: Some((to, CITY)),
+            second_only: true,
+            sort_by_second: false,
+            related_from: None,
+            resort: None,
+        },
+        raw: Vec::new(),
+    });
+    // What Browse mode shows for the stored names.
+    let labels = db.value_list_labels(1, None).unwrap_or_default();
+    assert_eq!(labels.get("Di").map(String::as_str), Some("Oslo"));
+    let found = sorted(&db);
+    let sort = [(CITY, Order::Ascending)];
+    let paper = Paper::letter();
+    let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &sort, &paper, None).unwrap();
+    assert_eq!(
+        (has(&bytes, "(Oslo) Tj"), has(&bytes, "(Di) Tj")),
+        (true, false),
+        "the PDF has the shown value, the stored value"
+    );
+}
+
 /// An account of a copy of [Read-Only Access] changed by `change`.
 fn access(change: impl FnOnce(&mut fmp12::security::PrivilegeSet)) -> engine::Access {
     use fmp12::security::{Account, Security};

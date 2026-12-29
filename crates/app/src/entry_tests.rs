@@ -544,6 +544,104 @@ fn a_toolbar_click_ends_the_field_being_typed() {
     assert_eq!(got, ("2/16/2021".to_string(), "B2".to_string()));
 }
 
+/// The window's close box (or Alt+F4) ends the field being typed before
+/// the file is written and the app closes: the date typed (system
+/// formats, so only in the editor until then) is in the file on disk.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn the_close_box_ends_the_field_being_typed() {
+    use egui::{ViewportCommand, ViewportEvent, ViewportId};
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/verif-close-box");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("bills.fmp12");
+    // A file opened from a path: written as it goes, closed with no question.
+    let mut app = bills(2, 0, 1);
+    app.doc.as_mut().unwrap().path = Some(path.clone());
+    let mut h = run(app);
+    calc::functions::set_use_system_formats(true);
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Nice");
+    enter(&mut h, 102, 0);
+    retype(&mut h, "16/02/2021");
+    let typed = editor(&h);
+    // The close box: the close request of the application window.
+    let root = h.input_mut().viewports.entry(ViewportId::ROOT);
+    root.or_default().events.push(ViewportEvent::Close);
+    h.step();
+    let out = &h.output().viewport_output;
+    let commands = out.get(&ViewportId::ROOT).unwrap().commands.clone();
+    let cancelled = commands.contains(&ViewportCommand::CancelClose);
+    // A close put off is given its frames.
+    if cancelled {
+        h.run_steps(4);
+    }
+    calc::functions::set_use_system_formats(false);
+    let on_disk = fmp12::File::open(&path).ok().map(|f| {
+        let db = Database::load(&f).unwrap();
+        let t = db.tables.iter().find(|t| t.name == "Bills").unwrap();
+        let v = |n: &str| t.raw(0, t.field_by_name(n).unwrap().id).cloned();
+        (v("Ville").unwrap_or_default(), v("Ne").unwrap_or_default())
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        typed.as_deref(),
+        Some("16/02/2021"),
+        "the editor before the close"
+    );
+    assert_eq!(
+        on_disk,
+        Some(("Nice".to_string(), "2/16/2021".to_string())),
+        "Ville and Ne of the file on disk after the close request (close cancelled: {cancelled})"
+    );
+}
+
+/// Layout mode: undoing or redoing a move leaves every object on the
+/// layout, also when the move before it was of another selection with
+/// the same lowest object id.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn undoing_a_move_keeps_the_objects_of_the_move_before() {
+    let app = no_portal(bills(1, 0, 1));
+    let d = app.doc.as_ref().unwrap();
+    let ids = |ds: &design::Designer| -> Vec<u64> {
+        let mut v: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+        v.sort_unstable();
+        v
+    };
+    let left = |ds: &design::Designer, id: u64| {
+        let o = ds.layout.objects.iter().find(|o| o.id == id);
+        o.map(|o| o.bounds.left)
+    };
+    // Object 100 alone, then 100 and 101 together; Undo.
+    let mut ds = design::Designer::new(d, app.layout);
+    let all = ids(&ds);
+    let at = (left(&ds, 100).unwrap(), left(&ds, 101).unwrap());
+    ds.select([100]);
+    ds.nudge(10.0, 0.0);
+    ds.select([100, 101]);
+    ds.nudge(10.0, 0.0);
+    let moved = (left(&ds, 100), left(&ds, 101));
+    ds.undo();
+    let after_undo = ids(&ds);
+    // The other order: 100 and 101 together, then 100 alone; Undo, Redo.
+    let mut ds = design::Designer::new(d, app.layout);
+    ds.select([100, 101]);
+    ds.nudge(10.0, 0.0);
+    ds.select([100]);
+    ds.nudge(10.0, 0.0);
+    ds.undo();
+    ds.redo();
+    let after_redo = ids(&ds);
+    assert_eq!(moved, (Some(at.0 + 20.0), Some(at.1 + 10.0)), "the moves");
+    assert_eq!(
+        (after_undo, after_redo),
+        (all.clone(), all),
+        "the layout's objects after Undo, and after Undo then Redo"
+    );
+}
+
 /// The same with a timestamp refused (no time, LAY-03 §2.11.2): the
 /// record is not left, and the alert is in the interface's language.
 #[test]

@@ -316,3 +316,78 @@ fn external_container_paths_of_the_file_are_not_written_outside_the_chosen_folde
         "written beside the chosen folder, at save/escaped/x.bat; the call gave {written:?}"
     );
 }
+
+/// Every file under `root` that is not under `inside`, relative to `root`.
+fn files_outside(root: &std::path::Path, inside: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if !p.starts_with(inside) {
+                let rel = p.strip_prefix(root).unwrap().display().to_string();
+                out.push(rel.replace(std::path::MAIN_SEPARATOR, "/"));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A file a script puts in an open-storage container (Set Field with
+/// Base64Decode ( data ; name )) is written, at the next save, under the
+/// database's folder only: neither the base folder the file names
+/// (`../`, absolute) nor a name holding `../` leads out of it.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn a_container_set_by_a_calculation_is_not_written_outside_the_database_folder() {
+    let root = scratch("verif-external-setfield");
+    let absolute =
+        format!("{}/", root.join("abs").display()).replace(std::path::MAIN_SEPARATOR, "/");
+    let cases = [
+        (Some("../startup/"), "x.cmd"),
+        (Some(absolute.as_str()), "x.cmd"),
+        // The fixture's own base folder (`Files/sec/`), then Table/Field/.
+        (None, "../../../../../named/x.cmd"),
+    ];
+    let mut got = Vec::new();
+    for (i, (folder, name)) in cases.into_iter().enumerate() {
+        let dir = root.join(format!("pkg{i}/db"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = fmp12::File::open(FIX).unwrap();
+        let secure = Storage::Secure {
+            fewer_folders: false,
+        };
+        let mut bytes = set_field_storage(&plain, secure, Storage::Open).unwrap();
+        if folder.is_some() {
+            let lay = fmstore::update::Layout::default();
+            fmstore::containers::set_base_folder(&mut bytes, folder, lay).unwrap();
+        }
+        // The file as received, opened from `dir`.
+        let file = fmp12::File::from_bytes(bytes).unwrap();
+        let mut db = Database::load(&file).unwrap();
+        assert_eq!(db.base_folder, folder.unwrap_or("Files/sec/"), "case {i}");
+        let (t, photo, to) = (
+            db.tables[0].id,
+            db.tables[0].fields[0].id,
+            db.occurrences[0].id,
+        );
+        let r = db.new_record(t).unwrap();
+        // "echo outside" in Base64.
+        let calc = format!("Base64Decode ( \"ZWNobyBvdXRzaWRl\" ; \"{name}\" )");
+        let v = db.eval_source(&calc, t, to, Some(r));
+        let text = db.store_value(t, photo, &v);
+        db.set_values(t, r, &[(photo, text)]);
+        let written = db.write_external_containers(&dir).map(|w| w.len());
+        got.push((files_outside(&root, &dir), written.ok()));
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+    let none: Vec<(Vec<String>, Option<usize>)> = Vec::new();
+    let outside: Vec<_> = got.into_iter().filter(|g| !g.0.is_empty()).collect();
+    assert_eq!(
+        outside, none,
+        "files written outside the database's folder (and the count the save gave)"
+    );
+}
