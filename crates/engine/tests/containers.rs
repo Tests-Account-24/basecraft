@@ -391,3 +391,71 @@ fn a_container_set_by_a_calculation_is_not_written_outside_the_database_folder()
         "files written outside the database's folder (and the count the save gave)"
     );
 }
+
+/// A file inserted into a global container field is still there after a
+/// save and a reopen, as one inserted into a record's field is.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn a_file_in_a_global_container_survives_a_save() {
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Items").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let mut logo = FieldSpec::new("gLogo", DataType::Container);
+    logo.storage.global = true;
+    let logo = db.add_field(&mut file, t, &logo).unwrap();
+    let pic = db
+        .add_field(&mut file, t, &FieldSpec::new("Pic", DataType::Container))
+        .unwrap();
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let r = db.new_record(t).unwrap();
+    db.insert_file(t, r, pic, 1, "a.txt", b"of a record".to_vec());
+    db.insert_file(t, r, logo, 1, "logo.txt", b"of the global".to_vec());
+    let files = |db: &Database| -> Vec<String> {
+        let all = db.table(t).unwrap().containers.values();
+        let mut v: Vec<_> = all
+            .map(|s| String::from_utf8_lossy(s.data()).into_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(files(&db), ["of a record", "of the global"]);
+    let reference = db.table(t).unwrap().globals[&logo].clone();
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let db = Database::load(&file).unwrap();
+    assert_eq!(
+        db.table(t).unwrap().globals.get(&logo),
+        Some(&reference),
+        "the global still refers to its file"
+    );
+    assert_eq!(
+        files(&db),
+        ["of a record", "of the global"],
+        "the files of the table's store after save and reopen"
+    );
+}
+
+/// A 17 MB file inserted into an embedded container field comes back
+/// whole after a save and a reopen.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn a_large_embedded_container_file_is_read_back_whole() {
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Items").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let pic = db
+        .add_field(&mut file, t, &FieldSpec::new("Pic", DataType::Container))
+        .unwrap();
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let r = db.new_record(t).unwrap();
+    let data: Vec<u8> = (0..17_000_000u32).map(|i| (i % 251) as u8).collect();
+    db.insert_file(t, r, pic, 1, "big.bin", data.clone());
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let db = Database::load(&file).unwrap();
+    let all = &db.table(t).unwrap().containers;
+    assert_eq!(all.len(), 1);
+    let back = all.values().next().unwrap().data();
+    assert_eq!(back.len(), data.len(), "bytes read back");
+    assert!(back[..] == data[..], "the same bytes");
+}

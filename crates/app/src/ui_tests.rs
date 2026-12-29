@@ -6865,6 +6865,85 @@ fn debugging_controls_menu() {
     i18n::set_french(None);
 }
 
+/// An account whose scripts are executable only (the Script Workspace
+/// refuses it) gets nothing of a script through Tools › Script Debugger
+/// and the Data Viewer: no stop on its steps, no step text, no local
+/// variable, no Set Next Step over a step.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn the_debugger_shows_no_script_to_an_account_that_only_runs_them() {
+    i18n::set_french(Some(false));
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    let steps = [
+        (id::SET_VARIABLE, "$pw", "\"s3cret\""),
+        (id::SET_VARIABLE, "$$guard", "1"),
+        (id::SET_VARIABLE, "$$done", "1"),
+    ];
+    add_script(&mut h, 907, "Guarded", &steps);
+    restrict(h.state_mut(), |_| {});
+    h.run_steps(2);
+    // The Script Workspace is refused.
+    assert!(!h.state().may_edit_scripts());
+    h.state_mut().open_workspace();
+    h.run_steps(3);
+    assert!(!h.state().workspace.open);
+    h.get_by_label(security_ui::denied());
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    // The menu, as the user has it.
+    let ctx = h.ctx.clone();
+    let bar = h.state_mut().menu_bar_model(&ctx);
+    let tools = bar.iter().find(|m| m.label == "Tools").unwrap();
+    let on = |label: &str| {
+        tools.items.iter().any(|n| match n {
+            menus::Node::Item(i) => i.label == label && i.on,
+            _ => false,
+        })
+    };
+    let mut got = Vec::new();
+    if on("Data Viewer") {
+        got.push("Tools > Data Viewer is enabled");
+    }
+    if on("Script Debugger") {
+        got.push("Tools > Script Debugger is enabled");
+        h.state_mut().run_item(&ctx, &["Tools", "Script Debugger"]);
+    }
+    h.run_steps(3);
+    h.state_mut().pending_script = Some(907);
+    h.run_steps(3);
+    let at = |h: &Harness<'_, App>| {
+        let a = h.state().active.as_ref();
+        a.filter(|a| a.wait == script::Suspend::Breakpoint)
+            .and_then(|a| a.run.current())
+    };
+    if at(&h) == Some((907, 0)) {
+        got.push("the script stops in the debugger");
+        if h.query_all_by_label_contains("s3cret").count() > 0 {
+            got.push("the debugger shows the steps' text");
+        }
+        h.get_by_label(debugger::t("Step")).click();
+        h.run_steps(3);
+        let app = h.state_mut();
+        app.data_viewer = true;
+        app.debugger.current_tab = true;
+        h.run_steps(3);
+        if h.query_by_label("$pw").is_some() && h.query_by_label("s3cret").is_some() {
+            got.push("the Data Viewer shows $pw and its value");
+        }
+        h.state_mut().data_viewer = false;
+        h.run_steps(2);
+        h.state_mut().debugger.selected = Some(2);
+        h.get_by_label(debugger::t("Set Next Step")).click();
+        h.run_steps(3);
+        if at(&h) == Some((907, 2)) {
+            got.push("Set Next Step jumps over a step");
+        }
+    }
+    i18n::set_french(None);
+    assert_eq!(got, Vec::<&str>::new());
+}
+
 /// SCR-02 v1.2 §2.6.1, D20–D22: the margin sets a breakpoint only while
 /// the debugger is open; the script counts as modified (★) and Don't Save
 /// drops it; saved, it stops the script; the steps' clipboard XML does not

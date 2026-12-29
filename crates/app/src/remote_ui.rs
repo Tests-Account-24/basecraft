@@ -759,6 +759,11 @@ mod tests {
     /// fields Name and City and the record Ada of London. `patch`: the
     /// server's reply to an edit of that record.
     fn hosted_shop(patch: (u16, String)) -> (Harness<'static, App>, Log) {
+        hosted_shop_from(App::default(), patch)
+    }
+
+    /// [`hosted_shop`], opened from `app` (which may have a file open).
+    fn hosted_shop_from(mut app: App, patch: (u16, String)) -> (Harness<'static, App>, Log) {
         let records = ok(
             r#"{"dataInfo":{"totalRecordCount":1,"foundCount":1,"returnedCount":1},"data":[{"fieldData":{"Name":"Ada","City":"London"},"portalData":{},"recordId":"1","modId":"0"}]}"#,
         );
@@ -797,7 +802,6 @@ mod tests {
                 patch.1,
             ),
         ]);
-        let mut app = App::default();
         app.remote.dialog = Some(Dialog {
             host: url,
             database: "Shop".into(),
@@ -838,6 +842,33 @@ mod tests {
         let all = log.lock().unwrap();
         let patch = all.iter().filter(|(m, ..)| m == "PATCH");
         patch.map(|(_, _, b)| b.clone()).collect()
+    }
+
+    /// Open Remote with a new file open that was never saved: the hosted
+    /// file opens in a window of its own, as a file opened from the disk
+    /// does, and the first file stays open.
+    #[test]
+    #[ignore = "defect found 2026-12-29"]
+    fn opening_a_hosted_file_keeps_the_file_already_open() {
+        let names = |a: &App| -> Vec<String> {
+            let all = std::iter::once(a).chain(&a.others);
+            all.filter_map(|a| Some(a.doc.as_ref()?.name.clone()))
+                .collect()
+        };
+        // From the disk: both stay.
+        let new = || fmp12::schema_edit::new_file("Notes").unwrap();
+        let mut app = App::default();
+        app.open_more("Local".into(), new());
+        app.open_more("Second".into(), new());
+        assert_eq!(names(&app), ["Local", "Second"]);
+        // From a host.
+        let mut app = App::default();
+        app.open_more("Local".into(), new());
+        assert!(app.doc.as_ref().unwrap().path.is_none(), "never saved");
+        let (h, _) = hosted_shop_from(app, (200, "{}".into()));
+        let mut open = names(h.state());
+        open.sort();
+        assert_eq!(open, ["Local", "Shop"], "the files open after Open Remote");
     }
 
     /// Ctrl+W on a hosted file while a field is being typed in: the edit
