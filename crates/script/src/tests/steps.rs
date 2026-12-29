@@ -348,10 +348,11 @@ fn control_steps() {
         e.timer.as_ref().map(|t| (t.script, t.interval)),
         Some((2, 5.0))
     );
-    // BaseCraft writes no error log: 3, not a success; Off is one.
-    for (on, code) in [(0x3_4000, error::UNAVAILABLE), (0x1_4000, 0)] {
+    // BaseCraft writes no error log; a script that captures no error is
+    // not stopped by an alert for it.
+    for on in [0x3_4000, 0x1_4000] {
         let s = rawp(sid::SET_ERROR_LOGGING, &[calc(&h, "\"ctx\"")], on, 0);
-        assert_eq!(e.run_step(&mut h, &s).last_error, code);
+        assert_eq!(e.run_step(&mut h, &s).last_error, 0);
     }
     // Halt Script stops every level.
     let mut e = Engine::new(vec![

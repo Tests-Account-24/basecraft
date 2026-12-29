@@ -43,6 +43,23 @@ pub fn shown(folder: &str) -> String {
     )
 }
 
+/// The alert when another file, `p`, has the place of a container's where
+/// the database, or its copy, was to be saved.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn in_the_way(p: &Path) -> String {
+    let name = p.file_name().unwrap_or_default().to_string_lossy();
+    let folder = p.parent().unwrap_or(p).display();
+    if crate::i18n::french() {
+        format!(
+            "Rien n'a été enregistré : un autre fichier nommé « {name} » se trouve déjà dans le dossier {folder}, où doit aller un fichier de conteneur. Choisissez un autre dossier, ou déplacez ce fichier."
+        )
+    } else {
+        format!(
+            "Nothing was saved: another file named “{name}” is already in the folder {folder}, where a container's file goes. Choose another folder, or move that file."
+        )
+    }
+}
+
 /// Reads the container files the database `db`, the file `path`, keeps
 /// outside: in its own folder and those the user agreed to for it.
 #[cfg(not(target_arch = "wasm32"))]
@@ -491,6 +508,101 @@ mod tests {
         h.get_by_label("OK").click();
         h.run_steps(2);
         assert_eq!(file(&h).0, "");
+    }
+
+    /// Save As, a copy and the Save a Copy as step where another file has
+    /// a container's name: refused before anything is written. After a
+    /// Save As, new files take their names from the new folder.
+    #[test]
+    fn another_file_in_a_containers_place_stops_the_save() {
+        use fmp12::containers::{Storage, set_field_storage};
+        use fmstore::copies::CopyKind;
+        let root = std::env::temp_dir().join(format!("basecraft-way-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (src, out) = (root.join("src"), root.join("out"));
+        std::fs::create_dir_all(&src).unwrap();
+        // A database with `a.txt` in open storage.
+        let fix = fmp12::File::open(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../fmp12/tests/fixtures/secure/plain/sec.fmp12"
+        ))
+        .unwrap();
+        let secure = Storage::Secure {
+            fewer_folders: false,
+        };
+        let open = set_field_storage(&fix, secure, Storage::Open).unwrap();
+        let file = fmp12::File::from_bytes(open).unwrap();
+        let mut db = engine::Database::load(&file).unwrap();
+        let (t, photo) = (db.tables[0].id, db.tables[0].fields[0].id);
+        while !db.tables[0].records.is_empty() {
+            db.tables[0].records.remove(0);
+        }
+        let r = db.new_record(t).unwrap();
+        db.insert_file(t, r, photo, 1, "a.txt", b"mine".to_vec());
+        let path = src.join("sec.fmp12");
+        std::fs::write(&path, db.save(&file).unwrap()).unwrap();
+        let placed = db.write_external_containers(&src).unwrap();
+        let a = placed.iter().find(|p| p.ends_with("a.txt")).unwrap();
+        // Another `a.txt` where it goes in `out`.
+        let theirs = out.join(a.strip_prefix(&src).unwrap());
+        std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+        std::fs::write(&theirs, "theirs").unwrap();
+
+        let ctx = egui::Context::default();
+        let mut app = App::default();
+        app.open_path(&path);
+        let target = out.join("sec.fmp12");
+        let refused = |app: &mut App, what: &str| {
+            let e = app.error.take().unwrap_or_default();
+            let folder = theirs.parent().unwrap().display().to_string();
+            assert!(e.contains("a.txt") && e.contains(&folder), "{what}: {e}");
+            assert!(!target.exists(), "{what}");
+            assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs", "{what}");
+            assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1, "{what}");
+        };
+        for kind in [CopyKind::Copy, CopyKind::Compacted, CopyKind::SelfContained] {
+            app.save_to(&ctx, true, Some(target.clone()), kind, true);
+            refused(&mut app, "copy");
+        }
+        let step = script::UiRequest::SaveCopy {
+            path: Some(target.display().to_string()),
+            kind: 1,
+        };
+        let answer = app.ui_request(&ctx, &step);
+        assert!(matches!(
+            answer,
+            Some(script::Answer::Error(script::files::FILE_WRITE))
+        ));
+        refused(&mut app, "step");
+        // Save asks where once the file could not be written.
+        let save_as = |app: &mut App| {
+            app.write_failed = true;
+            crate::launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(target.clone()));
+            app.save_to(&ctx, false, None, CopyKind::Copy, true);
+        };
+        save_as(&mut app);
+        refused(&mut app, "Save As");
+        assert_eq!(app.doc.as_ref().unwrap().path.as_ref(), Some(&path));
+
+        // The same file there is used.
+        std::fs::write(&theirs, "mine").unwrap();
+        save_as(&mut app);
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert_eq!(app.doc.as_ref().unwrap().path.as_ref(), Some(&target));
+        // A new file whose name only the new folder has.
+        let taken = theirs.with_file_name("b.txt");
+        std::fs::write(&taken, "theirs").unwrap();
+        let d = app.doc.as_mut().unwrap();
+        d.db.insert_file(t, 0, photo, 1, "b.txt", b"new".to_vec());
+        app.save_to(&ctx, false, None, CopyKind::Copy, true);
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert_eq!(std::fs::read(&taken).unwrap(), b"theirs");
+        assert_eq!(
+            std::fs::read(theirs.with_file_name("b_1.txt")).unwrap(),
+            b"new"
+        );
+        drop(app);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A file whose base folder lies elsewhere on the disk: asked at

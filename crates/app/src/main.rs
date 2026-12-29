@@ -1201,6 +1201,16 @@ impl App {
                 self.error = Some(windows::open_already(&t));
                 return false;
             }
+            // Nor does another file take the place of a container's.
+            let dir = t.parent().unwrap_or(&t);
+            let way = copy_db.as_ref().unwrap_or(&d.db).container_in_the_way(dir);
+            if !matches!(way, Ok(None)) {
+                self.error = Some(match way {
+                    Ok(p) => containers_ui::in_the_way(&p.unwrap_or_default()),
+                    Err(e) => e.to_string(),
+                });
+                return false;
+            }
             // Copies, new and encrypted files are always written whole.
             let whole = d.path.as_ref() != Some(&t) || d.file.is_encrypted();
             let r = match as_copy {
@@ -1222,6 +1232,8 @@ impl App {
             }
             if !as_copy {
                 d.db.containers_placed();
+                // New files take their names from the folder it is in now.
+                d.db.container_dir = t.parent().map(Into::into);
                 d.path = Some(t);
                 self.write_failed = false;
             }

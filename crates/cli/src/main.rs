@@ -226,6 +226,23 @@ impl Doc {
         }
     }
 
+    /// Refuses `out`, before it is written, when another file in its folder
+    /// has the place of one of the containers'.
+    fn containers_fit(&self, out: &str) -> Res<()> {
+        let Some(dir) = std::path::Path::new(out).parent() else {
+            return Ok(());
+        };
+        match self.db.container_in_the_way(dir) {
+            Ok(None) => Ok(()),
+            Ok(Some(p)) => Err(format!(
+                "{out}: nothing was saved: another file named {:?} is already in the folder {}, where a container's file goes",
+                p.file_name().unwrap_or_default().to_string_lossy(),
+                p.parent().unwrap_or(&p).display()
+            )),
+            Err(e) => Err(format!("{out}: container files: {e}")),
+        }
+    }
+
     /// Save a Copy As (STO-07, `fmstore::copies`): `kind` copy,
     /// compacted, clone or self-contained; the open file is unchanged.
     fn save_copy(&mut self, out: &str, kind: &str) -> Res<Json> {
@@ -246,6 +263,9 @@ impl Doc {
         let disk = self.file.to_disk(copy).map_err(|e| e.to_string())?;
         // A clone there would lose every record.
         self.not_itself(out)?;
+        if k != CopyKind::Clone {
+            self.containers_fit(out)?;
+        }
         write_atomic(std::path::Path::new(out), &disk).map_err(|e| format!("{out}: {e}"))?;
         // A clone has no records, so no container data.
         if k != CopyKind::Clone
@@ -292,6 +312,7 @@ impl Doc {
             .file
             .to_disk(bytes.clone())
             .map_err(|e| e.to_string())?;
+        self.containers_fit(out)?;
         let path = std::path::Path::new(out);
         let own = same_file(path, std::path::Path::new(&self.path));
         let check = |now: &[u8]| match own && content_mark(now) != self.seen {
