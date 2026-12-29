@@ -742,6 +742,49 @@ pub(crate) fn shop_app() -> App {
     app
 }
 
+/// A validation message is the file's own text: an English interface shows
+/// it as it is, though FileMaker has the same words.
+#[test]
+fn a_validation_message_is_not_translated() {
+    let mut h = harness_for(shop_app());
+    h.run_steps(2);
+    let own = fmstore::recover::CONFIRM_NO_ANALYSIS;
+    assert_ne!(fmstore::english::english(own), own);
+    h.state_mut().alert = Some((own.into(), false));
+    h.run_steps(2);
+    h.get_by_label(own);
+}
+
+/// A layout showing a calculation that reads a field through the very
+/// relationship it is the match field of (0.1.2 ended on it: its stack was
+/// full). 🔸 It shows empty; FileMaker's own value is not measured.
+#[test]
+fn a_layout_with_a_calculation_that_needs_itself() {
+    use fmp12::schema::DataType;
+    use fmp12::schema_edit::{Editor, FieldSpec, FieldType};
+    let app = shop_app();
+    let mut ed = Editor::open(&app.doc.as_ref().unwrap().file).unwrap();
+    let i = ed.table_id("Invoices").unwrap();
+    let id = ed.field_id(i, "ClientId").unwrap();
+    let spec = FieldSpec {
+        field_type: FieldType::Calculated {
+            formula: "Clients::Id".into(),
+            stored: false,
+            context: None,
+            skip_empty: true,
+        },
+        ..FieldSpec::new("ClientId", DataType::Number)
+    };
+    ed.set_field(i, id, &spec).unwrap();
+    let mut again = App::default();
+    again.open("Shop".into(), ed.finish().unwrap());
+    again.layout = app.layout;
+    let mut h = harness_for(again);
+    h.run_steps(3);
+    let db = &h.state().doc.as_ref().unwrap().db;
+    assert_eq!(db.value(i, 0, id).to_text(), "");
+}
+
 /// IO-02 §2.5.1: Save Records as Excel orders the columns by place on the
 /// page; the bounds of a field in a group are the group's.
 #[test]
@@ -3359,11 +3402,11 @@ fn change_password_step_dialog_errors() {
     h.get_by_label("OK").click();
     h.run_steps(3);
     assert_eq!(h.state().messages, [(String::new(), MISMATCH.to_string())]);
-    h.get_by_label(MISMATCH);
+    h.get_by_label(&i18n::shown(MISMATCH));
     assert_eq!(h.state().active.as_ref().unwrap().inputs, typed);
     h.state_mut().messages.clear();
     h.run_steps(2);
-    h.get_by_label("Annuler").click();
+    h.get_by_label(tr("Cancel")).click();
     h.run_steps(3);
     assert!(h.state().active.is_none());
     assert_eq!(global(&h, "$$err").as_deref(), Some("1"));
@@ -3403,14 +3446,14 @@ fn change_password_step_dialog_prefilled() {
             h.state().active.as_ref().unwrap().inputs,
             ["test123", "stepNew1", "stepNew1"]
         );
-        h.get_by_label(CHANGE_STEP_TEXT);
-        h.get_by_label(CHANGE_LABELS[0]);
+        h.get_by_label(&i18n::shown(CHANGE_STEP_TEXT));
+        h.get_by_label(&i18n::shown(CHANGE_LABELS[0]));
         h.get_by_label("viewer");
         for label in &CHANGE_LABELS[1..] {
-            h.get_by_label(label);
+            h.get_by_label(&i18n::shown(label));
         }
-        h.get_by_label("Faible");
-        h.get_by_label("Annuler");
+        h.get_by_label(&i18n::shown("Faible"));
+        h.get_by_label(tr("Cancel"));
         if let Some(t) = typed {
             let inputs = &mut h.state_mut().active.as_mut().unwrap().inputs;
             inputs[1] = t.into();
@@ -5493,6 +5536,8 @@ fn crashed_file_opening() {
     std::fs::write(&p, &bytes).unwrap();
     let log = fmstore::recover::log_path(&p);
     let mut app = App::default();
+    // The log is in the interface's language: French, as the spec's.
+    i18n::set_french(Some(true));
     app.open_path(&p);
     assert!(app.doc.is_some() && app.messages.is_empty());
     assert!(
@@ -5532,6 +5577,7 @@ fn crashed_file_opening() {
     bytes[2 * 4096 + 4..2 * 4096 + 8].copy_from_slice(&9999u32.to_be_bytes());
     std::fs::write(&p, &bytes).unwrap();
     let mut app = App::default();
+    i18n::set_french(Some(true));
     app.open_path(&p);
     assert!(app.doc.is_none());
     assert_eq!(

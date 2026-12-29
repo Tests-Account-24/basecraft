@@ -331,7 +331,7 @@ impl Setup {
                 .iter()
                 .find(|s| s.0 == n)
                 // SCH-08 v1.6 §2.9: a deleted set's id stays, shown so.
-                .map_or_else(|| "<inconnu>".to_string(), |s| s.1.clone()),
+                .map_or_else(|| i18n::shown("<inconnu>"), |s| s.1.clone()),
         };
         let ids = std::iter::once(1)
             .chain(sets.iter().map(|s| s.0))

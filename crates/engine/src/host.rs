@@ -230,7 +230,8 @@ impl Database {
                 .map(|v| cs::ValueList {
                     id: v.id as u64,
                     name: v.name.clone(),
-                    items: self.value_list_values(v.id),
+                    // Read when asked for (ValueListItems).
+                    items: Vec::new(),
                     source: match &v.source {
                         Source::Custom(_) => "Custom",
                         Source::Field {
@@ -247,8 +248,9 @@ impl Database {
         }
     }
 
-    /// Rows of an occurrence's table, or of a base table, for ExecuteSQL.
-    pub fn calc_rows(&self, table: &str) -> Option<cs::Rows> {
+    /// Rows of an occurrence's table, or of a base table, for ExecuteSQL:
+    /// the columns that are not `read` are empty.
+    pub fn calc_rows(&self, table: &str, read: &dyn Fn(&str) -> bool) -> Option<cs::Rows> {
         let same = |n: &str| n.eq_ignore_ascii_case(table);
         let t = match self.occurrences.iter().find(|o| same(&o.name)) {
             Some(o) => self.table(o.base_table),
@@ -262,6 +264,7 @@ impl Database {
         let fields: Vec<&crate::Field> = (t.fields.iter())
             .filter(|f| !self.refuses(t.id, f.id))
             .collect();
+        let read: Vec<bool> = fields.iter().map(|f| read(&f.name)).collect();
         let mut records: Vec<usize> = (0..t.records.len()).collect();
         self.retain_viewable(t.id, &mut records);
         Some(cs::Rows {
@@ -271,7 +274,11 @@ impl Database {
                 .map(|r| {
                     fields
                         .iter()
-                        .map(|f| self.text_kept(t.id, r, f, 1, None))
+                        .zip(&read)
+                        .map(|(f, read)| match read {
+                            true => self.text_kept(t.id, r, f, 1, None),
+                            false => calc::Value::empty(),
+                        })
                         .collect()
                 })
                 .collect(),

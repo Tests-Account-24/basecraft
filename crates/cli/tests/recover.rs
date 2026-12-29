@@ -11,7 +11,7 @@ use fmstore::header::{Header, PAGE_SIZE};
 use fmstore::pages::{KIND_LEAF, chain};
 use fmstore::record::Record;
 use fmstore::records::{FieldInfo, create_record};
-use fmstore::recover::{LogTime, RECOVER_WARNING};
+use fmstore::recover::LogTime;
 use fmstore::tables::{Author, create_table};
 use fmstore::update::Layout;
 use serde_json::Value as Json;
@@ -73,10 +73,15 @@ fn recover_never_writes_the_source() {
 
     let (ok, r) = cli(&["recover", s]);
     assert!(ok, "{r}");
-    let out = dir.join("Damaged Récupéré.fmp12");
+    let out = dir.join("Damaged Recovered.fmp12");
     assert_eq!(r["saved"], out.to_str().unwrap());
     assert!(r["skipped"].as_u64() > Some(0), "{r}");
-    assert!(r["alert"].as_str().unwrap().starts_with(RECOVER_WARNING));
+    assert!(
+        r["alert"]
+            .as_str()
+            .unwrap()
+            .starts_with("WARNING: problems were found")
+    );
     assert_eq!(r["confirmation"], Json::Null);
 
     // Every box off: the confirmation text comes back.
@@ -112,6 +117,14 @@ fn recover_never_writes_the_source() {
     engine::Database::open(&out).unwrap();
     let log = std::fs::read_to_string(dir.join("Recuperer.log")).unwrap();
     assert!(log.starts_with('\u{FEFF}') && log.contains("\tDamaged.fmp12\t"));
+    // In English, as the rest of the command line; the names in quotes are
+    // the file's.
+    let french = |c: char| "éèêàçùÉ«".contains(c);
+    let words = |l: &str| l.split('\'').step_by(2).collect::<String>();
+    let left: Vec<&str> = (log.lines())
+        .filter(|l| words(l).contains(french) || l.contains("blocs"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -146,7 +159,7 @@ fn a_save_declares_the_undeclared_nodes() {
         let (ok, r) = cli(&["check", s]);
         assert!(ok && r["ok"] == false && r["bad_blocks"] == 1, "{r}");
         let log = r["log"].to_string();
-        assert!(log.contains("nœud 03.10.05 non déclaré"), "{log}");
+        assert!(log.contains("node 03.10.05 not declared"), "{log}");
         let args = [&[cmd[0], s], &cmd[1..]].concat();
         let (ok, r) = cli(&args);
         assert!(ok, "{r}");

@@ -168,7 +168,10 @@ pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> 
             engine::import::read_folder(&fmstore::runtime::RealFs, std::path::Path::new(source), f)
                 .map_err(|code| match code {
                     fmstore::folderimport::NONE_FOUND => {
-                        format!("{} (error {code})", fmstore::folderimport::NONE_FOUND_ALERT)
+                        format!(
+                            "{} (error {code})",
+                            fmstore::english::english(fmstore::folderimport::NONE_FOUND_ALERT)
+                        )
                     }
                     _ => format!("{source}: folder not found (error {code})"),
                 })?;

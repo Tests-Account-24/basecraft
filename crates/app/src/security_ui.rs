@@ -251,17 +251,17 @@ pub(crate) fn change_password_step_ui(
     let mut button = None;
     egui::Modal::new(egui::Id::NULL.with("script_change_password")).show(ctx, |ui| {
         ui.set_max_width(460.0);
-        ui.heading(&d.title);
-        ui.label(&d.message);
+        ui.heading(i18n::shown(&d.title));
+        ui.label(i18n::shown(&d.message));
         egui::Grid::new("step_change_grid")
             .num_columns(2)
             .show(ui, |ui| {
-                let lab = ui.label(L[0]);
+                let lab = ui.label(i18n::shown(L[0]));
                 ui.label(d.account.as_deref().unwrap_or_default())
                     .labelled_by(lab.id);
                 ui.end_row();
                 for (i, label) in [(0, L[1]), (1, L[2]), (2, L[4])] {
-                    let lab = ui.label(label);
+                    let lab = ui.label(i18n::shown(label));
                     ui.add(
                         egui::TextEdit::singleline(&mut inputs[i])
                             .password(true)
@@ -270,14 +270,16 @@ pub(crate) fn change_password_step_ui(
                     .labelled_by(lab.id);
                     ui.end_row();
                     if i == 1 {
-                        let lab = ui.label(L[3]);
-                        ui.label(quality(&inputs[1])).labelled_by(lab.id);
+                        let lab = ui.label(i18n::shown(L[3]));
+                        ui.label(i18n::shown(quality(&inputs[1])))
+                            .labelled_by(lab.id);
                         ui.end_row();
                     }
                 }
             });
         ui.horizontal(|ui| {
             for (i, b) in d.buttons.iter().enumerate() {
+                let b = if i == 1 { t("Cancel") } else { b };
                 if ui.button(b).clicked() {
                     button = Some(i + 1);
                 }
@@ -517,7 +519,7 @@ impl App {
         let (mut submit, mut cancel) = (false, false);
         egui::Modal::new(egui::Id::NULL.with("ear")).show(ctx, |ui| {
             ui.set_max_width(420.0);
-            ui.heading(format!("{} « {} »", t("Open"), p.name));
+            ui.heading(format!("{} {}", t("Open"), i18n::quoted(&p.name)));
             ui.label(t("This file is encrypted. Enter its encryption password."));
             ui.horizontal(|ui| {
                 let lab = ui.label(t("Encryption password:"));
@@ -2294,8 +2296,9 @@ fn extended_editor_ui(ctx: &egui::Context, m: &mut Manage) {
                 .any(|e| e.keyword.to_lowercase() == k.to_lowercase())
         {
             error = Some(format!(
-                "{} « {k} »",
-                l("Mot-clé vide ou déjà utilisé :", "Keyword empty or taken:")
+                "{} {}",
+                l("Mot-clé vide ou déjà utilisé :", "Keyword empty or taken:"),
+                i18n::quoted(&k)
             ));
         } else {
             let (d, s) = (description.clone(), std::mem::take(sets));
@@ -2686,9 +2689,9 @@ mod tests {
             .click();
         h.run_steps(3);
         shot(&mut h, "sec01_v17_change_password");
-        h.get_by_label(CHANGE_STEP_TEXT);
+        h.get_by_label(&i18n::shown(CHANGE_STEP_TEXT));
         h.get_by_label("Admin");
-        h.get_by_label("Faible");
+        h.get_by_label(l("Faible", "Weak"));
         h.state_mut().security.change = Some(vec!["".into(), "test123".into(), "test123".into()]);
         h.run_steps(2);
         h.get_all_by_label("OK").last().unwrap().click();

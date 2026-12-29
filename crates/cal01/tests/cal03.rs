@@ -800,3 +800,23 @@ fn cal03_v11() {
     tally.check("X03", "r=,5, cA1=0,50, cA2=,50,", &x03);
     tally.finish();
 }
+
+/// A chain of calculations as long as a table: finding what is stored and
+/// in what order takes no stack for each.
+#[test]
+fn a_chain_of_many_calculations() {
+    let t = std::thread::Builder::new().stack_size(160 << 10);
+    let t = t.spawn(|| {
+        let mut db = Db::new(loc());
+        let t = db.add_table("t");
+        data(&mut db, t, "f0", 1);
+        for i in 1..=600 {
+            let formula = format!("f{} + 1", i - 1);
+            calc_opt(&mut db, t, &format!("f{i}"), 1, &formula, true, true);
+        }
+        let last = db.field(t, "f600").unwrap();
+        assert!(db.stored((t, last)));
+        assert_eq!(db.order(), (1..=600).map(|f| (t, f)).collect::<Vec<_>>());
+    });
+    t.unwrap().join().unwrap();
+}

@@ -196,6 +196,12 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- A calculation that needs itself (for example through the relationship it is the
+  match field of) no longer closes the application; it reads as empty.
+- The English interface no longer shows French in Check Consistency, Recover, the
+  standard menus of a custom menu set, Change Password and calculation errors. In
+  English, Recover's default file name is `<name> Recovered.fmp12`, also in the
+  command line and MCP.
 - New files take the computer's regional formats (they were always French), and a
   clone those of the computer where it is first saved (it was read as US English).
   28 more regions are known on macOS and Linux; where the region is not known, a

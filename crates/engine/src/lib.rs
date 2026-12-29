@@ -5,6 +5,8 @@
 mod access;
 mod calc_styles;
 pub mod charset;
+#[cfg(test)]
+mod circle_tests;
 mod dbf;
 pub mod export;
 mod external;
@@ -16,6 +18,7 @@ mod joins;
 #[cfg(test)]
 mod large_tests;
 pub mod odbc;
+mod once;
 pub mod replace;
 mod stored;
 pub mod summary;
@@ -2000,23 +2003,27 @@ impl Database {
             let _calc = access::ForCalc::enter();
             let _file =
                 (!self.full_access() && self.is_stored(table, field)).then(access::ForFile::enter);
-            if f.def.store_options().skip_if_refs_empty()
-                && self.refs_all_empty(table, record, field, rep)
-            {
-                return Value::empty();
-            }
             let scope = Scope {
                 found,
                 self_value: None,
             };
-            let mut ctx = RecordContext::new(self, table, f.context, Some(record), &scope, None);
-            ctx.rep = rep;
-            ctx.of_field = true;
-            let v = calc::evaluate(src, &mut ctx).unwrap_or_else(|_| Value::text("?"));
-            return match calc_result(v, f.data_type, &self.locale) {
-                Value::Text(s) => typed_in(&s, f.data_type, &self.locale),
-                v => v.plain(),
-            };
+            return self.once((table, record, field, rep), || {
+                let to = f.context;
+                let mut ctx = RecordContext::new(self, table, to, Some(record), &scope, None);
+                ctx.rep = rep;
+                ctx.of_field = true;
+                ctx.pending = self.later(table, field);
+                if f.def.store_options().skip_if_refs_empty()
+                    && ctx.all_empty(&self.skip_refs(table, field))
+                {
+                    return Value::empty();
+                }
+                let v = calc::evaluate(src, &mut ctx).unwrap_or_else(|_| Value::text("?"));
+                match calc_result(v, f.data_type, &self.locale) {
+                    Value::Text(s) => typed_in(&s, f.data_type, &self.locale),
+                    v => v.plain(),
+                }
+            });
         }
         self.raw_value(table, record, field, rep)
     }
@@ -4824,9 +4831,13 @@ struct RecordContext<'a, 'e> {
     env: Option<&'e mut dyn Env>,
     found: Option<FoundSet<'a>>,
     self_value: Option<Value>,
-    /// Stored calculations of this record still to evaluate in a
-    /// recalculation: they read as empty (CAL-03 §2.5).
+    /// Calculations of this record still to evaluate, in a recalculation or
+    /// a circle: they read as empty (CAL-03 §2.5).
     pending: Vec<u32>,
+    /// The references [`RecordContext::all_empty`] read: the formula does
+    /// not evaluate them again. (Along a chain of calculations, twice each
+    /// would be twice as long at every one.)
+    known: Vec<(cal01::recalc::Ref, Value)>,
     /// A calculation field's: the `$$` variables it sets stay set.
     of_field: bool,
     /// A layout object's: it sees what the row [`Windows::drawn`] shows.
@@ -4853,6 +4864,7 @@ impl<'a, 'e> RecordContext<'a, 'e> {
             found: scope.found.filter(|f| f.table == table),
             self_value: scope.self_value.clone(),
             pending: Vec::new(),
+            known: Vec::new(),
             of_field: false,
             of_layout: false,
         }
@@ -4916,6 +4928,19 @@ impl<'a, 'e> RecordContext<'a, 'e> {
 }
 
 impl RecordContext<'_, '_> {
+    /// Whether every field `refs` is empty (none is not).
+    fn all_empty(&mut self, refs: &[cal01::recalc::Ref]) -> bool {
+        !refs.is_empty()
+            && refs.iter().all(|r| {
+                let v = self.rep_value(r.table.as_deref(), &r.name, 0, false);
+                v.is_ok_and(|v| {
+                    let empty = v.is_empty();
+                    self.known.push((r.clone(), v));
+                    empty
+                })
+            })
+    }
+
     /// The records of occurrence `to` this one is related to.
     fn related(&self, to: u32) -> Vec<usize> {
         let (from, record) = match self.of_layout {
@@ -4925,27 +4950,25 @@ impl RecordContext<'_, '_> {
         self.db.related(from, record, to)
     }
 
-    /// The items of the lists of related values only (SCH-06 §2.3), seen
-    /// from this record as a field of their starting occurrence is.
-    fn related_lists(&self, s: &mut calc::schema::Schema) {
-        for v in &mut s.value_lists {
-            let id = v.id as u32;
-            let Some(start) = self.db.list_from(id) else {
-                continue;
-            };
-            // Its values may be calculated from this very list.
-            let Some(_here) = find::Resolving::enter(self.db, (0, id)) else {
-                continue;
-            };
-            let at = match self.of_layout {
-                true => self.db.drawn_from(self.to, self.record, start),
-                false if self.to == 0 => (start, self.record),
-                false => (self.to, self.record),
-            };
-            let own = self.to != 0 || self.db.table_of(start).is_some_and(|t| t.id == self.table);
-            let at = (self.db.start_record(start, at, Database::field_record)).filter(|_| own);
-            v.items = self.db.value_list_shown(id, at);
-        }
+    /// The items of value list `id`: of a list of related values only
+    /// (SCH-06 §2.3), seen from this record as a field of its starting
+    /// occurrence is.
+    fn list_items(&self, id: u32) -> Vec<String> {
+        // Its values may be calculated from this very list.
+        let Some(_here) = find::Resolving::enter(self.db, (0, id)) else {
+            return Vec::new();
+        };
+        let Some(start) = self.db.list_from(id) else {
+            return self.db.value_list_values(id);
+        };
+        let at = match self.of_layout {
+            true => self.db.drawn_from(self.to, self.record, start),
+            false if self.to == 0 => (start, self.record),
+            false => (self.to, self.record),
+        };
+        let own = self.to != 0 || self.db.table_of(start).is_some_and(|t| t.id == self.table);
+        let at = (self.db.start_record(start, at, Database::field_record)).filter(|_| own);
+        self.db.value_list_shown(id, at)
     }
 
     /// (table, records, field, own record) a field reference stands for:
@@ -5061,6 +5084,12 @@ impl calc::Context for RecordContext<'_, '_> {
         name: &str,
         repetition: usize,
     ) -> Result<Value, calc::EvalError> {
+        let same = |r: &cal01::recalc::Ref| r.table.as_deref() == table && r.name == name;
+        if repetition == 0
+            && let Some((_, v)) = self.known.iter().find(|(r, _)| same(r))
+        {
+            return Ok(v.clone());
+        }
         self.rep_value(table, name, repetition, false)
     }
 
@@ -5123,18 +5152,17 @@ impl calc::Context for RecordContext<'_, '_> {
 
     fn schema(&mut self, file: &str) -> Option<std::sync::Arc<calc::schema::Schema>> {
         // ponytail: only the current file is known; rebuilt on each call.
-        (file.is_empty()).then(|| {
-            let mut s = self.db.calc_schema("");
-            self.related_lists(&mut s);
-            std::sync::Arc::new(s)
-        })
+        (file.is_empty()).then(|| std::sync::Arc::new(self.db.calc_schema("")))
     }
 
     fn schema_with_objects(&mut self) -> Option<std::sync::Arc<calc::schema::Schema>> {
         let mut s = self.db.calc_schema("");
         self.db.describe_objects(&mut s);
-        self.related_lists(&mut s);
         Some(std::sync::Arc::new(s))
+    }
+
+    fn value_list_items(&mut self, id: u64) -> Option<Vec<String>> {
+        Some(self.list_items(u32::try_from(id).ok()?))
     }
 
     fn current_occurrence(&mut self) -> Option<String> {
@@ -5267,9 +5295,13 @@ impl calc::Context for RecordContext<'_, '_> {
             .collect())
     }
 
-    fn rows(&mut self, table: &str) -> Result<calc::schema::Rows, calc::EvalError> {
+    fn rows(
+        &mut self,
+        table: &str,
+        read: &dyn Fn(&str) -> bool,
+    ) -> Result<calc::schema::Rows, calc::EvalError> {
         self.db
-            .calc_rows(table)
+            .calc_rows(table, read)
             .ok_or_else(|| calc::EvalError::new(106, format!("table {table} missing")))
     }
 
@@ -5335,6 +5367,8 @@ impl calc::Context for RecordContext<'_, '_> {
             return e.set_variable(name, repetition, value);
         }
         if self.of_field && name.starts_with("$$") {
+            // A calculation read before may read it.
+            self.known.clear();
             return self.db.windows.set.set(name, repetition, value);
         }
         self.vars.insert((name.to_string(), repetition), value);

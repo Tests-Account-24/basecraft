@@ -51,6 +51,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::english::shown;
 use crate::occurrences::{lp, take_lp};
 use crate::scripts::{
     Calc, ObjRef, PERFORM_SCRIPT, STEP_LEN, ScriptError, decode_ref, encode_ref, read_cut,
@@ -1033,7 +1034,7 @@ pub fn create_menu_from_standard(
     storage: Layout,
 ) -> Result<u32, ScriptError> {
     let base = standard_base(number).ok_or(malformed("standard menu"))?;
-    let name = format!("{} Copie", base.name);
+    let name = format!("{} {}", shown(base.name), shown("Copie"));
     let new = NewMenu {
         name: &name,
         comment: "",
@@ -1408,7 +1409,7 @@ pub fn duplicate_menu_set(
         .remove(&id)
         .filter(|s| !s.standard)
         .ok_or(TableError::NotFound(id))?;
-    let name = format!("{} Copie", s.name);
+    let name = format!("{} {}", s.name, shown("Copie"));
     create_menu_set(file, &name, &s.comment, &s.menus, who, storage)
 }
 
@@ -1561,11 +1562,19 @@ fn installed(eval: Eval<'_>, c: &Option<Calc>) -> bool {
 }
 
 /// A menu's title: its title calculation, else its standard menu's name
-/// (§2.5), else its own name.
+/// (§2.5), else its own name. A standard name is the interface's own, in
+/// its language (LOC-02 §2.5).
 fn title_of(mn: &Menu, eval: Eval<'_>) -> String {
-    strip(&mn.title.as_ref().and_then(eval).unwrap_or_else(|| {
-        standard_base(mn.base()).map_or_else(|| mn.name.clone(), |b| b.name.to_string())
-    }))
+    strip(
+        &mn.title
+            .as_ref()
+            .and_then(eval)
+            .unwrap_or_else(|| match standard_base(mn.base()) {
+                Some(b) => shown(b.name),
+                None if mn.standard => shown(&mn.name),
+                None => mn.name.clone(),
+            }),
+    )
 }
 
 /// Where a menu stops opening its sub-menus.
@@ -1595,12 +1604,10 @@ fn bar_items(
             let target = menus.get(&link).filter(|_| link != 0);
             let name = match (&i.name, info, std) {
                 _ if i.separator() => String::new(),
-                _ if link != 0 => {
-                    target.map_or_else(|| "<inconnu>".to_string(), |t| title_of(t, eval))
-                }
+                _ if link != 0 => target.map_or_else(|| shown("<inconnu>"), |t| title_of(t, eval)),
                 (Some(c), _, _) => eval(c).unwrap_or_default(),
-                (None, Some((n, _)), _) | (None, None, Some(&(n, _, _, _))) => n.to_string(),
-                (None, None, None) => "<inconnu>".to_string(),
+                (None, Some((n, _)), _) | (None, None, Some(&(n, _, _, _))) => shown(&strip(n)),
+                (None, None, None) => shown("<inconnu>"),
             };
             let items = match target {
                 Some(t) if !t.standard && depth > 0 && *count < MAX_BAR_ITEMS => {
@@ -1657,16 +1664,16 @@ pub fn menu_bar(
         let at = bar.iter().position(|b| b.id == 3).unwrap_or(bar.len());
         let tools = BarMenu {
             id: 0,
-            title: "Outils".to_string(),
+            title: shown("Outils"),
             items: Vec::new(),
         };
         bar.insert(at, tools);
     }
-    if !bar.iter().any(|b| b.title == "Fichier")
+    if !(bar.iter()).any(|b| matches!(b.title.as_str(), "Fichier" | "File"))
         && let Some(first) = bar.first_mut()
     {
         first.items.push(BarItem {
-            name: "Quitter".to_string(),
+            name: shown("Quitter"),
             separator: false,
             submenu: false,
             shortcut: Some("Ctrl+Q"),

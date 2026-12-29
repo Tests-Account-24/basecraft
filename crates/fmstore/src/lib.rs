@@ -93,6 +93,7 @@ pub mod copies;
 pub mod customfunctions;
 pub mod ear;
 pub mod editing;
+pub mod english;
 pub mod fields;
 pub mod file_options;
 pub mod fileaccess;

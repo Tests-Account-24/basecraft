@@ -1506,6 +1506,32 @@ pub(crate) mod tests {
         (db, calc)
     }
 
+    /// A calculation that reads the records whose access it decides.
+    #[test]
+    fn access_that_needs_itself_ends() {
+        use crate::tests::T;
+        let (mut db, calc) = romans_hidden(false);
+        let limit = view_limit(&db, "Calc ≠ \"Rome!\"");
+        db.access = access(|s| {
+            let mut t = security::TableAccess {
+                access: security::RecordAccess::ALL,
+                ..Default::default()
+            };
+            t.access.view = Level::Limited;
+            t.limits[Action::View as usize] = Some(limit);
+            s.tables.insert(T, t);
+        });
+        let f = db.tables[0].fields.iter_mut().find(|f| f.id == calc);
+        f.unwrap().calc = Some(
+            "People::City & GetNthRecord ( Calc ; 2 ) & ExecuteSQL ( \"SELECT Calc FROM People\" ; \"\" ; \"\" )"
+                .into(),
+        );
+        for r in 0..db.tables[0].records.len() {
+            db.value(T, r, calc);
+            db.can(Action::View, T, Some(r));
+        }
+    }
+
     /// GAPS §14: neither a find, a sort, a summary, a calculation nor
     /// ExecuteSQL tells what the account may not see. Records it may not
     /// view are in no found set and no summary (Claris help, « Editing

@@ -372,6 +372,7 @@ pub fn object_node(
 
 /// A painted region named for screen readers and the visual tests.
 pub fn region(ui: &Ui, rect: Rect, label: &str) {
+    let label = &crate::i18n::shown(label);
     let r = ui.interact(
         rect,
         ui.scope_id().with(("bc_region", label)),

@@ -77,8 +77,12 @@ pub(crate) struct Plan {
     pub(crate) auto: Vec<Auto>,
     /// The stored calculations depending on a field, by field.
     deps: Mutex<HashMap<usize, Vec<usize>>>,
-    /// [`Database::steady`], by field.
-    steady: Mutex<HashMap<u32, bool>>,
+    /// By field, [`Database::skip_refs`].
+    skip: HashMap<u32, Arc<[Ref]>>,
+    /// By field, [`Database::later`].
+    later: HashMap<u32, Vec<u32>>,
+    /// By field, [`Database::only_data`], and [`Database::only_records`].
+    steady: Mutex<HashMap<u32, (bool, bool)>>,
 }
 
 /// [`crate::Record::calc_basis`] of a record read from a file: FileMaker
@@ -90,6 +94,8 @@ const OWN: &str = "\u{1}";
 
 impl Plan {
     fn build(db: &Database, table: u32) -> Plan {
+        // (Built again after a change of the schema.)
+        crate::once::forget();
         let loc = fmlocale::en_us();
         let mut m = recalc::Db::new(loc);
         m.add_table(OWN);
@@ -195,8 +201,19 @@ impl Plan {
             .filter(|&i| held((0, i)))
             .map(|i| ids[i])
             .collect();
-        let rank = m
-            .order()
+        let skips = |c: &&recalc::Calc| c.skip_empty && !c.refs.is_empty();
+        let skip = (0..ids.len()).filter_map(|i| {
+            let c = m.tables[0].fields[i].calc.as_ref().filter(skips)?;
+            Some((ids[i], c.refs.as_slice().into()))
+        });
+        let skip = skip.collect();
+        let groups = m.groups();
+        let own = groups.iter().filter(|g| g.len() > 1 && g[0].0 == 0);
+        let later = own.flat_map(|g| (1..g.len()).map(|i| (g[i - 1].1, &g[i..])));
+        let later = later.map(|(f, g)| (ids[f], g.iter().map(|n| ids[n.1]).collect()));
+        let later = later.collect();
+        let rank = groups
+            .concat()
             .into_iter()
             .filter(|n| n.0 == 0)
             .enumerate()
@@ -213,6 +230,8 @@ impl Plan {
             rank,
             auto: Vec::new(),
             deps: Mutex::new(HashMap::new()),
+            skip,
+            later,
             steady: Mutex::new(HashMap::new()),
         }
     }
@@ -249,7 +268,7 @@ fn in_order(all: Vec<Auto>) -> Vec<Auto> {
         if seen.insert(i) {
             for k in all[i].reads.iter().chain(&all[i].keys) {
                 if let Some(j) = all.iter().position(|a| a.id == *k) {
-                    visit(j, all, out, seen);
+                    calc::with_stack(|| visit(j, all, out, seen));
                 }
             }
             out.push(i);
@@ -356,31 +375,26 @@ impl Database {
             .clone()
     }
 
-    /// Whether calculation `field` has « Ne pas évaluer si toutes les
-    /// rubriques référencées sont vides » (W5 `0020`) and every field it
-    /// references is empty in `record`: then it has no value, in every
-    /// context (REC-02 v1.3 §2.4, K01–K06; the stored ones are
-    /// `cal01::recalc`'s).
-    pub(crate) fn refs_all_empty(&self, table: u32, record: usize, field: u32, rep: u32) -> bool {
-        let plan = self.plan(table);
-        let Some(i) = plan.ids.iter().position(|x| *x == field) else {
-            return false;
-        };
-        // Out of the lock: reading a reference may come back here.
-        let refs = {
-            let m = plan.model.lock().unwrap_or_else(PoisonError::into_inner);
-            match m.tables[0].fields[i].calc.as_ref() {
-                Some(c) if c.skip_empty && !c.refs.is_empty() => c.refs.clone(),
-                _ => return false,
-            }
-        };
-        // Related references are read from the calculation's own
-        // occurrence, as when it is evaluated.
-        let to = self
-            .table(table)
-            .and_then(|t| t.field(field))
-            .map_or(0, |f| f.context);
-        self.all_empty(table, record, to, rep, &refs)
+    /// The fields calculation `field` references when it has « Ne pas
+    /// évaluer si toutes les rubriques référencées sont vides » (W5 `0020`):
+    /// with every one of them empty it has no value, in every context
+    /// (REC-02 v1.3 §2.4, K01–K06; the stored ones are `cal01::recalc`'s).
+    /// Related ones are read from the calculation's own occurrence, as when
+    /// it is evaluated.
+    pub(crate) fn skip_refs(&self, table: u32, field: u32) -> Arc<[Ref]> {
+        let known = self.plan(table).skip.get(&field).cloned();
+        known.unwrap_or_else(|| Arc::new([]))
+    }
+
+    /// The calculations of its circle evaluated after calculation `field`
+    /// (CAL-03 §2.5): they read as empty from it. (`field` itself:
+    /// [`Database::once`], for each repetition.)
+    pub(crate) fn later(&self, table: u32, field: u32) -> Vec<u32> {
+        self.plan(table)
+            .later
+            .get(&field)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Whether every field `refs`, read from occurrence `to` in
@@ -393,14 +407,10 @@ impl Database {
         rep: u32,
         refs: &[Ref],
     ) -> bool {
-        use calc::Context;
         let scope = Scope::default();
         let mut ctx = RecordContext::new(self, table, to, Some(record), &scope, None);
         ctx.rep = rep;
-        refs.iter().all(|r| {
-            ctx.field(r.table.as_deref(), &r.name, 0)
-                .is_ok_and(|v| v.is_empty())
-        })
+        ctx.all_empty(refs)
     }
 
     /// Whether a record keeps results (`Some`), and whether they are
@@ -427,14 +437,26 @@ impl Database {
     /// row: neither with the clock, a variable or a window, nor with who
     /// reads (an account that sees everything).
     pub(crate) fn steady(&self, table: u32, field: u32) -> bool {
-        if !self.full_access() {
-            return false;
-        }
+        self.full_access() && self.reads(table, field).0
+    }
+
+    /// Whether calculation `field` reads the values of records alone, and no
+    /// summary: on a record it is the same in every found set, until a
+    /// record is written.
+    pub(crate) fn only_records(&self, table: u32, field: u32) -> bool {
+        self.reads(table, field).1
+    }
+
+    fn reads(&self, table: u32, field: u32) -> (bool, bool) {
         let plan = self.plan(table);
         let lock = || plan.steady.lock().unwrap_or_else(PoisonError::into_inner);
         let known = lock().get(&field).copied();
         known.unwrap_or_else(|| {
-            let v = self.only_data(table, field, &mut HashSet::new());
+            let mut seen = HashSet::new();
+            let data = self.only_data(table, field, &mut seen);
+            let field_of = |(t, f): &(u32, u32)| self.table(*t)?.field(*f);
+            let summary = |k| field_of(k).is_none_or(|f| f.kind == FieldKind::Summary);
+            let v = (data, data && !seen.iter().any(summary));
             lock().insert(field, v);
             v
         })
@@ -452,7 +474,12 @@ impl Database {
             && !self.only_data(table, field, &mut HashSet::new())
     }
 
+    /// (On a stack that grows: a chain of calculations may be long.)
     fn only_data(&self, table: u32, field: u32, seen: &mut HashSet<(u32, u32)>) -> bool {
+        calc::with_stack(|| self.only_data_in(table, field, seen))
+    }
+
+    fn only_data_in(&self, table: u32, field: u32, seen: &mut HashSet<(u32, u32)>) -> bool {
         if fmp12::graph::external_source(table).is_some() {
             return false;
         }

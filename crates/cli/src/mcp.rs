@@ -303,7 +303,7 @@ fn tools() -> Vec<(&'static str, &'static str, Json)> {
         ),
         (
             "recover_file",
-            "File › Recover… a damaged .fmp12 file into a new file (default `<name> Récupéré.fmp12` next to it); the source is never written. `mode`: rebuild (default), logical or asis. The boxes default to on: schema, structure, indexes, clear_cache; `indexes_later` and `bypass_startup` default to off. With schema and structure both off the result carries FileMaker's confirmation text.",
+            "File › Recover… a damaged .fmp12 file into a new file (default `<name> Recovered.fmp12` next to it); the source is never written. `mode`: rebuild (default), logical or asis. The boxes default to on: schema, structure, indexes, clear_cache; `indexes_later` and `bypass_startup` default to off. With schema and structure both off the result carries FileMaker's confirmation text.",
             s(
                 json!({ "path": { "type": "string" }, "out": { "type": "string" },
                         "mode": { "type": "string", "enum": ["rebuild", "logical", "asis"] },

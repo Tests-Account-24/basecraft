@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use fmstore::english::english;
 use fmstore::recover::{self, IndexTiming, LogTime, Mode, Options};
 use fmstore::runtime::RealFs;
 use fmstore::session::{read_path, same_file, write_atomic};
@@ -29,7 +30,7 @@ fn read(path: &str) -> Res<Vec<u8>> {
 
 fn lines(l: &[recover::LogLine]) -> Json {
     l.iter()
-        .map(|l| json!({ "code": l.code, "message": l.message }))
+        .map(|l| json!({ "code": l.code, "message": english(&l.message) }))
         .collect()
 }
 
@@ -39,7 +40,7 @@ pub fn check(path: &str) -> Res<Json> {
     recover::append_log(&mut RealFs, Path::new(path), now(), &log);
     Ok(json!({
         "ok": r.ok(), "blocks": r.total, "bad_blocks": r.bad,
-        "alert": r.alert(), "log": lines(&log),
+        "alert": english(&r.alert()), "log": lines(&log),
     }))
 }
 
@@ -89,7 +90,7 @@ pub fn recover(path: &str, args: &[String]) -> Res<Json> {
     let bytes = read(path)?;
     let confirmation = o
         .needs_confirmation()
-        .then_some(recover::CONFIRM_NO_ANALYSIS);
+        .then(|| english(recover::CONFIRM_NO_ANALYSIS));
     // A failed as-is copy keeps the source locked for the session (MCP).
     thread_local!(static LOCKS: std::cell::RefCell<recover::Locks> = Default::default());
     match LOCKS.with(|l| l.borrow_mut().recover(&name, &bytes, &o)) {
@@ -98,13 +99,18 @@ pub fn recover(path: &str, args: &[String]) -> Res<Json> {
             recover::append_log(&mut RealFs, src, now(), &report.lines);
             Ok(json!({
                 "saved": out, "pages": report.pages, "skipped": report.skipped.total(),
-                "compacted": report.compacted, "alert": report.alert(),
+                "compacted": report.compacted, "alert": english(&report.alert()),
                 "confirmation": confirmation, "log": lines(&report.lines),
             }))
         }
         Err(e) => {
             recover::append_log(&mut RealFs, src, now(), &e.lines);
-            Err(format!("{} ({}): {}", e.alert, e.code, recover::LOG_NAME))
+            Err(format!(
+                "{} ({}): {}",
+                english(&e.alert),
+                e.code,
+                recover::LOG_NAME
+            ))
         }
     }
 }

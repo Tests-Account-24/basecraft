@@ -515,7 +515,7 @@ fn unread_message(db: &Database, unread: &BTreeSet<u32>) -> String {
         .tables
         .iter()
         .filter(|t| unread.contains(&t.id))
-        .map(|t| format!("« {} »", t.name))
+        .map(|t| i18n::quoted(&t.name))
         .collect();
     let names = names.join(", ");
     lf(
@@ -547,20 +547,20 @@ fn lost(before: &Database, after: &Database, deleted: &[Gone]) -> Option<String>
             continue;
         }
         let Some(a) = after.table(t.id) else {
-            return Some(format!("« {} »", t.name));
+            return Some(i18n::quoted(&t.name));
         };
         if a.records.len() != t.records.len() {
-            return Some(format!("« {} » ({})", t.name, t.records.len()));
+            return Some(format!("{} ({})", i18n::quoted(&t.name), t.records.len()));
         }
         for f in t.fields.iter().filter(|f| !gone_field(t.id, f.id)) {
             if !a.fields.iter().any(|x| x.id == f.id) {
-                return Some(format!("« {}::{} »", t.name, f.name));
+                return Some(i18n::quoted(&format!("{}::{}", t.name, f.name)));
             }
         }
     }
     for o in &before.occurrences {
         if !gone_to(o.id) && !after.occurrences.iter().any(|x| x.id == o.id) {
-            return Some(format!("« {} »", o.name));
+            return Some(i18n::quoted(&o.name));
         }
     }
     for r in &before.relationships {
@@ -607,7 +607,7 @@ fn message(e: &EditError, table: bool) -> String {
         ),
         EditError::Invalid(s) if s == "empty name" => empty_name_message().into(),
         // SCH-03 §2.7: the message alone; the faulty part gets selected.
-        EditError::Calc(c) => c.message.clone(),
+        EditError::Calc(c) => i18n::shown(&c.message),
         e => e.to_string(),
     }
 }
@@ -2190,8 +2190,8 @@ impl Dialog {
             part(
                 op,
                 &format!(
-                    "« {} » {}",
-                    first.op.symbol(),
+                    "{} {}",
+                    i18n::quoted(first.op.symbol()),
                     l("du lien", "of the relationship")
                 ),
             );
@@ -2503,7 +2503,7 @@ impl Dialog {
             db.occurrences
                 .iter()
                 .find(|o| o.id == id)
-                .map_or_else(|| "<inconnu>".to_string(), |o| o.name.clone())
+                .map_or_else(|| i18n::shown("<inconnu>"), |o| o.name.clone())
         };
         let fields = |to: u32| -> Vec<(u32, String)> {
             db.table_of(to)
@@ -7201,7 +7201,10 @@ mod tests {
         click(&mut h, "OK");
         assert_eq!(
             alert(&mut h).as_deref(),
-            Some("Cette fonction n'existe pas.")
+            Some(l(
+                "Cette fonction n'existe pas.",
+                "This function does not exist.",
+            ))
         );
         click(&mut h, "OK");
         assert!(alert(&mut h).is_none());
@@ -7215,7 +7218,7 @@ mod tests {
         click(&mut h, "OK");
         assert_eq!(
             alert(&mut h).as_deref(),
-            Some("Entrez ici un opérateur (+, -, *, …).")
+            Some(i18n::shown("Entrez ici un opérateur (+, -, *, …).").as_str())
         );
         click(&mut h, "OK");
         h.get_by_label("+").click();
@@ -7729,7 +7732,10 @@ mod tests {
         let (t, f) = (before.tables[0].id, before.tables[0].fields[0].id);
         let mut after = before.clone();
         after.tables[0].fields.remove(0);
-        assert_eq!(lost(&before, &after, &[]), Some("« Clients::Nom »".into()));
+        assert_eq!(
+            lost(&before, &after, &[]),
+            Some(i18n::quoted("Clients::Nom"))
+        );
         assert_eq!(lost(&before, &after, &[Gone::Field(t, f)]), None);
         let mut after = before.clone();
         after.tables.remove(1);

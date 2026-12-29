@@ -1563,6 +1563,12 @@ fn alert_with(
     buttons: &[(&str, [f32; 4])],
 ) -> Option<usize> {
     let client = [size[0] - 2.0 * CLIENT.x, size[1] - CLIENT.y - CLIENT.x];
+    // (A validation's may be the file's own: FileMaker's is in the
+    // interface's language already.)
+    let msg = &match key {
+        "validation" => msg.to_string(),
+        _ => crate::i18n::shown(msg),
+    };
     let mut hit = None;
     let default = buttons.iter().position(|(_, r)| r[0] > size[0] / 2.0);
     let flags = [false, true, true, centred];

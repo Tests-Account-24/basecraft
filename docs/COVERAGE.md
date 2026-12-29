@@ -228,7 +228,7 @@ specified); 209 Set Dictionary (no main dictionaries ship with BaseCraft; none g
 
 Done since the last audit (SCR-24, SCR-25): 169 Close Popover closes the open popover; 152
 Save Records as Snapshot Link writes APP-15 §2.3.2's `.fmpsl`; 95 Recover File without
-dialog writes `<name> Récupéré.fmp12` and `Recuperer.log` (`fmstore::recover`); 224 Execute
+dialog writes `<name> Récupéré.fmp12` (`Recovered` in English) and `Recuperer.log` (`fmstore::recover`); 224 Execute
 URL, 239 Validate Scripts (4) and 157 Install Plug-In File (1551) give FileMaker's codes;
 the XML trees of 56, 95, 132, 152, 175, 203 and 225 paste and copy.
 

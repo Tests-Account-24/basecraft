@@ -18,6 +18,7 @@ pub mod schema;
 pub mod value;
 
 pub use ast::Expr;
+pub use bridge::with_stack;
 pub use error::{EvalError, ParseError};
 pub use eval::{Context, CustomFunction, Evaluator, MemoryContext};
 pub use parser::{parse, parse_in, parse_with};

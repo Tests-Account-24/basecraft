@@ -132,6 +132,13 @@ pub trait Context {
         self.schema("")
     }
 
+    /// The items of value list `id`, for ValueListItems; `None`: as
+    /// [`Self::schema`] has them.
+    fn value_list_items(&mut self, id: u64) -> Option<Vec<String>> {
+        let _ = id;
+        None
+    }
+
     /// The table occurrence unqualified field names resolve in.
     fn current_occurrence(&mut self) -> Option<String> {
         None
@@ -178,8 +185,11 @@ pub trait Context {
     }
 
     /// ExecuteSQL: every record of a table occurrence, one value per column.
-    /// Empty values are SQL NULL.
-    fn rows(&mut self, table: &str) -> Result<Rows, EvalError> {
+    /// Empty values are SQL NULL. Those of a column not `read` by the query
+    /// are not looked at: they may be left empty, and should be where
+    /// working them out may run this very query.
+    fn rows(&mut self, table: &str, read: &dyn Fn(&str) -> bool) -> Result<Rows, EvalError> {
+        let _ = read;
         Err(EvalError::new(
             code::TABLE_MISSING,
             format!("table {table} is missing"),
@@ -413,11 +423,11 @@ impl Context for MemoryContext {
         let to = table
             .map(str::to_string)
             .or(self.current_occurrence.clone());
-        let rows = self.rows(&to.unwrap_or_default())?;
+        let rows = self.rows(&to.unwrap_or_default(), &|_| true)?;
         Ok((1..=rows.rows.len() as u64).collect())
     }
 
-    fn rows(&mut self, table: &str) -> Result<Rows, EvalError> {
+    fn rows(&mut self, table: &str, _: &dyn Fn(&str) -> bool) -> Result<Rows, EvalError> {
         self.tables
             .get(&table.to_lowercase())
             .cloned()
