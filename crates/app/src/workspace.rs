@@ -5188,4 +5188,24 @@ mod kittests {
         assert_eq!(app.engine.as_ref().unwrap().scripts, before);
         assert!(app.workspace.open && app.workspace.dirty);
     }
+
+    /// The script made last is deleted, then New Script: the new script
+    /// does not take the deleted one's id, which buttons, triggers and
+    /// Perform Script steps may still hold (the file keeps the last id
+    /// assigned for that, SCR-01).
+    #[test]
+    #[ignore = "defect found 2026-12-29"]
+    fn a_new_script_does_not_take_a_deleted_scripts_id() {
+        let mut w = Workspace::default();
+        let script = |id| fresh_script(&[], id, Vec::new());
+        w.show_scripts(&[script(11), script(12)]);
+        w.selected = Some(12);
+        w.delete_script();
+        w.new_script();
+        let ids: Vec<u32> = w.scripts.iter().map(|s| s.id).collect();
+        assert!(
+            !ids.contains(&12),
+            "the new script has the deleted id: {ids:?}"
+        );
+    }
 }

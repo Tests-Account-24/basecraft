@@ -7784,4 +7784,31 @@ mod tests {
                 .map_or(0, |f| f.id)
         }
     }
+
+    /// A new calculation field's dialog left through « Manage
+    /// Relationships… » of its table menu, then OK of Manage Database
+    /// from the graph: the field is made, or the window stays to say why
+    /// not; the typed calculation is not dropped without a word.
+    #[test]
+    #[ignore = "defect found 2026-12-29"]
+    fn ok_does_not_drop_the_calculation_left_for_manage_relationships() {
+        let mut h = harness();
+        create(&mut h, "c", Ty::Calc);
+        *calc_of(&mut h).0 = "1 + 1".into();
+        h.run_steps(1);
+        let current = l("Table active", "Current Table");
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|n| (n.accesskit_node().value()).is_some_and(|v| v.starts_with(current)))
+            .unwrap()
+            .click();
+        h.run_steps(4);
+        click(&mut h, l("Gérer les liens…", "Manage Relationships…"));
+        assert_eq!(dlg(&mut h).tab, Tab::Relationships);
+        assert!(dlg(&mut h).parked.is_some() && dlg(&mut h).options.is_none());
+        click(&mut h, "OK");
+        let open = h.state().manage_db.is_some();
+        let d = h.state().doc.as_ref().unwrap();
+        let made = d.db.tables[0].fields.iter().any(|f| f.name == "c");
+        assert!(open || made, "Manage Database closed without the field `c`");
+    }
 }

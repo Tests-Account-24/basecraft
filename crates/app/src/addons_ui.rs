@@ -521,4 +521,46 @@ mod tests {
         assert!(tmp.join("Kit.fmaddon").is_file());
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    /// Layout mode on the layout an add-on brought, an edit there, then
+    /// the add-on uninstalled from the Add-ons window: Save Layout does
+    /// not crash and does not bring the removed layout back.
+    #[test]
+    #[ignore = "defect found 2026-12-29"]
+    fn uninstall_while_layout_mode_is_on_the_add_ons_layout() {
+        let tmp = std::env::temp_dir().join(format!("bc_addons_lm_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app_of = |name: &str| {
+            let file = fmp12::schema_edit::new_file("Items").unwrap();
+            let mut a = App::default();
+            a.open(name.into(), file);
+            a
+        };
+        app_of("Kit").create_addon_in(&tmp, &mut RealFs);
+        let list = packages(&tmp, &RealFs);
+        let mut dst = app_of("Target");
+        let i = dst.install_addon(&list[0].1).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+        let names = |a: &App| -> Vec<String> {
+            let d = a.doc.as_ref().unwrap();
+            d.db.layouts.iter().map(|l| l.name.clone()).collect()
+        };
+        let own = names(&dst).iter().position(|n| n == "Items 2").unwrap();
+        dst.layout = own;
+        dst.enter_layout();
+        let ds = dst.designer.as_mut().unwrap();
+        assert_eq!(ds.layout.name, "Items 2");
+        ds.insert_new_text("x".into(), 0);
+        dst.uninstall_addon(i).unwrap();
+        assert_eq!(names(&dst), ["Items"]);
+        // The layout is gone: whatever Layout mode still shows, saving
+        // it (when the menu offers it) leaves the file's layouts alone.
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        if dst.designer.as_ref().is_some_and(|ds| ds.changed()) {
+            dst.run_item(&ctx, &["Layouts", "Save Layout"]);
+        }
+        assert_eq!(names(&dst), ["Items"]);
+    }
 }

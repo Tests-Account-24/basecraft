@@ -1204,4 +1204,44 @@ pub(crate) mod tests {
         );
         i18n::set_french(None);
     }
+
+    /// Layout mode: a step that keeps the whole layout (Lock), then the
+    /// layout renamed in Manage Layouts; Undo takes the step back, not
+    /// the name.
+    #[test]
+    #[ignore = "defect found 2026-12-29"]
+    fn undo_after_a_rename_keeps_the_new_name() {
+        let mut h = ml();
+        let app = h.state_mut();
+        app.enter_layout();
+        let ds = app.designer.as_mut().unwrap();
+        let (id, t) = (ds.layout.id, ds.insert_new_text("x".into(), 0));
+        ds.select([t]);
+        ds.set_locked(true);
+        app.manage_layouts_op(Op::Rename(id, "B".into())).unwrap();
+        let ds = app.designer.as_mut().unwrap();
+        assert_eq!(ds.layout.name, "B");
+        ds.undo();
+        let locked = |ds: &design::Designer| {
+            let o = ds
+                .layout
+                .objects
+                .iter()
+                .find(|o| o.text.as_deref() == Some("x"));
+            o.unwrap().options & fmp12::layouts::LOCKED != 0
+        };
+        assert!(!locked(ds), "the undo took the lock back");
+        let shown = ds.layout.name.clone();
+        ds.apply(app.doc.as_mut().unwrap());
+        let d = app.doc.as_ref().unwrap();
+        let saved =
+            d.db.layouts
+                .iter()
+                .find(|l| l.id == id)
+                .unwrap()
+                .name
+                .clone();
+        i18n::set_french(None);
+        assert_eq!((shown.as_str(), saved.as_str()), ("B", "B"));
+    }
 }

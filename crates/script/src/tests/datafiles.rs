@@ -1606,3 +1606,36 @@ fn a_variable_after_a_path_prefix_is_replaced() {
     made.sort();
     assert_eq!(made, ["alone.txt", "report.txt"]);
 }
+
+/// Rename File on a file outside the database's folder: once the user has
+/// agreed (to the file, and at most to its new name), the file is renamed.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn rename_file_outside_the_folder_ends_once_allowed() {
+    let mut h = host("ren");
+    let out = folder("ren-out");
+    std::fs::write(out.join("a.txt"), "x").unwrap();
+    let fm = format!(
+        "/{}",
+        out.join("a.txt").to_string_lossy().replace('\\', "/")
+    );
+    let fm = fm.replacen("//", "/", 1);
+    let mut e = Engine::new(Vec::new());
+    let s = st(RENAME_FILE, 0x4000, 0, Some(&fm), None, &["\"b.txt\""]);
+    let mut run = e.start_step(&mut h, &s);
+    let (mut answer, mut asked) = (Answer::Start, 0);
+    let o = loop {
+        match run.resume(&mut e, &mut h, answer) {
+            Status::Finished(o) => break o,
+            // Allow, each time; five times is already three too many.
+            Status::Suspended(Suspend::Ui(UiRequest::ConfirmFile { .. })) if asked < 5 => {
+                asked += 1;
+                answer = Answer::Continue;
+            }
+            st => panic!("allowed {asked} times ({:?}), then {st:?}", h.asked),
+        }
+    };
+    assert_eq!(o.last_error, 0);
+    assert!(out.join("b.txt").exists());
+    let _ = std::fs::remove_dir_all(&out);
+}
