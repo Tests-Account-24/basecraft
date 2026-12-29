@@ -455,8 +455,15 @@ impl App {
         }
         let hidden = |x: &Typing| x.window == window && ctx.read_response(x.edit).is_none();
         if self.edits.typing.as_ref().is_some_and(hidden) && self.typed_reads() {
-            self.leave_field();
+            self.leave_once();
         }
+    }
+
+    /// [`Self::leave_field`] for what is looked at in each frame: a trigger
+    /// whose script asked goes on with its answer, and does not ask again.
+    fn leave_once(&mut self) {
+        let ok = self.leave_field();
+        self.or_later(ok, Self::leave_once);
     }
 
     /// The record is reverted: so is what is being typed in it.
@@ -502,6 +509,10 @@ impl App {
                 .is_none_or(|x| x.window != self.win.id)
         {
             return true;
+        }
+        // One of its triggers waits for an answer: not run again meanwhile.
+        if self.pre_runs() && self.edits.typing.as_ref().is_some_and(|x| x.left.is_some()) {
+            return false;
         }
         let (Some(mut x), Some(d)) = (self.edits.typing.take(), self.doc.as_mut()) else {
             return true;
