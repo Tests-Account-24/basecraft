@@ -2588,11 +2588,13 @@ fn field_words<'a>(
         }
     }
     let text = match (value, &o.format) {
-        (Some(v), Some(f)) => match format::apply_stored(f, v, stored, &ctx.db.locale) {
-            Some((s, Some(c))) => return words(coloured(c), s),
-            Some((s, None)) => s,
-            None => ctx.text(v),
-        },
+        (Some(v), Some(f)) => {
+            match format::apply_stored(f, v, ctx.db.shown_type(o.field), stored, &ctx.db.locale) {
+                Some((s, Some(c))) => return words(coloured(c), s),
+                Some((s, None)) => s,
+                None => ctx.text(v),
+            }
+        }
         (Some(v), None) => ctx.db.plain_text(v),
         (None, _) => String::new(),
     };

@@ -26,6 +26,10 @@ struct Src<'a> {
     tbl: Tbl<'a>,
     /// The summarised field and its type, when it is a date or time.
     serial: Option<(u32, DataType)>,
+    /// The field of a list: its entries as entered (FND-06 §2.3).
+    listed: Option<u32>,
+    /// The result wanted of a field summarised by repetition (from 1).
+    rep: usize,
 }
 
 impl fmfind::Table for Src<'_> {
@@ -39,21 +43,26 @@ impl fmfind::Table for Src<'_> {
         }
     }
     fn value(&self, record: RecordId, field: &str) -> String {
-        match self.serial {
-            Some((f, _))
-                if field == f.to_string()
-                    && self.tbl.db.hides(self.tbl.table, record as usize, f) =>
-            {
-                String::new()
-            }
-            Some((f, _)) if field == f.to_string() => self
-                .tbl
-                .db
-                .value(self.tbl.table, record as usize, f)
-                .to_num()
+        self.repetition(record, field, 1)
+    }
+    fn repetitions(&self, field: &str) -> usize {
+        self.tbl.repetitions(field)
+    }
+    fn repetition(&self, record: RecordId, field: &str, rep: usize) -> String {
+        let (db, table, r) = (self.tbl.db, self.tbl.table, record as usize);
+        let is = |f: u32| field == f.to_string();
+        match (self.serial, self.listed) {
+            (Some((f, _)), _) if is(f) => (!db.hides(table, r, f))
+                .then(|| db.value_rep(table, r, f, rep as u32).to_num())
+                .flatten()
                 .map(|n| num::format(&n))
                 .unwrap_or_default(),
-            _ => self.tbl.value(record, field),
+            (_, Some(f)) if is(f) => (db.table(table))
+                .and_then(|t| t.field(f))
+                .filter(|_| !db.hides(table, r, f))
+                .map(|x| db.typed_text(&db.text_kept(table, r, x, rep as u32, None)))
+                .unwrap_or_default(),
+            _ => self.tbl.repetition(record, field, rep),
         }
     }
     fn locale(&self) -> &'static fmlocale::LocaleElements {
@@ -65,12 +74,11 @@ impl fmfind::Table for Src<'_> {
 }
 
 impl Src<'_> {
-    /// An `fmfind` result as a calculation value (the first one: the
-    /// adapter summarises repetitions together). The minimum or maximum
-    /// of a date or time is one again.
+    /// An `fmfind` result as a calculation value, that of repetition
+    /// [`Src::rep`]. The minimum or maximum of a date or time is one again.
     fn value(&self, s: &Summary, v: Vec<fs::Value>) -> Value {
         let pick = matches!(s.operation, Operation::Minimum | Operation::Maximum);
-        match (v.into_iter().next(), self.serial) {
+        match (v.into_iter().nth(self.rep - 1), self.serial) {
             (Some(fs::Value::Number(n)), Some((_, ty))) if pick => match ty {
                 DataType::Date => n.to_i64().map_or_else(Value::empty, Value::Date),
                 DataType::Time => Value::Time(n),
@@ -96,12 +104,16 @@ fn def(db: &Database, table: u32, field: u32) -> Option<(Summary, Src<'_>)> {
     let s = f.def.summary().filter(|s| plain(s.field))?;
     let options = f.def.summary_raw.get(1).copied().unwrap_or(0);
     let ty = t.field(s.field).map(|f| f.data_type);
+    let list = s.op == SummaryOp::List;
     let serial = ty
         .filter(|ty| matches!(ty, DataType::Date | DataType::Time | DataType::Timestamp))
+        .filter(|_| !list)
         .map(|ty| (s.field, ty));
     let src = Src {
         tbl: Tbl { db, table },
         serial,
+        listed: list.then_some(s.field),
+        rep: 1,
     };
     Some((
         Summary {
@@ -119,10 +131,7 @@ fn def(db: &Database, table: u32, field: u32) -> Option<(Summary, Src<'_>)> {
             running: f.def.summary_running(),
             restart: f.def.summary_restart(),
             variant: options & 0x01 != 0,
-            // ponytail: the adapter has one value per field, so repetitions
-            // are not summarised (FND-06 §2.3 `rp`); give `Tbl`
-            // Table::repetitions when repeating summaries are needed.
-            individual: false,
+            individual: options & 0x02 != 0,
             second: (f.def.summary_second().filter(|b| plain(*b))).map(|b| b.to_string()),
         },
         src,
@@ -220,9 +229,30 @@ pub fn summary_at(
     found: &[usize],
     sort: &[u32],
 ) -> Value {
-    let Some((s, t)) = def(db, table, field) else {
+    repetition_at(db, (table, field, 1), record, found, sort)
+}
+
+/// The results summary field `field` of `table` has: one, or one for each
+/// repetition of the field it summarises individually (FND-06 §2.3).
+pub(crate) fn results(db: &Database, table: u32, field: u32) -> u32 {
+    let Some((s, t)) = def(db, table, field).filter(|x| x.0.individual) else {
+        return 1;
+    };
+    u32::try_from(fmfind::Table::repetitions(&t, &s.field)).unwrap_or(1)
+}
+
+/// [`summary_at`], in repetition `rep` of the summary field.
+pub(crate) fn repetition_at(
+    db: &Database,
+    (table, field, rep): (u32, u32, u32),
+    record: usize,
+    found: &[usize],
+    sort: &[u32],
+) -> Value {
+    let Some((s, mut t)) = def(db, table, field) else {
         return Value::empty();
     };
+    t.rep = rep.max(1) as usize;
     let own = running(&s) || s.operation == Operation::Fraction;
     match found.iter().position(|r| *r == record) {
         Some(pos) if own => t.value(

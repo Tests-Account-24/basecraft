@@ -158,6 +158,7 @@ fn db(rows: &[(&str, &str, &str)]) -> Database {
         base_folder: String::new(),
         container_dir: None,
         container_folders: Vec::new(),
+        open_folders: Default::default(),
         encrypted_at_rest: false,
         pictures: Default::default(),
         saved: Default::default(),

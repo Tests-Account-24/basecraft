@@ -3638,6 +3638,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
                     return;
                 };
                 let (to, found) = (o.0, self.found(o).clone());
+                let sort: Vec<u32> = self.sort_of(o).iter().map(|k| k.0).collect();
                 let Some(d) = self.doc.as_ref() else { return };
                 let Some(tb) = d.db.table_of(fto).map(|t| t.id) else {
                     return;
@@ -3666,7 +3667,12 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 let auto = st.auto_enter;
                 let replace = |db: &mut engine::Database| {
                     let f = (fto, engine::rep_key(field, st.rep));
-                    engine::replace::replace_from_layout(db, to, &records, f, &with, auto)
+                    let found = engine::FoundSet {
+                        table: db.table_of(to).map_or(0, |t| t.id),
+                        records: &found,
+                        sort: &sort,
+                    };
+                    engine::replace::replace_from_layout(db, to, found, &records, f, &with, auto)
                 };
                 let mut done = Ok(0);
                 if fmp12::graph::external_source(tb).is_some() {

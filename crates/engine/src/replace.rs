@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use fmp12::schema::FieldKind;
 
-use crate::Database;
+use crate::{Database, FoundSet};
 
 /// What Find/Replace looks for.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -259,21 +259,38 @@ pub fn replace_hit(
     let Ok(new) = db.retyped(table, hit.field, &was, &new) else {
         return false;
     };
-    // APP-12: the replacement takes the run style of the text it replaces
-    // (APP-11 runs, spliced here so that `set_values` finds them fitted).
-    if was == text
-        && let Some(t) = db.tables.iter_mut().find(|t| t.id == table)
-        && let Some(mut s) = t.styled(r, hit.field)
-    {
-        let a = text[..hit.range.start].chars().count();
-        let b = a + text[hit.range.clone()].chars().count();
-        s.splice(a..b, fr.replace.chars().count());
-        s.text = new.clone();
-        t.set_styled(r, hit.field, Some(s));
+    if was == text {
+        restyle(db, table, r, hit.field, &[hit.range.clone()], &fr.replace);
     }
     db.set_values(table, r, &[(hit.field, new)]);
     db.visit(table, r);
     true
+}
+
+/// APP-12 §4: `with`, about to replace the ranges `hits` of a value, takes
+/// the run style of the text it replaces, match by match (APP-11 runs,
+/// spliced here so that `set_values` finds them fitted).
+// ponytail: walks the whole text for each match of a styled value; splice
+// them all at once if long styled texts get slow.
+fn restyle(
+    db: &mut Database,
+    table: u32,
+    record: usize,
+    key: u32,
+    hits: &[Range<usize>],
+    with: &str,
+) {
+    let t = db.tables.iter_mut().find(|t| t.id == table);
+    let Some((t, mut s)) = t.and_then(|t| t.styled(record, key).map(|s| (t, s))) else {
+        return;
+    };
+    for hit in hits.iter().rev() {
+        let a = s.text[..hit.start].chars().count();
+        let b = a + s.text[hit.clone()].chars().count();
+        s.splice(a..b, with.chars().count());
+        s.text.replace_range(hit.clone(), with);
+    }
+    t.set_styled(record, key, Some(s));
 }
 
 /// Replace All over `records`: returns the number of replacements.
@@ -291,23 +308,32 @@ pub fn replace_all(
     let mut n = 0;
     for &r in records {
         let mut changes: Vec<(u32, String)> = Vec::new();
+        let mut styled = Vec::new();
         for &f in &fields {
             // Not even whether a hidden value matched.
             if !db.can_see(table, r, f) {
                 continue;
             }
             let was = stored(db, table, r, f);
-            let (new, k) = fr.replace_in(&db.edit_text(table, f, was));
+            let text = db.edit_text(table, f, was);
+            let (new, k) = fr.replace_in(&text);
             if k == 0 {
                 continue;
             }
             let Ok(new) = db.retyped(table, f, was, &new) else {
                 continue;
             };
+            let same = was == text;
             if !db.refuse_edit(table, r, &[f]) {
                 n += k;
                 changes.push((f, new));
+                if same {
+                    styled.push((f, fr.matches(&text)));
+                }
             }
+        }
+        for (f, hits) in styled {
+            restyle(db, table, r, f, &hits, &fr.replace);
         }
         if !changes.is_empty() {
             db.set_values(table, r, &changes);
@@ -322,6 +348,8 @@ pub fn replace_all(
 pub enum ReplaceWith {
     /// "Replace with current contents": the same text in every record.
     Value(String),
+    /// The same calculated value in every record, with its styles.
+    Result(calc::Value),
     /// "Replace with serial numbers": `initial` (its trailing number is
     /// counted up, prefixes and leading zeros kept), then `increment`.
     /// `update_entry` also sets the field's next auto-enter serial.
@@ -378,9 +406,11 @@ pub fn replaced_records(db: &Database, from: u32, found: &[usize], to: u32) -> V
 /// [`replace_field_contents`] on a layout on occurrence `from`, in value key
 /// `field` of occurrence `to`, over `records` ([`replaced_records`]).
 /// 🔸 A calculation sees each related record as the active portal row.
+/// `found`: the found set of the layout's table.
 pub fn replace_from_layout(
     db: &mut Database,
     from: u32,
+    found: FoundSet,
     records: &[(usize, usize)],
     (to, field): (u32, u32),
     with: &ReplaceWith,
@@ -393,16 +423,32 @@ pub fn replace_from_layout(
         let mut n = 0;
         for &(p, r) in records {
             db.windows.portal_row = Some((to, r));
-            let v = db.eval_source(source, home, *seen, Some(p));
+            let v = calculated(db, source, (home, *seen), p, Some(found));
             db.windows.portal_row = None;
-            let v = db.store_value(table, crate::split_rep_key(field).0, &v);
-            let with = ReplaceWith::Value(v);
+            let with = ReplaceWith::Result(v);
             n += replace_field_contents(db, table, &[r], field, &with, auto_enter)?;
         }
         return Ok(n);
     }
     let records: Vec<usize> = records.iter().map(|x| x.1).collect();
-    replace_field_contents(db, table, &records, field, with, auto_enter)
+    replace_seen(db, table, &records, field, with, auto_enter, Some(found))
+}
+
+/// The calculation `source` for `record`, as a window showing `found` sees
+/// it (CAL-17 §2.8, SCR-13 V03).
+fn calculated(
+    db: &Database,
+    source: &str,
+    (table, to): (u32, u32),
+    record: usize,
+    found: Option<FoundSet>,
+) -> calc::Value {
+    let scope = crate::Scope {
+        found,
+        self_value: None,
+    };
+    db.eval_source_in(source, table, to, Some(record), &scope)
+        .unwrap_or_else(|_| calc::Value::text("?"))
 }
 
 /// Replace Field Contents over `records` (indexes into `table`), in value
@@ -417,6 +463,19 @@ pub fn replace_field_contents(
     field: u32,
     with: &ReplaceWith,
     auto_enter: bool,
+) -> Result<usize, String> {
+    replace_seen(db, table, records, field, with, auto_enter, None)
+}
+
+/// [`replace_field_contents`], a calculation seeing the found set `found`.
+fn replace_seen(
+    db: &mut Database,
+    table: u32,
+    records: &[usize],
+    field: u32,
+    with: &ReplaceWith,
+    auto_enter: bool,
+    found: Option<FoundSet>,
 ) -> Result<usize, String> {
     let f = db
         .table(table)
@@ -443,17 +502,26 @@ pub fn replace_field_contents(
             continue;
         }
         n += 1;
-        let v = match with {
-            ReplaceWith::Value(s) => s.clone(),
+        // (A calculated value has its own styles, CAL-11 §2.8.)
+        let (v, result) = match with {
+            ReplaceWith::Value(s) => (s.clone(), None),
             ReplaceWith::Serial {
                 initial, increment, ..
-            } => serial_add(initial, increment * i as i64),
+            } => (serial_add(initial, increment * i as i64), None),
+            ReplaceWith::Result(v) => (String::new(), Some(v.clone())),
             ReplaceWith::Calc { source, to } => {
-                let v = db.eval_source(source, table, *to, Some(r));
-                db.store_value(table, crate::split_rep_key(field).0, &v)
+                let v = calculated(db, source, (table, *to), r, found);
+                (String::new(), Some(v))
             }
         };
+        let v = match &result {
+            Some(v) => db.store_value(table, crate::split_rep_key(field).0, v),
+            None => v,
+        };
         db.set_values_with(table, r, &[(field, v)], auto_enter);
+        if let Some(v) = &result {
+            db.store_styles(table, r, field, v);
+        }
         // CAL-33 v1.2 §2.4: each record replaced counts one modification,
         // even when its value is unchanged; a global field counts none.
         // (Another file's, when that file is written.)
