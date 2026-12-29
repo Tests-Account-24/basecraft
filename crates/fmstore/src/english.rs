@@ -30,11 +30,11 @@ pub fn english(text: &str) -> String {
         return s;
     }
     if text.contains('\n') {
-        let line = |l: &str| {
-            let words = l.trim_start();
-            format!("{}{}", &l[..l.len() - words.len()], english(words))
-        };
-        return text.split('\n').map(line).collect::<Vec<_>>().join("\n");
+        return text.split('\n').map(english).collect::<Vec<_>>().join("\n");
+    }
+    let words = text.trim_start();
+    if words.len() < text.len() {
+        return format!("{}{}", &text[..text.len() - words.len()], english(words));
     }
     match text.split_once(": ").filter(|_| text.ends_with('.')) {
         Some((before, s)) => format!("{before}: {}", english(s)),

@@ -117,9 +117,14 @@ fn recover_never_writes_the_source() {
     engine::Database::open(&out).unwrap();
     let log = std::fs::read_to_string(dir.join("Recuperer.log")).unwrap();
     assert!(log.starts_with('\u{FEFF}') && log.contains("\tDamaged.fmp12\t"));
-    // In English, as the rest of the command line.
+    // In English, as the rest of the command line; the names in quotes are
+    // the file's.
     let french = |c: char| "éèêàçùÉ«".contains(c);
-    assert!(!log.contains(french), "{log}");
+    let words = |l: &str| l.split('\'').step_by(2).collect::<String>();
+    let left: Vec<&str> = (log.lines())
+        .filter(|l| words(l).contains(french) || l.contains("blocs"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
     std::fs::remove_dir_all(&dir).ok();
 }
 

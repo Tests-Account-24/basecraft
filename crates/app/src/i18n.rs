@@ -1099,7 +1099,7 @@ mod tests {
         // Nor these, by their first words: letters, encodings and ciphers,
         // XML, names as a file stores them, the English pair a few lines
         // away, texts nothing shows, parts of a line the table has whole.
-        const PARTS: [&str; 27] = [
+        const PARTS: [&str; 26] = [
             "Ctrl+",
             "DES-",
             "utf-16le",
@@ -1126,7 +1126,6 @@ mod tests {
             "données de table(",
             "inconnu(0)",
             "La page ignorée commence",
-            "  blocs avec {}",
         ];
         let part = |s: &str| {
             PARTS.iter().any(|p| s.starts_with(p)) || !s.contains(|c: char| c.is_ascii_alphabetic())

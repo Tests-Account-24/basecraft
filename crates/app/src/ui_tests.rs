@@ -5562,6 +5562,7 @@ fn crashed_file_opening() {
     bytes[2 * 4096 + 4..2 * 4096 + 8].copy_from_slice(&9999u32.to_be_bytes());
     std::fs::write(&p, &bytes).unwrap();
     let mut app = App::default();
+    i18n::set_french(Some(true));
     app.open_path(&p);
     assert!(app.doc.is_none());
     assert_eq!(

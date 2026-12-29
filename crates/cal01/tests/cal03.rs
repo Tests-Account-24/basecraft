@@ -810,13 +810,13 @@ fn a_chain_of_many_calculations() {
         let mut db = Db::new(loc());
         let t = db.add_table("t");
         data(&mut db, t, "f0", 1);
-        for i in 1..=350 {
+        for i in 1..=600 {
             let formula = format!("f{} + 1", i - 1);
             calc_opt(&mut db, t, &format!("f{i}"), 1, &formula, true, true);
         }
-        let last = db.field(t, "f350").unwrap();
+        let last = db.field(t, "f600").unwrap();
         assert!(db.stored((t, last)));
-        assert_eq!(db.order(), (1..=350).map(|f| (t, f)).collect::<Vec<_>>());
+        assert_eq!(db.order(), (1..=600).map(|f| (t, f)).collect::<Vec<_>>());
     });
     t.unwrap().join().unwrap();
 }
