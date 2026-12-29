@@ -1185,12 +1185,15 @@ pub fn decode(b: &[u8]) -> String {
 /// The rows of an import file's text (module notes); `format` Merge is
 /// read as CSV with `;`.
 pub fn parse(text: &str, format: Format) -> Vec<Vec<String>> {
-    let sep = match format {
-        Format::Csv => ',',
-        Format::Merge => ';',
-        _ => '\t',
-    };
-    let quotes = matches!(format, Format::Csv | Format::Merge);
+    match format {
+        Format::Csv => parse_with(text, ',', true),
+        Format::Merge => parse_with(text, ';', true),
+        _ => parse_with(text, '\t', false),
+    }
+}
+
+/// [`parse`] with values separated by `sep`, quoted as CSV's when `quotes`.
+pub fn parse_with(text: &str, sep: char, quotes: bool) -> Vec<Vec<String>> {
     let mut rows = vec![];
     let mut row: Vec<String> = vec![];
     let mut field = String::new();

@@ -16,7 +16,7 @@
 
 use std::ops::Range;
 
-use crate::stream::{EncodeError, FullKey, Key, SLICE_LEN, View, slice_key};
+use crate::stream::{EncodeError, FullKey, Key, SLICE_LEN, View, slice_at, slice_key};
 use crate::tree::{Item, ItemKey};
 
 /// The sub-node of the runs.
@@ -378,14 +378,11 @@ pub fn read(view: &View, at: &[Key]) -> Option<(Styled, Vec<FullKey>)> {
     let mut used = vec![hk];
     let mut data = Vec::new();
     for n in 1.. {
-        let k = join(at, &[&slice_key(n).ok()?]);
-        match view.get(&k) {
-            Some(v) if data.len() < len => {
-                data.extend_from_slice(v);
-                used.push(k);
-            }
-            _ => break,
-        }
+        let Some(k) = slice_at(view, at, n).filter(|_| data.len() < len) else {
+            break;
+        };
+        data.extend_from_slice(&view[&k]);
+        used.push(k);
     }
     if data.len() != len {
         return None;

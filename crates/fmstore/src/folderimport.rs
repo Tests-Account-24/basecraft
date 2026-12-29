@@ -140,15 +140,18 @@ fn walk(fs: &dyn FileSystem, dir: &Path, o: FolderOptions, s: &mut Scan) -> Opti
         let path = dir.join(name);
         let p = slashed(&path);
         let url = format!("file://{}", p.trim_start_matches('/'));
-        let bytes = fs.read(&path).unwrap_or_default();
+        let read = || fs.read(&path).unwrap_or_default();
         let first = match (o.pictures, o.by_reference) {
             (true, true) => Cell::Text(format!("image:/{}", p.trim_start_matches('/'))),
-            (true, false) if is_picture(&bytes) => Cell::Embed {
-                name: name.clone(),
-                bytes,
+            (true, false) => match read() {
+                bytes if is_picture(&bytes) => Cell::Embed {
+                    name: name.clone(),
+                    bytes,
+                },
+                _ => Cell::Text(String::new()),
             },
-            (true, false) => Cell::Text(String::new()),
             (false, _) => {
+                let bytes = read();
                 let t = String::from_utf8_lossy(&bytes);
                 Cell::Text(t.replace("\r\n", "\r").replace('\n', "\r"))
             }
@@ -161,7 +164,8 @@ fn walk(fs: &dyn FileSystem, dir: &Path, o: FolderOptions, s: &mut Scan) -> Opti
     }
     if o.subfolders {
         for (name, _) in entries.iter().filter(|e| e.1) {
-            walk(fs, &dir.join(name), o, s)?;
+            // One that cannot be listed (no permission) is left out.
+            let _ = walk(fs, &dir.join(name), o, s);
         }
     }
     Some(())
@@ -225,5 +229,37 @@ impl Runtime {
         let folder = dir.file_name().unwrap_or_default().to_string_lossy();
         self.set_alert(skipped_alert(scan.skipped, &folder));
         Ok(SKIPPED)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `d` holds `a.txt` and the folder `no`, which cannot be listed.
+    struct Closed;
+
+    impl FileSystem for Closed {
+        fn is_file(&self, _: &Path) -> bool {
+            true
+        }
+        fn read(&self, _: &Path) -> Option<Vec<u8>> {
+            Some(b"text".to_vec())
+        }
+        fn list_dir(&self, p: &Path) -> Option<Vec<(String, bool)>> {
+            (p == Path::new("d")).then(|| vec![("a.txt".into(), false), ("no".into(), true)])
+        }
+    }
+
+    #[test]
+    fn a_subfolder_that_cannot_be_listed_is_left_out() {
+        let o = FolderOptions {
+            pictures: false,
+            subfolders: true,
+            by_reference: false,
+        };
+        let rows = scan(&Closed, Path::new("d"), o).map(|s| s.rows.len());
+        assert_eq!(rows.ok(), Some(1));
+        assert_eq!(scan(&Closed, Path::new("no"), o).err(), Some(FILE_MISSING));
     }
 }
