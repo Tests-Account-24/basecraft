@@ -348,22 +348,24 @@ impl Look {
             .align(egui::Align2([h, egui::Align::Center]))
     }
 
-    /// Area inside the padding.
+    /// The text box: the bounds less the borders and the padding (LAY-08
+    /// §2.6), as [`crate::display::text_box`].
     pub fn content_rect(&self, r: Rect) -> Rect {
-        let [t, ri, b, le] = self.padding;
+        let inset = self.insets();
+        let [t, ri, b, le] = [0, 1, 2, 3].map(|i| self.padding[i] + inset[i]);
         Rect::from_min_max(r.min + Vec2::new(le, t), r.max - Vec2::new(ri, b))
     }
 
     /// Paints text aligned inside the content area.
     pub fn paint_text(&self, painter: &egui::Painter, r: Rect, text: &str) {
-        self.paint_text_in(painter, r, r, text, false);
+        self.paint_text_in(painter, r, r, text, None);
     }
 
     /// A field's name in Layout mode, clipped to `clip`, its text box, as
     /// its value in Browse mode (PRN-02 F31, F32).
     pub fn paint_name(&self, painter: &egui::Painter, r: Rect, clip: Rect, name: &str) {
         let clip = painter.clip_rect().intersect(clip);
-        self.paint_text_in(painter, r, clip, name, false);
+        self.paint_text_in(painter, r, clip, name, None);
     }
 
     /// Where the dotted line under a field's name `name` starts (APP-13
@@ -385,8 +387,15 @@ impl Look {
 
     /// [`Self::paint_text`] clipped to `clip`; with `wrap` (LAY-09
     /// v1.7 §2.5, P09) broken between words to the content width, the
-    /// lines after the first that pass the content's bottom not drawn.
-    fn paint_text_in(&self, painter: &egui::Painter, r: Rect, clip: Rect, text: &str, wrap: bool) {
+    /// lines after the first that pass this y not drawn.
+    fn paint_text_in(
+        &self,
+        painter: &egui::Painter,
+        r: Rect,
+        clip: Rect,
+        text: &str,
+        wrap: Option<f32>,
+    ) {
         if !self.simple() {
             let none = (&[][..], &[][..]);
             return self.paint_runs_in(painter, (r, clip), text, none, wrap, str::to_string);
@@ -403,7 +412,11 @@ impl Look {
             text.replace('\r', "\n"),
             self.font(),
             self.color,
-            if wrap { c.width() } else { f32::INFINITY },
+            if wrap.is_some() {
+                c.width()
+            } else {
+                f32::INFINITY
+            },
         );
         if let Some(s) = job.sections.first_mut() {
             s.format.italics = fake_italic;
@@ -413,13 +426,13 @@ impl Look {
         let mut at = anchor.anchor_size(egui::pos2(x, y), galley.size());
         // Text of several lines that does not fit starts at the top (P09;
         // LAY-08 §2.3: the first line of a field shows).
-        if (wrap || galley.rows.len() > 1) && galley.size().y > c.height() {
+        if (wrap.is_some() || galley.rows.len() > 1) && galley.size().y > c.height() {
             at = at.translate(Vec2::new(0.0, c.top() - at.top()));
         }
         let pos = at.min - galley.rect.min.to_vec2();
-        let clip = if wrap {
+        let clip = if let Some(bottom) = wrap {
             let rows = galley.rows.iter().map(|row| pos.y + row.rect().bottom());
-            fitting(clip, rows, c.bottom())
+            fitting(clip, rows, bottom)
         } else {
             clip
         };
@@ -452,21 +465,27 @@ impl Look {
         // a stored 7.1, one line per paragraph as before.
         let text = o.text.as_deref().unwrap_or("");
         let runs = (o.char_runs(), o.paragraph_aligns());
-        let wrap = o.wraps() == Some(true);
+        let wrap = (o.wraps() == Some(true)).then(|| self.content_rect(r).bottom());
         self.paint_runs_in(painter, (r, clip), text, (&runs.0, &runs.1), wrap, f);
     }
 
     /// APP-11: a styled field value drawn with its runs (only the
-    /// attributes its masks set; [`fmp12::layouts::value_char_runs`]).
+    /// attributes its masks set; [`fmp12::layouts::value_char_runs`]), on
+    /// the lines a plain one has (LAY-08 §2.3, §2.6): broken to the text
+    /// box, clipped to it across and to the border down.
     pub fn paint_value(&self, painter: &egui::Painter, r: Rect, s: &engine::Styled) {
         let runs = fmp12::layouts::value_char_runs(s);
         let aligns = fmp12::layouts::value_paragraph_aligns(s);
+        let [top, _, bottom, _] = self.insets();
+        let y = r.top() + top..=r.bottom() - bottom;
+        let end = *y.end();
+        let clip = Rect::from_x_y_ranges(self.content_rect(r).x_range(), y);
         self.paint_runs_in(
             painter,
-            (r, r),
+            (r, clip.intersect(painter.clip_rect())),
             &s.text,
             (&runs, &aligns),
-            false,
+            Some(end),
             str::to_string,
         );
     }
@@ -515,7 +534,7 @@ impl Look {
         (r, clip): (Rect, Rect),
         text: &str,
         (runs, aligns): (&[(usize, CharStyle)], &[u8]),
-        wrap: bool,
+        wrap: Option<f32>,
         f: impl Fn(&str) -> String,
     ) {
         if runs.is_empty() && aligns.iter().all(|a| *a == 0) && self.simple() {
@@ -546,7 +565,7 @@ impl Look {
                     _ => 0,
                 };
                 let (mut job, mut bold) = self.styled_job(p);
-                if wrap {
+                if wrap.is_some() {
                     let h = [egui::Align::Min, egui::Align::Center, egui::Align::Max];
                     for j in [&mut job, &mut bold] {
                         j.wrap.max_width = c.width();
@@ -564,12 +583,12 @@ impl Look {
         let rows: usize = galleys.iter().map(|g| g.0.rows.len()).sum();
         let mut y = match self.valign {
             0 => c.top(),
-            _ if (wrap || rows > 1) && height > c.height() => c.top(),
+            _ if (wrap.is_some() || rows > 1) && height > c.height() => c.top(),
             1 => c.center().y - height / 2.0,
             _ => c.bottom() - height,
         };
         let mut clip = clip;
-        if wrap {
+        if let Some(bottom) = wrap {
             let mut top = y;
             let mut bottoms = vec![];
             for (g, _, _) in &galleys {
@@ -577,7 +596,7 @@ impl Look {
                 bottoms.extend(g.rows.iter().map(|row| dy + row.rect().bottom()));
                 top += g.size().y;
             }
-            clip = fitting(clip, bottoms, c.bottom());
+            clip = fitting(clip, bottoms, bottom);
         }
         let p = painter.with_clip_rect(clip);
         for (g, bold, align) in galleys {
@@ -939,6 +958,47 @@ mod tests {
                 })
                 .fold(f32::MAX, f32::min);
             assert!(top >= r.top() - 1.0, "{valign} {spacing}: {top}");
+        }
+    }
+
+    /// LAY-08 §2.3, §2.6 (G05, F6): a value with a styled word wraps in the
+    /// text box, inside the border and the padding; a word longer than the
+    /// line too, and nothing is drawn past the box's side.
+    #[test]
+    fn styled_values_wrap_inside_the_border() {
+        let lk = Look {
+            borders: [(4.0, Color32::BLACK); 4],
+            padding: [3.0, 6.0, 2.0, 6.0],
+            font_size: 12.0,
+            ..Look::default()
+        };
+        let text = "Ceci est un texte assez long pour passer sur plusieurs lignes \
+                    Anticonstitutionnellementanticonstitutionnellement fin";
+        let mut styled = engine::Styled::plain(text);
+        let mut bold = fmstore::styled::CharStyle::default();
+        bold.set_face_attr(fmstore::styled::mask::BOLD, true);
+        styled.chars = vec![(0, bold), (4, Default::default())];
+        let r = Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(200.0, 160.0));
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            lk.paint_value(ui.painter(), r, &styled);
+        });
+        out.textures_delta.clear();
+        let texts: Vec<_> = (out.shapes.iter())
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t, s.clip_rect)),
+                _ => None,
+            })
+            .collect();
+        assert!(!texts.is_empty());
+        let inner = crate::display::text_box(&lk, 1, r);
+        assert_eq!(inner, lk.content_rect(r));
+        for (t, clip) in texts {
+            assert!(t.galley.rows.len() >= 4, "{} rows", t.galley.rows.len());
+            assert!(t.galley.rect.width() <= inner.width() + 0.5);
+            assert!((t.pos.x + t.galley.rect.left() - inner.left()).abs() < 0.6);
+            assert!((t.pos.y + t.galley.rect.top() - inner.top()).abs() < 0.6);
+            assert!(clip.right() <= inner.right() && clip.bottom() <= r.bottom() - 4.0);
         }
     }
 

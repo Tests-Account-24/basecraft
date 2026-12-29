@@ -68,13 +68,14 @@ fn block(s: &Shape) -> Option<&TextBlock> {
 
 /// The page Preview lays out: the paper of File › Print Setup… (A4
 /// portrait by default) with the default printer's non-printable bands
-/// (VIS-34 v1.1: 11 pt left and top, 12 pt right; 🔸 the bottom one not
-/// seen, taken as the top's), or the layout's fixed margins when its
-/// print setup stores them. ponytail: the bands are the default printer's
+/// (VIS-34 v1.1: 11 pt left and top, 12 pt right; the bottom one, not
+/// seen, leaves the printable height of [`pdf_paper`], 818 points on A4 and
+/// 571 across it, PRN-01 v1.12 §2.8.1: the pages break alike), or the
+/// layout's fixed margins when its print setup stores them. ponytail: the bands are the default printer's
 /// as measured, kept on every paper and orientation; a real printer's
 /// would come from its driver.
 pub(crate) fn paper(setup: print::PageSetup, layout: &Layout) -> print::Paper {
-    page_setup(setup, layout, [11.0, 12.0, 11.0, 11.0])
+    page_setup(setup, layout, [11.0, 12.0, 13.0, 11.0])
 }
 
 /// The page Save as PDF and Print lay out: the Print Setup paper with 12
@@ -308,6 +309,40 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Pg 1/."), "{texts:?}");
         let flag = d.db.eval_source("Get ( PageNumber )", 0, 0, None);
         assert_eq!(flag.to_text(), "0");
+    }
+
+    /// PRN-01 v1.12 §2.8.1 (V01, V02): Preview has the PDF's printable
+    /// height, upright and across, so as many pages.
+    #[test]
+    fn preview_breaks_pages_as_the_pdf() {
+        use fmp12::layouts::part;
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut l = d.layouts[app.layout].clone();
+        l.objects.clear();
+        for (landscape, header, body) in [(false, 110.0, 354.0), (true, 100.0, 235.5)] {
+            let one = |kind, top, height| fmp12::layouts::Part {
+                kind,
+                top,
+                height,
+                ..Default::default()
+            };
+            l.parts = vec![
+                one(part::HEADER, 0.0, header),
+                one(part::BODY, header, body),
+            ];
+            let setup = print::PageSetup {
+                landscape,
+                ..Default::default()
+            };
+            let pages = |paper: print::Paper| {
+                let pages = print::paginate(&d.db, &l, &[0, 0, 0, 0], &[], &paper);
+                (paper.height - paper.margins[0] - paper.margins[2], pages.len())
+            };
+            let preview = pages(super::paper(setup, &l));
+            assert_eq!(preview, pages(super::pdf_paper(setup, &l)));
+            assert_eq!(preview.1, 2, "two bodies of {body} on a page");
+        }
     }
 
     /// A button and a popover button with icons: Preview draws both icons
