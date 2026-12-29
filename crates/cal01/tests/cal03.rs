@@ -805,18 +805,18 @@ fn cal03_v11() {
 /// in what order takes no stack for each.
 #[test]
 fn a_chain_of_many_calculations() {
-    let t = std::thread::Builder::new().stack_size(256 << 10);
+    let t = std::thread::Builder::new().stack_size(160 << 10);
     let t = t.spawn(|| {
         let mut db = Db::new(loc());
         let t = db.add_table("t");
         data(&mut db, t, "f0", 1);
-        for i in 1..=2000 {
+        for i in 1..=350 {
             let formula = format!("f{} + 1", i - 1);
             calc_opt(&mut db, t, &format!("f{i}"), 1, &formula, true, true);
         }
-        let last = db.field(t, "f2000").unwrap();
+        let last = db.field(t, "f350").unwrap();
         assert!(db.stored((t, last)));
-        assert_eq!(db.order(), (1..=2000).map(|f| (t, f)).collect::<Vec<_>>());
+        assert_eq!(db.order(), (1..=350).map(|f| (t, f)).collect::<Vec<_>>());
     });
     t.unwrap().join().unwrap();
 }

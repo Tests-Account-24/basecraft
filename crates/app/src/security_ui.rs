@@ -2689,9 +2689,9 @@ mod tests {
             .click();
         h.run_steps(3);
         shot(&mut h, "sec01_v17_change_password");
-        h.get_by_label(CHANGE_STEP_TEXT);
+        h.get_by_label(&i18n::shown(CHANGE_STEP_TEXT));
         h.get_by_label("Admin");
-        h.get_by_label("Faible");
+        h.get_by_label(l("Faible", "Weak"));
         h.state_mut().security.change = Some(vec!["".into(), "test123".into(), "test123".into()]);
         h.run_steps(2);
         h.get_all_by_label("OK").last().unwrap().click();

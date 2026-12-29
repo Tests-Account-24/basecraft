@@ -22,25 +22,24 @@ pub fn shown(text: &str) -> String {
     }
 }
 
-/// `text` in English: as a whole, a sentence after « file: », else line by
-/// line; what is not in [`TEXTS`] (a name, a text of the user's) stays as
-/// it is.
+/// `text` in English: as a whole, else line by line, else a sentence after
+/// « file: »; what is not in [`TEXTS`] (a name, a text of the user's) stays
+/// as it is.
 pub fn english(text: &str) -> String {
     if let Some(s) = translated(text) {
         return s;
     }
-    if let Some((before, s)) = text.split_once(": ").filter(|_| text.ends_with('.')) {
-        return format!("{before}: {}", english(s));
+    if text.contains('\n') {
+        let line = |l: &str| {
+            let words = l.trim_start();
+            format!("{}{}", &l[..l.len() - words.len()], english(words))
+        };
+        return text.split('\n').map(line).collect::<Vec<_>>().join("\n");
     }
-    if !text.contains('\n') {
-        return text.to_string();
+    match text.split_once(": ").filter(|_| text.ends_with('.')) {
+        Some((before, s)) => format!("{before}: {}", english(s)),
+        None => text.to_string(),
     }
-    let line = |l: &str| {
-        let words = l.trim_start();
-        let s = translated(words).unwrap_or_else(|| words.to_string());
-        format!("{}{s}", &l[..l.len() - words.len()])
-    };
-    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
 }
 
 fn translated(text: &str) -> Option<String> {

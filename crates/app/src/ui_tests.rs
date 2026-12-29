@@ -3387,11 +3387,11 @@ fn change_password_step_dialog_errors() {
     h.get_by_label("OK").click();
     h.run_steps(3);
     assert_eq!(h.state().messages, [(String::new(), MISMATCH.to_string())]);
-    h.get_by_label(MISMATCH);
+    h.get_by_label(&i18n::shown(MISMATCH));
     assert_eq!(h.state().active.as_ref().unwrap().inputs, typed);
     h.state_mut().messages.clear();
     h.run_steps(2);
-    h.get_by_label("Annuler").click();
+    h.get_by_label(tr("Cancel")).click();
     h.run_steps(3);
     assert!(h.state().active.is_none());
     assert_eq!(global(&h, "$$err").as_deref(), Some("1"));
@@ -3431,14 +3431,14 @@ fn change_password_step_dialog_prefilled() {
             h.state().active.as_ref().unwrap().inputs,
             ["test123", "stepNew1", "stepNew1"]
         );
-        h.get_by_label(CHANGE_STEP_TEXT);
-        h.get_by_label(CHANGE_LABELS[0]);
+        h.get_by_label(&i18n::shown(CHANGE_STEP_TEXT));
+        h.get_by_label(&i18n::shown(CHANGE_LABELS[0]));
         h.get_by_label("viewer");
         for label in &CHANGE_LABELS[1..] {
-            h.get_by_label(label);
+            h.get_by_label(&i18n::shown(label));
         }
-        h.get_by_label("Faible");
-        h.get_by_label("Annuler");
+        h.get_by_label(&i18n::shown("Faible"));
+        h.get_by_label(tr("Cancel"));
         if let Some(t) = typed {
             let inputs = &mut h.state_mut().active.as_mut().unwrap().inputs;
             inputs[1] = t.into();
@@ -5521,6 +5521,8 @@ fn crashed_file_opening() {
     std::fs::write(&p, &bytes).unwrap();
     let log = fmstore::recover::log_path(&p);
     let mut app = App::default();
+    // The log is in the interface's language: French, as the spec's.
+    i18n::set_french(Some(true));
     app.open_path(&p);
     assert!(app.doc.is_some() && app.messages.is_empty());
     assert!(

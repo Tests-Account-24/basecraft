@@ -4773,7 +4773,7 @@ mod tests {
             assert_eq!(get(&mut app), "MSx", "{case} Get ( CustomMenuSetName )");
             assert_eq!(
                 labels(&mut app),
-                ["Affichage".to_string(), l("Outils", "Tools")],
+                [l("Affichage", "View"), l("Outils", "Tools")],
                 "{case} bar"
             );
             let f = app.doc.as_ref().unwrap().file.bytes();
@@ -4786,7 +4786,7 @@ mod tests {
                 // The bar as drawn.
                 let mut h = crate::ui_tests::harness_for(app);
                 h.run_steps(2);
-                h.get_by_label("Affichage");
+                h.get_by_label(&l("Affichage", "View"));
                 assert!(h.query_by_label(&l("Edition", "Edit")).is_none());
                 return;
             }
@@ -4812,7 +4812,7 @@ mod tests {
             app2.enter_find();
             assert_eq!(labels(&mut app2), [l("Outils", "Tools")], "§2.6 Find");
             app2.browse_mode();
-            assert_eq!(labels(&mut app2)[0], "Affichage", "§2.6 Browse");
+            assert_eq!(labels(&mut app2)[0], l("Affichage", "View"), "§2.6 Browse");
         }
     }
 

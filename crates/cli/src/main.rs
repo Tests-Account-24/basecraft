@@ -906,7 +906,7 @@ fn session(d: &mut Doc) -> Res<Json> {
         })();
         let text = match &reply {
             Ok(v) => v.to_string(),
-            Err(e) => json!({ "error": fmstore::english::english(&e) }).to_string(),
+            Err(e) => json!({ "error": fmstore::english::english(e) }).to_string(),
         };
         writeln!(out, "{text}").map_err(|e| e.to_string())?;
         out.flush().map_err(|e| e.to_string())?;

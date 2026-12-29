@@ -154,7 +154,7 @@ fn a_save_declares_the_undeclared_nodes() {
         let (ok, r) = cli(&["check", s]);
         assert!(ok && r["ok"] == false && r["bad_blocks"] == 1, "{r}");
         let log = r["log"].to_string();
-        assert!(log.contains("nœud 03.10.05 non déclaré"), "{log}");
+        assert!(log.contains("node 03.10.05 not declared"), "{log}");
         let args = [&[cmd[0], s], &cmd[1..]].concat();
         let (ok, r) = cli(&args);
         assert!(ok, "{r}");

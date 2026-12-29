@@ -7201,7 +7201,10 @@ mod tests {
         click(&mut h, "OK");
         assert_eq!(
             alert(&mut h).as_deref(),
-            Some("Cette fonction n'existe pas.")
+            Some(l(
+                "Cette fonction n'existe pas.",
+                "This function does not exist.",
+            ))
         );
         click(&mut h, "OK");
         assert!(alert(&mut h).is_none());
@@ -7215,7 +7218,7 @@ mod tests {
         click(&mut h, "OK");
         assert_eq!(
             alert(&mut h).as_deref(),
-            Some("Entrez ici un opérateur (+, -, *, …).")
+            Some(i18n::shown("Entrez ici un opérateur (+, -, *, …).").as_str())
         );
         click(&mut h, "OK");
         h.get_by_label("+").click();
@@ -7729,7 +7732,10 @@ mod tests {
         let (t, f) = (before.tables[0].id, before.tables[0].fields[0].id);
         let mut after = before.clone();
         after.tables[0].fields.remove(0);
-        assert_eq!(lost(&before, &after, &[]), Some("« Clients::Nom »".into()));
+        assert_eq!(
+            lost(&before, &after, &[]),
+            Some(i18n::quoted("Clients::Nom"))
+        );
         assert_eq!(lost(&before, &after, &[Gone::Field(t, f)]), None);
         let mut after = before.clone();
         after.tables.remove(1);
