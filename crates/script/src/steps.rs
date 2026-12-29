@@ -287,13 +287,9 @@ impl Engine {
                 self.animation = o & bit::ON != 0;
                 Ok(Flow::Next)
             }
-            SET_ERROR_LOGGING => {
-                // BaseCraft writes no error log: 3 when it is asked for.
-                match o & bit::ON != 0 {
-                    true => Err(error::UNAVAILABLE),
-                    false => Ok(Flow::Next),
-                }
-            }
+            // Without effect: BaseCraft writes no error log. Not an error,
+            // which would stop a script that captures none with an alert.
+            SET_ERROR_LOGGING => Ok(Flow::Next),
             // Navigation.
             GO_TO_RELATED_RECORD => self.go_to_related(host, frame, s),
             NEXT_FIELD | PREVIOUS_FIELD => {

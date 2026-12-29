@@ -905,6 +905,62 @@ pub fn serve(file: Option<&str>, login: Option<&crate::Login>) -> Res<Json> {
 mod tests {
     use super::*;
 
+    /// A copy goes where another file has a container's name: refused
+    /// before anything is written; the same file there is used.
+    #[test]
+    fn another_file_in_a_containers_place_stops_the_save() {
+        use fmp12::containers::{Storage, set_field_storage};
+        let root = std::env::temp_dir().join(format!("basecraft-mcp-way-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (src, out) = (root.join("src"), root.join("out"));
+        std::fs::create_dir_all(&src).unwrap();
+        let fix = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../fmp12/tests/fixtures/secure/plain/sec.fmp12"
+        );
+        let secure = Storage::Secure {
+            fewer_folders: false,
+        };
+        let fix = fmp12::File::open(fix).unwrap();
+        let open = set_field_storage(&fix, secure, Storage::Open).unwrap();
+        let path = src.join("sec.fmp12");
+        std::fs::write(&path, open).unwrap();
+        let mut d = Doc::open(path.to_str().unwrap(), None).unwrap();
+        let (t, photo) = (d.db.tables[0].id, d.db.tables[0].fields[0].id);
+        let r = d.db.new_record(t).unwrap();
+        d.db.insert_file(t, r, photo, 1, "a.txt", b"mine".to_vec());
+        d.save(path.to_str().unwrap(), true).unwrap();
+        let x = d.db.tables[0]
+            .containers
+            .values()
+            .find(|s| s.name == "a.txt");
+        let a = x.unwrap().external().unwrap().path().unwrap();
+        let theirs = d.db.container_base(&out);
+        let theirs = a.split('/').fold(theirs, |p, x| p.join(x));
+        std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+        std::fs::write(&theirs, "theirs").unwrap();
+        let mut doc = Some(Doc::open(path.to_str().unwrap(), None).unwrap());
+        let target = out.join("sec.fmp12");
+        let args = [
+            json!({ "path": target }),
+            json!({ "path": target, "kind": "copy" }),
+            json!({ "path": target, "kind": "self-contained" }),
+        ];
+        for a in &args {
+            let e = call(&mut doc, "save_file", a).unwrap_err();
+            let folder = theirs.parent().unwrap().display().to_string();
+            assert!(e.contains("\"a.txt\"") && e.contains(&folder), "{e}");
+            assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1, "{a}");
+            assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+        }
+        std::fs::write(&theirs, "mine").unwrap();
+        for a in &args {
+            call(&mut doc, "save_file", a).unwrap();
+        }
+        assert!(target.exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn creates_a_file_a_table_and_fields() {
         let dir = std::env::temp_dir().join(format!("basecraft-mcp-{}", std::process::id()));

@@ -1460,6 +1460,48 @@ impl Database {
         ContainerPlaces::new(dir, &self.base_folder, &self.container_folders)
     }
 
+    /// The first file that would keep a container's from its place when the
+    /// database, or a copy, goes to `dir`, not the folder it was read from:
+    /// another file has its name there, and the container would be lost. To
+    /// be asked before the database is written there.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn container_in_the_way(
+        &self,
+        dir: &std::path::Path,
+    ) -> std::io::Result<Option<std::path::PathBuf>> {
+        let places = self.container_places(dir);
+        let own = self.container_dir.as_ref();
+        if own.is_some_and(|d| full_path(&d.join(".")) == places.root) {
+            return Ok(None);
+        }
+        for s in self.tables.iter().flat_map(|t| t.containers.values()) {
+            let secure = s.streams.contains_key(b"ENCR");
+            // [`Self::place_external_containers`] replaces the file of a
+            // new secure one: its name is made from its key.
+            let (Some(x), Some(data), false) =
+                (s.external(), &s.external_data, secure && s.uid.is_none())
+            else {
+                continue;
+            };
+            let place = x.path().or_else(|| s.secure_path());
+            let Some(path) = place.and_then(|p| places.at(&p).ok()) else {
+                continue;
+            };
+            if !path.exists() {
+                continue;
+            }
+            let there = std::fs::read(&path)?;
+            let same = match secure {
+                true => s.decrypt_secure(&there).as_ref() == Some(data),
+                false => there == *data,
+            };
+            if !same {
+                return Ok(Some(path));
+            }
+        }
+        Ok(None)
+    }
+
     /// Writes the files of containers kept in external storage into the
     /// folder `dir` of the database the records were saved to, in
     /// FileMaker's layout (`<base directory>/<Table>/<Field>/<name>`, or

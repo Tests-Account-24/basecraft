@@ -135,8 +135,8 @@ All notable changes to BaseCraft are listed here. The format follows
   (Layout mode still zooms everything).
 - `run-script` (command line, MCP): steps that need the application (Print, Save
   as PDF / Excel, Save a Copy as, Open URL, Send Mail…) give error 3 instead of
-  0, and so does Insert from URL with `file:`. Set Error Logging [On] gives 3:
-  BaseCraft writes no error log.
+  0, and so does Insert from URL with `file:`. Set Error
+  Logging is accepted without effect: BaseCraft writes no error log.
 - `new-file` never replaces a file and `print-pdf` refuses the open database. In
   the MCP server, `password_env` must be named `BASECRAFT_FMS_…`. PDFs made for
   printing are removed from the temporary folder at a later print or start.
@@ -216,6 +216,12 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Saving a database or a copy into a folder where another file has the name of a
+  container's file no longer leaves that container out silently: nothing is saved
+  and the file is named. After a Save As, new container files take their names from
+  the new folder.
+- Lowering a field's number of repetitions no longer drops the files of the hidden
+  ones at the next save.
 - **A date, time, timestamp or decimal number being typed was lost when a
   toolbar button was clicked, or the window closed, before leaving the field.**
   Every way of leaving a field now keeps it and runs its triggers. After a
