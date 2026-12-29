@@ -287,7 +287,7 @@ fn a_new_object_is_stored_as_given() {
     let p = portal(&mut d, 20, at(500.0, 0.0, 600.0, 300.0));
     d.front(p);
     let objs = d.save();
-    let field = objs.get(5).unwrap().field.clone().unwrap();
+    let field = objs.get(5).unwrap().field.unwrap();
     assert_eq!(field.repetitions, Some(2));
     let uses = |objs: &LayoutObjects, id: u32| -> Vec<(u32, Vec<u8>)> {
         let mine = objs.field_index.iter().filter(|e| e.object == id);
