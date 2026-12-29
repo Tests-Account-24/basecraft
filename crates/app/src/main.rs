@@ -7517,9 +7517,7 @@ fn log_failure(log: &std::path::Path, why: &str) {
     if let Ok(mut f) = open.open(log) {
         let (version, os) = (env!("CARGO_PKG_VERSION"), std::env::consts::OS);
         // UTC: the local offset asks another program, not from a panic.
-        let ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as i64);
+        let ms = calc::functions::unix_now().as_millis() as i64;
         let at = fmstore::recover::LogTime::from_unix_millis(ms, 0);
         let _ = writeln!(f, "{at} BaseCraft {version} {os}: {why}");
     }
