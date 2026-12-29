@@ -775,7 +775,7 @@ pub fn change_account(
     }
     if let Some(name) = change.name.as_deref().filter(|n| *n != old.name) {
         check_name(&m, name, id)?;
-        crate::tables::rename_entry(&mut m, &cat, id, &old.name, name, who)?;
+        crate::tables::rename_entry(&mut m, &cat, id, name, who)?;
     }
     if let Some(v) = &change.verifier {
         set_value(&mut m, &at, VERIFIER, check_verifier_form(v)?);

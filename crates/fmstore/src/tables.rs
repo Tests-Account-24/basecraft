@@ -33,7 +33,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::stream::{EncodeError, FileError, FullKey, Key, View, join_slices};
+use crate::stream::{EncodeError, FileError, FullKey, Key};
 use crate::text::{char_count, decode_text, load_text, text_items};
 use crate::tree::{ItemKey, ItemKind, scan_items, scan_under};
 use crate::update::{self, Changes, Layout, UpdateError};
@@ -219,9 +219,9 @@ pub fn check_name<'a>(
 /// The `FC…` group of §2.4.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Meta {
-    /// `FC` = `01` + this count (🔸 above 255 not observed; chosen: stays
-    /// at 255).
-    pub count: Option<u8>,
+    /// `FC`: this count as an [`id_value`], as in a record (STO-04 §2.5:
+    /// `02 80AC` = 300; 🔸 above 127 not observed on schema objects).
+    pub count: Option<u32>,
     /// `FC01`: the OS user name.
     pub user: Option<String>,
     /// `FC02`: the account name.
@@ -321,20 +321,29 @@ pub(crate) fn under<'a>(
         .take_while(move |(k, _)| k.full.starts_with(prefix))
 }
 
-/// The text at full key `at`: a direct value, or a node (header `00` and
-/// slices).
+/// The text at full key `at`: a direct value, or a node, whose pieces are
+/// joined in key order whatever their length; the header `00` may be
+/// missing (SCH-02 §2.8, N01–N03).
 pub(crate) fn get_text(m: &Items, at: &[Key]) -> Option<String> {
     if let Some(v) = get(m, at.to_vec()) {
         return decode_text(v).ok();
     }
-    let mut view: View = under(m, at)
-        .filter(|(k, _)| k.kind == ItemKind::Value && k.full.len() == at.len() + 1)
-        .map(|(k, v)| (k.full.clone(), v.clone()))
-        .collect();
-    let head = join(at, &[&[0]]);
-    let header = view.get(&head)?.clone();
-    join_slices(&mut view).contains(&head).then_some(())?;
-    load_text(Some(&header), &view[&head]).ok()
+    let mut header = None;
+    let mut pieces: BTreeMap<u32, &Vec<u8>> = BTreeMap::new();
+    for (k, v) in
+        under(m, at).filter(|(k, _)| k.kind == ItemKind::Value && k.full.len() == at.len() + 1)
+    {
+        match parse_key_number(&k.full[at.len()]) {
+            Some(0) => header = Some(v.as_slice()),
+            Some(n) => drop(pieces.insert(n, v)),
+            None => {}
+        }
+    }
+    if pieces.is_empty() {
+        return None;
+    }
+    let data: Vec<u8> = pieces.into_values().flatten().copied().collect();
+    load_text(header, &data).ok()
 }
 
 /// Removes every item at `prefix` or below it.
@@ -359,9 +368,10 @@ pub(crate) fn marker(m: &mut Items, at: &[Key]) {
 
 pub(crate) fn read_meta(m: &Items, at: &[Key]) -> Meta {
     Meta {
+        // `01 80`…`01 FF`: what BaseCraft wrote from 128 on before.
         count: get(m, join(at, &[&[FC]])).and_then(|v| match **v {
-            [1, c] => Some(c),
-            _ => None,
+            [1, c] => Some(u32::from(c)),
+            _ => parse_id_value(v),
         }),
         user: get_text(m, &join(at, &[&[FC, 1]])),
         account: get_text(m, &join(at, &[&[FC, 2]])),
@@ -373,7 +383,10 @@ pub(crate) fn read_meta(m: &Items, at: &[Key]) -> Meta {
 /// written, `FC03` kept.
 pub(crate) fn touch(m: &mut Items, at: &[Key], who: Author<'_>) -> Result<(), EncodeError> {
     let count = read_meta(m, at).count.map_or(1, |c| c.saturating_add(1));
-    m.insert(ItemKey::value(join(at, &[&[FC]])), vec![1, count]);
+    // At the last count a key number holds, the value stays.
+    if let Some(v) = id_value(count) {
+        m.insert(ItemKey::value(join(at, &[&[FC]])), v);
+    }
     set_text(m, &join(at, &[&[FC, 1]]), who.user)?;
     set_text(m, &join(at, &[&[FC, 2]]), who.account)
 }
@@ -514,7 +527,8 @@ pub(crate) fn new_uid() -> Vec<u8> {
         h.write_u128(t);
         out.extend_from_slice(&h.finish().to_be_bytes());
     }
-    out[6] = out[6] & 0x0F | 0x40;
+    // Bytes 6-7 are little-endian (REC-01 §2.8): the version is in byte 7.
+    out[7] = out[7] & 0x0F | 0x40;
     out[8] = out[8] & 0x3F | 0x80;
     out
 }
@@ -573,12 +587,23 @@ pub(crate) fn add_entry(
     Ok((id, e))
 }
 
+/// Removes the entries of index `ix` that give the identifier `idv`: by
+/// value, since FileMaker's key of an accented name is not
+/// [`collation_key`]'s (it has accent weights).
+pub(crate) fn unindex(m: &mut Items, ix: &[Key], idv: &[u8]) {
+    m.retain(|i, v| {
+        !(i.kind == ItemKind::Value
+            && i.full.len() == ix.len() + 1
+            && i.full.starts_with(ix)
+            && v == idv)
+    });
+}
+
 /// Renames entry `id` of `cat`: `10`, its metadata, and its name index key.
 pub(crate) fn rename_entry(
     m: &mut Items,
     cat: &[Key],
     id: u32,
-    old: &str,
     new: &str,
     who: Author<'_>,
 ) -> Result<(), TableError> {
@@ -588,10 +613,7 @@ pub(crate) fn rename_entry(
     set_text(m, &join(&e, &[&[NAME]]), new)?;
     touch(m, &e, who)?;
     let idv = id_value(id).ok_or(TableError::NoId)?;
-    let old_key = join(&h, &[&[NAME_INDEX], &collation_key(old).0]);
-    if get(m, old_key.clone()) == Some(&idv) {
-        remove_under(m, &old_key);
-    }
+    unindex(m, &join(&h, &[&[NAME_INDEX]]), &idv);
     m.insert(
         ItemKey::value(join(&h, &[&[NAME_INDEX], &collation_key(new).0])),
         idv,
@@ -731,14 +753,14 @@ pub fn rename_table(
     if new.name == old {
         return Ok(new);
     }
-    rename_entry(&mut m, &base(&TABLES), id, &old, &new.name, who)?;
+    rename_entry(&mut m, &base(&TABLES), id, &new.name, who)?;
     let occs = read_cat(&m, &base(&OCCURRENCES));
     let clash = occs
         .entries
         .values()
         .any(|e| e.name != old && e.name.to_lowercase() == new.name.to_lowercase());
     if let (Some(o), false) = (occs.named(&old), clash) {
-        rename_entry(&mut m, &base(&OCCURRENCES), o.id, &old, &new.name, who)?;
+        rename_entry(&mut m, &base(&OCCURRENCES), o.id, &new.name, who)?;
     }
     let lay = path(&[&[0x04], &[0x05]]);
     let layouts: Vec<FullKey> = m
@@ -775,14 +797,17 @@ pub fn delete_table(
     }
     let (key, idv) = key_number(id).zip(id_value(id)).ok_or(TableError::NoId)?;
     let h = path(&[&TABLES[..1], &TABLES[1..], &[HEADER]]);
-    for k in [NAME_INDEX, ORDER_INDEX] {
-        let ix = join(&h, &[&[k]]);
-        m.retain(|i, v| {
-            !(i.kind == ItemKind::Value
-                && i.full.len() == ix.len() + 1
-                && i.full.starts_with(&ix)
-                && *v == idv)
-        });
+    unindex(&mut m, &join(&h, &[&[NAME_INDEX]]), &idv);
+    // The order index closes up (REC-01 §2.8).
+    let ix = join(&h, &[&[ORDER_INDEX]]);
+    let had = m.contains_key(&ItemKey::marker(ix.clone()));
+    remove_under(&mut m, &ix);
+    if had {
+        marker(&mut m, &ix);
+    }
+    for (pos, i) in (1u32..).zip(c.order.values().filter(|i| **i != id)) {
+        let v = id_value(*i).ok_or(TableError::NoId)?;
+        m.insert(ItemKey::value(join(&ix, &[&pos.to_be_bytes()])), v);
     }
     remove_under(
         &mut m,

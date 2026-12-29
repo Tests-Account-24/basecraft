@@ -367,7 +367,7 @@ pub fn rename_occurrence(
             .map(|o| o.name.as_str()),
     )?;
     if new.name != old {
-        rename_entry(&mut m, &occ_base(), id, &old, &new.name, who)?;
+        rename_entry(&mut m, &occ_base(), id, &new.name, who)?;
         commit(file, &before, &m, layout)?;
     }
     Ok(new)
@@ -646,7 +646,7 @@ pub fn set_source(
             .map(|s| s.name.as_str()),
     )?;
     if new.name != old.name {
-        rename_entry(&mut m, &src_base(), id, &old.name, &new.name, who)?;
+        rename_entry(&mut m, &src_base(), id, &new.name, who)?;
     }
     let v = encode_paths(paths).ok_or(EncodeError::KeyOverflow)?;
     let e = join(
