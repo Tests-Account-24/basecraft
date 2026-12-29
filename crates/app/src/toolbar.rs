@@ -114,12 +114,15 @@ pub fn tx(key: &'static str) -> &'static str {
         "One digit" => "l'un des chiffres",
         "Zero or more characters" => "zéro, un ou plusieurs caractères",
         "Literal text" => "expression (à partir du début du mot)",
+        "Escape next character" => "ignorer le caractère suivant",
+        "Match phrase (from anywhere)" => "expression (depuis n'importe quel emplacement)",
+        "Relaxed search (Japanese only)" => "recherche souple (japonais uniquement)",
         k => tr(k),
     }
 }
 
 /// Insert › Operators of Find mode: operator and description.
-pub const OPERATORS: [(&str, &str); 14] = [
+pub const OPERATORS: [(&str, &str); 17] = [
     ("=", "Exact match"),
     ("==", "Match entire field"),
     ("!", "Find duplicate values"),
@@ -133,8 +136,14 @@ pub const OPERATORS: [(&str, &str); 14] = [
     ("@", "One character"),
     ("#", "One digit"),
     ("*", "Zero or more characters"),
+    ("\\", "Escape next character"),
     ("\"\"", "Literal text"),
+    ("*\"\"", "Match phrase (from anywhere)"),
+    ("~", "Relaxed search (Japanese only)"),
 ];
+
+/// The room [`App::script_items`] takes, in points.
+const SCRIPT_ITEMS: f32 = 330.0;
 
 #[derive(Default)]
 pub struct State {
@@ -146,6 +155,10 @@ pub struct State {
     /// only (not in the file nor the preferences). ponytail: no cap, the
     /// maximum length is 🔸.
     pub quick_history: Vec<String>,
+    /// The status toolbar has no room for [`App::script_items`].
+    below: bool,
+    /// The number of pages Preview counted (0: not yet).
+    counted: usize,
     /// Customize Status Toolbar: buttons hidden, labels shown.
     hidden: Vec<&'static str>,
     no_labels: bool,
@@ -575,6 +588,8 @@ impl App {
             self.browse_tools(ui, o, w, found, total);
         } else if mode == Mode::Find && labels {
             self.find_tools(ui, o, w, count);
+        } else if mode == Mode::Preview && labels {
+            self.preview_tools(ui, o);
         } else {
             let mut ui = ui.new_child(
                 egui::UiBuilder::new()
@@ -583,10 +598,24 @@ impl App {
             );
             self.flow_tools(&mut ui, mode, count, found, total, labels, &hidden);
         }
-        // A paused script's Continue / Cancel, and the unsaved mark.
+        // After the buttons where there is room, else in the layout bar.
+        let (left, right) = match mode {
+            Mode::Find => (740.0, w - 146.0),
+            Mode::Preview => (775.0, w - 4.0),
+            _ => (900.0, w - 200.0),
+        };
+        self.bar.below = right - left < SCRIPT_ITEMS;
+        if !self.bar.below {
+            self.script_items(ui, chrome::at(o, [left, 9.0, right - left, 46.0]), false);
+        }
+    }
+
+    /// A paused script's Continue / Cancel, and the unsaved mark, in `r`.
+    fn script_items(&mut self, ui: &mut egui::Ui, r: egui::Rect, dark: bool) {
+        let ink = |c| if dark { Color32::WHITE } else { c };
         let mut ui = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(chrome::at(o, [900.0, 9.0, (w - 1100.0).max(160.0), 46.0]))
+                .max_rect(r)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         if matches!(
@@ -594,7 +623,7 @@ impl App {
             Some(script::Suspend::Pause(_))
         ) {
             let now = ui.input(|i| i.time);
-            ui.colored_label(Color32::from_rgb(0, 90, 180), tr("Script paused"));
+            ui.colored_label(ink(Color32::from_rgb(0, 90, 180)), tr("Script paused"));
             if ui.button(tr("Continue")).clicked() {
                 self.answer(script::Answer::Continue, now);
             }
@@ -603,7 +632,7 @@ impl App {
             }
         }
         if self.dirty {
-            ui.colored_label(Color32::from_rgb(180, 90, 0), tr("Unsaved changes"));
+            ui.colored_label(ink(Color32::from_rgb(180, 90, 0)), tr("Unsaved changes"));
         }
     }
 
@@ -681,9 +710,14 @@ impl App {
         let rect = at([78.0, 9.0, 71.0, 16.0]);
         let r = ui.spacing_mut().interact_size.y;
         ui.spacing_mut().interact_size.y = rect.height();
+        // One request alone: nowhere to go.
+        let on = !(find && count <= 1);
+        let ink = if on { Color32::BLACK } else { chrome::TEXT_OFF };
         let edit = ui.put(
             rect,
             egui::TextEdit::singleline(s)
+                .interactive(on)
+                .text_color(ink)
                 .id_salt("bc_record_number")
                 .frame(egui::Frame::NONE)
                 .margin(egui::Margin {
@@ -762,7 +796,12 @@ impl App {
             egui::pos2(track.left() + 4.0 + frac * (span - 4.0), rect.top() + 4.0),
             egui::vec2(3.0, 6.0),
         );
-        ui.painter().rect_filled(thumb, 0.0, chrome::BLUE);
+        let ink = if on {
+            chrome::BLUE
+        } else {
+            chrome::rgb(0xD6D6D6)
+        };
+        ui.painter().rect_filled(thumb, 0.0, ink);
         if count > 1
             && (r.dragged() || r.clicked())
             && let Some(p) = r.interact_pointer_pos()
@@ -880,13 +919,14 @@ impl App {
 
     /// Find mode's counts at 158 pt (no pie): the requests, « Total », and
     /// the caption cut where the next button starts (VIS-09).
-    fn request_counts(&self, ui: &egui::Ui, o: egui::Pos2, count: usize) {
+    fn request_counts(&mut self, ui: &egui::Ui, o: egui::Pos2, count: usize) {
         let preview = self.mode() == Mode::Preview;
         // "?" until the pages are counted (APP-01 §2.2, VIS-34): until the
-        // last page is reached.
-        // ponytail: back on an earlier page it says "?" again; keep a
-        // counted flag if that matters.
-        let counted = self.page > 0 && self.page + 1 >= self.pages;
+        // last page is reached, then until their number changes.
+        if preview && self.pages > 0 && self.page + 1 >= self.pages {
+            self.bar.counted = self.pages;
+        }
+        let counted = self.pages > 0 && self.bar.counted == self.pages;
         let n = if preview && !counted {
             "?".to_string()
         } else {
@@ -925,6 +965,60 @@ impl App {
             11.0,
             Color32::BLACK,
         );
+    }
+
+    /// Preview mode's buttons at VIS-34's places.
+    fn preview_tools(&mut self, ui: &mut egui::Ui, o: egui::Pos2) {
+        let line = chrome::at(o, [565.0, 4.0, 1.0, 51.0]);
+        chrome::line(ui, line, chrome::SEPARATOR);
+        let all = self.all_menus();
+        let print = self.doc.as_ref().is_some_and(|d| all && d.db.can_print());
+        let (page, printer) = (Some(Icon::Page), Some(Icon::Print));
+        let ctx = ui.ctx().clone();
+        for (key, icon, ib, cx, cw, on) in [
+            (
+                "Save as Excel",
+                page,
+                [336.0, 15.0, 12.0, 16.0],
+                274.0,
+                138.0,
+                all,
+            ),
+            (
+                "Save as PDF",
+                page,
+                [482.0, 15.0, 16.0, 16.0],
+                424.0,
+                134.0,
+                all,
+            ),
+            (
+                "Print",
+                printer,
+                [589.0, 15.0, 18.0, 15.0],
+                575.0,
+                48.0,
+                print,
+            ),
+            (
+                "Print Setup",
+                printer,
+                [694.0, 15.0, 12.0, 16.0],
+                634.0,
+                133.0,
+                all,
+            ),
+        ] {
+            if !placed_tool(ui, o, (key, icon, ib, cx, cw, on)).clicked() {
+                continue;
+            }
+            match key {
+                "Save as Excel" => self.save_records_as(&ctx, true),
+                "Save as PDF" => self.save_records_as(&ctx, false),
+                "Print" => self.print(&ctx, true),
+                _ => self.open_page_setup(),
+            }
+        }
     }
 
     /// Find mode's buttons at FileMaker's places (VIS-09 §6): New and
@@ -977,29 +1071,7 @@ impl App {
             ),
         ];
         for (key, icon, ib, cx, cw, on) in tools {
-            let ir = chrome::at(o, ib);
-            let left = ir.left().min(o.x + cx) - 3.0;
-            let right = ir.right().max(o.x + cx + cw) + 3.0;
-            let rect = egui::Rect::from_x_y_ranges(left..=right, (o.y + 9.0)..=(o.y + 55.0));
-            let text = tx(key);
-            let r = chrome::button(ui, rect, text, on, chrome::FLAT, |p, _, _| {
-                let c = if on { chrome::ICON } else { chrome::ICON_OFF };
-                match icon {
-                    Some(i) => paint_icon(p, ir.center(), i, c),
-                    None => star(p, ir.center(), c),
-                }
-                let ink = if on { Color32::BLACK } else { chrome::TEXT_OFF };
-                chrome::label(
-                    p,
-                    o + egui::vec2(cx, 38.0),
-                    egui::Align2::LEFT_TOP,
-                    text,
-                    11.0,
-                    ink,
-                );
-            });
-            crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
-            let r = r.on_hover_text(text);
+            let r = placed_tool(ui, o, (key, icon, ib, cx, cw, on));
             if key == "Saved Finds" {
                 egui::Popup::menu(&r).show(|ui| self.saved_finds_menu(ui));
                 continue;
@@ -1460,7 +1532,10 @@ impl App {
                     wpf::shell_button(ui, at(o, [262.0, 319.0, 66.0, 23.0]), tx("Close"), true)
                         .clicked();
                 // FileMaker leaves « Help » untranslated (VIS-62).
-                wpf::shell_button(ui, at(o, [334.0, 319.0, 66.0, 23.0]), "Help", true);
+                let help = at(o, [334.0, 319.0, 66.0, 23.0]);
+                if wpf::shell_button(ui, help, "Help", true).clicked() {
+                    crate::script_ui::open_url(crate::app15::REPO);
+                }
             },
         );
         ctx.data_mut(|d| d.insert_temp(tab_id, tab));
@@ -1527,6 +1602,8 @@ impl App {
         self.enforce_view();
         let views = match self.no_access() {
             true => [false; 3],
+            // APP-01 §2.2: greyed in Preview mode, as the View menu's.
+            false if self.mode() == Mode::Preview => [false; 3],
             false => self.views_allowed(),
         };
         chrome::text(ui, at([209.0, 6.0, 93.0, 16.0]), tr("View As:"), 11.0, ink);
@@ -1567,6 +1644,14 @@ impl App {
                 self.view = v;
                 self.fire(event::VIEW_CHANGE);
             }
+        }
+        if self.bar.below {
+            let r = match self.mode() {
+                Mode::Find => at([872.0, 2.0, w - 874.0, 22.0]),
+                Mode::Preview => at([540.0, 2.0, w - 542.0, 22.0]),
+                _ => at([500.0, 2.0, w - 646.0, 22.0]),
+            };
+            self.script_items(ui, r, find);
         }
         let mut ui = ui.new_child(
             egui::UiBuilder::new()
@@ -1746,6 +1831,9 @@ impl App {
             && self.commit_then(Self::toggle_preview)
             && self.mode_exit(Self::toggle_preview)
         {
+            if self.mode() == Mode::Find {
+                self.drop_requests();
+            }
             self.mode = Some(Mode::Preview);
             self.page = 0;
             self.fire(event::MODE_ENTER);
@@ -1758,7 +1846,10 @@ impl App {
             Mode::Layout => self.leave_layout(design::Then::Exit),
             Mode::Browse => {}
             _ if !self.mode_exit(Self::browse_mode) => {}
-            _ => {
+            m => {
+                if m == Mode::Find {
+                    self.drop_requests();
+                }
                 self.mode = Some(Mode::Browse);
                 self.fire(event::MODE_ENTER);
             }
@@ -1769,6 +1860,7 @@ impl App {
         if !self.mode_exit(Self::cancel_find) {
             return;
         }
+        self.drop_requests();
         self.mode = Some(Mode::Browse);
         self.fire(event::MODE_ENTER);
     }
@@ -1836,6 +1928,7 @@ impl App {
             return None;
         }
         let n = found.len();
+        self.win.last_find = reqs;
         self.found.insert(o, found);
         self.sorted.insert(o, false);
         self.current.insert(o, 0);
@@ -1848,17 +1941,7 @@ impl App {
     /// The requests of Find mode, the one being edited included.
     pub(crate) fn requests_now(&mut self) -> Vec<engine::Request> {
         self.switch_request(self.req);
-        self.requests
-            .iter()
-            .map(|(c, omit)| engine::Request {
-                criteria: c
-                    .iter()
-                    .filter(|(_, v)| !v.trim().is_empty())
-                    .map(|(k, v)| (*k, v.clone()))
-                    .collect(),
-                omit: *omit,
-            })
-            .collect()
+        self.typed_requests()
     }
 
     /// Quick Find (FND-07, `engine::quick_find` on fmfind): every word of
@@ -1911,46 +1994,12 @@ impl App {
             return;
         }
         let key = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        if key(M::COMMAND, Key::B) {
-            self.browse_mode();
-        } else if key(M::COMMAND, Key::F) {
-            if self.mode() != Mode::Find {
-                self.enter_find();
-            }
-        } else if key(M::COMMAND, Key::U) {
-            if self.mode() != Mode::Preview {
-                self.toggle_preview();
-            }
-        } else if key(M::COMMAND | M::ALT, Key::S) {
-            self.win.toolbar = !self.win.toolbar;
-        } else if self.mode() != Mode::Find && key(M::COMMAND, Key::S) {
-            self.open_sort(false);
-        } else if key(M::NONE, Key::F1) {
-            // APP-15 §2.2: Help › BaseCraft Help.
-            crate::script_ui::open_url(crate::app15::REPO);
-        } else if key(M::NONE, Key::F3) {
-            self.win.zoom = crate::browse::zoom_step(self.win.zoom, true);
-        } else if key(M::SHIFT, Key::F3) {
-            self.win.zoom = crate::browse::zoom_step(self.win.zoom, false);
-        } else if key(M::COMMAND, Key::ArrowUp) {
-            self.step_record(false);
-        } else if key(M::COMMAND, Key::ArrowDown) {
-            self.step_record(true);
-        }
-        if self.mode() == Mode::Find {
-            if key(M::COMMAND, Key::N) {
-                let n = self.requests.len().max(self.req + 1);
-                self.switch_request(n);
-            } else if key(M::COMMAND, Key::D) {
-                self.duplicate_request();
-            } else if key(M::COMMAND, Key::E) {
-                self.delete_request();
-            } else if !crate::controls::drop_shown(ctx)
-                && !egui::Popup::is_any_open(ctx)
-                && key(M::NONE, Key::Enter)
-            {
-                self.perform_find();
-            }
+        if self.mode() == Mode::Find
+            && !crate::controls::drop_shown(ctx)
+            && !egui::Popup::is_any_open(ctx)
+            && key(M::NONE, Key::Enter)
+        {
+            self.perform_find();
         }
         // List and Table views: the arrows move between records when no
         // field nor open list has the keyboard.
@@ -1963,6 +2012,39 @@ impl App {
             }
         }
     }
+}
+
+/// A button of the status toolbar at FileMaker's place from `o`: key, icon
+/// (none: Saved Finds' star) and its box, the caption's left edge and
+/// width, enabled.
+fn placed_tool(
+    ui: &mut egui::Ui,
+    o: egui::Pos2,
+    (key, icon, ib, cx, cw, on): (&'static str, Option<Icon>, [f32; 4], f32, f32, bool),
+) -> egui::Response {
+    let ir = chrome::at(o, ib);
+    let left = ir.left().min(o.x + cx) - 3.0;
+    let right = ir.right().max(o.x + cx + cw) + 3.0;
+    let rect = egui::Rect::from_x_y_ranges(left..=right, (o.y + 9.0)..=(o.y + 55.0));
+    let text = tx(key);
+    let r = chrome::button(ui, rect, text, on, chrome::FLAT, |p, _, _| {
+        let c = if on { chrome::ICON } else { chrome::ICON_OFF };
+        match icon {
+            Some(i) => paint_icon(p, ir.center(), i, c),
+            None => star(p, ir.center(), c),
+        }
+        let ink = if on { Color32::BLACK } else { chrome::TEXT_OFF };
+        chrome::label(
+            p,
+            o + egui::vec2(cx, 38.0),
+            egui::Align2::LEFT_TOP,
+            text,
+            11.0,
+            ink,
+        );
+    });
+    crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
+    r.on_hover_text(text)
 }
 
 /// FND-01 §2.8's alerts A and R.

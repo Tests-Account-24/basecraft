@@ -73,6 +73,8 @@ pub fn tr(key: &'static str) -> &'static str {
     match key {
         "<No Access>" => "<Accès refusé>",
         "<File Missing>" => "<Fichier manquant>",
+        "<Field Missing>" => "<Rubrique manquante>",
+        "<Table Missing>" => "<Table manquante>",
         "File" => "Fichier",
         "Edit" => "Edition",
         "View" => "Affichage",
@@ -805,6 +807,16 @@ pub fn delete_layout_question() -> &'static str {
         "Souhaitez-vous supprimer définitivement ce modèle\u{a0}?"
     } else {
         "Permanently delete this layout?"
+    }
+}
+
+/// 🔸 File › Save while a script waits inside Open Transaction (REC-07
+/// §2.2; no spec gives a text: FileMaker has no Save).
+pub fn transaction_open() -> &'static str {
+    if french() {
+        "Impossible d'enregistrer le fichier tant qu'un script a une transaction ouverte."
+    } else {
+        "The file cannot be saved while a script has an open transaction."
     }
 }
 
