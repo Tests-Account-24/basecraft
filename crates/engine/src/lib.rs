@@ -1288,10 +1288,12 @@ impl Database {
                 .filter_map(|f| Some((f.id, repetitions(old.field(f.id)?))))
                 .filter(|(f, was)| t.field(*f).is_some_and(|f| repetitions(f) > *was))
                 .collect();
+            // (No `?`: the records are already out of `self`.)
             if !more.is_empty()
-                && let Some(def) = fmp12::schema::tables(&new)?.iter().find(|s| s.id == t.id)
+                && let Ok(defs) = fmp12::schema::tables(&new)
+                && let Some(def) = defs.iter().find(|s| s.id == t.id)
+                && let Ok(mut held) = fmp12::schema::records_counted(&new, def)
             {
-                let mut held = fmp12::schema::records_counted(&new, def)?;
                 for r in t.records.iter_mut() {
                     let Some((values, _, styles)) = held.remove(&r.id) else {
                         continue;
@@ -2258,7 +2260,10 @@ impl Database {
                         // kept the values.
                         let named = t.globals.values().filter_map(|v| {
                             match fmstore::containers::Value::parse(v) {
-                                Some(fmstore::containers::Value::Entry(id)) => Some(id),
+                                // (A damaged one may say any number.)
+                                Some(fmstore::containers::Value::Entry(id)) if id < 1 << 20 => {
+                                    Some(id)
+                                }
                                 _ => None,
                             }
                         });
