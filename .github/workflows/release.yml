@@ -13,13 +13,24 @@ on:
         required: false
         default: ""
 permissions:
-  contents: write
+  contents: read
 env:
   # A dry run (manual run without a tag) builds the current commit as version 0.0.0-dev.
   TAG: ${{ github.event_name == 'push' && github.ref_name || (github.event.inputs.tag != '' && github.event.inputs.tag || 'v0.0.0-dev') }}
   REF: ${{ github.event_name == 'push' && github.ref_name || (github.event.inputs.tag != '' && github.event.inputs.tag || github.sha) }}
 jobs:
+  # The programs show the version of Cargo.toml, the files that of the tag.
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+      - if: env.TAG != 'v0.0.0-dev'
+        run: python3 tools/check_version.py "$TAG"
+
   linux:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -67,6 +78,7 @@ jobs:
           path: dist/*
 
   windows:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -111,6 +123,7 @@ jobs:
             dist/*.zip
 
   macos:
+    needs: version
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -156,6 +169,8 @@ jobs:
     # The env context is not available here: test the trigger instead.
     if: github.event_name == 'push' || github.event.inputs.tag != ''
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

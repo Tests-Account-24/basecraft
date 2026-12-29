@@ -44,6 +44,10 @@ pub fn calc_error(e: &fmp12::calc::CompileError) -> String {
 
 /// The system's language is French.
 pub fn system_french() -> bool {
+    // The tests are in English on every machine; French ones ask for it.
+    if cfg!(test) {
+        return false;
+    }
     static FR: OnceLock<bool> = OnceLock::new();
     *FR.get_or_init(|| {
         #[cfg(target_arch = "wasm32")]

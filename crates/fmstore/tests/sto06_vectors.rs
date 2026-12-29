@@ -611,6 +611,40 @@ fn sto06_check_and_recover() {
         );
     }
 
+    // 🔸 Both analysis boxes off, the index and cache boxes on: what the log
+    // says was done is in the file, the same as with every box on.
+    for (what, on) in [
+        ("both", d),
+        (
+            "indexes later",
+            Options {
+                index_timing: IndexTiming::Later,
+                ..d
+            },
+        ),
+        (
+            "cache only",
+            Options {
+                indexes: false,
+                ..d
+            },
+        ),
+    ] {
+        let off = Options {
+            schema: false,
+            structure: false,
+            ..on
+        };
+        let done = recover::recover("k00", k("k00"), &on).map(|x| x.0);
+        let r = recover::recover("k00", k("k00"), &off);
+        t.check(
+            &format!("🔸 no analysis, {what}: indexes and cached settings are done"),
+            r.as_ref()
+                .is_ok_and(|(f, rep)| rep.compacted && done.is_ok_and(|g| g == *f)),
+            || format!("{:?}", r.map(|x| x.1.lines)),
+        );
+    }
+
     // ---- R15: the outputs pass the check with fewer blocks.
     for (id, o) in &outputs {
         let r = check(o);

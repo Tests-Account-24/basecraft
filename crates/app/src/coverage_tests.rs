@@ -11,6 +11,99 @@ const OBJECTS: &str = include_str!("../../../docs/reference/layout_objects.txt")
 const CONTROLS: &str = include_str!("../../../docs/reference/control_styles.txt");
 const ERRORS: &str = include_str!("../../../docs/reference/error_codes.txt");
 
+/// Error codes of `ERRORS` some crate raises ([`error_code_coverage`]).
+const RAISED: usize = 92;
+
+/// The figures README.md and PROGRESS.md publish, counted in the documents
+/// and data they come from.
+#[test]
+fn published_figures_are_counted() {
+    const PROGRESS: &str = include_str!("../../../PROGRESS.md");
+    const USABILITY: &str = include_str!("../../../docs/USABILITY.md");
+    const ORACLE: &str = include_str!("../../calc/tests/oracle.tsv");
+    const WINDOWS: &str = include_str!("../../../docs/visual/windows.tsv");
+    let readme = include_str!("../../../README.md").replace("\r\n", "\n");
+    // The body rows of the tables of `text` from `from` on, up to `to`.
+    let rows = |text: &str, from: &str, to: &str| -> Vec<Vec<String>> {
+        let text = text.replace("\r\n", "\n");
+        let part = text.split_once(from).unwrap().1;
+        part.split(to)
+            .next()
+            .unwrap()
+            .lines()
+            .filter(|l| l.starts_with("| "))
+            .map(|l| l.split('|').map(|c| c.trim().to_string()).collect())
+            .collect()
+    };
+    let all = |what: &str, texts: &[(&str, usize)]| {
+        for (text, n) in texts {
+            assert_eq!(readme.matches(text).count(), *n, "{what}: {text:?}");
+        }
+    };
+
+    let caps = rows(USABILITY, "## Capabilities", "\n## ");
+    let count = |mark: &str| caps.iter().filter(|r| r[2].starts_with(mark)).count();
+    let (yes, partly, no) = (count("✅"), count("🟡"), count("❌"));
+    println!("capabilities: {yes} usable, {partly} partial, {no} missing");
+    all(
+        "USABILITY.md",
+        &[(&format!("{yes} of {}", yes + partly + no), 3)],
+    );
+
+    let specs = rows(&readme, "| Milestone | Spec |", "\n\n");
+    let done = specs.iter().filter(|r| r[4] != "—").count();
+    let n = specs.len();
+    all(
+        "the clean-room table",
+        &[
+            (&format!("has {n}\n"), 1),
+            (&format!("; {done} are already"), 1),
+            (&format!("{done} of {n} specifications"), 1),
+        ],
+    );
+
+    let weights = rows(&readme, "| Milestone | Weight", "\n\n");
+    let num = |s: &str| -> u32 { s.trim_end_matches(" %").parse().unwrap() };
+    let of: u32 = weights.iter().map(|r| num(&r[2])).sum();
+    let sum: u32 = weights.iter().map(|r| num(&r[2]) * num(&r[3])).sum();
+    let percent = (sum + of / 2) / of;
+    all(
+        "the milestone table",
+        &[
+            (&format!("1.0-{percent}%25"), 1),
+            (&format!("~{percent} %**"), 1),
+        ],
+    );
+    assert!(PROGRESS.contains(&format!("~{percent} %**")));
+
+    let (same, differ) = ORACLE.split_once("# known differences").unwrap();
+    let lines = |t: &str| {
+        t.lines()
+            .filter(|l| l.contains('\t') && !l.starts_with('#'))
+            .count()
+    };
+    let (same, differ) = (lines(same), lines(differ));
+    let two = format!("{},{:03}", same / 1000, same % 1000);
+    let total = same + differ;
+    let total = format!("{},{:03}", total / 1000, total % 1000);
+    all("oracle.tsv", &[(&format!("{two} of {total}"), 2)]);
+    assert!(PROGRESS.contains(&format!("{two} match; {differ} are listed")));
+
+    let verified = WINDOWS
+        .lines()
+        .filter(|l| l.rsplit('\t').next().unwrap().starts_with("verified"))
+        .count();
+    let windows = WINDOWS.lines().count() - 1;
+    all(
+        "windows.tsv",
+        &[(&format!("{verified} of {windows} windows"), 2)],
+    );
+
+    let raised = format!("{RAISED} of 300");
+    all("error codes", &[(&raised, 1)]);
+    assert!(PROGRESS.contains(&raised));
+}
+
 /// `id<TAB>name` lines, comments skipped.
 fn entries(list: &str) -> Vec<(&str, &str)> {
     list.lines()
@@ -242,5 +335,5 @@ fn error_code_coverage() {
     println!("RAISED {}: {done:?}", done.len());
     println!("NEVER RAISED {}: {missing:?}", missing.len());
     assert_eq!(codes.len(), 300);
-    assert_eq!((done.len(), missing.len()), (92, 208));
+    assert_eq!((done.len(), missing.len()), (RAISED, 300 - RAISED));
 }

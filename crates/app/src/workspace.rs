@@ -4593,7 +4593,7 @@ mod kittests {
     fn save_and_read(h: &mut Harness<'_, App>, file: &str) -> Vec<Script> {
         h.state_mut().workspace.save = true;
         h.run_steps(2);
-        let out = std::env::temp_dir().join(file);
+        let out = std::env::temp_dir().join(format!("{}_{file}", std::process::id()));
         h.state_mut().doc.as_mut().unwrap().path = Some(out.clone());
         let ctx = h.ctx.clone();
         h.state_mut().save(&ctx);

@@ -11,11 +11,18 @@
       <Directory Id="INSTALLFOLDER" Name="BaseCraft">
         <Component Id="MainExe">
           <File Id="BaseCraftExe" Source="$(var.BinDir)\basecraft.exe" KeyPath="yes" />
-          <ProgId Id="BaseCraft.fmp12" Description="Database file" Icon="BaseCraftExe">
-            <Extension Id="fmp12">
-              <Verb Id="open" TargetFile="BaseCraftExe" Argument="&quot;%1&quot;" />
-            </Extension>
-          </ProgId>
+          <!-- "Open with" only: .fmp12's own default value, FileMaker Pro's
+               where it is installed, is neither written nor removed. -->
+          <RegistryKey Root="HKLM" Key="Software\Classes\BaseCraft.fmp12">
+            <RegistryValue Type="string" Value="Database file" />
+            <RegistryValue Key="DefaultIcon" Type="string" Value="[#BaseCraftIco]" />
+            <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[#BaseCraftExe]&quot; &quot;%1&quot;" />
+          </RegistryKey>
+          <RegistryValue Root="HKLM" Key="Software\Classes\.fmp12\OpenWithProgids" Name="BaseCraft.fmp12" Type="string" Value="" />
+        </Component>
+        <!-- The exe holds no icon. -->
+        <Component Id="FileIcon">
+          <File Id="BaseCraftIco" Source="$(var.BinDir)\basecraft.ico" KeyPath="yes" />
         </Component>
         <Component Id="CliExe">
           <File Source="$(var.BinDir)\basecraft-cli.exe" KeyPath="yes" />
@@ -34,6 +41,7 @@
     </StandardDirectory>
     <Feature Id="Main">
       <ComponentRef Id="MainExe" />
+      <ComponentRef Id="FileIcon" />
       <ComponentRef Id="CliExe" />
       <ComponentRef Id="License" />
       <ComponentRef Id="StartMenuShortcut" />

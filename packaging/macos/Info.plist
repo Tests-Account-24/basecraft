@@ -12,13 +12,7 @@
   <key>CFBundleVersion</key><string>VERSION</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>CFBundleDocumentTypes</key>
-  <array>
-    <dict>
-      <key>CFBundleTypeName</key><string>Database file</string>
-      <key>CFBundleTypeExtensions</key><array><string>fmp12</string></array>
-      <key>CFBundleTypeRole</key><string>Editor</string>
-    </dict>
-  </array>
+  <!-- No CFBundleDocumentTypes: Finder sends a document as an event that
+       winit 0.30 does not pass on, so BaseCraft would open without it. -->
 </dict>
 </plist>
