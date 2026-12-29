@@ -3223,6 +3223,7 @@ impl App {
                 layout_to,
                 found: found_set,
                 sort: sort_keys,
+                level: None,
             }
         };
         let by_id: BTreeMap<u64, usize> = layout
@@ -3314,6 +3315,21 @@ impl App {
         // popover last). A portal queues its objects once per row, right
         // after itself, through the same steps.
         let order = objects::paint_order(&layout, &self.objs);
+        // The flowed sub-summary `top` is in.
+        let band = |top: f64| {
+            flowed.iter().copied().find(|&i| {
+                let p = &layout.parts[i];
+                top >= p.top && top < p.top + p.height
+            })
+        };
+        // Its break field's place in the sort, for object `o` at `top`: a
+        // summary field shows the group's value there. (A popover is in no
+        // part.)
+        let sort_level = |o: &fmp12::layouts::LayoutObject, top: f64| {
+            let i = band(top).filter(|_| objects::popover_of(&layout, o).is_none())?;
+            let by = layout.parts[i].break_field?.1;
+            sort_fields.iter().position(|f| *f == by)
+        };
         let mut queue: std::collections::VecDeque<(usize, Option<PortalRow>)> =
             order.iter().map(|&i| (i, None)).collect();
         while let Some((i, prow)) = queue.pop_front() {
@@ -3372,10 +3388,8 @@ impl App {
             let in_body = home >= btop && home < btop + bh;
             // In List view an object of the body or of a flowed
             // sub-summary is drawn in each of its part's rows.
-            let in_flow = flowed.iter().copied().find(|&i| {
-                let p = &layout.parts[i];
-                ab.top >= p.top && ab.top < p.top + p.height
-            });
+            let in_flow = band(ab.top);
+            let level = sort_level(o, ab.top);
             let instances: Vec<(f64, Option<usize>)> = if over.is_some() && !inner {
                 let b = self.objs.opener.map(|b| b.at);
                 let rec = prow.map_or(b.and_then(|b| b.0), |w| w.rec);
@@ -3446,6 +3460,7 @@ impl App {
                 doc.db.windows.drawn.set((layout_to, outer), (cto, rec));
                 let row_ctx = |rec| DrawCtx {
                     at: (ct, cto, prow.map_or(rec, |w| w.rec)),
+                    level,
                     ..row_ctx(rec)
                 };
                 let owner = |doc: &Doc| owner_of(doc, o, ct, cto, prow.map_or(rec, |w| w.rec));
@@ -3988,7 +4003,8 @@ impl App {
                                 if !live {
                                     return s.to_string();
                                 }
-                                live_words(doc, &globals, o, (s, &rank), cto, rec, found_set)
+                                let set = (found_set, sort_keys, level);
+                                live_words(doc, &globals, o, (s, &rank), cto, rec, set)
                             };
                             draw_text(&painter, o, lk, r, words);
                             if let Some(s) = o
@@ -4047,7 +4063,9 @@ impl App {
             let s = o.text.as_deref().unwrap_or_default();
             if o.live_text() {
                 let whole = (s, &std::cell::Cell::new(0));
-                live_words(doc, &globals, o, whole, cto, rec, found_set)
+                let level = sort_level(o, layout.absolute(o).top);
+                let set = (found_set, sort_keys, level);
+                live_words(doc, &globals, o, whole, cto, rec, set)
             } else {
                 s.to_string()
             }
@@ -4302,19 +4320,19 @@ fn live_words(
     (s, rank): (&str, &std::cell::Cell<usize>),
     cto: u32,
     rec: Option<usize>,
-    found_set: engine::FoundSet,
+    set: Summed,
 ) -> String {
     let s = s.replace("{{1015}}", "?");
-    let s = print::placeholders(&doc.db, o, (&s, rank), cto, rec, Some(found_set));
+    let s = print::placeholders(&doc.db, o, (&s, rank), cto, rec, Some(set.0));
     let by_name = o.merges_names();
-    merge_fields(doc, globals, &s, by_name, cto, rec, found_set)
+    merge_fields(doc, globals, &s, by_name, cto, rec, set)
 }
 
 /// Replaces `<<Field>>` and `<<TO::Field>>` merge fields in layout text.
 /// LAY-09 v1.6 §2.5 (P07): only the stored identifier form is merged
 /// unless `by_name` ([`fmp12::layouts::LayoutObject::merges_names`]); a
 /// name form is then drawn as text. `found_set`: the window's found set, what
-/// a summary field summarises.
+/// a summary field summarises, or in a sub-summary `rec`'s group in it.
 fn merge_fields(
     doc: &Doc,
     globals: &Globals,
@@ -4322,7 +4340,7 @@ fn merge_fields(
     by_name: bool,
     layout_to: u32,
     rec: Option<usize>,
-    found_set: engine::FoundSet,
+    (found_set, sort, level): Summed,
 ) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -4373,7 +4391,15 @@ fn merge_fields(
                 (true, Some(_)) => (r, set),
                 (false, _) => (*related.first()?, set),
             };
-            let v = doc.db.shown_value(tbl.id, r, f, 1, Some(set));
+            let def = tbl.field(f);
+            let summary = def.is_some_and(|x| x.kind == fmp12::schema::FieldKind::Summary);
+            let v = match level.filter(|_| summary && to == layout_to && row.is_none()) {
+                Some(level) => doc.db.can_see(tbl.id, r, f).then(|| {
+                    let sums = &doc.shown(tbl.id, set.records, sort).sums;
+                    sums.of_group(&doc.db, (tbl.id, f), level, r, set.records, set.sort)
+                }),
+                None => doc.db.shown_value(tbl.id, r, f, 1, Some(set)),
+            };
             let text = |v| doc.db.plain_text(&v);
             Some(v.map_or(tr(engine::NO_ACCESS_TEXT).into(), text))
         });
@@ -4714,7 +4740,13 @@ struct DrawCtx<'a> {
     layout_to: u32,
     found: engine::FoundSet<'a>,
     sort: &'a [(u32, Order)],
+    /// In a sub-summary, its break field's place in the sort: a summary
+    /// field shows the value of the record's group by it.
+    level: Option<usize>,
 }
+
+/// What a summary field summarises: [`DrawCtx`]'s `found`, `sort` and `level`.
+type Summed<'a> = (engine::FoundSet<'a>, &'a [(u32, Order)], Option<usize>);
 
 /// Table, occurrence and record.
 type At = (u32, u32, Option<usize>);
@@ -5400,7 +5432,8 @@ fn takes_draft(doc: &Doc, c: &DrawCtx, o: &fmp12::layouts::LayoutObject) -> bool
 }
 
 /// What summary field `field` shows: the found set's value (FND-06 §2.3;
-/// a running one up to the record), or for a field of another occurrence,
+/// a running one up to the record), in a sub-summary the value of the
+/// record's group, or for a field of another occurrence,
 /// that of the records related to the layout's. In a portal row, a field
 /// of the row's table: that of all the related records; of another one:
 /// that of the records related to the row's.
@@ -5415,8 +5448,11 @@ fn summary_value(
     let own = to == at_to || t == at_t && !doc.db.is_related(at_to, to);
     if to == c.layout_to || own && at_to == c.layout_to {
         let (found, sort) = (c.found.records, c.found.sort);
-        let shown = doc.shown(t, found, c.sort);
-        return shown.sums.at(&doc.db, (t, field), rec, found, sort);
+        let sums = &doc.shown(t, found, c.sort).sums;
+        return match c.level {
+            Some(level) => sums.of_group(&doc.db, (t, field), level, rec, found, sort),
+            None => sums.at(&doc.db, (t, field), rec, found, sort),
+        };
     }
     let (from, rec, to) = if own {
         (c.layout_to, c.record, at_to)
