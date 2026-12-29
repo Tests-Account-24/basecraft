@@ -641,7 +641,7 @@ struct Ctx<'a> {
 /// The deepest an element holding objects goes: a damaged file's objects,
 /// each in the one before, must not exhaust the stack. More than the 100
 /// levels of objects its layout is opened with.
-const MAX_DEPTH: usize = 400;
+const MAX_DEPTH: usize = 250;
 
 /// `(name, UUID)` of a referenced object.
 type Named = (String, String);
