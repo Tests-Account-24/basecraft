@@ -1276,12 +1276,7 @@ fn prn01_breaks_titles_hiding_sliding() {
         .objects
         .iter()
         .filter(|o| (60.0..80.0).contains(&o.bounds.top));
-    let at = printed(
-        l,
-        body,
-        |_| Some("Ada".into()),
-        |_, s| 10.0 * s.len() as f64,
-    );
+    let at = printed(l, body, |_| Some(30.0));
     // Name shrinks to 30; Amount keeps its 80-point gap after it.
     assert_eq!((at[&4].left, at[&4].right), (0.0, 30.0));
     assert_eq!(at[&5].left, 110.0);
@@ -2014,14 +2009,15 @@ fn pdf_checkbox_set_of_related_values() {
 /// second field's values prints that value, as Browse mode shows it, not
 /// the stored one.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn pdf_pop_up_menu_prints_the_second_field() {
     let mut db = db(&PEOPLE);
     let to = db.layouts[0].table_occurrence as u32 & 0xFFF;
     // Name as a pop-up menu: the name is stored, the city shown.
-    let o = db.layouts[0].objects.iter_mut().find(|o| o.id == 4);
-    let o = o.unwrap();
-    (o.display, o.value_list) = (2, Some(1));
+    fn as_list(db: &mut Database, display: u64) {
+        let o = db.layouts[0].objects.iter_mut().find(|o| o.id == 4);
+        let o = o.unwrap();
+        (o.display, o.value_list) = (display, Some(1));
+    }
     db.value_lists.push(fmp12::valuelists::ValueList {
         id: 1,
         name: "cities".into(),
@@ -2042,12 +2038,16 @@ fn pdf_pop_up_menu_prints_the_second_field() {
     let found = sorted(&db);
     let sort = [(CITY, Order::Ascending)];
     let paper = Paper::letter();
-    let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &sort, &paper, None).unwrap();
-    assert_eq!(
-        (has(&bytes, "(Oslo) Tj"), has(&bytes, "(Di) Tj")),
-        (true, false),
-        "the PDF has the shown value, the stored value"
-    );
+    // A drop-down list as well.
+    for display in [2, 1] {
+        as_list(&mut db, display);
+        let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &sort, &paper, None).unwrap();
+        assert_eq!(
+            (has(&bytes, "(Oslo) Tj"), has(&bytes, "(Di) Tj")),
+            (true, false),
+            "the PDF has the shown value, the stored value"
+        );
+    }
 }
 
 /// An account of a copy of [Read-Only Access] changed by `change`.
@@ -2871,7 +2871,6 @@ fn values_print_in_the_active_form() {
 /// calculation of its rank, also when a style run starts between two of
 /// them (the first in bold here).
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn two_layout_calculations_in_a_styled_text() {
     let calc = |s: &str| fmp12::calc::compile(s, 0, &NoNames).unwrap().tokens;
     let shown = |styled: bool| {
@@ -2915,7 +2914,6 @@ fn two_layout_calculations_in_a_styled_text() {
 /// PRN-01 §2.5: a field that slides left is as wide as its value: the
 /// value is whole in Preview and PDF, not cut by the field's padding.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn a_field_slid_left_shows_its_whole_value() {
     let mut db = db(&[("Ada", "Rome", "1")]);
     let mut o = obj(1, 0.0, 0.0, Some(NAME), None);
@@ -2933,13 +2931,37 @@ fn a_field_slid_left_shows_its_whole_value() {
         "« Ada » needs {needed} pt, its clip is {clip} pt wide (padding {:?})",
         lk.padding
     );
+    // Its neighbour comes to its edge, never over the value.
+    let o = &mut db.layouts[0].objects[0];
+    o.bounds.right = 200.0;
+    let mut next = obj(2, 0.0, 200.0, Some(CITY), None);
+    next.options = fmp12::layouts::SLIDE_LEFT;
+    db.layouts[0].objects.push(next);
+    let (out, _) = print_records(&db, &[0]);
+    let b = blocks(&out);
+    let at = |s: &str| b.iter().find(|b| b.0 == s).expect(s).1;
+    let pad = f64::from(lk.padding[1] + lk.padding[3]);
+    assert!((at("Rome").left - at("Ada").right - pad).abs() < 1e-6);
+}
+
+/// A web viewer's address, which may hold a key, is not printed.
+#[test]
+fn a_web_viewer_does_not_print_its_address() {
+    let mut db = db(&[("Ada", "Rome", "1")]);
+    let mut o = obj(1, 0.0, 0.0, None, None);
+    o.kind = fmp12::layouts::kind::EXTERNAL;
+    let url = "\"https://maps.example/?key=secret\"";
+    o.url = Some(fmp12::calc::compile(url, 0, &NoNames).unwrap().tokens);
+    body_only(&mut db, 20.0, vec![o]);
+    let (out, _) = print_records(&db, &[0]);
+    assert!(blocks(&out).is_empty(), "{:?}", blocks(&out));
 }
 
 /// « Sliding up » with « also resize enclosing part » (Inspector): a
 /// record whose first line is empty takes less height in Preview and PDF,
 /// so the next record starts higher than a whole part below.
 #[test]
-#[ignore = "defect found 2026-12-29"]
+#[ignore = "sliding up is not applied: PRN-01 §5 does not say how"]
 fn sliding_up_closes_an_empty_line() {
     use fmp12::layouts::{RESIZE_PART, SLIDE_UP};
     let mut db = db(&[("", "Rome", ""), ("", "Oslo", "")]);

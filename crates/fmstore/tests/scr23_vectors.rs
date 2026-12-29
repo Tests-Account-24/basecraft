@@ -1032,7 +1032,6 @@ fn scr23_vectors() {
 /// Written in clear with a trailer without `/Encrypt`, the old pages can
 /// no longer be decoded.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn append_to_a_protected_pdf() {
     let font = synthetic_font();
     let plain = source(&font, "E", 1, 0);
@@ -1063,4 +1062,72 @@ fn append_to_a_protected_pdf() {
         "appended: {} bytes written, the newest trailer has no /Encrypt",
         out.map_or(0, |b| b.len())
     );
+}
+
+/// `old` with its one `from` replaced by `to`, of the same length.
+fn altered(old: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let (from, to) = (from.as_bytes(), to.as_bytes());
+    assert_eq!(from.len(), to.len());
+    let at = some(old.windows(from.len()).rposition(|w| w == from), "from");
+    let mut out = old.to_vec();
+    out[at..at + to.len()].copy_from_slice(to);
+    out
+}
+
+/// A PDF that would lose pages is not added to: a page tree that does not
+/// hold what it counts, a page gone, an update cut short after its end.
+/// Nor is a protected one opened or added by the PDF steps, whose file
+/// could take its place.
+#[test]
+fn a_damaged_or_protected_pdf_is_refused() {
+    let font = synthetic_font();
+    let f = [Font {
+        name: "Synth",
+        family: "Synth",
+        data: &font,
+    }];
+    let old = source(&font, "E", 3, 0);
+    let add = |old: &[u8]| append_pdf(old, &pages("E", 4, 2), &PageSetup::default(), &f, &opts());
+    let count = |b: &[u8]| {
+        PdfReader::parse(b)
+            .and_then(|rd| rd.pages())
+            .map(|p| p.len())
+    };
+    let both = ok(add(&old));
+    assert_eq!((count(&old), count(&both)), (Some(3), Some(5)));
+    assert_eq!(count(&ok(add(&both))), Some(7), "added to twice");
+
+    let rd = some(PdfReader::parse(&old), "readable");
+    let last = some(some(rd.pages(), "pages").last().copied(), "a page");
+    let gone = altered(&old, &format!("\n{last} 0 obj"), &format!("\n{last} 0 xbj"));
+    let cut = both[..both.len() - 200].to_vec();
+    for (what, bad) in [
+        ("count", altered(&old, "/Count 3", "/Count 4")),
+        ("page gone", gone),
+        ("update cut short", cut),
+    ] {
+        assert!(add(&bad).is_err(), "{what}: added to");
+    }
+    // A wrong /Size does not let the new objects take the old ones' place.
+    let size = some(rd.get("Size").and_then(PdfObj::int), "size");
+    let low = altered(
+        &old,
+        &format!("/Size {size}"),
+        &format!("/Size {}", "1".repeat(size.to_string().len())),
+    );
+    let out = ok(add(&low));
+    assert_eq!(count(&out), Some(5));
+    let new = some(PdfReader::parse(&out), "readable");
+    for n in some(rd.pages(), "pages") {
+        assert_eq!(new.object(n), rd.object(n), "page object {n}");
+    }
+
+    let at = some(old.windows(7).rposition(|w| w == b"trailer"), "trailer") + 7;
+    let open = at + some(old[at..].windows(2).position(|w| w == b"<<"), "<<") + 2;
+    let mut protected = old.clone();
+    protected.splice(open..open, *b"/Encrypt 9999 0 R ");
+    assert!(pdfsteps::PdfDoc::open(&protected, String::new()).is_none());
+    let mut doc = some(pdfsteps::PdfDoc::open(&old, String::new()), "opens");
+    assert!(doc.append(&protected).is_none());
+    assert_eq!(doc.pages.len(), 3);
 }

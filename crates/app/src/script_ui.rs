@@ -18,6 +18,9 @@ pub fn t(key: &'static str) -> &'static str {
     match key {
         "“Open URL” Options" => "Options « Ouvrir URL »",
         "Insert from Index" => "Insérer d'après l'index",
+        "The pages cannot be added to this PDF: it is protected, damaged or of a kind BaseCraft cannot add to. It was not changed." => {
+            "Impossible d'ajouter les pages à ce PDF : il est protégé, endommagé ou d'un type auquel BaseCraft ne peut rien ajouter. Il n'a pas été modifié."
+        }
         "OK" => "OK",
         "Cancel" => "Annuler",
         "Write a file" => "Écrire un fichier",
@@ -696,8 +699,9 @@ impl App {
         self.save_pdf_as(ctx, path, dialog, append, &PrintChoice::default());
     }
 
-    /// [`Self::save_pdf`] of the records and appearance `c`.
-    fn save_pdf_as(
+    /// [`Self::save_pdf`] of the records and appearance `c`. A PDF pages
+    /// cannot be added to is left as it is: SCR-23 §2.5's error 830.
+    pub(crate) fn save_pdf_as(
         &mut self,
         ctx: &egui::Context,
         path: Option<&str>,
@@ -706,7 +710,18 @@ impl App {
         c: &PrintChoice,
     ) -> Answer {
         #[cfg(not(target_arch = "wasm32"))]
-        let existing = path.filter(|_| append).and_then(|p| std::fs::read(p).ok());
+        let existing = match path.filter(|_| append).map(std::fs::read) {
+            None => None,
+            Some(Ok(b)) if fmstore::pdf::appendable(&b).is_some() => Some(b),
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Some(r) => {
+                self.error = Some(match r {
+                    Ok(_) => t("The pages cannot be added to this PDF: it is protected, damaged or of a kind BaseCraft cannot add to. It was not changed.").into(),
+                    Err(e) => e.to_string(),
+                });
+                return Answer::Error(u32::from(fmstore::pdfsteps::NOT_A_PDF));
+            }
+        };
         #[cfg(target_arch = "wasm32")]
         let existing: Option<Vec<u8>> = {
             let _ = append;

@@ -201,7 +201,14 @@ fn p24_p25_layout_calculation() {
     assert!(node_key(&d, l, n, &calc_node, 6).is_some());
     // Browse and Preview: the result in place of the placeholder.
     let o = ds.object(c).unwrap().clone();
-    let shown = print::placeholders(&d.db, &o, o.text.as_deref().unwrap(), to, None, None);
+    let shown = print::placeholders(
+        &d.db,
+        &o,
+        (o.text.as_deref().unwrap(), &Default::default()),
+        to,
+        None,
+        None,
+    );
     assert_eq!(shown, "C=3");
     // The text edited away drops its calculation.
     ds.start_text_edit(&d, c);

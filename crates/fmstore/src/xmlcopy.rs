@@ -633,7 +633,15 @@ struct Ctx<'a> {
     /// The clipboard `Object`s written, each once: a damaged file's popover
     /// holding its own button would go on for ever.
     written: std::cell::RefCell<std::collections::BTreeSet<u32>>,
+    /// The objects of the layout being written whose contents are, each
+    /// once: a damaged file's object may list itself.
+    opened: std::cell::RefCell<std::collections::BTreeSet<u32>>,
 }
+
+/// The deepest an element holding objects goes: a damaged file's objects,
+/// each in the one before, must not exhaust the stack. More than the 100
+/// levels of objects its layout is opened with.
+const MAX_DEPTH: usize = 400;
 
 /// `(name, UUID)` of a referenced object.
 type Named = (String, String);
@@ -1488,6 +1496,7 @@ impl Ctx<'_> {
     }
 
     fn layout(&self, x: &mut X, l: &LayoutEntry) {
+        self.opened.borrow_mut().clear();
         let objs = self.objects.get(&l.id);
         x.el(
             "Layout",
@@ -1551,6 +1560,9 @@ impl Ctx<'_> {
     }
 
     fn object_list(&self, x: &mut X, layout: u32, objs: &LayoutObjects, ids: &[u32]) {
+        if x.depth > MAX_DEPTH {
+            return;
+        }
         x.el("ObjectList", at!["membercount" => ids.len()], |x| {
             for o in ids.iter().filter_map(|id| objs.get(*id)) {
                 self.object(x, layout, objs, o);
@@ -1996,6 +2008,7 @@ impl Ctx<'_> {
                 });
             });
         }
+        let first = self.opened.borrow_mut().insert(o.id);
         if let Some(p) = &o.portal {
             x.el("Portal", &[], |x| {
                 self.tor(x, p.occurrence);
@@ -2027,11 +2040,13 @@ impl Ctx<'_> {
                 if let Some(c) = &o.filter {
                     self.calculation(x, &c.source);
                 }
-                let rows = Self::portal_rows(objs, o);
-                self.object_list(x, layout, objs, &rows);
+                if first {
+                    let rows = Self::portal_rows(objs, o);
+                    self.object_list(x, layout, objs, &rows);
+                }
             });
         }
-        if !o.children.is_empty() {
+        if first && !o.children.is_empty() {
             self.object_list(x, layout, objs, &o.children);
         }
     }
@@ -2933,6 +2948,7 @@ pub fn save_as_xml(file: &[u8], o: &Options<'_>) -> Result<String, ScriptError> 
         fonts: crate::themes::read_fonts(file)?,
         clipboard: false,
         written: Default::default(),
+        opened: Default::default(),
         m,
     };
     // §2.5.2: key `10` of `17/04/01` (never `17/04/05`, the accounts).
@@ -3053,6 +3069,7 @@ fn addon_ctx<'a>(
         fonts: crate::themes::read_fonts(file)?,
         clipboard: false,
         written: Default::default(),
+        opened: Default::default(),
         m,
     };
     // ADD-01 v1.1 §2.4.1: a text goes to the string table in name form,
@@ -3389,7 +3406,7 @@ pub fn layout_objects(
 
 /// One clipboard `Object`.
 fn clip_object(ctx: &Ctx<'_>, x: &mut X, layout: u32, objs: &LayoutObjects, o: &Object) {
-    if !ctx.written.borrow_mut().insert(o.id) {
+    if x.depth > MAX_DEPTH || !ctx.written.borrow_mut().insert(o.id) {
         return;
     }
     // LAY-06 v1.5 §2.5 (V20): `type`, `key` (the stored id),
