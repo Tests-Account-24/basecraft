@@ -1192,37 +1192,40 @@ fn occurrence(doc: &Doc, to: u32) -> String {
 }
 
 /// A list box over `r`: one row per item, the selected one highlighted
-/// (`sel`, by value). Whether a row was double-clicked.
+/// (`sel`, by value), scrolling when they do not all fit. Whether a row
+/// was double-clicked.
 fn list(ui: &mut Ui, r: Rect, salt: &str, items: &[(u32, String)], sel: &mut Option<u32>) -> bool {
     wpf::list_box(ui, r, crate::chrome::rgb(0xABADB3));
     let mut double = false;
-    for (i, (v, s)) in items.iter().enumerate() {
-        let row = Rect::from_min_size(
-            r.min + egui::vec2(1.0, 1.0 + 18.0 * i as f32),
-            egui::vec2(r.width() - 2.0, 18.0),
-        );
-        if row.bottom() > r.bottom() {
-            break;
-        }
-        let resp = ui.interact(row, ui.scope_id().with((salt, i)), Sense::click());
-        let on = *sel == Some(*v);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, on, s));
-        if resp.clicked() {
-            *sel = Some(*v);
-        }
-        double |= resp.double_clicked();
-        if on {
-            ui.painter()
-                .rect_filled(row, 0.0, crate::chrome::rgb(0xCCE8FF));
-        }
-        let pos = row.left_center() + egui::vec2(4.0, 0.0);
-        ui.painter().text(
-            pos,
-            egui::Align2::LEFT_CENTER,
-            s,
-            egui::FontId::proportional(wpf::PX),
-            INK,
-        );
-    }
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(1.0)));
+    egui::ScrollArea::vertical()
+        .id_salt(salt)
+        .auto_shrink(false)
+        .show(&mut child, |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            for (i, (v, s)) in items.iter().enumerate() {
+                let size = egui::vec2(r.width() - 2.0, 18.0);
+                let (row, _) = ui.allocate_exact_size(size, Sense::hover());
+                let resp = ui.interact(row, ui.scope_id().with((salt, i)), Sense::click());
+                let on = *sel == Some(*v);
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, on, s));
+                if resp.clicked() {
+                    *sel = Some(*v);
+                }
+                double |= resp.double_clicked();
+                if on {
+                    ui.painter()
+                        .rect_filled(row, 0.0, crate::chrome::rgb(0xCCE8FF));
+                }
+                let pos = row.left_center() + egui::vec2(4.0, 0.0);
+                ui.painter().text(
+                    pos,
+                    egui::Align2::LEFT_CENTER,
+                    s,
+                    egui::FontId::proportional(wpf::PX),
+                    INK,
+                );
+            }
+        });
     double
 }
