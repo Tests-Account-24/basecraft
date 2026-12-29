@@ -799,6 +799,8 @@ pub(crate) fn typed_in<'a>(
         ),
         DataType::Date => Typed::Int(cal15::text::parse_date(s, &ctx)?.0.into()),
         DataType::Time => Typed::Int(cal15::text::parse_time(s, &ctx)?.0),
+        // LAY-03 v1.12 V68: with no date order a timestamp is its time alone.
+        DataType::Timestamp if el.no_dates => Typed::Int(cal15::text::parse_time(s, &ctx)?.0),
         DataType::Timestamp => Typed::Int(cal15::text::parse_timestamp(s, &ctx)?),
         _ => Typed::Text(s),
     })

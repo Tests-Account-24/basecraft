@@ -48,11 +48,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use fmlocale::LocaleElements;
+
 use crate::fields::DataType;
+use crate::locale_data::{KEY, NODE, elements_of, read};
 use crate::record::record_of;
 use crate::record::{field_key, parse_field_key};
 use crate::records::RECORDS;
-use crate::relations::{Typed, typed};
+use crate::relations::{Typed, typed_in};
 use crate::stream::{EncodeError, FileError, FullKey, Key};
 use crate::tables::{Items, TABLES, commit, items, join, key_number, marker, parse_key_number};
 use crate::tree::{ItemKey, ItemKind};
@@ -401,10 +404,6 @@ pub const EMPTY_KEY: [u8; 1] = [0x01];
 pub const INVALID_KEY: [u8; 2] = [0xFE, 0xFF];
 /// REC-04 §2.2 rule 4: the largest E and the most digits kept.
 const DIGITS_MAX: usize = 200;
-/// The locale the record writer reads typed values in. ponytail: fr-FR
-/// (the specs' files), pass the file's locale when fmstore reads it.
-const KEY_LOCALE: cal02::Locale = cal02::Locale::FR_FR;
-
 /// REC-04 §2.2: the key of a number. 🔸 Below 1E-200 the leading zeros
 /// count towards the 200 digits (not observed).
 pub fn number_key(v: &cal02::Decimal) -> Vec<u8> {
@@ -485,23 +484,24 @@ pub(crate) fn key_type(m: &Items, t: &Key, field: u16) -> Option<DataType> {
     crate::fields::data_type_at(m, t, u32::from(field)).filter(|&ty| is_keyed(ty))
 }
 
-/// The keys of an entry `text` of a `ty` field read in locale `l`: one,
+/// The keys of an entry `text` of a `ty` field read in formats `el`: one,
 /// [`EMPTY_KEY`] for an empty text, [`INVALID_KEY`] when it does not
 /// convert (`abc`, `29/02/2001`, a year after 4000), or for any type
 /// that takes no REC-04 key. 🔸 A timestamp whose time is invalid
 /// (`01/01/2000 25:00:00`) also gets its date's key (§2.3).
-pub fn typed_keys(text: &str, ty: DataType, l: &cal02::Locale) -> Vec<Key> {
+pub fn typed_keys(text: &str, ty: DataType, el: &'static LocaleElements) -> Vec<Key> {
     if text.is_empty() {
         return vec![EMPTY_KEY.to_vec()];
     }
-    let key = match (typed(text, ty, l), ty) {
+    let key = match (typed_in(text, ty, el), ty) {
         (Some(Typed::Num(n)), _) => number_key(n.value()),
         (Some(Typed::Int(s)), DataType::Date) => date_key(i64::try_from(s).unwrap_or(0)),
         (Some(Typed::Int(us)), DataType::Time) => time_key(us),
         (Some(Typed::Int(us)), DataType::Timestamp) => timestamp_key(us),
         _ => {
             let mut out = vec![INVALID_KEY.to_vec()];
-            if let (DataType::Timestamp, Some(Typed::Int(s))) = (ty, typed(text, DataType::Date, l))
+            if ty == DataType::Timestamp
+                && let Some(Typed::Int(s)) = typed_in(text, DataType::Date, el)
             {
                 out.push(date_key(i64::try_from(s).unwrap_or(0)));
             }
@@ -516,18 +516,20 @@ pub fn typed_keys(text: &str, ty: DataType, l: &cal02::Locale) -> Vec<Key> {
 /// last wins: 🔸 within one write, the highest changed repetition with a
 /// value; when the write only clears, the highest repetition left;
 /// [`EMPTY_KEY`] when none is left. With `old` = `new` (a rebuild) this
-/// is the highest repetition with a value (🔸 untested in §2.5).
+/// is the highest repetition with a value (🔸 untested in §2.5). `el`: the
+/// formats of the file the values are in ([`crate::locale_data::elements_of`]).
 pub fn record_keys(
     old: Option<&BTreeMap<u16, String>>,
     new: Option<&BTreeMap<u16, String>>,
     ty: DataType,
+    el: &'static LocaleElements,
 ) -> Vec<Key> {
     let none = BTreeMap::new();
     let (old, new) = (old.unwrap_or(&none), new.unwrap_or(&none));
     let filled = || new.iter().filter(|(_, v)| !v.is_empty());
     let written = filled().rfind(|(r, v)| old.get(r) != Some(v));
     match written.or_else(|| filled().next_back()) {
-        Some((_, v)) => typed_keys(v, ty, &KEY_LOCALE),
+        Some((_, v)) => typed_keys(v, ty, el),
         None => vec![EMPTY_KEY.to_vec()],
     }
 }
@@ -538,11 +540,11 @@ pub fn record_keys(
 pub fn index_lines<'a>(
     entries: impl IntoIterator<Item = &'a str>,
     ty: DataType,
-    l: &cal02::Locale,
+    el: &'static LocaleElements,
 ) -> Vec<String> {
     let mut by_key: BTreeMap<Key, &str> = BTreeMap::new();
     for e in entries.into_iter().filter(|e| !e.is_empty()) {
-        for k in typed_keys(e, ty, l) {
+        for k in typed_keys(e, ty, el) {
             by_key.entry(k).or_insert(e);
         }
     }
@@ -603,11 +605,12 @@ pub(crate) fn rebuild(m: &Items, t: &Key, field: u16, lang: Lang) -> Result<Inde
         .filter_map(|k| parse_key_number(&k.full[recs.len()]))
         .collect();
     if let Some(ty) = key_type(m, t, field) {
+        let el = elements_of(m);
         let mut idx = Index::new();
         for id in ids {
             let path = join(&recs, &[&key_number(id).unwrap_or_default()]);
             let reps = record_of(m, &path).fields.remove(&field);
-            for k in record_keys(reps.as_ref(), reps.as_ref(), ty) {
+            for k in record_keys(reps.as_ref(), reps.as_ref(), ty, el) {
                 idx.entry((Sub::Whole, k)).or_default().insert(id);
             }
         }
@@ -864,6 +867,11 @@ pub fn update_indexes(
     for items in crate::tree::scan_under_each(file, &prefixes[3..])? {
         before.extend(items);
     }
+    // The formats the keys are read in ([`elements_of`]).
+    let at = [vec![NODE], vec![KEY]];
+    if let Some(v) = crate::tree::lookup(file, &at[..1], &at[1])? {
+        before.insert(ItemKey::value(at.to_vec()), v);
+    }
     let stored = indexed_fields(&before, &t);
     if !fields.is_subset(&stored) {
         return rebuild_indexes(file, table, layout);
@@ -911,6 +919,114 @@ pub fn update_indexes(
     }
     commit(file, &before, &m, layout)?;
     Ok(dropped)
+}
+
+/// Whether `el` reads every number, date and time as the French formats do.
+fn reads_as_french(el: &LocaleElements) -> bool {
+    let fr = fmlocale::fr_fr();
+    let form = |l: &LocaleElements| (l.date_order, l.no_dates, l.decimal_sep, l.time_sep);
+    let marks = |l: &LocaleElements| [l.am.trim().to_lowercase(), l.pm.trim().to_lowercase()];
+    form(el) == form(fr) && marks(el) == marks(fr) && matches!(el.date_sep, '/' | '.' | '-')
+}
+
+/// Repairs the REC-04 indexes BaseCraft wrote up to 0.1.2, which read every
+/// file's values in the French formats: in a US file `7/14/2025` is under
+/// « invalid » and `1.5` under 15. A record of any table whose stored keys
+/// are what the French formats give one of its repetitions, and not what
+/// `file`'s own give any, goes under the key of that repetition; every
+/// other pair stays, and an index with none to move is not written. A file
+/// whose formats read as the French ones is not looked at. Returns the
+/// number of records moved, once per field.
+pub fn repair_typed_indexes(file: &mut Vec<u8>, layout: Layout) -> Result<usize, IndexError> {
+    let el = crate::locale_data::elements(read(file)?);
+    if reads_as_french(el) {
+        return Ok(0);
+    }
+    let (mut before, mut after) = (Items::new(), Items::new());
+    let mut moved = 0;
+    for &id in crate::tables::read_catalog(file, &TABLES)?.entries.keys() {
+        let Some(t) = key_number(id) else { continue };
+        let mut m = crate::tables::items_under(file, &crate::fields::base(&t))?;
+        m.extend(crate::tables::items_under(
+            file,
+            &[t.clone(), vec![INDEXES]],
+        )?);
+        // Per typed field, the stored index and its keys of each record.
+        let mut fields = Vec::new();
+        for f in indexed_fields(&m, &t) {
+            let Some(ty) = key_type(&m, &t, f) else {
+                continue;
+            };
+            // An index that cannot be read is left as it is.
+            let Ok(idx) = read_from(&m, &field_node(&t, f)?) else {
+                continue;
+            };
+            let mut keys: BTreeMap<u32, BTreeSet<Key>> = BTreeMap::new();
+            for ((_, k), ids) in idx
+                .iter()
+                .filter(|((s, k), _)| *s == Sub::Whole && *k != EMPTY_KEY)
+            {
+                for &r in ids {
+                    keys.entry(r).or_default().insert(k.clone());
+                }
+            }
+            fields.push((f, ty, idx, keys, 0));
+        }
+        let records: BTreeSet<u32> = fields.iter().flat_map(|x| x.3.keys().copied()).collect();
+        let node = |r: u32| Some((r, vec![t.clone(), vec![RECORDS], key_number(r)?]));
+        let records: Vec<(u32, FullKey)> = records.into_iter().filter_map(node).collect();
+        // Some at a time: a large table is not held whole.
+        for some in records.chunks(512) {
+            let paths: Vec<FullKey> = some.iter().map(|(_, p)| p.clone()).collect();
+            let found = crate::tree::scan_under_each(file, &paths)?;
+            for ((r, path), items) in some.iter().zip(found) {
+                let rec = record_of(&items.into_iter().collect(), path);
+                for (f, ty, idx, keys, n) in &mut fields {
+                    let (Some(stored), Some(reps)) = (keys.get(r), rec.fields.get(f)) else {
+                        continue;
+                    };
+                    let keys_in = |v: &String, l| -> BTreeSet<Key> {
+                        typed_keys(v, *ty, l).into_iter().collect()
+                    };
+                    if reps.values().any(|v| keys_in(v, el) == *stored) {
+                        continue;
+                    }
+                    let fr = fmlocale::fr_fr();
+                    let Some(v) = reps.values().rfind(|v| keys_in(v, fr) == *stored) else {
+                        continue;
+                    };
+                    for k in stored.iter() {
+                        if let Some(ids) = idx.get_mut(&(Sub::Whole, k.clone())) {
+                            ids.remove(r);
+                        }
+                    }
+                    for k in keys_in(v, el) {
+                        idx.entry((Sub::Whole, k)).or_default().insert(*r);
+                    }
+                    *n += 1;
+                }
+            }
+        }
+        for (f, _, idx, _, n) in fields.into_iter().filter(|x| x.4 > 0) {
+            let node = field_node(&t, f)?;
+            moved += n;
+            let was = |k: &ItemKey| k.full.starts_with(&node);
+            let mut new: Items = m
+                .iter()
+                .filter(|(k, _)| was(k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            before.extend(new.clone());
+            write_to(&mut new, &node, &idx, true);
+            after.extend(new);
+        }
+    }
+    // The markers above the indexes are there already.
+    after.retain(|k, _| k.full.len() > 2);
+    if moved > 0 {
+        commit(file, &before, &after, layout)?;
+    }
+    Ok(moved)
 }
 
 /// Writes `idx` as the index of `field` in `table` with REC-05's writer

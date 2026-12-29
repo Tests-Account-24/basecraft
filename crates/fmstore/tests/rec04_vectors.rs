@@ -8,7 +8,6 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cal02::Locale;
 use common::Tally;
 use fmstore::fields::{DataType, NewField};
 use fmstore::header::Header;
@@ -28,7 +27,6 @@ const WHO: Author<'static> = Author {
     account: "Admin",
 };
 const T: u32 = 129;
-const FR: Locale = Locale::FR_FR;
 const CATALOG: WriteWith<'static> = WriteWith {
     info: None,
     auto: None,
@@ -57,7 +55,7 @@ fn hex(k: &[u8]) -> String {
 }
 
 fn keys(text: &str, ty: DataType) -> Vec<Vec<u8>> {
-    typed_keys(text, ty, &FR)
+    typed_keys(text, ty, fmlocale::fr_fr())
 }
 
 /// One byte-exact check: `text` of type `ty` has the single key `want`.
@@ -260,7 +258,7 @@ fn rec04_key_vectors() {
     // 7 is prime to the length: a permutation; then put the shown
     // duplicates first.
     order.sort_by_key(|&e| !matches!(e, "1,50" | "1E300" | "0"));
-    let lines = index_lines(order.iter().copied(), Number, &FR);
+    let lines = index_lines(order.iter().copied(), Number, fmlocale::fr_fr());
     t.check(
         "§2.4 view index",
         lines == shown.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
@@ -295,6 +293,7 @@ fn rec04_key_vectors() {
 /// Number fields n, nr (3 repetitions), nU (Unicode); d, h, ts.
 fn file() -> (Vec<u8>, [u16; 6]) {
     let mut f = ok(build_items(Header::new(0x1000), &[], Layout::default()));
+    common::french(&mut f);
     ok(create_table(&mut f, "idx", WHO, Layout::default()));
     let fields = [
         ("n", DataType::Number, 1, Lang::French),

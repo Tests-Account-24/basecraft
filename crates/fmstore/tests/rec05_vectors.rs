@@ -95,6 +95,7 @@ fn rec(vals: &[(u16, &str)]) -> Record {
 fn setup(next: u32) -> (Vec<u8>, u32) {
     let lay = Layout::default();
     let mut f = ok(build_items(Header::new(0x1000), &[], lay));
+    common::french(&mut f);
     let tid = ok(create_table(&mut f, "r5", WHO, lay)).id;
     let mut id = 0;
     while id + 1 < u32::from(K) {

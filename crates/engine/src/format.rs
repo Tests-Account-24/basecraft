@@ -9,6 +9,7 @@ use cal01::display::{NumberStyle, TimeStyle};
 use calc::Value;
 use fmp12::formats::Format;
 use fmp12::schema::Locale;
+use fmstore::locale_data::keep;
 
 /// The file locale: its own stored names, quarters and long-date
 /// separators when it holds them (LAY-03 v1.5 §2.11), else its language's
@@ -48,20 +49,6 @@ pub(crate) fn readable(el: calc::Locale) -> calc::Locale {
     let mut e = el.clone();
     e.time_sep = ':';
     keep(e).unwrap_or(el)
-}
-
-/// `el` for the process's life, one copy per distinct locale.
-fn keep(el: fmlocale::LocaleElements) -> Option<calc::Locale> {
-    use std::sync::Mutex;
-    // ponytail: one copy per distinct locale, kept for the process.
-    static SEEN: Mutex<Vec<calc::Locale>> = Mutex::new(Vec::new());
-    let mut seen = SEEN.lock().ok()?;
-    if let Some(&e) = seen.iter().find(|e| ***e == el) {
-        return Some(e);
-    }
-    let e: calc::Locale = Box::leak(Box::new(el));
-    seen.push(e);
-    Some(e)
 }
 
 /// The text a field shows for `v`, and the negative colour (RGB, bytes

@@ -33,6 +33,7 @@ fn value(db: &Database, table: &str, record: u32, field: &str) -> Value {
 #[test]
 fn locale_formats() {
     let fr = Locale {
+        language: 24,
         date_order: DateOrder::Dmy,
         decimal: ',',
         thousands: '\u{A0}',
