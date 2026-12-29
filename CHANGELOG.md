@@ -6,6 +6,11 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- In Table View, Preview, Print and Save as PDF show the table, with its headings on
+  every page, instead of the layout's form (#8, thanks to @rhaksw).
+
 ## [0.1.3] - 2026-12-30
 
 ### Added
