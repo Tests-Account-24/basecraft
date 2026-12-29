@@ -112,6 +112,37 @@ fn wheel(h: &mut Harness<'_, App>, name: &str) {
     h.run_steps(20);
 }
 
+/// Picks `item` in the pop-up list that shows `now`.
+fn choose(h: &mut Harness<'_, App>, now: &str, item: &str) {
+    h.get_all_by_role(egui::accesskit::Role::ComboBox)
+        .find(|n| n.accesskit_node().value().unwrap_or_default() == now)
+        .unwrap_or_else(|| panic!("no list showing {now:?}"))
+        .click();
+    h.run_steps(2);
+    h.get_all_by_label(item)
+        .last()
+        .unwrap_or_else(|| panic!("no {item}"))
+        .click();
+    h.run_steps(2);
+}
+
+/// The texts Preview prints on its page, row by row, left to right.
+fn printed(h: &Harness<'_, App>) -> Vec<String> {
+    let mut v: Vec<(egui::Rect, String)> = h
+        .get_all_by_role(egui::accesskit::Role::GenericContainer)
+        .filter_map(|n| {
+            let s = n.accesskit_node().value()?;
+            Some((n.rect(), s))
+        })
+        .collect();
+    v.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
+    // A label and its value are not at quite the same height.
+    for row in v.chunk_by_mut(|a, b| b.0.top() - a.0.top() < 8.0) {
+        row.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()));
+    }
+    v.into_iter().map(|x| x.1).collect()
+}
+
 /// Replaces the text of the text box labelled `label` with `text`.
 fn type_in(h: &mut Harness<'_, App>, label: &str, text: &str) {
     h.get_all_by_role(egui::accesskit::Role::TextInput)
@@ -454,4 +485,183 @@ fn lists_scroll_to_the_last_field() {
         .filter_map(|o| o.field.map(|f| f.1 as u32))
         .collect();
     assert_eq!(fields, [last]);
+}
+
+/// Screens 5 and 6: the total of n above and below the records of each t,
+/// and at both ends of the report: its parts and objects read back from
+/// the saved bytes, and what Preview prints once the script has sorted.
+#[test]
+fn subtotals_and_grand_totals() {
+    use fmp12::schema::SummaryOp;
+    use fmp12::schema_edit::FieldSpec;
+    let (mut app, t_id, n_id) = fnd_app();
+    let d = app.doc.as_mut().unwrap();
+    let tb = d.db.tables[0].id;
+    let spec = FieldSpec::summary("s", SummaryOp::Total, n_id);
+    let s_id = d.db.add_field(&mut d.file, tb, &spec).unwrap();
+    // Two groups, a (2, 9) and c (5, 15), to fit on a page.
+    d.db.delete_records(tb, &[3, 4]);
+    let mut h = dialog_of(app);
+    type_in(&mut h, tr("Layout Name"), "R2");
+    click(&mut h, tr("Computer"));
+    click(&mut h, t("Report"));
+    click(&mut h, tr("Finish"));
+    click(&mut h, t("Next >"));
+    for f in ["t", "n"] {
+        row(&mut h, f);
+        click(&mut h, t("Move"));
+    }
+    click(&mut h, t("Next >"));
+    row(&mut h, "t");
+    click(&mut h, t("Move"));
+    click(&mut h, t("Next >"));
+    click(&mut h, t("Next >"));
+    // Screen 5.
+    click(&mut h, t("Specify…"));
+    row(&mut h, "s");
+    click(&mut h, "OK");
+    choose(&mut h, "", "t");
+    choose(&mut h, t("Above record group"), t("Above and below"));
+    click(&mut h, t("Add Subtotal"));
+    shot(&mut h, "lay12_subtotals");
+    click(&mut h, t("Next >"));
+    // Screen 6.
+    click(&mut h, t("Specify…"));
+    row(&mut h, "s");
+    click(&mut h, "OK");
+    choose(&mut h, t("End of report"), t("Start and end of report"));
+    click(&mut h, t("Add Grand Total"));
+    shot(&mut h, "lay12_grand_totals");
+    click(&mut h, t("Next >"));
+    click(&mut h, t("Next >"));
+    click(&mut h, t("Create a script"));
+    type_in(&mut h, t("Script name"), "RS2");
+    click(&mut h, t("Next >"));
+    h.run_steps(3);
+    shot(&mut h, "lay12_totals_layout");
+
+    let d = h.state().doc.as_ref().unwrap();
+    let to = (d.layouts[0].table_occurrence & 0xFFF) as u32;
+    let bytes = crate::saved_bytes(d, None).unwrap();
+    let file = fmp12::File::from_bytes(bytes).unwrap();
+    let back = fmp12::layouts::layouts(&file).unwrap();
+    let l = back.iter().find(|l| l.name == "R2").unwrap();
+    let parts: Vec<_> = l
+        .parts
+        .iter()
+        .map(|p| (p.kind, p.top, p.height, p.break_field))
+        .collect();
+    let by_t = Some((to, t_id));
+    assert_eq!(
+        parts,
+        [
+            (part::HEADER, 0.0, 110.0, None),
+            (part::LEADING_GRAND_SUMMARY, 110.0, 48.0, None),
+            (part::LEADING_SUB_SUMMARY, 158.0, 48.0, by_t),
+            (part::BODY, 206.0, 44.0, None),
+            (part::TRAILING_SUB_SUMMARY, 250.0, 48.0, by_t),
+            (part::TRAILING_GRAND_SUMMARY, 298.0, 48.0, None),
+        ]
+    );
+    let mut objects: Vec<(i32, i32, Option<u32>, Option<&str>)> = l
+        .objects
+        .iter()
+        .filter(|o| o.bounds.top > 110.0)
+        .map(|o| {
+            let (y, x) = (o.bounds.top as i32, o.bounds.left as i32);
+            (y, x, o.field.map(|f| f.1 as u32), o.text.as_deref())
+        })
+        .collect();
+    objects.sort();
+    let (t_f, n_f, s_f, label) = (Some(t_id), Some(n_id), Some(s_id), Some("s"));
+    assert_eq!(
+        objects,
+        [
+            (121, 141, None, label),
+            (121, 262, s_f, None),
+            (169, 20, t_f, None),
+            (169, 141, None, label),
+            (169, 262, s_f, None),
+            (217, 141, t_f, None),
+            (217, 262, n_f, None),
+            (261, 20, t_f, None),
+            (261, 141, None, label),
+            (261, 262, s_f, None),
+            (309, 141, None, label),
+            (309, 262, s_f, None),
+        ]
+    );
+
+    h.get_by_label(tr("Scripts")).click();
+    h.run_steps(2);
+    h.get_by_label("RS2").click();
+    h.run_steps(6);
+    shot(&mut h, "lay12_totals_list");
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    shot(&mut h, "lay12_totals_preview");
+    let a = ["a", "s", "11", "a", "2", "a", "9", "a", "s", "11"];
+    let c = ["c", "s", "20", "c", "5", "c", "15", "c", "s", "20"];
+    let want = [&["t", "n", "s", "31"][..], &a, &c, &["s", "31"]].concat();
+    assert_eq!(printed(&h), want);
+}
+
+/// Claris's help (Specify Subtotals): a total only below the records has a
+/// part holding the category field too, and the part above the records
+/// keeps the category field alone. Totals of one part keep their order;
+/// below the records, the inner category comes first.
+#[test]
+fn totals_below_the_records() {
+    use crate::design::report::{ReportDef, build};
+    let def = ReportDef {
+        to: 1,
+        fields: vec![6, 7],
+        categories: vec![6, 7],
+        subtotals: vec![(9, 7, 1, false), (8, 7, 1, false), (8, 6, 1, false)],
+        grand_totals: vec![(8, 1, false)],
+        ..Default::default()
+    };
+    let mut l = fmp12::layouts::Layout::default();
+    build(&mut l, &def, |f| f.to_string(), &Default::default());
+    let held: Vec<(u64, Vec<u64>)> = l.parts[1..]
+        .iter()
+        .map(|p| {
+            let within = |o: &&fmp12::layouts::LayoutObject| {
+                o.bounds.top >= p.top && o.bounds.top < p.top + p.height
+            };
+            let mut o: Vec<_> = l.objects.iter().filter(within).collect();
+            o.sort_by(|a, b| a.bounds.left.total_cmp(&b.bounds.left));
+            (p.kind, o.iter().map(|o| o.field.unwrap().1).collect())
+        })
+        .collect();
+    assert_eq!(
+        held,
+        [
+            (part::LEADING_SUB_SUMMARY, vec![6]),
+            (part::LEADING_SUB_SUMMARY, vec![7]),
+            (part::BODY, vec![6, 7]),
+            (part::TRAILING_SUB_SUMMARY, vec![7, 9, 8]),
+            (part::TRAILING_SUB_SUMMARY, vec![6, 8]),
+            (part::TRAILING_GRAND_SUMMARY, vec![8]),
+        ]
+    );
+}
+
+/// Screens 5 and 6 are left out, both ways, when screen 1 does not ask
+/// for them.
+#[test]
+fn totals_not_asked_for() {
+    let (mut h, ..) = dialog();
+    click(&mut h, tr("Computer"));
+    click(&mut h, t("Report"));
+    click(&mut h, tr("Finish"));
+    click(&mut h, t("Include subtotals"));
+    click(&mut h, t("Include grand totals"));
+    for _ in 0..4 {
+        click(&mut h, t("Next >"));
+    }
+    let title = t("Header and Footer Information");
+    assert!(h.query_by_label(title).is_some());
+    click(&mut h, t("< Back"));
+    assert!(h.query_by_label(t("Sort Records")).is_some());
 }
