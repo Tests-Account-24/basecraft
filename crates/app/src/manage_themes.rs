@@ -6,9 +6,12 @@
 //! défaut*, *OK*, *Annuler*. Every action works on a copy of the file
 //! (`fmstore::themes`); *OK* writes it back, *Annuler* drops it.
 
+use std::hash::Hasher;
+
 use eframe::egui::{self, Color32};
 use fmstore::themes as th;
 
+use crate::design::themes::{Import, checked, import_window, name_window, pick_source};
 use crate::wpf::{self, at};
 use crate::{App, i18n, tr};
 
@@ -20,15 +23,23 @@ fn storage() -> fmstore::update::Layout {
     fmstore::update::Layout::default()
 }
 
-/// A source file for *Importer...*: name, bytes, its themes and boxes.
-type Import = (String, Vec<u8>, Vec<(th::Theme, bool)>);
+/// A file's bytes, to tell whether they changed.
+fn digest(b: &[u8]) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    h.write(b);
+    h.finish()
+}
 
 /// The dialog while open.
 #[derive(Default)]
 pub struct Dialog {
     /// The file as the dialog sees it.
     work: Vec<u8>,
+    /// The [`digest`] of the file it was opened on.
+    opened: u64,
     sel: Option<u32>,
+    /// The row last scrolled to.
+    shown: Option<u32>,
     /// *Renommer...*: the theme and the name being typed.
     rename: Option<(u32, String)>,
     /// *Importer...*: the source file's name, bytes, its themes and boxes.
@@ -78,6 +89,7 @@ impl App {
         let Some(d) = self.doc.as_ref() else { return };
         self.manage_themes = Some(Dialog {
             work: d.file.bytes().to_vec(),
+            opened: digest(d.file.bytes()),
             ..Default::default()
         });
     }
@@ -129,16 +141,12 @@ impl App {
         } else {
             format!("Manage Themes for \"{file}\"")
         };
-        let blocked = dl.rename.is_some() || dl.import.is_some() || dl.alert.is_some();
         let sel = rows.iter().find(|r| Some(r.id) == dl.sel);
         let [rename, duplicate, delete, default] = buttons(sel);
         let mut act = None;
-        // VIS-84: capture pixels from `wpf::origin`. Not modal: the
-        // rename and import windows are egui's, over it.
-        let shut = wpf::modeless_dialog(ctx, "bc_manage_themes", &title, [610.0, 336.0], |ui| {
-            if blocked {
-                ui.disable();
-            }
+        // VIS-84: capture pixels from `wpf::origin`. Modal (§2.8): OK
+        // writes back a copy of the whole file.
+        let shut = wpf::dialog(ctx, "bc_manage_themes", &title, [610.0, 336.0], |ui| {
             let o = wpf::origin(ui);
             let count = if i18n::french() {
                 format!("{} élément(s)", rows.len())
@@ -159,32 +167,49 @@ impl App {
                 (434.0, 160.0, l("Thème par défaut", "Default Theme")),
             ];
             wpf::header(ui, o, [15.0, 72.0, 581.0, 20.0], &columns);
-            for (i, r) in rows.iter().enumerate() {
-                let y = 92.0 + 20.0 * i as f32;
-                if y > 300.0 {
-                    break;
-                }
-                let rr = at(o, [13.0, y, 585.0, 19.0]);
-                if dl.sel == Some(r.id) {
-                    ui.painter()
-                        .rect_filled(rr, 0.0, crate::chrome::rgb(0xDFF5FF));
-                }
-                let n = r.layouts.to_string();
-                let yes = if r.default { l("Oui", "Yes") } else { "" };
-                let name = format!("{} {n} {yes}", r.name);
-                let mut hit = wpf::named_row(ui, rr, name.trim_end()).clicked();
-                for (x, w, s) in [
-                    (23.0, 243.0, r.name.as_str()),
-                    (282.0, 144.0, &n),
-                    (442.0, 144.0, yes),
-                ] {
-                    hit |=
-                        wpf::cell(ui, at(o, [x, y + 2.0, w, 15.0]), w, s, wpf::ROW_INK).clicked();
-                }
-                if hit {
-                    dl.sel = Some(r.id);
-                }
-            }
+            let list = at(o, [13.0, 92.0, 585.0, 230.0]);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
+            egui::ScrollArea::vertical()
+                .id_salt("bc_manage_themes_rows")
+                .auto_shrink(false)
+                .show(&mut child, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    for r in &rows {
+                        let size = egui::vec2(list.width(), 20.0);
+                        let (line, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        let rr = line.with_max_y(line.bottom() - 1.0);
+                        if dl.sel == Some(r.id) {
+                            ui.painter()
+                                .rect_filled(rr, 0.0, crate::chrome::rgb(0xDFF5FF));
+                            if dl.shown != dl.sel {
+                                ui.scroll_to_rect(line, None);
+                                dl.shown = dl.sel;
+                            }
+                        }
+                        let n = r.layouts.to_string();
+                        let yes = if r.default { l("Oui", "Yes") } else { "" };
+                        let name = format!("{} {n} {yes}", r.name);
+                        let row = wpf::row(ui, rr, r.id);
+                        row.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::ListItem, true, name.trim_end())
+                        });
+                        let mut hit = row.clicked();
+                        for (x, w, s) in [
+                            (10.0, 243.0, r.name.as_str()),
+                            (269.0, 144.0, &n),
+                            (429.0, 144.0, yes),
+                        ] {
+                            let c = egui::Rect::from_min_size(
+                                rr.min + egui::vec2(x, 2.0),
+                                egui::vec2(w, 15.0),
+                            );
+                            hit |= wpf::cell(ui, c, w, s, wpf::ROW_INK).clicked();
+                        }
+                        if hit {
+                            dl.sel = Some(r.id);
+                        }
+                    }
+                });
             let b = |x: f32, w: f32, s: &str, on: bool, default: bool| {
                 wpf::button(ui, at(o, [x, 333.0, w, 22.0]), s, on, default).clicked()
             };
@@ -215,6 +240,8 @@ impl App {
             if b(529.0, 72.0, tr("Cancel"), true, false) {
                 act = Some(Act::Cancel);
             }
+            // In this dialog's own window on the desktop.
+            sub_dialogs(ui.ctx(), &mut dl);
         });
         if shut {
             act = Some(Act::Cancel);
@@ -223,12 +250,23 @@ impl App {
         let sel_row = rows.iter().find(|r| Some(r.id) == dl.sel);
         match (act, sel_row) {
             (Some(Act::Ok), _) => {
+                let now = self.doc.as_ref().map(|d| digest(d.file.bytes()));
+                if digest(&dl.work) == dl.opened {
+                    return;
+                }
+                if now != Some(dl.opened) {
+                    self.error = Some(
+                        tr("The file has changed since Manage Themes was opened: the changes made to the themes were not kept.")
+                            .into(),
+                    );
+                    return;
+                }
                 self.commit_themes(dl.work);
                 return;
             }
             (Some(Act::Cancel), _) => return,
             (Some(Act::Import), _) => {
-                if let Some((name, bytes)) = crate::container::pick_file(false) {
+                if let Some((name, bytes)) = pick_source() {
                     // ADD-02: a file's own themes only (Claris themes are
                     // never copied).
                     match th::importable_themes(&bytes) {
@@ -273,79 +311,7 @@ impl App {
             }
             _ => {}
         }
-        self.theme_subdialogs(ctx, &mut dl);
         self.manage_themes = Some(dl);
-    }
-
-    /// *Définir le nom du thème*, « Importer thèmes » and the refusal
-    /// alert, over the dialog.
-    fn theme_subdialogs(&mut self, ctx: &egui::Context, dl: &mut Dialog) {
-        let who = fmp12::save::AUTHOR;
-        if let Some((id, mut name)) = dl.rename.take() {
-            let (title, label) = ("Set Theme Name", "Enter a name for the theme:");
-            let err = dl.error.clone();
-            match crate::design::themes::name_window(
-                ctx,
-                title,
-                label,
-                &mut name,
-                err.as_ref(),
-                false,
-            ) {
-                Some(true) => {
-                    let r = th::rename_theme(&mut dl.work, id, name.trim(), who, storage());
-                    dl.error = r.err().map(|e| e.to_string());
-                }
-                Some(false) => {}
-                None => dl.rename = Some((id, name)),
-            }
-        }
-        if let Some((name, bytes, mut list)) = dl.import.take() {
-            let mut done = None;
-            egui::Window::new(tr("Import Themes"))
-                .id(egui::Id::NULL.with("bc_manage_themes_import"))
-                .order(egui::Order::Foreground)
-                .collapsible(false)
-                .show(ctx, |ui| {
-                    ui.label(format!("{} “{name}”", tr("Themes in")));
-                    ui.strong(l("Nom", "Name"));
-                    for (t, on) in list.iter_mut() {
-                        ui.checkbox(on, &t.name);
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.button(tr("Cancel")).clicked() {
-                            done = Some(false);
-                        }
-                        // OK stays greyed until a box is checked.
-                        let any = list.iter().any(|x| x.1);
-                        if ui.add_enabled(any, egui::Button::new("OK")).clicked() {
-                            done = Some(true);
-                        }
-                    });
-                });
-            match done {
-                Some(true) => {
-                    let ids: Vec<u32> = list.iter().filter(|x| x.1).map(|x| x.0.id).collect();
-                    match th::import_themes(&bytes, &mut dl.work, &ids, who, storage()) {
-                        Ok(new) => dl.sel = new.last().copied().or(dl.sel),
-                        Err(e) => dl.error = Some(e.to_string()),
-                    }
-                }
-                Some(false) => {}
-                None => dl.import = Some((name, bytes, list)),
-            }
-        }
-        if let Some(msg) = dl.alert.clone() {
-            let mut ok = false;
-            egui::Modal::new(egui::Id::NULL.with("bc_manage_themes_alert")).show(ctx, |ui| {
-                ui.set_max_width(380.0);
-                ui.label(&msg);
-                ok = ui.button("OK").clicked();
-            });
-            if ok {
-                dl.alert = None;
-            }
-        }
     }
 
     /// *OK*: the file takes the dialog's copy, when it changed.
@@ -368,6 +334,48 @@ impl App {
     }
 }
 
+/// *Définir le nom du thème*, « Importer thèmes » and the refusal alert,
+/// over the dialog whose window `ctx` is drawing.
+fn sub_dialogs(ctx: &egui::Context, dl: &mut Dialog) {
+    let who = fmp12::save::AUTHOR;
+    if let Some((id, mut name)) = dl.rename.take() {
+        let (title, label) = ("Set Theme Name", "Enter a name for the theme:");
+        match name_window(ctx, title, label, &mut name, dl.error.as_ref(), false) {
+            Some(true) => {
+                let r = th::rename_theme(&mut dl.work, id, name.trim(), who, storage());
+                dl.error = r.err().map(|e| e.to_string());
+            }
+            Some(false) => {}
+            None => dl.rename = Some((id, name)),
+        }
+    }
+    if let Some(mut source) = dl.import.take() {
+        match import_window(ctx, &mut source) {
+            Some(true) => {
+                let ids = checked(&source);
+                match th::import_themes(&source.1, &mut dl.work, &ids, who, storage()) {
+                    Ok(new) => dl.sel = new.last().copied().or(dl.sel),
+                    Err(e) => dl.error = Some(e.to_string()),
+                }
+            }
+            Some(false) => {}
+            None => dl.import = Some(source),
+        }
+    }
+    if let Some(msg) = dl.alert.clone() {
+        let mut ok = false;
+        egui::Modal::new(egui::Id::NULL.with("bc_manage_themes_alert")).show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.label(&msg);
+            ok = ui.button("OK").clicked();
+            ok |= ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        });
+        if ok {
+            dl.alert = None;
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Act {
     Import,
@@ -378,3 +386,7 @@ enum Act {
     Ok,
     Cancel,
 }
+
+#[cfg(test)]
+#[path = "themes_tests.rs"]
+mod tests;

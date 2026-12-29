@@ -870,9 +870,11 @@ fn import_personal_theme() {
     assert_eq!(entries[&lid].theme, Some(*id));
 }
 
-/// LAY-04: a new layout gets BaseCraft's own theme, added once.
+/// LAY-04 v1.5 §2.10: a new layout takes the file's default theme, the
+/// one set in Manage Themes too; no theme is added.
 #[test]
-fn new_layout_gets_basecraft_theme() {
+fn new_layout_gets_the_default_theme() {
+    use fmstore::themes as th;
     let mut app = shop_app();
     let d = app.doc.as_mut().unwrap();
     let to = d.layouts[app.layout].table_occurrence as u32 & 0xFFF;
@@ -880,18 +882,35 @@ fn new_layout_gets_basecraft_theme() {
         name: "Fresh".into(),
         to,
     };
-    let i = design::run_layout_op(d, app.layout, &op).unwrap();
-    let id = d.layouts[i].id;
-    let cat = fmstore::themes::read_theme_catalogue(d.file.bytes()).unwrap();
-    let ours: Vec<u32> = cat
-        .iter()
-        .filter(|(_, t)| t.internal_id == fmstore::themes::BASECRAFT_ID)
-        .map(|(k, _)| *k)
-        .collect();
-    assert_eq!(ours.len(), 1);
-    let entries = fmstore::layouts::read_layouts(d.file.bytes()).unwrap();
-    assert_eq!(entries[&id].theme, Some(ours[0]));
-    assert_eq!(d.layouts[i].theme, ours[0]);
+    let mut bytes = d.file.bytes().to_vec();
+    let first = th::default_theme(&bytes).unwrap().unwrap();
+    let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+    let second = th::duplicate_theme(&mut bytes, first, "Copy", who, st).unwrap();
+    d.file = d.file.replaced(bytes).unwrap();
+    for want in [first, second] {
+        let mut bytes = d.file.bytes().to_vec();
+        th::set_default_theme(&mut bytes, want, st).unwrap();
+        d.file = d.file.replaced(bytes).unwrap();
+        let i = design::run_layout_op(d, app.layout, &op).unwrap();
+        let entries = fmstore::layouts::read_layouts(d.file.bytes()).unwrap();
+        assert_eq!(entries[&d.layouts[i].id].theme, Some(want));
+        assert_eq!(d.layouts[i].theme, want);
+    }
+    let cat = th::read_theme_catalogue(d.file.bytes()).unwrap();
+    assert!(cat.keys().eq([&first, &second]));
+}
+
+/// Gives layout `id` of `bytes` BaseCraft's own theme, added once.
+fn basecraft_theme_on(bytes: &mut Vec<u8>, id: u32) {
+    use fmstore::themes as th;
+    let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+    let cat = th::read_theme_catalogue(bytes).unwrap();
+    let ours = cat.values().find(|t| t.internal_id == th::BASECRAFT_ID);
+    let t = match ours {
+        Some(t) => t.id,
+        None => th::add_theme(bytes, &th::basecraft_theme(), who, st).unwrap(),
+    };
+    fmstore::layouts::set_layout_theme(bytes, id, t, who, st).unwrap();
 }
 
 /// LAY-04: Browse mode draws a field of a new layout (BaseCraft's theme)
@@ -912,6 +931,7 @@ fn basecraft_theme_draws_fields() {
     let top = body.iter().find(|p| p.kind == 4).unwrap().top + 10.0;
     let field = d.db.table_of(to).unwrap().fields[0].id;
     let mut bytes = d.file.bytes().to_vec();
+    basecraft_theme_on(&mut bytes, id);
     let b = fmstore::layouts::Bounds {
         top,
         left: 20.0,
@@ -1718,6 +1738,7 @@ fn styled_layout(
     let top = body.iter().find(|p| p.kind == 4).unwrap().top + 10.0;
     let field = d.db.table_of(occ & 0xFFF).unwrap().fields[0].id;
     let mut bytes = d.file.bytes().to_vec();
+    basecraft_theme_on(&mut bytes, id);
     let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
     let fr = fmstore::scripts::FieldRef {
         occurrence: occ,
@@ -3097,6 +3118,79 @@ fn lay04_rename_style() {
     assert!(stored_layout(&out, lid).names_raw.is_empty());
     assert_eq!(name4(&out, lid, ids[0]), "StR");
     assert_eq!(name4(&out, other, there[0]), "Alpha");
+}
+
+/// LAY-04 §2.5, §2.9 on a compiled theme supplied with the application:
+/// Save as New Style touches neither the file nor the layout's other
+/// edits; Revert Theme Changes gives the object its look back; Save
+/// Changes to Theme gives the theme the style, and only then can the
+/// theme be renamed (T27).
+#[test]
+fn lay04_new_style_is_pending() {
+    use egui::Color32 as C;
+    use fmstore::themes as th;
+    let fill = |c| override_style((1, 1), fmstore::layouts::PROP_FILL, c);
+    let (mut app, lid, ids) = styled_app(&[(fill([1.0, 0.0, 0.0, 1.0]), None)]);
+    let mut bytes = app.doc.as_ref().unwrap().file.bytes().to_vec();
+    let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+    let cat = th::read_theme_catalogue(&bytes).unwrap();
+    let plain = cat.values().find(|t| t.styles().is_none()).unwrap().id;
+    fmstore::layouts::set_layout_theme(&mut bytes, lid, plain, who, st).unwrap();
+    app.open("Shop".into(), bytes);
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.id == lid).unwrap();
+    let mut h = layout_mode_in(harness_for(app));
+    styles_of(&mut h, ids[0]);
+    // An edit of the layout, not saved.
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    assert!(designer(&h).changed());
+    let raw = |h: &Harness<'_, App>| {
+        let o = designer(h).layout.objects.iter();
+        o.clone()
+            .find(|o| o.id == u64::from(ids[0]))
+            .unwrap()
+            .style_raw
+            .clone()
+    };
+    let bytes = |h: &Harness<'_, App>| h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+    let (file, own) = (bytes(&h), raw(&h));
+    let rename = |h: &mut Harness<'_, App>| {
+        h.get_by_label(crate::design::panes::t("Theme menu"))
+            .click();
+        h.run_steps(2);
+        let on = item_enabled(h, "Rename Theme…");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        styles_of(h, ids[0]);
+        on
+    };
+    assert!(!rename(&mut h));
+    let make = |h: &mut Harness<'_, App>| {
+        styles_menu(h, "Style menu", "Save as New Style…");
+        name_dialog(h, "Set Style Name", "St2");
+        assert!(designer(h).theme_dirty() && designer(h).changed());
+        assert!(!fmp12::theme::ObjectStyle::parse(&raw(h)).name.is_empty());
+        assert_eq!(filled(h, C::RED), 1);
+    };
+    make(&mut h);
+    assert!(bytes(&h) == file, "the file was written");
+    styles_menu(&mut h, "Theme menu", "Revert Theme Changes");
+    assert!(!designer(&h).theme_dirty());
+    assert_eq!(raw(&h), own);
+    make(&mut h);
+    save_theme_ui(&mut h);
+    assert_eq!(filled(&h, C::RED), 1);
+    save_layout(&mut h);
+    let out = file_of(&h);
+    let t = th::read_theme_catalogue(&out)
+        .unwrap()
+        .remove(&plain)
+        .unwrap();
+    assert!(th::style_names(&t.metadata).values().any(|n| n == "St2"));
+    assert!(stored_layout(&out, lid).styles_raw.is_empty());
+    styles_of(&mut h, ids[0]);
+    assert!(rename(&mut h));
 }
 
 /// *Enreg. sous nv thème…* gives the new theme what the layout holds; the
