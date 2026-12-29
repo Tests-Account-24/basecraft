@@ -223,10 +223,42 @@ fn lay11_summary() {
             && p.bounds == b(27.0, 6.0, 216.0, 274.0)
             && p.print.fixed_margins.is_none()
             && p.print.columns.map(|c| (c.count, c.width)) == Some((2, 283.0))
-            && p.stored.column_width == 282.0
+            && p.stored.column_width == 283.0
             && p.stored.layout_width == 571.0,
         || format!("{p:?}"),
     );
+    // v1.4 E16–E18.
+    let wizard = |per_row, width, cm: Option<f64>| {
+        let f = LabelFormat::custom(per_row, width, 2.54, cm.map(Margins::all));
+        label_plan(&f).stored
+    };
+    let widths = [6.703, 7.0, 5.0, 2.54].map(|w| {
+        let s = wizard(3, w, None);
+        (s.column_width, s.layout_width)
+    });
+    t.check(
+        "E16",
+        widths == [190.0, 198.0, 141.0, 72.0].map(|w| (w, 571.0)),
+        || format!("{widths:?}"),
+    );
+    let widths = [wizard(2, 6.703, None), wizard(1, 10.0, None)].map(|s| s.column_width);
+    t.check("E17", widths == [190.0, 283.0], || format!("{widths:?}"));
+    for (cm, top, side, width) in [(1.0, 28.35, 28.0, 539.0), (0.42, 11.91, 12.0, 571.0)] {
+        let s = wizard(3, 6.703, Some(cm));
+        let m = s.margins;
+        t.check(
+            "E18",
+            (m.top - top).abs() < 0.01
+                && m.bottom == m.top
+                && (m.left, m.right) == (side, side)
+                && (s.layout_width, s.column_width) == (width, 190.0),
+            || format!("{s:?}"),
+        );
+    }
+    // §2.2: `TextObj flags="10"`: placeholders, wrapped in the object.
+    let objects = read_objects(&f, et.id).unwrap_or_else(|e| panic!("{e:?}"));
+    let kept = fmstore::layouts::text_flags(&objects.objects[0]);
+    t.check("E02 flags", kept == Some(10), || format!("{kept:?}"));
     t.check(
         "returns",
         merge_text("a\r\nb\nc\rd") == "a\rb\rc\rd",

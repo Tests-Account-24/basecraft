@@ -1,4 +1,4 @@
-//! LAY-11 v1.2: the label and envelope layouts of *Nouveau modèle/rapport
+//! LAY-11 v1.4: the label and envelope layouts of *Nouveau modèle/rapport
 //! › Imprimante › Etiquettes / Enveloppes*.
 //!
 //! Built on [`crate::layouts`]: the layout, its header and body (LAY-01;
@@ -23,28 +23,23 @@
 //! on from field 10 = 0 (E11: 285,5), an existing width kept (v1.3, E15),
 //! 0 with columns off.
 //!
-//! **Column width.** That formula does not give the wizard's observed 189
-//! for `J8159` ((595 − 18 − 18) / 3 = 186,3; with 12 pt sides 190,3), so
-//! the label wizard keeps the v1.1 rule, label width −
-//! [`STORED_COLUMN_SHORTFALL`] (E08), 🔸.
-//!
 //! **Not stored:** the 16 pt font size (no style property number known),
 //! returned in [`WizardLayout::font_size`]. Fields 9, 13–17 are not
 //! written.
 //!
-//! **Sizes (§2.5).** Lengths cm → pt at 72 per inch, rounded, except the
+//! **Sizes (§2.5).** Lengths cm → pt at 72 per inch, except the
 //! label height, at [`LABEL_HEIGHT_UNITS_PER_INCH`] = 96 as observed (🔸
 //! a wizard defect; set 72 for true sizes). The page is A4,
 //! [`PAGE_WIDTH`] = 595 pt (🔸 the file's page setup is not modelled).
 //!
-//! **Label layout (derived from the one `J8159` sample, 🔸):**
-//! - column width = label width (6,703 cm → 190), stored as 190 −
-//!   [`STORED_COLUMN_SHORTFALL`] = 189 (🔸 rounding, not explained);
+//! **Label layout (v1.4 §2.4.2):**
+//! - column width = the label width, truncated (E16, E17); `J8159`'s own
+//!   is [`J8159_COLUMN`];
 //! - header 27, body = label height at 96 per inch (2,54 cm → 96);
 //! - object = (27, 6, 27 + body, column − 9): inset 6 left, 9 right;
-//! - fixed margins: top / bottom = the format's (0,42 cm → 12); left /
-//!   right = the format's + 6 (→ 18, 🔸 observed, not explained);
-//!   without fixed margins, 12 all round as stored for `ENV`;
+//! - fixed margins (E18): top / bottom exact, left / right rounded;
+//!   `J8159`'s own are [`J8159_MARGINS`]; without fixed margins, 12 all
+//!   round as stored for `ENV`;
 //! - layout width = page width − left − right margin (595 − 36 = 559).
 //!
 //! **Envelope:** header 160, body 240, width 595 − 24 = 571, the object
@@ -64,9 +59,16 @@ pub const PT_PER_INCH: f64 = 72.0;
 /// 🔸 §2.5: the label wizard converts the label height at 96 per inch
 /// (2,54 cm → 96 pt), not 72. Kept to match FileMaker's layouts.
 pub const LABEL_HEIGHT_UNITS_PER_INCH: f64 = 96.0;
-/// 🔸 §2.4: the stored column width is 1 pt under the label width (189
-/// for 190).
-pub const STORED_COLUMN_SHORTFALL: f64 = 1.0;
+/// §2.4.2: the column width `J8159` stores: its label is just under 190 pt
+/// wide, which the dialog shows as 6,703 cm.
+pub const J8159_COLUMN: f64 = 189.0;
+/// §2.4.2: `J8159`'s own margins, in pt; the dialog shows 0,42 cm for all.
+pub const J8159_MARGINS: Margins = Margins {
+    top: 12.0,
+    bottom: 12.0,
+    left: 18.0,
+    right: 18.0,
+};
 /// 🔸 A4 width in pt: the page setup of the observed file.
 pub const PAGE_WIDTH: f64 = 595.0;
 /// The default page margin, and the stored margins when unchecked.
@@ -77,7 +79,7 @@ pub const DEFAULT_COLUMNS: u32 = 2;
 pub const HEADER: f64 = 27.0;
 /// The text object's font size (§2.2, §2.3); not stored.
 pub const FONT_SIZE: f64 = 16.0;
-/// The label object's left inset, also added to the side margins (🔸).
+/// The label object's left inset.
 pub const INSET_LEFT: f64 = 6.0;
 /// The label object's right inset (🔸 derived: 190 − 181).
 pub const INSET_RIGHT: f64 = 9.0;
@@ -135,7 +137,7 @@ impl LabelFormat {
         margins: Some(Margins::all(0.42)),
     };
 
-    /// *Autre* (🔸 not observed: the same formulas apply).
+    /// *Autre* (§2.4.2).
     pub fn custom(per_row: u32, width: f64, height: f64, margins: Option<Margins>) -> Self {
         Self {
             reference: None,
@@ -252,7 +254,7 @@ pub struct Plan {
 }
 
 fn pt(cm: f64, per_inch: f64) -> f64 {
-    (cm / 2.54 * per_inch).round()
+    cm / 2.54 * per_inch
 }
 
 /// The wizard's *Contenu*: returns become CR, the rest is kept as typed.
@@ -269,13 +271,21 @@ fn parts(header: f64, body: f64) -> Vec<Part> {
 
 /// The label layout of `format` (module notes).
 pub fn label_plan(format: &LabelFormat) -> Plan {
-    let col = pt(format.width, PT_PER_INCH);
-    let body = pt(format.height, LABEL_HEIGHT_UNITS_PER_INCH);
-    let fixed = format.margins.map(|m| Margins {
-        top: pt(m.top, PT_PER_INCH),
-        bottom: pt(m.bottom, PT_PER_INCH),
-        left: pt(m.left, PT_PER_INCH) + INSET_LEFT,
-        right: pt(m.right, PT_PER_INCH) + INSET_LEFT,
+    // (A whole number of points may come out just under itself.)
+    let col = (pt(format.width, PT_PER_INCH) + 1e-6).trunc();
+    let body = pt(format.height, LABEL_HEIGHT_UNITS_PER_INCH).round();
+    // A standard format's width and margins are its own data (§2.4.2).
+    let own = format.reference == LabelFormat::J8159.reference;
+    let fixed = format.margins.map(|m| {
+        if own {
+            return J8159_MARGINS;
+        }
+        Margins {
+            top: pt(m.top, PT_PER_INCH),
+            bottom: pt(m.bottom, PT_PER_INCH),
+            left: pt(m.left, PT_PER_INCH).round(),
+            right: pt(m.right, PT_PER_INCH).round(),
+        }
     });
     let margins = fixed.unwrap_or(Margins::all(DEFAULT_MARGIN));
     Plan {
@@ -296,7 +306,7 @@ pub fn label_plan(format: &LabelFormat) -> Plan {
         },
         stored: StoredPrint {
             layout_width: PAGE_WIDTH - margins.left - margins.right,
-            column_width: col - STORED_COLUMN_SHORTFALL,
+            column_width: if own { J8159_COLUMN } else { col },
             columns: format.per_row,
             margins,
         },
@@ -347,7 +357,10 @@ fn make(
     // LAY-09 v1.5 §2.5: the merge content sets the placeholder bit.
     let text = merge_text(content);
     let mut record = text_record(plan.bounds);
-    crate::layouts::set_text_flags(&mut record, crate::layouts::text_flags_for(&text));
+    // §2.2 (`TextObj flags="10"`): and the text wraps inside the object
+    // (🔸 the envelope's flags were not read).
+    let flags = crate::layouts::text_flags_for(&text) | crate::layouts::TEXT_WRAP;
+    crate::layouts::set_text_flags(&mut record, flags);
     let obj = NewObject {
         text: Some(text),
         ..record.into()
