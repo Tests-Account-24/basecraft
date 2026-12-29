@@ -216,6 +216,12 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- In files whose formats are not French (US, UK, Swiss, year-first…), the indexes
+  of number, date, time and timestamp fields were written as if the file were
+  French, so FileMaker could miss records in finds and relationships. They now
+  follow the file's formats, and the first save repairs those of older versions.
+- In day-first files, a stored date without its year, or followed by a time, was
+  read with day and month exchanged.
 - Saving a database or a copy into a folder where another file has the name of a
   container's file no longer leaves that container out silently: nothing is saved
   and the file is named. After a Save As, new container files take their names from

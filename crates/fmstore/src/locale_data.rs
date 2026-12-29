@@ -264,3 +264,31 @@ impl LocaleData {
 pub fn read(file: &[u8]) -> Result<Option<LocaleData>, FileError> {
     Ok(lookup(file, &[vec![NODE]], &[KEY])?.and_then(|v| LocaleData::decode(&v)))
 }
+
+/// The formats a file of locale data `own` reads its values in: English
+/// (US) for one that has values and no data, as the engine reads it (the
+/// records are written after the data).
+pub(crate) fn elements(own: Option<LocaleData>) -> &'static LocaleElements {
+    let us = fmlocale::en_us();
+    own.and_then(|d| keep(d.apply(us))).unwrap_or(us)
+}
+
+/// [`elements`] of the file whose items are `m`.
+pub(crate) fn elements_of(m: &crate::tables::Items) -> &'static LocaleElements {
+    let own = crate::tables::get(m, vec![vec![NODE], vec![KEY]]);
+    elements(own.and_then(|v| LocaleData::decode(v)))
+}
+
+/// `el` for the process's life, one copy per distinct locale.
+pub fn keep(el: LocaleElements) -> Option<&'static LocaleElements> {
+    use std::sync::Mutex;
+    // ponytail: one copy per distinct locale, kept for the process.
+    static SEEN: Mutex<Vec<&'static LocaleElements>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().ok()?;
+    if let Some(&e) = seen.iter().find(|e| ***e == el) {
+        return Some(e);
+    }
+    let e: &'static LocaleElements = Box::leak(Box::new(el));
+    seen.push(e);
+    Some(e)
+}

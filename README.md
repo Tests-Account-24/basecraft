@@ -90,15 +90,16 @@ edge cases). Details live in [PROGRESS.md](PROGRESS.md).
 | M8 Import/export, print, security… | 12 | 78 % | printing hands a PDF to the OS (no direct printer output); 92 of 300 error codes raised |
 
 The clean-room rework (below) is a second, separate measure: how much of the
-code is re-derived from black-box specifications. The table below has 129
+code is re-derived from written specifications. The table below has 129
 specifications, some covering several milestones; 124 are already integrated
 (fully or in part) into the engine.
 
 ## Clean-room rework
 
 BaseCraft is being re-derived, milestone by milestone, from specifications
-written only from black-box observation of FileMaker Pro. A separate analyst
-writes each spec. It is reviewed, then implemented by a fresh agent that sees
+that describe what FileMaker Pro does, never how its code is written. Separate
+analysts write each spec, mostly by observing FileMaker Pro from the outside, and
+by disassembling a licensed copy only where observation is not enough. It is reviewed, then implemented by a fresh agent that sees
 only the spec, and finally integrated into the engine. Details and rules:
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
@@ -155,7 +156,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | SCR-13 / SCR-15 Fields and found-set steps | ✅ SCR-13 v1.6, SCR-15 v1.0 | ✅ `fmstore` | 🟡 Omit Multiple's count, stored sort orders and find requests, Modify Last Find (`foundsteps`); Replace Field Contents' serials (`fieldsteps`); where insert steps write (`editsteps`) |
 | LAY-01 Layouts and parts | ✅ v1.5 | ✅ `fmstore` | 🟡 reading (catalogue order, entries, property block, theme, parts) through `fmstore`; parts, part lists, width and the layout trigger count written by `fmstore` (catalogue edits, menu set and print settings still `fmp12`) |
 | SCR-11 Navigation steps | ✅ v1.1 | ✅ `fmstore` | 🟡 Go to Record's destination (`foundsteps`); Go to Layout, Portal Row, Object and Related Record rules (`navsteps`) |
-| REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | 🟡 record saves (fr-FR keys) |
+| REC-04 Number and date index keys | ✅ v1.0 | ✅ `fmstore` | 🟡 record saves (keys in the file's formats; compared with FileMaker for a French file only) |
 | REC-08 Containers | ✅ v1.6 | ✅ `fmstore` | 🟡 record values (hex ids), new streams (PNG, JPEG, GIF, `DPI_`), key 04 MD5 and dedupe, renamed files, GetAsText of open storage, base folder from catalogue 38, `D8` on new entries, by-reference lines, GetContainerAttribute storage types; File › Manage › Containers (base folder, thumbnails option) |
 | STO-05 Consistent writing | ✅ v1.1 | ✅ `fmstore` | ✅ in place by default (app and CLI `--in-place`); check at an unclean opening with `Recuperer.log`, damaged files refused; opt-out `in_place_saves=false` / `--whole-file`; encrypted files and the web build are written whole |
 | SCR-21 / 20 / 16 Misc, menu, window steps | ✅ SCR-21 v1.2, SCR-16 v1.4 | ✅ `fmstore` | 🟡 Show/Hide, View As, zoom levels; the window a step names, Move/Resize geometry, Show Custom Dialog's input commit, new window names, Resize to Fit (`windowsteps`); v1.2: New Window's style value and options dialog, clipboard `NewWndStyles`, the four styles run (Floating on top, Dialog and Card disable their parent, Card borderless, centred and dimming), `Get ( WindowStyle )`; v1.3: clipboard `WindowArrangement` / `ScrollOperation`, Arrange All Windows (tile horizontally, vertically, cascade) and Scroll Window (Home, End, Page Up/Down) run; SCR-16 v1.4: Go to Related Record's new-window style (same options dialog, clipboard, run), the two steps' option in bytes 22–23 with flags 0002 (a new step none); SCR-21 v1.1: Show Custom Dialog's three input fields, variable targets and password option stored, edited, copied and pasted, and run; SCR-21 v1.2: Show Custom Dialog at run time (inputs stacked 1→3 under their labels and preloaded with their targets' values, button 1 rightmost and default, a « valider » button sets every target, variables and the password in clear, another sets none; the password input shows bullets and gives accessibility no text) |

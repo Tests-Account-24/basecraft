@@ -193,3 +193,17 @@ impl Tally {
         assert!(self.fail.is_empty(), "{} vector(s) failed", self.fail.len());
     }
 }
+
+/// Makes `file`, built from nothing, one of French formats (`02 0D`, those
+/// of the blank file): without them its values read as US ones.
+#[allow(dead_code)]
+pub fn french(file: &mut Vec<u8>) {
+    let blank = include_bytes!("../../../fmp12/assets/blank.fmp12");
+    let v = fmstore::tree::lookup(blank, &[vec![2]], &[13]);
+    let Ok(Some(v)) = v else {
+        panic!("blank file: {v:?}")
+    };
+    let key = fmstore::tree::ItemKey::value(vec![vec![2], vec![13]]);
+    let put = fmstore::update::put(file, key, v, fmstore::update::Layout::default());
+    assert!(put.is_ok(), "{put:?}");
+}

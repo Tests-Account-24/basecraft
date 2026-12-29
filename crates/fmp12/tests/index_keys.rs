@@ -14,9 +14,8 @@ fn hex(b: &[u8]) -> String {
 
 #[test]
 fn keys_match_filemaker() {
-    let loc = cal02::Locale::FR_FR;
     let typed = |s, ty| {
-        typed_keys(s, ty, &loc)
+        typed_keys(s, ty, fmlocale::fr_fr())
             .iter()
             .map(|k| hex(k))
             .collect::<Vec<_>>()

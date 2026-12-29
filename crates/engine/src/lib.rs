@@ -1910,6 +1910,18 @@ impl Database {
                 data.insert(t.id, (ids, changed));
             }
         }
+        // The formats the values are in, for every other computer, and for
+        // the keys of the indexes.
+        let formatted;
+        let original = if self.locale.adopted {
+            let mut b = original.bytes().to_vec();
+            fmp12::schema_edit::write_locale(&mut b, self.file_locale())
+                .map_err(|e| fmp12::Error::Record(e.into()))?;
+            formatted = original.with_records(b)?;
+            &formatted
+        } else {
+            original
+        };
         let bytes = fmp12::save::save_record_changes_styled(original, &data, &styled, &counts)?;
         // Global values (REC-02): `t/08`, written by fmstore.
         let mut bytes = bytes;
@@ -1963,15 +1975,13 @@ impl Database {
                 .map_err(fmp12::Error::Record)?;
         }
         let mut out = self.save_security(out)?;
-        // The formats the values are in, for every other computer.
-        if self.locale.adopted {
-            fmp12::schema_edit::write_locale(&mut out, self.file_locale())
-                .map_err(|e| fmp12::Error::Record(e.into()))?;
-        }
         // Nodes BaseCraft 0.1.0 and 0.1.1 left undeclared. A damaged file
         // where that cannot be done is saved as it is.
         if !declared {
             let _ = fmstore::update::declare(&mut out, Default::default());
+            // As the index keys BaseCraft wrote up to 0.1.2 in a file whose
+            // formats are not the French ones: once a session.
+            let _ = fmstore::index::repair_typed_indexes(&mut out, Default::default());
         }
         // The records of `out`.
         self.saved.put(fingerprint(&out.as_slice()), prints, true);
@@ -4955,6 +4965,25 @@ pub fn typed_in(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
     if dt == DataType::Date && loc.no_dates && !raw.trim().is_empty() {
         return unread();
     }
+    // As the file's own formats read it, which is what its indexes hold
+    // (`fmstore::index::typed_keys`: a day without its year, a date with a
+    // time after it); else a time more freely ([`to_us`]), as with AM or PM
+    // in a file of 24 hours.
+    let ctx = || calc::value::cal_ctx(format::elements(loc));
+    let seconds = calc::value::seconds;
+    let own = match dt {
+        DataType::Date => cal15::text::parse_date(raw, &ctx()).map(|(d, _)| Value::Date(d)),
+        DataType::Time => {
+            cal15::text::parse_time(raw, &ctx()).map(|(us, _)| Value::Time(seconds(us)))
+        }
+        DataType::Timestamp => {
+            cal15::text::parse_timestamp(raw, &ctx()).map(|us| Value::Timestamp(seconds(us)))
+        }
+        _ => None,
+    };
+    if let Some(v) = own {
+        return v;
+    }
     match typed(&to_us(raw, dt, loc), dt) {
         // A date field's text that is no date (CAL-04 §2.5, FE07): `?`,
         // its text as text.
@@ -4991,17 +5020,13 @@ fn number_with_text(v: Value, raw: &str, loc: &fmp12::schema::Locale) -> Value {
 /// Rewrites a stored value from the file's formats into the US formats
 /// `typed` reads (M/D/Y dates, `.` decimal point, AM/PM).
 fn to_us(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> String {
-    use fmp12::schema::DateOrder;
     let date = |d: &str| {
-        let g: Vec<&str> = d
-            .split(|c: char| !c.is_ascii_digit())
-            .filter(|p| !p.is_empty())
-            .collect();
-        match (loc.date_order, g.as_slice()) {
-            (DateOrder::Dmy, [d, m, y]) => format!("{m}/{d}/{y}"),
-            (DateOrder::Ymd, [y, m, d]) => format!("{m}/{d}/{y}"),
-            _ => d.to_string(),
+        if d.trim().is_empty() {
+            return d.to_string();
         }
+        let ctx = calc::value::cal_ctx(format::elements(loc));
+        let us = |(day, _)| cal15::text::format_date(day, None, fmlocale::en_us());
+        cal15::text::parse_date(d, &ctx).map_or("?".into(), us)
     };
     let time = |t: &str| {
         // Written with the file's own separator. Where it is its decimal one

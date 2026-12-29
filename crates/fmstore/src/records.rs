@@ -726,6 +726,7 @@ fn reindex(
         .filter(|&f| key_type(m, t, f).is_some() || !flagged_subs(m, t, u32::from(f)).is_empty())
         .collect();
     visit.extend(indexed_fields(m, t));
+    let el = crate::locale_data::elements_of(m);
     for f in changed.union(&visit).copied() {
         let node = field_node(t, f)?;
         let on_disk = exists(m, &node);
@@ -744,7 +745,7 @@ fn reindex(
                 idx.values_mut().for_each(|s| {
                     s.remove(&id);
                 });
-                for k in record_keys(old.fields.get(&f), new.fields.get(&f), ty) {
+                for k in record_keys(old.fields.get(&f), new.fields.get(&f), ty, el) {
                     idx.entry((Sub::Whole, k)).or_default().insert(id);
                 }
             }
