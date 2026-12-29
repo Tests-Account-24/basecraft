@@ -1463,6 +1463,7 @@ impl Database {
             };
             own.records = std::mem::take(&mut t.records);
             own.containers = std::mem::take(&mut t.containers);
+            own.missing_containers = std::mem::take(&mut t.missing_containers);
             own.next_record_id = t.next_record_id;
             for f in t.fields {
                 if let Some(o) = own.fields.iter_mut().find(|o| o.id == f.id) {

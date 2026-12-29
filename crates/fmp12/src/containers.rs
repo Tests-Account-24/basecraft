@@ -28,6 +28,7 @@ use std::collections::BTreeMap;
 
 use fmstore::containers::{self as rec08, FILE, FNAM, REMO, encode_fnam, md5};
 
+use crate::save::key_int;
 use crate::{Chunk, Error, File, path_int};
 
 /// Streams FileMaker stores next to the data, not the data itself.
@@ -346,7 +347,7 @@ fn read_store(file: &File, table: Option<u32>) -> Result<BTreeMap<u32, Stored>, 
         if path_int(store) != Some(31) || path_int(five) != Some(5) {
             return;
         }
-        let Some(id) = path_int(id) else { return };
+        let Some(id) = key_int(id) else { return };
         let s = out.entry(id).or_default();
         match (rest, c) {
             ([], Chunk::Kv { key: 18, data }) if data.len() == 4 => {
@@ -408,12 +409,60 @@ pub fn ref_name(path: &str) -> &str {
 /// Streams longer than this move to a sub-path `[id].[tag]` in chunks.
 const INLINE_MAX: usize = 1000;
 
+/// What the record and global values of a table name in its store, whose
+/// entries are `store`.
+struct Uses<'a> {
+    table: &'a crate::schema::Table,
+    store: std::collections::BTreeSet<u32>,
+    count: BTreeMap<u32, u32>,
+    /// Entries a value names in its other reading (`entry_ids`).
+    maybe: std::collections::BTreeSet<u32>,
+    /// A value names an entry that is not there, or is not understood: it
+    /// may be any entry.
+    doubt: bool,
+}
+
+impl Uses<'_> {
+    /// Whether field `f` holds containers, or is not known.
+    fn container(&self, f: u32) -> bool {
+        let f = self.table.fields.get(&f);
+        f.is_none_or(|f| f.data_type() == crate::schema::DataType::Container)
+    }
+
+    fn value(&mut self, field: u32, v: &str) {
+        let ids = rec08::entry_ids(v);
+        let mut ids = ids.into_iter().filter(|id| self.store.contains(id));
+        if let Some(id) = ids.next() {
+            *self.count.entry(id).or_default() += 1;
+            self.maybe.extend(ids);
+            return;
+        }
+        // Any field: one may have held containers before.
+        let digits = v.strip_suffix(rec08::MARKER).unwrap_or_default();
+        let private = |c: char| ('\u{E000}'..='\u{F8FF}').contains(&c);
+        self.doubt |= !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_alphanumeric())
+            || v.contains(private) && !v.contains(':') && self.container(field);
+    }
+
+    fn record(&mut self, rec: &fmstore::record::Record) {
+        for (f, reps) in &rec.fields {
+            reps.values().for_each(|v| self.value(u32::from(*f), v));
+        }
+        // Bytes that did not read as a text.
+        let fields = rec.other.keys().filter_map(|k| k.first());
+        let mut fields = fields.filter_map(|k| fmstore::record::parse_field_key(k));
+        self.doubt |= fields.any(|(f, _)| self.container(u32::from(f)));
+    }
+}
+
 /// Rebuilds `file`'s container stores so that they hold what its records
 /// and global values refer to: containers of `stores` (table id → store id → container) that
 /// the file lacks are added, the use counts (key 18) are recounted from
 /// the record values, and containers no record uses any more are removed.
 /// Containers already in the file keep their bytes, unless `stores` gives
-/// other streams for them (a re-keyed copy).
+/// other streams for them (a re-keyed copy). None is removed, nor its count
+/// lowered, while a value of the table names one that is not there or is
+/// not understood ([`Uses`]).
 pub fn save_containers(
     file: &File,
     stores: &BTreeMap<u32, BTreeMap<u32, Stored>>,
@@ -434,36 +483,42 @@ pub fn save_containers(
         if old.is_empty() && given.is_empty() {
             continue;
         }
-        let mut uses: BTreeMap<u32, u32> = BTreeMap::new();
-        let mut count = |v: &str| {
-            if let Some(rec08::Value::Entry(id)) = rec08::Value::parse(v) {
-                *uses.entry(id).or_default() += 1;
-            }
+        let new_uses = || Uses {
+            table,
+            store: old.keys().chain(given.keys()).copied().collect(),
+            count: BTreeMap::new(),
+            maybe: Default::default(),
+            doubt: false,
         };
+        let mut found = new_uses();
         for values in crate::schema::records(file, table)?.values() {
-            values.values().for_each(|v| count(v));
+            for (k, v) in values {
+                found.value(crate::schema::split_rep_key(*k).0, v);
+            }
         }
         // A global container's file is in the same store.
         let globals = fmstore::records::read_globals(file.bytes(), t).map_err(Error::Record)?;
-        for reps in globals.fields.values() {
-            reps.values().for_each(|v| count(v));
-        }
+        found.record(&globals);
         // One nothing shows goes, unless a repetition the field no longer
         // has still names it: its value stays in the record.
-        // ponytail: read on one core, only when a container would go.
-        if old.keys().any(|id| !uses.contains_key(id)) {
-            let mut hidden: BTreeMap<u32, u32> = BTreeMap::new();
+        // ponytail: read on one core, only when a count would go down.
+        let fewer = |(id, s): (&u32, &Stored)| found.count.get(id).is_none_or(|n| *n < s.uses);
+        if !found.doubt && old.iter().any(fewer) {
+            found = new_uses();
             let items = fmstore::records::scan_records(file.bytes(), t).map_err(Error::Record)?;
             for (_, rec) in fmstore::records::group_records(items) {
-                for v in rec.fields.values().flat_map(BTreeMap::values) {
-                    if let Some(rec08::Value::Entry(id)) = rec08::Value::parse(v)
-                        && !uses.contains_key(&id)
-                    {
-                        *hidden.entry(id).or_default() += 1;
-                    }
-                }
+                found.record(&rec);
             }
-            uses.append(&mut hidden);
+            found.record(&globals);
+        }
+        let (doubt, mut uses) = (found.doubt, found.count);
+        for (id, s) in &old {
+            if doubt {
+                let n = uses.entry(*id).or_default();
+                *n = s.uses.max(*n);
+            } else if found.maybe.contains(id) {
+                uses.entry(*id).or_insert(s.uses);
+            }
         }
         // Containers whose streams changed (re-keyed for an encrypted
         // copy, [`Stored::into_secure`]) are written anew under their id.
@@ -504,10 +559,14 @@ pub fn save_containers(
             p.extend(spelled(rest));
             p
         };
-        let id_of = |e: &Entry| e.path.get(3).and_then(|x| path_int(x));
+        let id_of = |e: &Entry| e.path.get(3).and_then(|x| key_int(x));
         let in_store = |e: &Entry| e.path.first() == Some(&tp) && e.path.get(1) == Some(&vec![31]);
         let mut header_uuid = None;
         let mut counter = 0;
+        // The last id given, not given again.
+        let mut last = live.keys().chain(old.keys()).copied().max().unwrap_or(0);
+        // Nodes with no stream, which `old` lacks.
+        let mut unread = std::collections::BTreeSet::new();
         entries.retain(|e| {
             if !in_store(e) {
                 return true;
@@ -518,6 +577,7 @@ pub fn save_containers(
                 Some(1) if e.path.len() == 3 => {
                     let v = crate::save::entry_kv(e).map(|(_, v)| v);
                     match key {
+                        Some(0) => last = last.max(v.map_or(0, |v| last_id(&v))),
                         Some(216) => header_uuid = v,
                         Some(252) => {
                             counter = v.and_then(|v| crate::save::read_len_int(&v)).unwrap_or(0)
@@ -537,6 +597,10 @@ pub fn save_containers(
                     {
                         !(e.path.len() == 4 && key == Some(18))
                     }
+                    Some(id) if doubt && !old.contains_key(&id) && !live.contains_key(&id) => {
+                        unread.insert(id);
+                        true
+                    }
                     Some(_) => false,
                     None => true,
                 },
@@ -553,14 +617,12 @@ pub fn save_containers(
             }
         }
         let mut add = |path: Vec<Vec<u8>>, item: Vec<u8>| entries.push(Entry { path, item });
-        let last = live
-            .keys()
-            .copied()
-            .chain(old.keys().copied())
-            .max()
-            .unwrap_or(0);
-        add(at(&[1]), kv_raw(&[0], &len_int(last as u64)));
-        add(at(&[1]), kv_raw(&[4], &(live.len() as u32).to_be_bytes()));
+        add(at(&[1]), kv_raw(&[0], &crate::save::id_ref(last)));
+        let n = live.len() + unread.len();
+        add(at(&[1]), kv_raw(&[4], &(n as u32).to_be_bytes()));
+        for id in &unread {
+            add(at(&[1, 7]), empty_item(&path_elem(*id)));
+        }
         let uuid = header_uuid.unwrap_or_else(|| crate::save::fresh_uuid(t as u64));
         add(at(&[1]), kv_raw(&[216], &uuid));
         add(at(&[1]), kv_raw(&[252], &len_int(counter + 1)));
@@ -591,6 +653,15 @@ pub fn save_containers(
     };
     write::sort(&mut entries);
     write::build(&file.bytes()[..crate::SECTOR], &entries)
+}
+
+/// A store header's last id: its key behind a length ([`crate::save::id_ref`]),
+/// the plain number from 128 on as BaseCraft wrote it up to 0.1.2.
+fn last_id(v: &[u8]) -> u32 {
+    let plain = || u32::try_from(crate::save::read_len_int(v)?).ok();
+    let id = fmstore::tables::parse_id_value(v).or_else(plain);
+    id.filter(|id| fmstore::tables::key_number(*id).is_some())
+        .unwrap_or(0)
 }
 
 /// The node of a new stored file (without its use count): marker,
@@ -721,7 +792,7 @@ pub fn save_layout_pictures(
         }
         let v = crate::save::entry_kv(e).map(|(_, v)| v);
         match item_raw_key(&e.item).and_then(path_int) {
-            Some(0) => last = v.and_then(|v| crate::save::read_len_int(&v)).unwrap_or(0),
+            Some(0) => last = v.map_or(0, |v| last_id(&v)),
             Some(4) => {}
             Some(216) => uuid = v,
             Some(252) => counter = v.and_then(|v| crate::save::read_len_int(&v)).unwrap_or(0),
@@ -738,9 +809,10 @@ pub fn save_layout_pictures(
             });
         }
     }
-    let max = new.iter().map(|x| x.0 as u64).max().unwrap_or(0);
+    let max = new.iter().map(|x| x.0).max().unwrap_or(0);
     let mut add = |path: Vec<Vec<u8>>, item: Vec<u8>| entries.push(Entry { path, item });
-    add(at(&[1]), kv_raw(&[0], &len_int(last.max(max))));
+    let last = crate::save::id_ref(last.max(max));
+    add(at(&[1]), kv_raw(&[0], &last));
     add(
         at(&[1]),
         kv_raw(&[4], &((old.len() + new.len()) as u32).to_be_bytes()),

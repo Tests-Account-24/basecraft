@@ -216,6 +216,13 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- **Data loss:** in a file from FileMaker, containers stored in the database and
+  numbered 128 or higher in their table could be missing on screen and be removed
+  at the first save. No container is removed any more while a record's reference
+  is not understood. Do not save such a file again with 0.1.2 or earlier.
+- In List view, a summary field in a sub-summary part shows its group's value, not
+  the found set's (#4, thanks to @rhaksw).
+- The report assistant's lists scroll to every field (#3, thanks to @rhaksw).
 - In files whose formats are not French (US, UK, Swiss, year-first…), the indexes
   of number, date, time and timestamp fields were written as if the file were
   French, so FileMaker could miss records in finds and relationships. They now
