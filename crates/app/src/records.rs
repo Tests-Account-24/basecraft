@@ -3423,7 +3423,7 @@ impl App {
             match names(db).compile_typed(&crate::fr_names::english(&st.calc)) {
                 Ok(c) => (calc, typed) = (Some(c), true),
                 Err(e) => {
-                    self.messages.push((String::new(), e.to_string()));
+                    self.messages.push((String::new(), i18n::calc_error(&e)));
                     done = None;
                 }
             }

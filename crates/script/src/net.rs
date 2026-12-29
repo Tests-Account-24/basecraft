@@ -28,11 +28,18 @@ pub fn handles(id: u16) -> bool {
     matches!(id, SAVE_AS_XML | INSERT_FROM_URL | DATA_API | SAVE_AS_JSONL)
 }
 
-/// Insert from URL's request running in the background: its URL and
-/// thread ([`Host::background_requests`]).
+/// Insert from URL's request running in the background
+/// ([`Host::background_requests`]): its URL and options as evaluated when
+/// it was sent, and its thread.
 #[derive(Default)]
 pub(crate) struct Fetch(
-    #[cfg(not(target_arch = "wasm32"))] Option<(String, std::thread::JoinHandle<curl::Outcome>)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    Option<(
+        String,
+        fmstore::urlfetch::CurlOptions,
+        curl::Extra,
+        std::thread::JoinHandle<curl::Outcome>,
+    )>,
 );
 
 impl Engine {
@@ -41,7 +48,7 @@ impl Engine {
     pub fn fetch_done(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.fetch.0.as_ref().is_none_or(|(_, h)| h.is_finished())
+            self.fetch.0.as_ref().is_none_or(|f| f.3.is_finished())
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -218,16 +225,24 @@ mod native {
             if let Some(f) = into {
                 crate::may_insert(host, f)?;
             }
-            let p = &s.raw_params;
-            let url = match p.calc(0) {
-                Some(c) => self.eval(host, frame, &c)?.to_text().trim().to_string(),
-                None => String::new(),
+            // The step runs again to take its response: with the URL and the
+            // options sent, which may differ if evaluated again.
+            let (url, o, x, sent) = match self.fetch.0.take() {
+                Some((url, o, x, h)) => (url, o, x, Some(h)),
+                None => {
+                    let p = &s.raw_params;
+                    let url = match p.calc(0) {
+                        Some(c) => self.eval(host, frame, &c)?.to_text().trim().to_string(),
+                        None => String::new(),
+                    };
+                    let opts = match p.calc(1) {
+                        Some(c) => self.eval(host, frame, &c)?.to_text(),
+                        None => String::new(),
+                    };
+                    let (o, x) = curl::parse(&opts);
+                    (url, o, x, None)
+                }
             };
-            let opts = match p.calc(1) {
-                Some(c) => self.eval(host, frame, &c)?.to_text(),
-                None => String::new(),
-            };
-            let (o, x) = curl::parse(&opts);
             // `$var` values of the options (`--data @$var`, `-T $var`…).
             let globals = &self.session.globals;
             let locale = host.db().locale.clone();
@@ -253,30 +268,23 @@ mod native {
                 Source::Http(r) => {
                     let verify = s.options & uf::VERIFY_SSL != 0;
                     let req = curl::request(r, &o, &x, verify, &read);
-                    // ponytail: the step runs twice in the background case
-                    // (to start the request, then to take its response),
-                    // so its calculations are evaluated twice; keep the
-                    // request in the pending state if one ever has side
-                    // effects that matter.
-                    let outcome = match self.fetch.0.take() {
-                        Some((u, h)) if u == req.url => {
-                            h.join().unwrap_or_else(|_| curl::Outcome {
-                                response: None,
-                                store: false,
-                                code: curl::CONNECTION_FAILED,
-                                detail: String::new(),
-                            })
-                        }
-                        _ if host.background_requests() => {
+                    let outcome = match sent {
+                        Some(h) => h.join().unwrap_or_else(|_| curl::Outcome {
+                            response: None,
+                            store: false,
+                            code: curl::CONNECTION_FAILED,
+                            detail: String::new(),
+                        }),
+                        None if host.background_requests() => {
                             let (r, opts) = (req.clone(), o.clone());
                             let h = std::thread::spawn(move || curl::exchange(&r, &opts));
-                            self.fetch.0 = Some((req.url.clone(), h));
+                            self.fetch.0 = Some((url, o, x, h));
                             return Ok(Flow::Suspend(
                                 Suspend::Ui(UiRequest::Fetch { url: req.url }),
                                 Pending::Ui(UiPending::Rerun),
                             ));
                         }
-                        _ => curl::exchange(&req, &o),
+                        None => curl::exchange(&req, &o),
                     };
                     if let Some(v) = &o.dump_header {
                         let text = outcome.response.as_ref().map(|r| r.header_text());

@@ -82,6 +82,9 @@ pub struct State {
     /// SCH-05: the files Open File opened through a source (source, path):
     /// in `DatabaseNames`, not in `WindowNames`.
     pub open_sources: Vec<(u32, std::path::PathBuf)>,
+    /// Rename File waits for the user's agreement: the new path, as
+    /// evaluated the first time. Dropped when the step ends.
+    pub(crate) rename_to: Option<String>,
 }
 
 /// Whether `id` is one of the steps run here.
@@ -290,14 +293,22 @@ impl Engine {
             }
             RENAME_FILE => {
                 let from = self.paths(frame, s).into_iter().next().unwrap_or_default();
-                let name = match s.raw_params.calc(0) {
-                    Some(c) => self.eval(host, frame, &c)?.to_text(),
-                    None => return Err(err::COMMAND_INVALID),
+                let to = match (self.more.rename_to.take(), s.raw_params.calc(0)) {
+                    (Some(to), _) => to,
+                    (None, Some(c)) => {
+                        let name = self.eval(host, frame, &c)?.to_text();
+                        renamed(&from, name.trim())
+                    }
+                    (None, None) => return Err(err::COMMAND_INVALID),
                 };
-                let to = renamed(&from, name.trim());
                 match host.file_rename(&from, &to) {
-                    // Both paths must be agreed to; ask for the new one too.
-                    Err(CONFIRM) => Ok(ask(&from)),
+                    // Both paths must be agreed to, one after the other.
+                    Err(CONFIRM) => {
+                        let agreed = host.file_target(&from, false) != Err(CONFIRM);
+                        let next = ask(if agreed { &to } else { &from });
+                        self.more.rename_to = Some(to);
+                        Ok(next)
+                    }
                     r => r.map(|_| Flow::Next),
                 }
             }
@@ -405,7 +416,9 @@ impl Engine {
     }
 
     /// The step's path list, variables (`$path`) replaced by their value;
-    /// one entry per line.
+    /// one entry per line. 🔸 A variable after a prefix (`file:$path`) too,
+    /// when it has a value, whose own prefix wins; without one the text is
+    /// the file's name.
     pub(crate) fn paths(&self, frame: &Frame, s: &Step) -> Vec<String> {
         let list = s
             .raw_params
@@ -416,6 +429,16 @@ impl Engine {
             .flat_map(|p| {
                 let p = if p.starts_with('$') {
                     variable(&self.session.globals, frame, &p).to_text()
+                } else if let Some((kind, name)) =
+                    crate::files::prefixed(&p).filter(|x| x.1.starts_with('$'))
+                {
+                    let v = variable(&self.session.globals, frame, name).to_text();
+                    let lines = crate::files::candidates(&v).map(|l| {
+                        let own = crate::files::prefixed(l).is_some();
+                        if own { l.into() } else { format!("{kind}:{l}") }
+                    });
+                    let v = lines.collect::<Vec<String>>().join("\r");
+                    if v.is_empty() { p } else { v }
                 } else {
                     p
                 };

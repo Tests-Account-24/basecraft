@@ -684,7 +684,6 @@ fn related_totals_are_of_the_related_records() {
 /// FileMaker's known behaviour; SCR-11 §2.3 only observed a portal with
 /// no scroll bar.)
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn go_to_portal_row_last_of_a_scrolling_portal() {
     let (mut h, mut e, [tto, title], _, [t, _]) = host();
     let table = h.db.tables.iter().find(|x| x.id == t).unwrap();
@@ -726,7 +725,6 @@ fn go_to_portal_row_last_of_a_scrolling_portal() {
 /// the last of 3 rows leaves the loop, so its body runs 3 times. (The
 /// body stops by itself at 10 passes so that the test ends.)
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn go_to_portal_row_next_exits_the_loop_after_the_last_row() {
     let (mut h, ..) = staff_host();
     let row = |arg, options| Step {
@@ -746,4 +744,34 @@ fn go_to_portal_row_next_exits_the_loop_after_the_last_row() {
     let mut e = Engine::new(vec![script(1, steps)]);
     let o = e.perform(&mut h, 1, None);
     assert_eq!((o.result.to_text().as_str(), o.last_error), ("3", 0));
+}
+
+/// « Exit after last » also leaves the loop where the portal has no
+/// related record, and with Previous on the first row; outside a loop the
+/// script goes on.
+#[test]
+fn go_to_portal_row_exit_with_no_row_and_backwards() {
+    let row = |arg, options| Step {
+        arg,
+        options,
+        ..step(id::GO_TO_PORTAL_ROW, StepParams::default())
+    };
+    let exit_on = crate::steps::bit::EXIT_AFTER_LAST;
+    // Record 2 has no task; record 1 has three.
+    for (record, from, way, want) in [(1, 1, 4, "1"), (0, 2, 3, "3")] {
+        let (mut h, ..) = staff_host();
+        h.win.current = record;
+        let steps = vec![
+            row(from, 0),
+            plain(id::LOOP),
+            var("$n", "$n + 1"),
+            cond(id::EXIT_LOOP_IF, "$n >= 10"),
+            row(way, exit_on),
+            plain(id::END_LOOP),
+            row(way, exit_on),
+            exit("$n"),
+        ];
+        let o = Engine::new(vec![script(1, steps)]).perform(&mut h, 1, None);
+        assert_eq!(o.result.to_text(), want, "record {record}");
+    }
 }

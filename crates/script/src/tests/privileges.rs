@@ -593,3 +593,21 @@ fn full_access_reaches_the_hosts_part() {
         }
     }
 }
+
+/// « Allow exporting » off: Copy All Records and Save Records as Snapshot
+/// Link are refused as Export Records is; Copy Record is not.
+#[test]
+fn exporting_refused_covers_copy_all_and_snapshot() {
+    for (on, code) in [(true, 0), (false, engine::PRIVILEGES)] {
+        let mut h = super::datafiles::host(if on { "exp-on" } else { "exp-off" });
+        h.h.db.access = access(|s| s.set_flag(security::flag::EXPORT, on));
+        let mut e = Engine::new(Vec::new());
+        let mut go = |id| {
+            let s = super::steps::rawp(id, &[], 0, 1);
+            e.run_step(&mut h, &s).last_error
+        };
+        assert_eq!(go(sid::COPY_ALL_RECORDS), code);
+        assert_eq!(go(sid::SAVE_AS_SNAPSHOT), code);
+        assert_eq!(go(sid::COPY_RECORD), 0);
+    }
+}

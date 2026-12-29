@@ -789,6 +789,9 @@ impl App {
     /// « Créer un courrier » box are not drawn (no room in the system
     /// dialog); the found set is saved.
     pub(crate) fn save_snapshot(&mut self) {
+        if self.doc.as_ref().is_some_and(|d| !d.db.can_export()) {
+            return self.deny();
+        }
         if !self.commit_then(Self::save_snapshot) {
             return;
         }

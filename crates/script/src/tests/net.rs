@@ -1491,7 +1491,6 @@ fn data_api_portal_fields_of_other_tables() {
 /// evaluation (a cache buster): the request is sent once, and the run
 /// ends with its response when the host continues.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn insert_from_url_in_the_background_with_a_changing_url() {
     let (url, seen) = serve(vec![("200 OK", "", "one"), ("200 OK", "", "two")]);
     let mut h = Background(host("url-bg-uuid"));

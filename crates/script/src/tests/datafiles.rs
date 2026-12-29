@@ -1576,7 +1576,6 @@ fn export_field_contents_of_an_unread_outside_file_writes_nothing() {
 /// a variable alone is. (That FileMaker reads this form so is not in a
 /// spec: IO-06 lists `$Variable` alone among the examples.)
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn a_variable_after_a_path_prefix_is_replaced() {
     let mut h = host("prefixed-variable");
     let mut e = Engine::new(Vec::new());
@@ -1610,7 +1609,6 @@ fn a_variable_after_a_path_prefix_is_replaced() {
 /// Rename File on a file outside the database's folder: once the user has
 /// agreed (to the file, and at most to its new name), the file is renamed.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn rename_file_outside_the_folder_ends_once_allowed() {
     let mut h = host("ren");
     let out = folder("ren-out");
@@ -1638,4 +1636,37 @@ fn rename_file_outside_the_folder_ends_once_allowed() {
     assert_eq!(o.last_error, 0);
     assert!(out.join("b.txt").exists());
     let _ = std::fs::remove_dir_all(&out);
+}
+
+/// Rename File outside the folder to a name that differs at each
+/// evaluation: each path is agreed to once, and the file gets the name the
+/// user saw.
+#[test]
+fn rename_file_keeps_the_name_agreed_to() {
+    let mut h = host("ren-uuid");
+    let out = folder("ren-uuid-out");
+    std::fs::write(out.join("a.txt"), "x").unwrap();
+    let fm = out.join("a.txt").to_string_lossy().replace('\\', "/");
+    let fm = format!("/{}", fm.trim_start_matches('/'));
+    let s = st(RENAME_FILE, 0x4000, 0, Some(&fm), None, &["Get ( UUID )"]);
+    assert_eq!(run(&mut Engine::new(Vec::new()), &mut h, s), 0);
+    let asked = h.asked.clone();
+    assert_eq!((asked.len(), &asked[0]), (2, &fm));
+    let to = asked[1].rsplit('/').next().unwrap();
+    assert!(out.join(to).exists(), "{asked:?}");
+    let _ = std::fs::remove_dir_all(&out);
+}
+
+/// A prefixed name whose variable has no value stays the file's name, and
+/// a value's own prefix wins.
+#[test]
+fn prefixed_variables_without_a_value() {
+    let mut e = Engine::new(Vec::new());
+    e.session
+        .globals
+        .insert(("$$p".into(), 1), Value::text("file:a.txt"));
+    let f = crate::bare_frame(1);
+    let paths = |p: &str| e.paths(&f, &st(132, 0, 0, Some(p), None, &[]));
+    assert_eq!(paths("file:$$none"), ["file:$$none"]);
+    assert_eq!(paths("image:$$p"), ["file:a.txt"]);
 }

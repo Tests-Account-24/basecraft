@@ -5105,7 +5105,6 @@ fn a_date_in_a_custom_dialog_is_the_systems() {
 /// set before the pause and after it is all there, or none of it. (Without
 /// the button, all of it.)
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn a_buttons_script_keeps_the_paused_scripts_transaction() {
     use fmp12::scripts::{FieldRef, Script, Step, StepParams, id};
     for button in [false, true] {

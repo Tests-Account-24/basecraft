@@ -109,6 +109,13 @@ pub fn error_text(code: u32) -> String {
 }
 
 impl App {
+    /// Whether the account may see scripts run: the Script Debugger and the
+    /// Data Viewer show their steps and variables, so the Script Workspace's
+    /// rule. 🔸 What FileMaker shows a restricted account is not known.
+    pub(crate) fn may_debug(&self) -> bool {
+        self.engine.is_none() || self.may_edit_scripts()
+    }
+
     /// Whether a run is stopped in the debugger.
     pub(crate) fn at_break(&self) -> bool {
         matches!(
@@ -242,6 +249,8 @@ impl App {
     /// The debugger window (Tools › Script Debugger).
     pub fn debugger_window(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
+        // Another account may have logged in since it was opened.
+        self.debugger.open = self.debugger.open && self.may_debug();
         if !self.debugger.open {
             // Closed, by its window or the menu: triggers fire again, also
             // when it is reopened, and a stopped script runs on, past its

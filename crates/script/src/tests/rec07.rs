@@ -1012,3 +1012,81 @@ fn rec07_v14_revert_options_as_stored() {
         assert_eq!((l.as_str(), d.as_str(), n), (want.0, want.1, n0), "{o:x}");
     }
 }
+
+/// A script paused in its block, and another run started meanwhile (a
+/// button's): the other one works in the block. It ends, by an error in it
+/// or not: the block is all kept or all reverted, and the paused script
+/// goes on after its Commit Transaction when it was reverted (§2.7, as for
+/// a sub-script). Its own « revert on error » is back too.
+#[test]
+fn a_run_inside_a_paused_scripts_block() {
+    let set = |f, v: &str| {
+        let field = Some(FieldRef {
+            to: T,
+            field: f,
+            repetition: 1,
+        });
+        step(
+            id::SET_FIELD,
+            StepParams::SetField {
+                field,
+                value: Some(c(v)),
+                repetition: None,
+            },
+        )
+    };
+    let raw = |id| rawp(id, &[], 0, 0);
+    let main = |own: bool| {
+        let mut on = rawp(sid::REVERT_ON_ERROR, &[], 0x2_0000, 0);
+        on.options = if own { 0x2_0000 } else { 0 };
+        vec![
+            on,
+            raw(sid::OPEN_TRANSACTION),
+            set(NAME, "\"before\""),
+            step(id::PAUSE_RESUME, StepParams::Pause(None)),
+            set(CITY, "\"after\""),
+            var_c(&host(), "$$state", "Get ( RevertTransactionOnErrorState )"),
+            raw(sid::COMMIT_TRANSACTION),
+            var("$$end", "1"),
+        ]
+    };
+    // Set Field on a calculation: 201.
+    let fails = vec![set(AGE, "50"), set(ID, "1"), var("$$b", "1")];
+    let halts = vec![set(AGE, "50"), plain(id::HALT_SCRIPT)];
+    let works = vec![set(AGE, "50")];
+    for (other, kept) in [(works, true), (halts, true), (fails, false)] {
+        let mut h = host();
+        let mut e = Engine::new(vec![script(1, main(false)), script(2, other)]);
+        let mut a = e.start(&mut h, 1, None);
+        let st = a.resume(&mut e, &mut h, Answer::Start);
+        assert_eq!(st, Status::Suspended(Suspend::Pause(None)));
+        e.perform(&mut h, 2, None);
+        assert_eq!(e.in_transaction(), kept);
+        let st = a.resume(&mut e, &mut h, Answer::Continue);
+        assert!(matches!(st, Status::Finished(_)), "{st:?}");
+        assert!(!e.in_transaction());
+        let r = &h.db.tables[0].records[0].values;
+        let got = [&r[&NAME], &r[&AGE], &r[&CITY]].map(String::as_str);
+        let want = match kept {
+            true => ["before", "50", "after"],
+            false => ["Ann", "34", "Paris"],
+        };
+        assert_eq!(got, want);
+        let g = |n: &str| e.session.globals.get(&(n.into(), 1)).map(|v| v.to_text());
+        assert_eq!(g("$$end").as_deref(), Some("1"));
+        assert_eq!(g("$$b"), None, "the rest of the other script");
+        assert_eq!(g("$$state").as_deref(), kept.then_some("0"));
+    }
+    // Left by a button's « exit »: reverted at once, so that the button's
+    // script, which runs before it is resumed, keeps its own changes.
+    let mut h = host();
+    let mut e = Engine::new(vec![script(1, main(true)), script(2, vec![set(AGE, "50")])]);
+    let mut a = e.start(&mut h, 1, None);
+    a.resume(&mut e, &mut h, Answer::Start);
+    assert!(a.exit_paused(&mut e, &mut h));
+    assert!(!e.in_transaction());
+    e.perform(&mut h, 2, None);
+    a.resume(&mut e, &mut h, Answer::Continue);
+    let r = &h.db.tables[0].records[0].values;
+    assert_eq!([&r[&NAME], &r[&AGE]], ["Ann", "50"]);
+}
