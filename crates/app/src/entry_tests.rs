@@ -510,6 +510,40 @@ fn shortcuts_end_the_field_being_typed() {
     calc::functions::set_use_system_formats(false);
 }
 
+/// A click on the status toolbar's Next record button ends the field
+/// being typed too: the date typed (system formats, so only in the
+/// editor until then) is in the record that is left.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn a_toolbar_click_ends_the_field_being_typed() {
+    let mut h = run(bills(2, 0, 1));
+    calc::functions::set_use_system_formats(true);
+    enter(&mut h, 102, 0);
+    retype(&mut h, "16/02/2021");
+    let typed = editor(&h);
+    let at = h.get_by_label(toolbar::tx("Next record")).rect().center();
+    // A real click: pressed in one frame, released in a later one.
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: M::NONE,
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+    let got = (values(&h, "Bills", "Ne")[0].clone(), shown(&mut h).1);
+    calc::functions::set_use_system_formats(false);
+    assert_eq!(
+        typed.as_deref(),
+        Some("16/02/2021"),
+        "the editor before the click"
+    );
+    assert_eq!(got, ("2/16/2021".to_string(), "B2".to_string()));
+}
+
 /// The same with a timestamp refused (no time, LAY-03 §2.11.2): the
 /// record is not left, and the alert is in the interface's language.
 #[test]

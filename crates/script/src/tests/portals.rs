@@ -676,3 +676,74 @@ fn related_totals_are_of_the_related_records() {
     let rows: Vec<_> = rows.iter().map(|r| &r["Tasks::Count"]).collect();
     assert_eq!(rows, [&serde_json::Value::from(2), &2.into()]);
 }
+
+/// A portal drawing 5 rows with a vertical scroll bar, whose relationship
+/// creates records, on a record with 7 related lines: Go to Portal Row
+/// [Last] goes to the creation row (row 8), and Set Field there adds an
+/// 8th line. (That a scrolling portal reaches every related row is
+/// FileMaker's known behaviour; SCR-11 §2.3 only observed a portal with
+/// no scroll bar.)
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn go_to_portal_row_last_of_a_scrolling_portal() {
+    let (mut h, mut e, [tto, title], _, [t, _]) = host();
+    let table = h.db.tables.iter().find(|x| x.id == t).unwrap();
+    let who = table.fields.iter().find(|f| f.name == "Who").unwrap().id;
+    for n in ["d", "e", "f", "g"] {
+        let r = h.db.new_record(t).unwrap();
+        h.db.set_values(t, r, &[(who, "1".into()), (title, n.into())]);
+    }
+    let layout = h.win.layout;
+    let l = h.db.layouts.iter_mut().find(|l| l.id == layout).unwrap();
+    l.objects[0].portal_flags |= fmp12::layouts::portal_flags::SCROLL_BAR;
+    let last = Step {
+        arg: 2,
+        ..step(id::GO_TO_PORTAL_ROW, StepParams::default())
+    };
+    assert_eq!(e.run_step(&mut h, &last).last_error, 0);
+    let row = h.win.portal_row;
+    assert_eq!(
+        e.run_step(&mut h, &set_to(tto, title, "\"new\""))
+            .last_error,
+        0
+    );
+    let n =
+        h.db.tables
+            .iter()
+            .find(|x| x.id == t)
+            .unwrap()
+            .records
+            .len();
+    let titles: Vec<String> = (0..n).map(|r| h.db.value(t, r, title).to_text()).collect();
+    assert_eq!(
+        (row, titles.join(" ").as_str()),
+        (8, "a b c d e f g new"),
+        "row reached by Last, then the lines after Set Field"
+    );
+}
+
+/// The standard portal loop: Go to Portal Row [Next; Exit after last] on
+/// the last of 3 rows leaves the loop, so its body runs 3 times. (The
+/// body stops by itself at 10 passes so that the test ends.)
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn go_to_portal_row_next_exits_the_loop_after_the_last_row() {
+    let (mut h, ..) = staff_host();
+    let row = |arg, options| Step {
+        arg,
+        options,
+        ..step(id::GO_TO_PORTAL_ROW, StepParams::default())
+    };
+    let steps = vec![
+        row(1, 0),
+        plain(id::LOOP),
+        var("$n", "$n + 1"),
+        cond(id::EXIT_LOOP_IF, "$n >= 10"),
+        row(4, crate::steps::bit::EXIT_AFTER_LAST),
+        plain(id::END_LOOP),
+        exit("$n"),
+    ];
+    let mut e = Engine::new(vec![script(1, steps)]);
+    let o = e.perform(&mut h, 1, None);
+    assert_eq!((o.result.to_text().as_str(), o.last_error), ("3", 0));
+}

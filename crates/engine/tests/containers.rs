@@ -215,3 +215,104 @@ fn text_from_pdf() {
     assert_eq!(ask(empty, "GetTextFromPDF ( Doc )"), "?");
     assert_eq!(ask(empty, "GetTextFromPDF ( \"%PDF-1.4\" )"), "?");
 }
+
+/// The secure fixture with `Photo` in open storage and one record whose
+/// file `x.bat` is said, by the saved file itself, to lie in `folder`.
+fn crafted(folder: &str, payload: &[u8]) -> Database {
+    use fmstore::containers::{REMO, encode_remo};
+    let plain = fmp12::File::open(FIX).unwrap();
+    let secure = Storage::Secure {
+        fewer_folders: false,
+    };
+    let file =
+        fmp12::File::from_bytes(set_field_storage(&plain, secure, Storage::Open).unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let (t, photo) = (db.tables[0].id, db.tables[0].fields[0].id);
+    let r = db.new_record(t).unwrap();
+    db.insert_file(t, r, photo, 1, "x.bat", payload.to_vec());
+    for s in db.tables[0].containers.values_mut() {
+        if s.external().is_some_and(|x| x.file == "x.bat") {
+            s.streams.insert(REMO, encode_remo(folder));
+            s.external_data = None;
+        }
+    }
+    let file = file.replaced(db.save(&file).unwrap()).unwrap();
+    let db = Database::load(&file).unwrap();
+    let paths: Vec<String> = db.tables[0]
+        .containers
+        .values()
+        .filter_map(|s| s.external()?.path())
+        .collect();
+    assert_eq!(paths, [format!("{folder}x.bat")], "the crafted file");
+    db
+}
+
+fn read_files(db: &Database) -> usize {
+    let read = |s: &&fmp12::containers::Stored| s.external_data.is_some();
+    db.tables[0].containers.values().filter(read).count()
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    root
+}
+
+/// Opening a file reads external containers only under the database's
+/// folder: neither a `../` folder nor an absolute one (a UNC path is one
+/// too) taken from the file is read.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn external_container_paths_of_the_file_are_not_read_outside_its_folder() {
+    let root = scratch("verif-external-read");
+    let payload = b"echo outside\r\n";
+    let dir = root.join("pkg/db");
+    std::fs::create_dir_all(dir.join("Files/sec")).unwrap();
+    for sub in ["pkg/outside", "abs"] {
+        std::fs::create_dir_all(root.join(sub)).unwrap();
+        std::fs::write(root.join(sub).join("x.bat"), payload).unwrap();
+    }
+    let absolute =
+        format!("{}/", root.join("abs").display()).replace(std::path::MAIN_SEPARATOR, "/");
+    let mut got = Vec::new();
+    for folder in ["../../../outside/", absolute.as_str()] {
+        let mut db = crafted(folder, payload);
+        db.read_external_containers(&dir);
+        got.push(read_files(&db));
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(
+        got,
+        [0, 0],
+        "files read through `../`, through an absolute folder"
+    );
+}
+
+/// Save As into a folder writes the external containers under that
+/// folder only, whatever folder the file names for them.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn external_container_paths_of_the_file_are_not_written_outside_the_chosen_folder() {
+    let root = scratch("verif-external-write");
+    let payload = b"echo outside\r\n";
+    // The package as received: the database, and the payload where the
+    // file's `../` folder leads from it.
+    let dir = root.join("pkg/db");
+    std::fs::create_dir_all(dir.join("Files/sec")).unwrap();
+    std::fs::create_dir_all(root.join("pkg/escaped")).unwrap();
+    std::fs::write(root.join("pkg/escaped/x.bat"), payload).unwrap();
+    let mut db = crafted("../../../escaped/", payload);
+    db.read_external_containers(&dir);
+    // Save As into `save/chosen`.
+    let chosen = root.join("save/chosen");
+    std::fs::create_dir_all(&chosen).unwrap();
+    let written = db.write_external_containers(&chosen);
+    let outside = root.join("save/escaped/x.bat");
+    let escaped = std::fs::read(&outside).ok();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(
+        escaped.as_deref().map(String::from_utf8_lossy),
+        None,
+        "written beside the chosen folder, at save/escaped/x.bat; the call gave {written:?}"
+    );
+}

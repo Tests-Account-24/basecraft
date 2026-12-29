@@ -1237,4 +1237,23 @@ mod tests {
         // Empty input: final fixed block, end of block only.
         assert_eq!(deflate(b""), vec![0x03, 0x00]);
     }
+
+    /// Excel writes a double with 17 significant digits in `<v>`: 0.1 is
+    /// `0.10000000000000001`. The field receives the number, 0.1. (What
+    /// FileMaker itself stores was not observed; IO-02 §2.6 has no
+    /// decimal written by Excel.)
+    #[test]
+    #[ignore = "defect found 2026-12-29"]
+    fn excel_decimals_are_imported_without_the_double_tail() {
+        let loc = fmlocale::en_us();
+        let got: Vec<String> = [
+            ("0.10000000000000001", DataType::Number),
+            ("2.2999999999999998", DataType::Number),
+            ("1.1000000000000001", DataType::Text),
+        ]
+        .iter()
+        .map(|(v, ty)| import_text(&XCell::Num(v.to_string()), *ty, loc))
+        .collect();
+        assert_eq!(got, ["0.1", "2.3", "1.1"]);
+    }
 }
