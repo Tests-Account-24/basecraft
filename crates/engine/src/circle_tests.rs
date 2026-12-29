@@ -170,6 +170,36 @@ fn calculations_naming_each_other() {
     assert_eq!(got, ["1", "1", "1", "2", "2", "4"]);
 }
 
+/// Calculations that name each other and never need themselves: on the
+/// record before, or in one case each. In both orders of definition.
+#[test]
+fn calculations_naming_each_other_without_a_circle() {
+    small_stack(|| {
+        for turned in [false, true] {
+            let mut m = Made::new();
+            let before = "GetNthRecord ( balance ; Get ( RecordNumber ) - 1 )";
+            let carried = format!("If ( Get ( RecordNumber ) > 1 ; {before} ; 0 )");
+            let mut all = [
+                ("balance", "x + carried"),
+                ("carried", carried.as_str()),
+                ("net", "If ( x > 2 ; gross * 2 ; x )"),
+                ("gross", "If ( x > 2 ; x ; net * 3 )"),
+            ];
+            if turned {
+                all.reverse();
+            }
+            let mut ids = m.ring(false, &all);
+            if turned {
+                ids.reverse();
+            }
+            let a = m.a;
+            let db = m.db(4);
+            let got: Vec<_> = ids.iter().map(|f| column(&db, a, *f).join(" ")).collect();
+            assert_eq!(got, ["1 3 6 10", "0 1 3 6", "1 2 6 8", "3 6 3 4"]);
+        }
+    });
+}
+
 /// Through functions that name a field in a text, or another record.
 #[test]
 fn a_calculation_read_by_name_or_by_record() {
@@ -475,6 +505,44 @@ fn a_running_total_through_the_record_before() {
     assert_eq!(got, "4501500");
 }
 
+/// One too deep for the memory calculations may hold is `?`; the records
+/// before it have their totals still. (A debug build's stack is the larger.)
+#[test]
+fn a_running_total_too_long() {
+    let got = small_stack(|| {
+        let mut m = Made::new();
+        let c = m.add(&number("c"));
+        let f = "1 + If ( Get ( RecordNumber ) > 1 ;                  GetNthRecord ( c ; Get ( RecordNumber ) - 1 ) )";
+        (m.ed.set_field(m.a, c, &unstored("c", f, false))).unwrap();
+        let a = m.a;
+        let db = m.db(1000);
+        let full = calc::hold(calc::MOST_HELD);
+        let last = db.value(a, 999, c).to_text();
+        drop(full);
+        assert_eq!(calc::held(), 0);
+        [
+            last,
+            db.value(a, 4, c).to_text(),
+            db.value(a, 999, c).to_text(),
+        ]
+    });
+    assert_eq!(got, ["?", "5", "1000"]);
+}
+
+/// An evaluation that panics leaves nothing open.
+#[test]
+fn a_panic_leaves_nothing_open() {
+    small_stack(|| {
+        let mut m = Made::new();
+        let c = m.add(&unstored("c", "x * 2", false));
+        let a = m.a;
+        let db = m.db(1);
+        let run = || db.once((a, 0, c, 1), || panic!("on purpose"));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err());
+        assert_eq!((db.value(a, 0, c).to_text(), calc::held()), ("2".into(), 0));
+    });
+}
+
 /// Calculations each reading the one before, twice, by a formula that may
 /// be kept meanwhile and one that may not: read once each, not 2^25 times.
 #[test]
@@ -528,9 +596,11 @@ fn a_total_down_a_tree() {
 }
 
 /// Custom functions: 49,999 calls (SCH-07 §2.5) whatever function the call
-/// is an argument of, then `?`; one that never ends.
+/// is an argument of, then `?`; one that never ends. (Fewer in a debug
+/// build: its stack is six times larger, [`calc::MOST_HELD`].)
 #[test]
 fn deep_and_endless_custom_functions() {
+    const DEEP: usize = if cfg!(debug_assertions) { 5000 } else { 20_000 };
     let got = small_stack(|| {
         let mut m = Made::new();
         let f = |name: &str, formula: &str| CustomFunctionSpec {
@@ -547,13 +617,15 @@ fn deep_and_endless_custom_functions() {
             m.ed.add_custom_function(&c).unwrap();
         }
         let of = |n: &str| unstored(n, &format!("{n} ( x )"), true);
-        let deep = m.add(&unstored("deep", "Down ( x * 20000 )", true));
+        let deep = m.add(&unstored("deep", &format!("Down ( x * {DEEP} )"), true));
         let ever = [m.add(&of("Ever")), m.add(&of("Wide"))];
-        let a = m.a;
-        let db = m.db(3);
+        let (a, x) = (m.a, m.x);
+        let mut db = m.db(3);
+        db.set_values(a, 2, &[(x, "60000".into())]);
         let mut got = column(&db, a, deep);
         got.extend(ever.map(|f| db.value(a, 0, f).to_text()));
         got
     });
-    assert_eq!(got, ["20000", "40000", "?", "?", "?"]);
+    let deep = [DEEP, 2 * DEEP].map(|n| n.to_string());
+    assert_eq!(got, [&deep[0], &deep[1], "?", "?", "?"]);
 }

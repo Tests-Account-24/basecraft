@@ -79,8 +79,8 @@ pub(crate) struct Plan {
     deps: Mutex<HashMap<usize, Vec<usize>>>,
     /// By field, [`Database::skip_refs`].
     skip: HashMap<u32, Arc<[Ref]>>,
-    /// By field, [`Database::later`].
-    later: HashMap<u32, Vec<u32>>,
+    /// By field, [`Database::circle`] and [`Database::later`].
+    later: HashMap<u32, (u32, Vec<u32>)>,
     /// By field, [`Database::only_data`], and [`Database::only_records`].
     steady: Mutex<HashMap<u32, (bool, bool)>>,
 }
@@ -209,8 +209,8 @@ impl Plan {
         let skip = skip.collect();
         let groups = m.groups();
         let own = groups.iter().filter(|g| g.len() > 1 && g[0].0 == 0);
-        let later = own.flat_map(|g| (1..g.len()).map(|i| (g[i - 1].1, &g[i..])));
-        let later = later.map(|(f, g)| (ids[f], g.iter().map(|n| ids[n.1]).collect()));
+        let later = own.flat_map(|g| (0..g.len()).map(move |i| (g[0].1, g[i].1, &g[i + 1..])));
+        let later = later.map(|(c, f, g)| (ids[f], (ids[c], g.iter().map(|n| ids[n.1]).collect())));
         let later = later.collect();
         let rank = groups
             .concat()
@@ -387,14 +387,23 @@ impl Database {
     }
 
     /// The calculations of its circle evaluated after calculation `field`
-    /// (CAL-03 §2.5): they read as empty from it. (`field` itself:
-    /// [`Database::once`], for each repetition.)
+    /// (CAL-03 §2.5): they read as empty from it, once the circle did come
+    /// back to itself: a formula may name another on the record before, or
+    /// in one case only. (`field` itself: [`Database::once`], for each
+    /// repetition.)
     pub(crate) fn later(&self, table: u32, field: u32) -> Vec<u32> {
-        self.plan(table)
-            .later
-            .get(&field)
-            .cloned()
+        let db = std::ptr::from_ref(self) as usize;
+        let plan = self.plan(table);
+        let own = plan.later.get(&field);
+        own.filter(|(c, _)| crate::once::ordered((db, table, *c)))
+            .map(|(_, later)| later.clone())
             .unwrap_or_default()
+    }
+
+    /// The first of the calculations of its table that calculation `field`
+    /// names and that name it, directly or not, when there are any.
+    pub(crate) fn circle(&self, table: u32, field: u32) -> Option<u32> {
+        self.plan(table).later.get(&field).map(|x| x.0)
     }
 
     /// Whether every field `refs`, read from occurrence `to` in

@@ -460,7 +460,9 @@ impl Database {
                 s
             }
             None => {
-                let records: Vec<usize> = proposed().into_iter().filter(|&r| fits(r)).collect();
+                let all = proposed();
+                let _held = crate::list(&all);
+                let records: Vec<usize> = all.into_iter().filter(|&r| fits(r)).collect();
                 if records.len() < LARGE || !read.iter().all(|f| self.held(tb, *f)) {
                     return records;
                 }

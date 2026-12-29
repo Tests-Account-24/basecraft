@@ -267,6 +267,7 @@ impl Database {
         let read: Vec<bool> = fields.iter().map(|f| read(&f.name)).collect();
         let mut records: Vec<usize> = (0..t.records.len()).collect();
         self.retain_viewable(t.id, &mut records);
+        let _held = calc::hold(records.len() * fields.len() * size_of::<calc::Value>());
         Some(cs::Rows {
             columns: fields.iter().map(|f| f.name.clone()).collect(),
             rows: records

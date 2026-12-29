@@ -197,7 +197,9 @@ All notable changes to BaseCraft are listed here. The format follows
 ### Fixed
 
 - A calculation that needs itself (for example through the relationship it is the
-  match field of) no longer closes the application; it reads as empty.
+  match field of) no longer closes the application; it reads as empty. A very long
+  chain of calculations is `?` on the records too deep only, and its memory is
+  limited (512 MB).
 - The English interface no longer shows French in Check Consistency, Recover, the
   standard menus of a custom menu set, Change Password and calculation errors. In
   English, Recover's default file name is `<name> Recovered.fmp12`, also in the
