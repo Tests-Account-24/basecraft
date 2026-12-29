@@ -80,6 +80,9 @@ pub(crate) struct Themes {
 /// A source file for Import Themes: name, bytes, offered themes and boxes.
 pub(crate) type Import = (String, Vec<u8>, Vec<(th::Theme, bool)>);
 
+/// A row of Change Theme's list: a theme, or a family's heading.
+type ListRow = (Option<u32>, String);
+
 enum Todo {
     Commit(ThemeDialog),
     Style(u64, String),
@@ -335,7 +338,7 @@ impl Designer {
                 crate::chrome::region(ui, list, tr("Themes"));
                 wpf::list_box(ui, list, crate::chrome::rgb(0x828790));
                 // §2.1: the file's own first, then the others by family.
-                let mut groups: Vec<(&str, Vec<(Option<u32>, String)>)> = Vec::new();
+                let mut groups: Vec<(&str, Vec<ListRow>)> = Vec::new();
                 for personal in [true, false] {
                     for (id, t) in cat.iter().filter(|t| t.1.personal() == personal) {
                         let family = if personal {
