@@ -171,8 +171,7 @@ pub fn words(text: &str, lang: Lang) -> Vec<&str> {
 ///   a repeated line (`a¶a`) gives one posting ([`value_keys`] is a set),
 ///   and each line is cut at [`KEY_MAX`] on its own, as a whole value;
 /// - [`Sub::Words`]: one per [`words`] entry of every line (the return
-///   separates words in [`Lang::Unicode`] too). 🔸 A value of returns
-///   only has no key, as one of ignorable characters.
+///   separates words in [`Lang::Unicode`] too).
 pub fn index_key(text: &str, lang: Lang, sub: Sub) -> Result<Vec<IndexKey>, KeyError> {
     let lines = text.split('\r').filter(|l| !l.is_empty());
     match sub {
@@ -189,10 +188,11 @@ pub type Index = BTreeMap<(Sub, Key), BTreeSet<u32>>;
 
 /// The (sub-index, key) pairs a record whose value is `text` is listed
 /// under, [`TRUNCATED`] included; an empty text, [`EMPTY_KEY`] of the
-/// value index only (REC-05 v1.1 §2.1).
+/// value index only (REC-05 v1.1 §2.1), and so is a text of returns only,
+/// « an empty first value » (REC-03c §2.2, W12).
 pub fn value_keys(text: &str, lang: Lang) -> Result<BTreeSet<(Sub, Key)>, KeyError> {
     let mut out = BTreeSet::new();
-    if text.is_empty() {
+    if text.chars().all(|c| c == '\r') {
         out.insert((Sub::Whole, EMPTY_KEY.to_vec()));
         return Ok(out);
     }
@@ -742,7 +742,7 @@ pub(crate) fn indexed_fields(m: &Items, t: &Key) -> BTreeSet<u16> {
 
 /// The fields [`rebuild_indexes`] visits: an index on disk or W4 index
 /// bits in the definition.
-fn rebuilt_fields(m: &Items, t: &Key) -> BTreeSet<u16> {
+pub(crate) fn rebuilt_fields(m: &Items, t: &Key) -> BTreeSet<u16> {
     let mut fields = indexed_fields(m, t);
     fields.extend(
         crate::fields::read_fc(m, t)
@@ -833,8 +833,14 @@ pub fn rebuild_indexes(
 /// indexes and those records, not the whole file. When a field has W4
 /// index bits but no index on disk, every index is rebuilt in full
 /// ([`rebuild_indexes`]). Returns the dropped fields.
+///
+/// `old`: the file before the change, for the key of a number, date, time
+/// or timestamp field, that of the value written last (REC-04 §2.5, r27).
+/// A field the change left as it was keeps its record's keys, when they
+/// are those of one of its repetitions.
 pub fn update_indexes(
     file: &mut Vec<u8>,
+    old: &[u8],
     table: u32,
     records: &BTreeSet<u32>,
     layout: Layout,
@@ -890,12 +896,49 @@ pub fn update_indexes(
         idx.retain(|_, ids| !ids.is_empty());
         Ok(idx)
     };
+    let mut was = Items::new();
+    for items in crate::tree::scan_under_each(old, &prefixes[3..])? {
+        was.extend(items);
+    }
+    let el = elements_of(&before);
+    // The keys of `f` for each of `records` still in the file.
+    let typed = |f: u16, ty: DataType, node: &[Key]| -> Result<Index, IndexError> {
+        let mut stored: BTreeMap<u32, Vec<Key>> = BTreeMap::new();
+        for ((_, k), ids) in read_from(&before, node)? {
+            for id in ids.intersection(records) {
+                stored.entry(*id).or_default().push(k.clone());
+            }
+        }
+        let mut idx = Index::new();
+        for (&id, path) in records.iter().zip(&prefixes[3..]) {
+            let mut at = before.range(ItemKey::marker(path.clone())..);
+            if !at.next().is_some_and(|(k, _)| k.full.starts_with(path)) {
+                continue;
+            }
+            let [old, new] = [&was, &before].map(|m| record_of(m, path).fields.remove(&f));
+            let had = stored.remove(&id).unwrap_or_default();
+            let values = || new.iter().flat_map(BTreeMap::values);
+            let of = |v: &String| {
+                let mut keys = typed_keys(v, ty, el);
+                keys.sort();
+                keys == had
+            };
+            let keys = match old == new && values().any(of) {
+                true => had,
+                false => record_keys(old.as_ref(), new.as_ref(), ty, el),
+            };
+            for k in keys {
+                idx.entry((Sub::Whole, k)).or_default().insert(id);
+            }
+        }
+        Ok(idx)
+    };
     let mut m = before.clone();
     let mut dropped = Vec::new();
     for f in fields {
         let node = field_node(&t, f)?;
-        if key_type(&before, &t, f).is_some() {
-            let idx = merged(&node, rebuild(&before, &t, f, Lang::Unicode)?)?;
+        if let Some(ty) = key_type(&before, &t, f) {
+            let idx = merged(&node, typed(f, ty, &node)?)?;
             write_to(&mut m, &node, &idx, true);
             continue;
         }

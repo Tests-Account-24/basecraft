@@ -46,7 +46,7 @@ fn entries_of(file: &File, leaves: impl IntoIterator<Item = u32>) -> Result<Vec<
     let mut out = Vec::new();
     let mut budget = fmstore::tree::Budget::new(file.bytes().len());
     for id in leaves {
-        let es = leaf_entries(file.sector(id).payload).map_err(|e| Error::Sector {
+        let es = leaf_entries(file.leaf_data(id)?).map_err(|e| Error::Sector {
             id,
             source: Box::new(e),
         })?;
@@ -75,7 +75,7 @@ pub fn entries_to_rewrite(file: &File) -> Result<Vec<Entry>, Error> {
     }
 }
 
-/// The entries of one leaf payload.
+/// The entries of one leaf's data ([`File::leaf_data`]).
 pub fn leaf_entries(payload: &[u8]) -> Result<Vec<Entry>, Error> {
     let mut out = Vec::new();
     let mut path: Vec<&[u8]> = Vec::new();

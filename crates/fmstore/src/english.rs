@@ -368,6 +368,10 @@ const TEXTS: &[(&str, &str)] = &[
         "“{}” ne peut être ouvert car il est endommagé. Utilisez la commande Récupérer pour récupérer le fichier.",
         "“{}” cannot be opened because it is damaged. Use the Recover command to recover the file.",
     ),
+    (
+        "“{}” a été créé par la version 1.0 de FileMaker et ne peut pas être ouvert par cette version. Utilisez la version 1.0 pour afficher ce fichier.",
+        "“{}” was created by FileMaker version 1.0 and cannot be opened by this version. Use version 1.0 to view this file.",
+    ),
     // Check Consistency and Recover (STO-06): what they show.
     (
         "Le contrôle de cohérence n'a détecté aucun problème.",
@@ -587,6 +591,10 @@ const TEXTS: &[(&str, &str)] = &[
     (
         "Index de valeurs reconstitué pour la rubrique '{}' ; {} élément(s) existe(nt) désormais et la différence par rapport à l'ancien index est {}",
         "Value index rebuilt for field '{}'; it now has {} item(s) and differs from the old index by {}",
+    ),
+    (
+        "Index supprimé pour la rubrique '{}' ; il sera reconstitué en fonction des besoins",
+        "Index removed for field '{}'; it will be rebuilt as needed",
     ),
     (
         "Dernier format de page utilisé supprimé",

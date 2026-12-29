@@ -83,6 +83,9 @@ fn canonical_equivalence() {
     // Greek and Cyrillic.
     assert_eq!(key(GreekMixed, "α\u{301}"), key(GreekMixed, "ά"));
     assert_eq!(key(Russian, "е\u{308}"), key(Russian, "ё"));
+    // Arabic and Bengali (§2.8: NFC in every weighted language).
+    assert_eq!(key(English, "\u{627}\u{653}"), Some(hex("01 18A3")));
+    assert_eq!(key(English, "\u{9C7}\u{9BE}"), Some(hex("01 1C3A")));
     // *Unicode* keeps the code units.
     assert_eq!(key(Unicode, "e\u{301}"), Some(hex("01 0065 0301")));
 }

@@ -75,6 +75,18 @@ fn recover_never_writes_the_source() {
         "{r}"
     );
 
+    // STO-02 §2.5: the records of the page are not left out in silence.
+    let e = engine::Database::open(&src).err().unwrap().to_string();
+    assert!(e.contains("use Recover"), "{e}");
+
+    // An output that cannot be written (its folder is not there) is not
+    // logged as made.
+    let nowhere = dir.join("none").join("x.fmp12");
+    let (ok, r) = cli(&["recover", s, "-o", nowhere.to_str().unwrap()]);
+    let log = std::fs::read_to_string(dir.join("Recuperer.log")).unwrap();
+    assert!(!ok && !log.contains("x.fmp12"), "{r}");
+    assert!(log.lines().last().unwrap().contains("	807	"), "{log}");
+
     let (ok, r) = cli(&["recover", s]);
     assert!(ok, "{r}");
     let out = dir.join("Damaged Recovered.fmp12");
@@ -87,6 +99,9 @@ fn recover_never_writes_the_source() {
             .starts_with("WARNING: problems were found")
     );
     assert_eq!(r["confirmation"], Json::Null);
+
+    let log = std::fs::read_to_string(dir.join("Recuperer.log")).unwrap();
+    assert!(log.contains("'Damaged Recovered.fmp12'"), "{log}");
 
     // Every box off: the confirmation text comes back.
     let other = dir.join("asis.fmp12");

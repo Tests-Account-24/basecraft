@@ -818,7 +818,7 @@ fn save_in_place(
     commit(&mut out, &ch, Layout::default()).ok()?;
     for e in edits {
         let ids = e.records.keys().copied().collect();
-        fmstore::index::update_indexes(&mut out, e.table.id, &ids, Layout::default()).ok()?;
+        fmstore::index::update_indexes(&mut out, b, e.table.id, &ids, Layout::default()).ok()?;
     }
     Some(out)
 }

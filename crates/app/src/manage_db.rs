@@ -7770,8 +7770,7 @@ mod tests {
         assert_eq!(lost(&before, &after, &[Gone::Relationship(r)]), None);
     }
 
-    /// A file whose leaf chain stops early (its last sector out of reach,
-    /// as a reading that finds table names and no fields): Manage
+    /// A file with a sector of data that its index does not name: Manage
     /// Database does not open on a copy that would drop that sector, and
     /// the file is not rewritten.
     #[test]
@@ -7780,9 +7779,8 @@ mod tests {
         let f = fmp12::File::from_bytes(bytes.clone()).unwrap();
         let leaves: Vec<u32> = f.leaves().iter().map(|s| s.id).collect();
         let mut cut = bytes;
-        // fmstore's « previous » link (offset 8) leads to the next keys.
-        let at = leaves[leaves.len() - 2] as usize * 4096 + 8;
-        cut[at..at + 4].copy_from_slice(&[0; 4]);
+        let at = leaves[leaves.len() - 2] as usize * 4096;
+        cut.extend_from_within(at..at + 4096);
         let mut app = App::default();
         app.open("cut".into(), cut.clone());
         app.open_manage_database();

@@ -95,6 +95,24 @@ impl fmt::Display for HeaderError {
 
 impl std::error::Error for HeaderError {}
 
+impl HeaderError {
+    /// The alert FileMaker shows for it (§2.3), with one OK button;
+    /// `file_name` with its extension. In French
+    /// ([`crate::english::shown`]).
+    pub fn alert(&self, file_name: &str) -> String {
+        match self {
+            Self::NotFileMaker => format!(
+                "“{file_name}” n'est pas un document FileMaker ou ne peut être ouvert car il est très endommagé."
+            ),
+            Self::UnsupportedVersion => format!(
+                "“{file_name}” a été créé par la version 1.0 de FileMaker et ne peut pas être ouvert par cette version. Utilisez la version 1.0 pour afficher ce fichier."
+            ),
+            Self::Damaged(Damage::NeedsRecovery) => crate::session::damaged_alert(file_name),
+            Self::Damaged(Damage::AccessPermissions) => crate::recover::ACCESS_DAMAGED.into(),
+        }
+    }
+}
+
 /// A decoded header page. It owns a copy of page 0, so writing it back
 /// preserves every byte the implementation does not own (the "copy" path).
 #[derive(Clone, PartialEq, Eq)]

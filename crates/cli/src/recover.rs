@@ -28,6 +28,12 @@ fn read(path: &str) -> Res<Vec<u8>> {
     read_path(path).map_err(|e| format!("{path}: {e}"))
 }
 
+fn file_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 fn lines(l: &[recover::LogLine]) -> Json {
     l.iter()
         .map(|l| json!({ "code": l.code, "message": english(&l.message) }))
@@ -69,10 +75,7 @@ pub fn recover(path: &str, args: &[String]) -> Res<Json> {
         }
     }
     let src = Path::new(path);
-    let name = src
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let name = file_name(src);
     let out = match out {
         Some(o) => o,
         None => {
@@ -87,15 +90,20 @@ pub fn recover(path: &str, args: &[String]) -> Res<Json> {
     if same_file(Path::new(&out), src) {
         return Err("recover: the output must not be the source file".into());
     }
+    let out_name = file_name(Path::new(&out));
     let bytes = read(path)?;
     let confirmation = o
         .needs_confirmation()
         .then(|| english(recover::CONFIRM_NO_ANALYSIS));
     // A failed as-is copy keeps the source locked for the session (MCP).
     thread_local!(static LOCKS: std::cell::RefCell<recover::Locks> = Default::default());
-    match LOCKS.with(|l| l.borrow_mut().recover(&name, &bytes, &o)) {
+    match LOCKS.with(|l| l.borrow_mut().recover(src, &out_name, &bytes, &o)) {
         Ok((file, report)) => {
-            write_atomic(Path::new(&out), &file).map_err(|e| format!("{out}: {e}"))?;
+            if let Err(e) = write_atomic(Path::new(&out), &file) {
+                let lines = report.unwritten_lines(&name);
+                recover::append_log(&mut RealFs, src, now(), &lines);
+                return Err(format!("{out}: {e}"));
+            }
             recover::append_log(&mut RealFs, src, now(), &report.lines);
             Ok(json!({
                 "saved": out, "pages": report.pages, "skipped": report.skipped.total(),

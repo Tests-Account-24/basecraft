@@ -82,12 +82,15 @@ fn vectors() -> Vec<Row> {
         },
         row("K08", u32_at(1, 8, N - 2), Opens, Some(false)),
         row("K09", Box::new(|f| set_u16(f, 1, 0x0C, 0)), RECOVER, None),
-        row(
-            "K10",
-            Box::new(|f| f[10 * PAGE..11 * PAGE].fill(0)),
-            Opens,
-            Some(false),
-        ),
+        Row {
+            used_ok: Some(false),
+            ..row(
+                "K10",
+                Box::new(|f| f[10 * PAGE..11 * PAGE].fill(0)),
+                Opens,
+                Some(false),
+            )
+        },
         Row {
             used_ok: Some(true),
             ..row(
@@ -230,7 +233,7 @@ fn sto02_vectors() {
         ok &= chain(&f, 0).count() <= page_count(&f);
         t.check(r.id, ok, || detail);
     }
-    t.skip("K05/K10 « Récupérer » while in use: FileMaker detects it by decoding the data area (STO-03, not specified); here K05 is caught by the zero-tail rule and K10 by the optional link check, not by Page::read");
+    t.skip("K05 « Récupérer » while in use: FileMaker detects it by decoding the data area (STO-03, not specified); here it is caught by the zero-tail rule");
     t.skip("K11/K18: FileMaker showed no message on a simple open/close; whether a later use reports them depends on STO-03");
 
     // Chain walk on the base: one chain, 3 → … → 2, every page 2 … N−1.
