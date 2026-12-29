@@ -5125,6 +5125,83 @@ mod available_commands_tests {
             assert!(h.state().launch.open, "{menus:?} Ctrl+K");
         }
     }
+    /// SCH-08 §2.2: with a custom menu set, the toolbar buttons of the
+    /// commands the set leaves out are greyed (New Record among them);
+    /// the shortcut of such a command does nothing either.
+    #[test]
+    #[ignore = "defect found 2026-12-29"]
+    fn a_custom_set_without_new_record_turns_it_off() {
+        use fmstore::menus::{self as mn, NewItem, NewMenu, OPTIONS_OBSERVED, cmd};
+        let shop = shop_app();
+        let mut b = shop.doc.as_ref().unwrap().file.bytes().to_vec();
+        let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+        let new = NewMenu {
+            name: "MM",
+            comment: "",
+            title: None,
+            options: OPTIONS_OBSERVED,
+        };
+        let mm = mn::create_menu(&mut b, &new, who, st).unwrap();
+        let list = NewItem::Command {
+            command: cmd::VIEW_LIST,
+            name: None,
+        };
+        mn::add_menu_item(&mut b, mm, &list, None, who, st).unwrap();
+        let sb = mn::create_menu_set(&mut b, "SB", "", &[mm, 1], who, st).unwrap();
+        let mut app = App::default();
+        app.open("Shop".into(), b);
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        h.state_mut().run_menu(&ctx, Act::InstallMenuSet(sb));
+        h.run_steps(3);
+        let bar = h.state_mut().menu_bar_model(&ctx);
+        let labels: Vec<&str> = bar.iter().map(|m| m.label.as_str()).collect();
+        assert_eq!(labels.len(), 3, "the custom bar: {labels:?}");
+        let mut acts = Vec::new();
+        for m in &bar {
+            on(&m.items, &mut acts);
+        }
+        assert!(!acts.iter().any(|a| a == "NewRecord"), "not in the bar");
+        let rows = |h: &egui_kittest::Harness<'_, App>| {
+            let a = h.state();
+            let d = a.doc.as_ref().unwrap();
+            d.db.table(a.table().unwrap()).unwrap().records.len()
+        };
+        let had = rows(&h);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+        h.run_steps(3);
+        let made = rows(&h) - had;
+        let b = h.get_by_label(toolbar::tx("New Record"));
+        let greyed = b.accesskit_node().is_disabled();
+        assert_eq!(
+            (made, greyed),
+            (0, true),
+            "(records made by Ctrl+N, the toolbar's New Record greyed)"
+        );
+    }
+
+    /// View > Zoom In zooms the layout, not the menus, the toolbars and
+    /// the dialogs (as phone mode already does, `phone_mode_at_narrow_width`).
+    #[test]
+    #[ignore = "defect found 2026-12-29"]
+    fn zoom_scales_the_layout_only() {
+        let mut h = harness_for(shop_app());
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        let before = (h.ctx.zoom_factor(), h.ctx.content_rect().width());
+        for _ in 0..3 {
+            h.state_mut().run_menu(&ctx, Act::Zoom(Some(true)));
+        }
+        h.run_steps(3);
+        let zoom = h.state().win.zoom;
+        assert!(zoom > 100, "zoomed in: {zoom}");
+        assert_eq!(
+            (h.ctx.zoom_factor(), h.ctx.content_rect().width()),
+            before,
+            "(scale of the whole interface, window width in points) at {zoom} %"
+        );
+    }
 }
 
 /// LAY-14 v1.3 §2.9 and APP-15 v1.2 §2.6.1: Layout mode's Page Breaks,

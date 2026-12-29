@@ -1040,4 +1040,59 @@ mod tests {
         )
         .unwrap();
     }
+
+    /// Refresh from Server (and Perform Script on Server, which ends with
+    /// it) while a field is being typed in: the edit is sent first; when
+    /// the server refuses it, the refusal stays on screen after the
+    /// records are reloaded.
+    #[test]
+    #[ignore = "defect found 2026-12-29"]
+    fn refresh_keeps_the_error_of_a_refused_edit() {
+        let refused = r#"{"messages":[{"code":"306","message":"Record modification ID does not match"}],"response":{}}"#;
+        let (mut h, log) = hosted_shop((500, refused.into()));
+        type_over(&mut h, "Ada", "Bea");
+        h.state_mut().remote_command(RemoteCommand::Refresh);
+        h.run_steps(4);
+        assert_eq!(patches(&log).len(), 1, "the edit was sent once");
+        let errors = h.state().remote.session.as_ref().unwrap().errors.clone();
+        let a = h.state();
+        let t = a.table().unwrap();
+        let name = a.doc.as_ref().unwrap().db.table(t).unwrap().records[0]
+            .values
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        assert!(
+            !errors.is_empty(),
+            "the server refused « Bea »; the record now holds {name:?} and no error is shown"
+        );
+    }
+
+    /// An edit the server did not take (a failed request): Save sends it
+    /// again, and closing the file does not drop it without a word.
+    #[test]
+    #[ignore = "defect found 2026-12-29"]
+    fn save_sends_again_an_edit_that_failed() {
+        let (mut h, log) = hosted_shop((503, "{}".into()));
+        type_over(&mut h, "Ada", "Bea");
+        assert!(h.state_mut().commit_then(|_| {}));
+        h.run_steps(6);
+        assert_eq!(patches(&log).len(), 1, "sent once");
+        let errors = h.state().remote.session.as_ref().unwrap().errors.clone();
+        assert!(!errors.is_empty(), "the failure is shown");
+        // File > Save.
+        assert!(h.state_mut().remote_save());
+        h.run_steps(4);
+        let after_save = patches(&log).len();
+        // Ctrl+W.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::W);
+        h.run_steps(4);
+        let after_close = patches(&log).len();
+        let closed = h.state().doc.is_none();
+        assert_eq!(
+            (after_save > 1, closed && after_close == after_save),
+            (true, false),
+            "(Save sent it again, the close dropped it silently); errors were {errors:?}"
+        );
+    }
 }

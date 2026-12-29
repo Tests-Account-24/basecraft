@@ -1026,3 +1026,41 @@ fn scr23_vectors() {
 
     t.report("SCR-23");
 }
+
+/// « Append to existing PDF » on a protected PDF (its trailer has
+/// `/Encrypt`): refused, or the file written still says it is encrypted.
+/// Written in clear with a trailer without `/Encrypt`, the old pages can
+/// no longer be decoded.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn append_to_a_protected_pdf() {
+    let font = synthetic_font();
+    let plain = source(&font, "E", 1, 0);
+    // The same file with `/Encrypt` in its trailer (after the xref table,
+    // so no offset moves). Its objects are not really encrypted: the
+    // writer does not look, which is the point.
+    let at = some(
+        plain.windows(7).rposition(|w| w == b"trailer"),
+        "the trailer",
+    );
+    let open = at + some(plain[at..].windows(2).position(|w| w == b"<<"), "<<") + 2;
+    let mut old = plain[..open].to_vec();
+    old.extend(b"\r\n\t/Encrypt 9999 0 R");
+    old.extend(&plain[open..]);
+    let rd = some(PdfReader::parse(&old), "readable");
+    assert!(rd.get("Encrypt").is_some(), "the fixture is protected");
+    let f = [Font {
+        name: "Synth",
+        family: "Synth",
+        data: &font,
+    }];
+    let out = append_pdf(&old, &pages("E", 2, 1), &PageSetup::default(), &f, &opts());
+    let kept = out
+        .as_ref()
+        .is_ok_and(|b| PdfReader::parse(b).is_some_and(|rd| rd.get("Encrypt").is_some()));
+    assert!(
+        out.is_err() || kept,
+        "appended: {} bytes written, the newest trailer has no /Encrypt",
+        out.map_or(0, |b| b.len())
+    );
+}
