@@ -33,8 +33,8 @@
 //!   `FNAM` is SCSU XOR-5A with a 2-byte *character* count;
 //! - header `08` values and `00` use the catalog id form (`01 01`);
 //! - an id from 128 on is written as its key (`8000` = 128) and read in
-//!   the form BaseCraft wrote up to 0.1.2 too ([`entry_ids`]; 🔸 §2.2 saw
-//!   ids up to `1A` only);
+//!   the form BaseCraft wrote up to 0.1.2 too ([`entry_ids`]; §2.2,
+//!   v1.9: seen up to 300, 🔸 three-byte keys not seen);
 //! - SEC-04: an image keeps its image streams (`SIZE`, `DPI_`, `pngF`) as
 //!   in open storage (🔸 not observed); a secure file is decrypted to
 //!   the plain size stated in its remote stream, padding not checked

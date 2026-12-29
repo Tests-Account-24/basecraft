@@ -6,6 +6,8 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-30
+
 ### Added
 
 - Layout mode: View › Show. Sample Data shows the current record's values, or
@@ -222,7 +224,9 @@ All notable changes to BaseCraft are listed here. The format follows
   is not understood. Do not save such a file again with 0.1.2 or earlier.
 - In List view, a summary field in a sub-summary part shows its group's value, not
   the found set's (#4, thanks to @rhaksw).
-- The report assistant's lists scroll to every field (#3, thanks to @rhaksw).
+- The report assistant's lists scroll to every field (#3, thanks to @rhaksw), and
+  its subtotals and grand totals are in the finished report (#6, thanks to
+  @rhaksw).
 - In files whose formats are not French (US, UK, Swiss, year-first…), the indexes
   of number, date, time and timestamp fields were written as if the file were
   French, so FileMaker could miss records in finds and relationships. They now
@@ -998,7 +1002,8 @@ issue #1, among others:
   macOS and the web.
 - The builds are not code-signed.
 
-[Unreleased]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.2...main
+[Unreleased]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.3...main
+[0.1.3]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ripleyXLR8/basecraft/releases/tag/v0.1.0
