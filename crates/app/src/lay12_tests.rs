@@ -53,6 +53,10 @@ fn fnd_app() -> (App, u32, u32) {
 /// Layout mode, then Layouts › New Layout/Report….
 fn dialog() -> (Harness<'static, App>, u32, u32) {
     let (app, t, n) = fnd_app();
+    (dialog_of(app), t, n)
+}
+
+fn dialog_of(app: App) -> Harness<'static, App> {
     let mut h = harness_for(app);
     h.run_steps(3);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
@@ -61,7 +65,7 @@ fn dialog() -> (Harness<'static, App>, u32, u32) {
     h.run_steps(2);
     h.get_by_label_contains(tr("New Layout/Report…")).click();
     h.run_steps(4);
-    (h, t, n)
+    h
 }
 
 fn click(h: &mut Harness<'_, App>, label: &str) {
@@ -87,6 +91,25 @@ fn row(h: &mut Harness<'_, App>, name: &str) {
         .unwrap_or_else(|| panic!("no row {name}"))
         .click();
     h.run_steps(2);
+}
+
+/// Turns the wheel over the list whose row `name` is in view, to its end.
+fn wheel(h: &mut Harness<'_, App>, name: &str) {
+    let at = h
+        .get_all_by_role(egui::accesskit::Role::ListItem)
+        .find(|n| n.accesskit_node().label().as_deref() == Some(name))
+        .unwrap_or_else(|| panic!("no row {name}"))
+        .rect()
+        .center();
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(20);
 }
 
 /// Replaces the text of the text box labelled `label` with `text`.
@@ -383,4 +406,52 @@ fn n05_n06_report_and_script() {
     h.state_mut().mode = Some(Mode::Preview);
     h.run_steps(3);
     shot(&mut h, "lay12_n06_preview");
+}
+
+/// A table with more fields than a list shows at once: the lists of the
+/// assistant and of *Rubrique* scroll, and their last field can be picked.
+#[test]
+fn lists_scroll_to_the_last_field() {
+    use fmp12::schema::DataType;
+    use fmp12::schema_edit::FieldSpec;
+    let (mut app, ..) = fnd_app();
+    let d = app.doc.as_mut().unwrap();
+    let tb = d.db.tables[0].id;
+    let mut last = 0;
+    for i in 1..=20 {
+        let spec = FieldSpec::new(&format!("f{i:02}"), DataType::Text);
+        last = d.db.add_field(&mut d.file, tb, &spec).unwrap();
+    }
+    let mut h = dialog_of(app);
+    click(&mut h, tr("Computer"));
+    click(&mut h, t("Report"));
+    click(&mut h, tr("Finish"));
+    click(&mut h, t("Next >"));
+    // Screen 2: the last field, under the list's bottom edge at first.
+    wheel(&mut h, "t");
+    shot(&mut h, "lay12_scroll_fields");
+    row(&mut h, "f20");
+    click(&mut h, t("Move"));
+    for _ in 0..4 {
+        click(&mut h, t("Next >"));
+    }
+    // Screen 6: *Définir…*, the same field in *Rubrique*.
+    assert!(!enabled(&h, t("Add Grand Total")));
+    click(&mut h, t("Specify…"));
+    wheel(&mut h, "t");
+    shot(&mut h, "lay12_scroll_picker");
+    row(&mut h, "f20");
+    click(&mut h, "OK");
+    assert!(enabled(&h, t("Add Grand Total")));
+    for _ in 0..3 {
+        click(&mut h, t("Next >"));
+    }
+    h.run_steps(3);
+    let l = &h.state().designer.as_ref().unwrap().layout;
+    let fields: Vec<u32> = l
+        .objects
+        .iter()
+        .filter_map(|o| o.field.map(|f| f.1 as u32))
+        .collect();
+    assert_eq!(fields, [last]);
 }
