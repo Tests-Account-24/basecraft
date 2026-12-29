@@ -995,6 +995,9 @@ fn a_field_list_is_in_the_files_formats() {
         resort: None,
     };
     let iso = fmlocale::iso();
+    let mut same = fmlocale::fr_fr().clone();
+    same.time_sep = same.decimal_sep;
+    let same = Box::leak(Box::new(same));
     let year_first = Locale {
         date_order: DateOrder::Ymd,
         elements: Some(iso),
@@ -1013,6 +1016,16 @@ fn a_field_list_is_in_the_files_formats() {
             ["2019-12-02", "2020-01-15"],
             ["08:30:00", "13:45:30.5"],
             ["1.5", "10"],
+        ),
+        // Its times are written with its decimal separator (LOC-01 §2.7).
+        (
+            Locale {
+                elements: Some(same),
+                ..french()
+            },
+            ["02/12/2019", "15/01/2020"],
+            ["08:30:00", "13:45:30"],
+            ["1,5", "10"],
         ),
     ] {
         let (mut file, mut db, t) = new_file();

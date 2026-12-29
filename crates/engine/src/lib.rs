@@ -2573,6 +2573,15 @@ impl Database {
         }
     }
 
+    /// The formats a value list's items are written in: the file's, its
+    /// times in a form that reads back ([`format::readable`]).
+    fn list_locale(&self) -> fmp12::schema::Locale {
+        fmp12::schema::Locale {
+            elements: Some(format::readable(format::elements(&self.locale))),
+            ..self.locale.clone()
+        }
+    }
+
     fn list_items(&self, id: u32, record: Option<(u32, usize)>, shown: bool) -> Vec<String> {
         self.items_in(id, record, shown, false)
     }
@@ -2589,6 +2598,7 @@ impl Database {
             record,
             shown,
             plain,
+            locale: self.list_locale(),
         };
         let lists = fmstore::valuelists::ValueListFile::value_lists(&view);
         let Some(l) = lists.get(&id) else {
@@ -2631,6 +2641,7 @@ impl Database {
         // `value_list_values_from`).
         let t = self.table_of(*to)?;
         let mut out = BTreeMap::new();
+        let locale = self.list_locale();
         if self.value_list_access(id) == fmp12::security::NO_ACCESS {
             return None;
         }
@@ -2647,7 +2658,7 @@ impl Database {
             if !self.can_see(t.id, r, *field) || !self.can_see(t.id, r, *second) {
                 continue;
             }
-            let text = |f| stored_text(&self.value(t.id, r, f), &self.locale);
+            let text = |f| stored_text(&self.value(t.id, r, f), &locale);
             let v = text(*field);
             if !v.is_empty() {
                 out.entry(v).or_insert_with(|| text(*second));
@@ -5522,6 +5533,8 @@ struct ValueListView<'a> {
     shown: bool,
     /// Numbers, dates and times without the text they were typed as.
     plain: bool,
+    /// What the other ones are written in ([`Database::list_locale`]).
+    locale: fmp12::schema::Locale,
 }
 
 impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
@@ -5621,7 +5634,7 @@ impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
         let v = self.db.value(t.id, r, field);
         match self.plain {
             true => v.plain().to_text(),
-            false => stored_text(&v, &self.db.locale),
+            false => stored_text(&v, &self.locale),
         }
     }
 
@@ -5642,7 +5655,7 @@ impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
     fn locale(&self) -> calc::Locale {
         match self.plain {
             true => fmlocale::en_us(),
-            false => format::elements(&self.db.locale),
+            false => format::elements(&self.locale),
         }
     }
 }
