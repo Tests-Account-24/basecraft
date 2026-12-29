@@ -315,11 +315,11 @@ fn tools() -> Vec<(&'static str, &'static str, Json)> {
         ),
         (
             "remote_command",
-            "Run a command on a file hosted by FileMaker Server (Data API), without opening a local file: info, records, find, new, set, delete or run-script, with the command line's arguments (e.g. [\"Contacts\", \"--find\", \"City=Paris\"], [\"Contacts\", \"12\", \"City=Rome\", \"--mod-id\", \"3\"], [\"Echo\", \"--layout\", \"Contacts\", \"--param\", \"x\"]). The password is read from the environment variable named by `password_env`, never passed here. Writes go to the server at once.",
+            "Run a command on a file hosted by FileMaker Server (Data API), without opening a local file: info, records, find, new, set, delete or run-script, with the command line's arguments (e.g. [\"Contacts\", \"--find\", \"City=Paris\"], [\"Contacts\", \"12\", \"City=Rome\", \"--mod-id\", \"3\"], [\"Echo\", \"--layout\", \"Contacts\", \"--param\", \"x\"]). The password is read from the environment variable named by `password_env`, whose name must start with BASECRAFT_FMS_, never passed here. Writes go to the server at once.",
             s(
                 json!({ "url": { "type": "string", "description": "https://host/Database" },
                         "account": { "type": "string" },
-                        "password_env": { "type": "string", "description": "Name of the environment variable holding the password" },
+                        "password_env": { "type": "string", "description": "Name of the environment variable holding the password: BASECRAFT_FMS_…" },
                         "insecure": { "type": "boolean", "description": "Accept a self-signed certificate (test servers only)" },
                         "command": { "type": "string", "enum": ["info", "records", "find", "new", "set", "delete", "run-script"] },
                         "args": { "type": "array", "items": { "type": "string" } } }),
@@ -366,11 +366,17 @@ fn call(doc: &mut Option<Doc>, name: &str, a: &Json) -> Res<Json> {
         return crate::recover::recover(&path, &args);
     }
     if name == "remote_command" {
+        let var = str_of("password_env").ok_or("password_env is required")?;
+        // The model names the variable and the host it goes to: only those
+        // set for this, and nothing said of the others.
+        if !var.starts_with("BASECRAFT_FMS_") {
+            return Err("password_env must name a variable starting with BASECRAFT_FMS_".into());
+        }
         let mut args: Vec<String> = vec![
             "--remote".into(),
             str_of("url").ok_or("url is required")?,
             "--password-env".into(),
-            str_of("password_env").ok_or("password_env is required")?,
+            var,
         ];
         if a.get("insecure").and_then(Json::as_bool) == Some(true) {
             args.push("--insecure".into());
@@ -397,8 +403,14 @@ fn call(doc: &mut Option<Doc>, name: &str, a: &Json) -> Res<Json> {
             password: str_of("password").unwrap_or_default(),
         });
         let d = Doc::open(&path, login.as_ref())?;
-        let summary = json!({ "opened": path, "tables": d.db.tables.iter()
+        let mut summary = json!({ "opened": path, "tables": d.db.tables.iter()
             .map(|t| json!({ "name": t.name, "records": t.records.len() })).collect::<Vec<_>>() });
+        let dir = std::path::Path::new(&path).parent();
+        let outside = dir.map(|dir| d.db.outside_container_folders(dir));
+        if let Some(f) = outside.filter(|f| !f.is_empty()) {
+            // Only the person who starts the server allows them.
+            summary["container_folders_not_read"] = json!(f);
+        }
         *doc = Some(d);
         return Ok(summary);
     }
@@ -1255,7 +1267,6 @@ mod tests {
     /// `CARGO_PKG_NAME` (set by cargo, no secret) and a listener of this
     /// machine stand for a secret and a collector.
     #[test]
-    #[ignore = "defect found 2026-12-29"]
     fn remote_command_does_not_send_any_variable_as_the_password() {
         use std::io::{BufRead, BufReader, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

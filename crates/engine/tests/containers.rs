@@ -495,7 +495,7 @@ fn a_base_folder_elsewhere_is_used_only_when_agreed_to() {
     assert_eq!(files_outside(&root, &dir).len(), 1);
     // Opened without it: the folder to ask about, nothing read.
     let ask = db.outside_container_folders(&dir);
-    assert_eq!(ask.into_iter().collect::<Vec<_>>(), [agreed.clone()]);
+    assert!(ask.iter().eq([&agreed]), "{ask:?}");
     db.read_external_containers(&dir);
     assert_eq!(data(&db, "a.txt"), (true, vec![]));
     let (mut db, written) = insert(&mut db, "b.txt");

@@ -13,8 +13,6 @@ pub const CONFIRM: u32 = u32::MAX;
 pub const FILE_MISSING: u32 = 100;
 /// FileMaker's "File cannot be created on disk" / unable to write.
 pub const FILE_WRITE: u32 = 800;
-/// FileMaker's "File is locked or in use".
-pub const FILE_IN_USE: u32 = 300;
 
 /// The platform path of a FileMaker path, and whether it stays inside
 /// `folder`. `None` for a path of the other platform or an empty one.
@@ -195,7 +193,7 @@ impl Disk {
     fn writable(&self, fm: &str) -> Result<PathBuf, u32> {
         let (p, inside) = self.path(fm)?;
         if (self.open.iter()).any(|q| fmstore::session::same_file(q, &p)) {
-            return Err(FILE_IN_USE);
+            return Err(FILE_WRITE);
         }
         if inside || self.confirmed.contains(&p) {
             Ok(p)
@@ -350,7 +348,7 @@ mod tests {
             confirmed: Vec::new(),
             open: vec![dir.join("db.fmp12")],
         };
-        let used = Err(FILE_IN_USE);
+        let used = Err(FILE_WRITE);
         assert_eq!(disk.write("file:db.fmp12", b"x", false), used);
         assert_eq!(disk.write_at("file:db.fmp12", 0, b"x"), used);
         assert_eq!(disk.target("file:sub/../db.fmp12", false).err(), used.err());

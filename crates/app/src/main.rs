@@ -326,6 +326,8 @@ struct App {
     manage_db_tab: Option<manage_db::Tab>,
     /// File › Manage › Containers… (`containers_ui.rs`).
     containers: Option<containers_ui::Dialog>,
+    /// Folders outside the file's own to ask about (`containers_ui.rs`).
+    container_ask: Option<Vec<std::path::PathBuf>>,
     /// File › Manage › Themes… (`manage_themes.rs`).
     manage_themes: Option<manage_themes::Dialog>,
     /// Tools › Add-ons… (`addons_ui.rs`).
@@ -818,9 +820,13 @@ impl App {
         // Container files kept in external storage.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(d) = self.doc.as_mut()
-            && let Some(dir) = d.path.as_deref().and_then(std::path::Path::parent)
+            && let Some(path) = d.path.as_deref()
         {
-            d.db.read_external_containers(dir);
+            containers_ui::read_outside(&mut d.db, path);
+            let dir = path.parent().unwrap_or(path);
+            let ask = d.db.outside_container_folders(dir);
+            let ask: Vec<_> = ask.into_iter().take(10).collect();
+            self.container_ask = (!ask.is_empty()).then_some(ask);
         }
         self.load_cleared_finds();
         // SCH-06: the lists of other files this file's lists show.
@@ -1604,6 +1610,7 @@ impl App {
         let window = self.whole_window()?;
         let other_windows = self.other_windows();
         let open_files = self.busy_paths();
+        let open_paths = self.open_paths();
         let open_records = self.open_in_other_files();
         self.external.own = self.own_file();
         let open = self.open_ids();
@@ -1612,6 +1619,7 @@ impl App {
         let mut engine = self.engine.take()?;
         let before = d.related_cache.fingerprint(&d.db);
         let mut disk = std::mem::take(&mut self.steps_ui.disk);
+        disk.open = open_paths;
         disk.folder = d
             .path
             .as_ref()
@@ -6786,6 +6794,7 @@ impl App {
         self.spell_frame();
         self.spelling_dialogs(&ctx);
         self.containers_dialog(&ctx);
+        self.container_question(&ctx);
         self.manage_themes_dialog(&ctx);
         self.print_dialog(&ctx);
         self.page_setup_dialog(&ctx);
@@ -7376,6 +7385,7 @@ fn main() -> eframe::Result {
     calc::functions::read_system_locale();
     let mut app = App::default();
     let start = prefs::get();
+    script_ui::clear_old_prints(&std::env::temp_dir());
     if let Some(p) = std::env::args_os().nth(1) {
         app.open_path(std::path::Path::new(&p));
     } else if start.flag("open_at_start") && !start.value("start_file").is_empty() {

@@ -745,15 +745,15 @@ impl App {
             let _ = ctx;
             // Our own name in the temporary folder: nothing of the user's
             // goes on a command line.
-            // ponytail: the file stays for the viewer; the OS cleans the
-            // temporary folder.
-            let n = PRINT_JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let path = std::env::temp_dir()
-                .join(format!("basecraft-print-{}-{n}.pdf", std::process::id()));
-            if let Err(e) = std::fs::write(&path, &bytes) {
-                self.error = Some(e.to_string());
-                return;
-            }
+            let dir = std::env::temp_dir();
+            clear_old_prints(&dir);
+            let path = match write_print(&dir, &bytes) {
+                Ok(path) => path,
+                Err(e) => {
+                    self.error = Some(e.to_string());
+                    return;
+                }
+            };
             if let Err(e) = print_file(&path, dialog) {
                 self.error = Some(e);
             }
@@ -1201,6 +1201,48 @@ fn pick_folder(_title: &str) -> Answer {
 #[cfg(not(target_arch = "wasm32"))]
 static PRINT_JOBS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// A new file of `dir` for the viewer to print, for this user only.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_print(dir: &std::path::Path, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    loop {
+        let n = PRINT_JOBS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = dir.join(format!("basecraft-print-{}-{n}.pdf", std::process::id()));
+        match o.open(&path) {
+            Ok(mut f) => {
+                std::io::Write::write_all(&mut f, bytes)?;
+                return Ok(path);
+            }
+            // Of an earlier run that had this number.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Removes the printed files of `dir` older than an hour: they hold records
+/// in clear. At each print and each start.
+// ponytail: nothing tells when the viewer is done with one, so the last
+// ones stay until then.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn clear_old_prints(dir: &std::path::Path) {
+    let old = std::time::Duration::from_secs(3600);
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        let aged = || e.metadata().ok()?.modified().ok()?.elapsed().ok();
+        if name.starts_with("basecraft-print-")
+            && name.ends_with(".pdf")
+            && aged().is_some_and(|a| a > old)
+        {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Hands a PDF to the OS, with no shell parsing a user's text (the path
 /// is BaseCraft's own temporary file, passed as one argument or, to
 /// PowerShell, in an environment variable):
@@ -1299,4 +1341,30 @@ pub(crate) fn open_url(url: &str) -> bool {
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn open_url(url: &str) -> bool {
     web_sys::window().is_some_and(|w| w.open_with_url_and_target(url, "_blank").is_ok())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod print_file_tests {
+    /// The printed PDFs hold records in clear: those older than an hour
+    /// go, the new one and other files stay.
+    #[test]
+    fn old_printed_files_are_removed() {
+        let dir = std::env::temp_dir().join(format!("basecraft-prints-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = super::write_print(&dir, b"old").unwrap();
+        let other = dir.join("report.pdf");
+        std::fs::write(&other, b"other").unwrap();
+        let hours = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        for f in [&old, &other] {
+            let f = std::fs::File::options().write(true).open(f).unwrap();
+            f.set_modified(hours).unwrap();
+        }
+        let new = super::write_print(&dir, b"new").unwrap();
+        super::clear_old_prints(&dir);
+        assert_eq!(
+            [&old, &other, &new].map(|f| f.exists()),
+            [false, true, true]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

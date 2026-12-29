@@ -45,11 +45,15 @@ fn damaged() -> Vec<u8> {
     f
 }
 
-fn cli(args: &[&str]) -> (bool, Json) {
-    let o = Command::new(env!("CARGO_BIN_EXE_basecraft-cli"))
+fn output(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_basecraft-cli"))
         .args(args)
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+fn cli(args: &[&str]) -> (bool, Json) {
+    let o = output(args);
     (
         o.status.success(),
         serde_json::from_slice(&o.stdout).unwrap(),
@@ -180,4 +184,44 @@ fn log_time_from_unix() {
     assert_eq!(t.to_string(), "2025-12-01 14:57:58.592 +0100");
     let t = LogTime::from_unix_millis(-1, 0);
     assert_eq!(t.to_string(), "1969-12-31 23:59:59.999 +0000");
+}
+
+/// A file whose container files go to a folder elsewhere on the disk:
+/// named in a warning and left alone, unless given with
+/// `--container-folder`.
+#[test]
+fn container_folders_elsewhere_are_given_on_the_command_line() {
+    let root = std::env::temp_dir().join(format!("basecraft-cfolder-{}", std::process::id()));
+    let (dir, elsewhere) = (root.join("db"), root.join("elsewhere"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fmp12/tests/fixtures/secure/plain/sec.fmp12"
+    );
+    let mut b = std::fs::read(fixture).unwrap();
+    let table = engine::Database::load(&fmp12::File::from_bytes(b.clone()).unwrap())
+        .unwrap()
+        .tables[0]
+        .name
+        .clone();
+    let base = format!("{}/", elsewhere.display()).replace('\\', "/");
+    fmstore::containers::set_base_folder(&mut b, Some(&base), Layout::default()).unwrap();
+    let (db, new) = (dir.join("sec.fmp12"), dir.join("new.txt"));
+    std::fs::write(&db, b).unwrap();
+    std::fs::write(&new, "a new file").unwrap();
+    let value = format!("Photo=@{}", new.display());
+    let args = ["new", db.to_str().unwrap(), &table, &value, "--in-place"];
+    let o = output(&args);
+    let warned = |o: &std::process::Output| {
+        String::from_utf8_lossy(&o.stderr).contains("--container-folder")
+    };
+    assert!(o.status.success() && warned(&o), "{o:?}");
+    assert!(!elsewhere.exists());
+    // Another content: the first one is in the database.
+    std::fs::write(&new, "another file").unwrap();
+    let flag = ["--container-folder", elsewhere.to_str().unwrap()];
+    let o = output(&[&args[..], &flag].concat());
+    assert!(o.status.success() && !warned(&o), "{o:?}");
+    assert!(elsewhere.exists());
+    std::fs::remove_dir_all(&root).unwrap();
 }

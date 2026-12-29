@@ -471,9 +471,7 @@ impl State {
         #[cfg(not(target_arch = "wasm32"))]
         let db = {
             let mut db = db;
-            if let Some(dir) = path.parent() {
-                db.read_external_containers(dir);
-            }
+            crate::containers_ui::read_outside(&mut db, &path);
             db
         };
         self.sources.insert(key, Source::new(path, file, &db));
@@ -1033,9 +1031,7 @@ impl App {
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if let Some(dir) = path.parent() {
-                fresh.read_external_containers(dir);
-            }
+            crate::containers_ui::read_outside(&mut fresh, &path);
             self.disk.close();
             self.disk.saw(&path, file.bytes());
         }
@@ -1112,10 +1108,8 @@ impl App {
             {
                 a.opened_from_login(db);
                 a.external.login.clone_from(&self.external.login);
-                if let Some(d) = a.doc.as_mut()
-                    && let Some(dir) = path.parent()
-                {
-                    d.db.read_external_containers(dir);
+                if let Some(d) = a.doc.as_mut() {
+                    crate::containers_ui::read_outside(&mut d.db, &path);
                 }
             }
             a.win.z = script::stack_stamp();
@@ -1172,9 +1166,7 @@ impl App {
             match d.db.reload_foreign(source, &file) {
                 Ok(mut db) => {
                     #[cfg(not(target_arch = "wasm32"))]
-                    if let Some(dir) = s.path.parent() {
-                        db.read_external_containers(dir);
-                    }
+                    crate::containers_ui::read_outside(&mut db, &s.path);
                     #[cfg(target_arch = "wasm32")]
                     let _ = &mut db;
                     (s.leads, s.full_access) = (db.deletes_further(), db.own_full_access());
@@ -1584,8 +1576,8 @@ impl App {
         }
         let Some(d) = self.doc.as_ref() else { return };
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(dir) = path.and_then(Path::parent) {
-            db.read_external_containers(dir);
+        if let Some(path) = path {
+            crate::containers_ui::read_outside(&mut db, path);
         }
         #[cfg(target_arch = "wasm32")]
         let _ = &mut db;
