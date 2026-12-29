@@ -1,8 +1,8 @@
-//! APP-11 v1.2 §2.3: styled field values.
+//! APP-11 v1.3 §2.3: styled field values.
 //!
 //! A value with at least one style attribute is a node under its field
-//! key: `00` the 12-byte STO-04 header whose third word is 4 + 1 (character
-//! runs) + 2 (paragraph runs), `01`… the text (XOR-5A, unchanged by the
+//! key: `00` the 12-byte STO-04 header whose third word is 1 (character runs)
+//! + 2 (paragraph runs) + 4 for a simple text ([`Styled::flags`]), `01`… the text (XOR-5A, unchanged by the
 //! style), and the sub-node `FF`: `01` the character runs, `02` the
 //! paragraph runs. A run table is R, R × (first character, style index),
 //! S, S × (use count, record length, record), all big-endian.
@@ -356,10 +356,10 @@ pub fn decode_runs<const N: usize>(b: &[u8]) -> Option<Vec<(u32, [u8; N])>> {
 }
 
 /// The (byte length, flags) of a styled node's header: 12 bytes, third
-/// word 5, 6 or 7.
+/// word 1, 2 or 3, + 4 or not.
 pub fn styled_header(h: &[u8]) -> Option<(usize, u32)> {
     let be = |i: usize| u32::from_be_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
-    (h.len() == 12 && matches!(be(8), 5..=7)).then(|| (be(0) as usize, be(8)))
+    (h.len() == 12 && matches!(be(8), 1..=3 | 5..=7)).then(|| (be(0) as usize, be(8)))
 }
 
 fn join(at: &[Key], rest: &[&[u8]]) -> FullKey {
@@ -438,10 +438,14 @@ impl Styled {
             && self.paras.iter().all(|(_, s)| s.mask() == 0)
     }
 
-    /// The header's third word: 4, + 1 with character runs, + 2 with
-    /// paragraph runs.
+    /// The header's third word: 1 with character runs, + 2 with paragraph
+    /// runs, + 4 when every character is below U+01AA and none is a line
+    /// feed (STO-D2 R5, R6; APP-11 v1.3 saw `prix 10 €` bold with 1).
     pub fn flags(&self) -> u32 {
-        4 + u32::from(!self.chars.is_empty()) + 2 * u32::from(!self.paras.is_empty())
+        let simple = |c: char| c < '\u{1AA}' && c != '\n';
+        4 * u32::from(self.text.chars().all(simple))
+            + u32::from(!self.chars.is_empty())
+            + 2 * u32::from(!self.paras.is_empty())
     }
 
     /// The leaf items of the value at full key `at`: the plain text's

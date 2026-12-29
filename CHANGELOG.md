@@ -8,6 +8,8 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- **A text with a style and a curly quote, a euro sign or another character outside
+  the Latin alphabets, saved by FileMaker, showed as an empty field.**
 - In Table View, Preview, Print and Save as PDF show the table, with its headings on
   every page, instead of the layout's form (#8, thanks to @rhaksw).
 
