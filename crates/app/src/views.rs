@@ -8,12 +8,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{self, Stroke};
 use engine::Order;
-use fmp12::layouts::Layout;
+use fmp12::layouts::{Bounds, Layout, LayoutObject, Part, field_flags, kind, part};
+use fmp12::schema::DataType;
+use fmp12::theme::{self, Length, ObjectStyle, PropsExt, Rgba, Unit, Value, prop};
 
 use crate::chrome::{self, rgb};
 use crate::look::Look;
 use crate::menus::context;
-use crate::{App, i18n, tr};
+use crate::{App, Doc, i18n, tr};
 
 pub fn tv(key: &'static str) -> &'static str {
     if !i18n::french() {
@@ -55,6 +57,117 @@ const PLUS: f32 = 16.0;
 /// What a click in the header does, once the table is drawn.
 type Action = Box<dyn FnOnce(&mut App)>;
 
+/// FileMaker's default widths: 75 for numbers, 120 for the rest.
+fn default_width(num: bool) -> f32 {
+    if num { 75.0 } else { 120.0 }
+}
+
+impl State {
+    /// The width of field `f`'s column on layout `lid`.
+    fn width(&self, lid: u32, f: u32, num: bool) -> f32 {
+        let dragged = self.widths.get(&(lid, f)).copied();
+        dragged.unwrap_or(default_width(num))
+    }
+}
+
+/// The layout object, by its place, that gives a column its font: field
+/// `f`'s, else the first field's.
+fn column_object(layout: &Layout, f: Option<u32>) -> Option<usize> {
+    let first = |f: Option<u32>| {
+        layout
+            .objects
+            .iter()
+            .position(|o| o.kind == 1 && f.is_none_or(|f| o.field.is_some_and(|x| x.1 as u32 == f)))
+    };
+    first(f).or_else(|| first(None))
+}
+
+/// The portals' fields of other tables than `t`: (occurrence, field,
+/// title), and the widths of their columns.
+fn related_columns(d: &Doc, t: u32, layout: &Layout) -> (Vec<(u32, u32, String)>, Vec<f32>) {
+    let mut related: Vec<(u32, u32, String)> = Vec::new();
+    let mut widths = Vec::new();
+    let mut fields: Vec<_> = layout.objects.iter().filter(|o| o.kind == 1).collect();
+    fields.sort_by(|a, b| {
+        let (a, b) = (layout.absolute(a), layout.absolute(b));
+        a.left.total_cmp(&b.left).then(a.top.total_cmp(&b.top))
+    });
+    for o in fields {
+        let Some((to, f, _)) = o.field else { continue };
+        let to = (to & 0xFFF) as u32;
+        let Some(rt) = d.db.table_of(to).filter(|x| x.id != t) else {
+            continue;
+        };
+        let Some(field) = rt.fields.iter().find(|x| x.id == f as u32) else {
+            continue;
+        };
+        if !related.iter().any(|r| r.0 == to && r.1 == f as u32) {
+            related.push((to, f as u32, format!("::{}", field.name)));
+            widths.push(default_width(field.data_type == DataType::Number));
+        }
+    }
+    (related, widths)
+}
+
+/// `layout` in Table view on paper, without its columns: the row of their
+/// titles, on every page, and a row per record. 🔸 Not observed in
+/// FileMaker: the titles on every page (a leading grand summary would print
+/// them once), the columns past the paper's width cut like a wide layout's,
+/// and the layout's own header and footer left out, as on screen.
+pub(crate) fn paper_rows(layout: &Layout) -> Layout {
+    let line = |side| paper_line(side).to_vec();
+    let fill = (theme::SELF, prop::BACKGROUND_COLOR, ink(0xE1E1E1));
+    let row = |kind, top: f32, height: f32, rules: Vec<Rule>| Part {
+        kind,
+        top: top.into(),
+        height: height.into(),
+        style_raw: paper_style(&rules),
+        ..Default::default()
+    };
+    Layout {
+        width: 0.0,
+        parts: vec![
+            row(
+                part::HEADER,
+                0.0,
+                HEAD,
+                [line(0), line(2), vec![fill]].concat(),
+            ),
+            row(part::BODY, HEAD, ROW, line(2)),
+        ],
+        objects: Vec::new(),
+        ..layout.clone()
+    }
+}
+
+/// A style's element, property and value.
+type Rule = (u32, u32, Value);
+
+/// A style of `rules` alone, whatever the theme.
+fn paper_style(rules: &[Rule]) -> Vec<u8> {
+    rules.iter().fold(Vec::new(), |s, (element, p, v)| {
+        theme::with_local_prop(&s, *element, theme::NORMAL, *p, Some(v))
+    })
+}
+
+/// The table's line on a side: 0 top, 1 right, 2 bottom, 3 left.
+fn paper_line(side: u32) -> [Rule; 2] {
+    [
+        (theme::SELF, prop::BORDER_WIDTH + side, points(1.0)),
+        (theme::SELF, prop::BORDER_COLOR + side, ink(0xBABABA)),
+    ]
+}
+
+fn points(value: f64) -> Value {
+    let unit = Unit::Pt;
+    Value::Length(Length { value, unit })
+}
+
+fn ink(hex: u32) -> Value {
+    let [_, r, g, b] = hex.to_be_bytes().map(|c| f32::from(c) / 255.0);
+    Value::Color(Rgba { r, g, b, a: 1.0 })
+}
+
 impl App {
     /// The table view's columns: the layout's fields of its table, left
     /// to right, then the fields added, without the hidden ones.
@@ -82,6 +195,93 @@ impl App {
         let mut seen = BTreeSet::new();
         v.retain(|f| seen.insert(*f) && !self.views.hidden.contains(&(layout.id, *f)));
         v
+    }
+
+    /// `layout` as Preview, Print and PDF lay it out in Table view: the
+    /// table's columns, in their widths and fonts, on [`paper_rows`]. A cell
+    /// shows its value as entered, on one line.
+    pub(crate) fn table_on_paper(&self, t: u32, layout: &Layout) -> Layout {
+        let mut paper = paper_rows(layout);
+        let Some(d) = self.doc.as_ref() else {
+            return paper;
+        };
+        let own = self.table_columns(t, layout).into_iter().map(|f| {
+            let field = d.db.table(t).and_then(|x| x.field(f));
+            let num = field.is_some_and(|x| x.data_type == DataType::Number);
+            let title = field.map(|x| x.name.clone()).unwrap_or_default();
+            let to = (layout.table_occurrence & 0xFFF) as u32;
+            ((to, f, title), self.views.width(layout.id, f, num))
+        });
+        let (related, widths) = related_columns(d, t, layout);
+        let theme = theme::of_layout(&d.db.themes, layout);
+        for ((to, f, title), width) in own.chain(related.into_iter().zip(widths)) {
+            let like = column_object(layout, Some(f)).and_then(|i| layout.objects.get(i));
+            let look = like.zip(theme.as_deref()).map(|(o, th)| {
+                let style = ObjectStyle::parse(&o.style_raw);
+                [theme::SELF, theme::TEXT].map(|e| th.resolve(&style, e, theme::NORMAL))
+            });
+            let [look, text] = look.unwrap_or_default();
+            let size = (look.length(prop::FONT_SIZE)).map_or(12.0, |x| x.pt(12.0, 12.0));
+            let mut font = vec![
+                (theme::SELF, prop::FONT_SIZE, points(size)),
+                (theme::SELF, prop::COLOR, ink(0x282828)),
+            ];
+            let family = text.get(&prop::FONT_FAMILY);
+            if let Some(v) = family.or(look.get(&prop::FONT_FAMILY)) {
+                font.push((theme::SELF, prop::FONT_FAMILY, v.clone()));
+            }
+            font.extend(paper_line(1));
+            if paper.width == 0.0 {
+                font.extend(paper_line(3));
+            }
+            let (left, right) = (paper.width, paper.width + f64::from(width));
+            paper.width = right;
+            let mut cell = |p: usize, own: &[Rule], o: LayoutObject| {
+                let (top, height) = (paper.parts[p].top, paper.parts[p].height);
+                paper.objects.push(LayoutObject {
+                    id: paper.objects.len() as u64 + 1,
+                    bounds: Bounds {
+                        top,
+                        left,
+                        bottom: top + height,
+                        right,
+                    },
+                    style_raw: paper_style(&[&font, own].concat()),
+                    ..o
+                });
+            };
+            // The title's words that fit on one line, in the middle.
+            let gap = (f64::from(HEAD) - fmstore::pdf::LEADING * size) / 2.0;
+            let room = |side| {
+                let gap = points(gap.max(0.0));
+                (theme::INNER_BORDER, prop::PADDING + side, gap)
+            };
+            let centre = (theme::SELF, prop::TEXT_ALIGN, Value::Enum(2));
+            let title = LayoutObject {
+                kind: kind::TEXT,
+                text: Some(title),
+                text_flags: Some(fmstore::layouts::TEXT_WRAP),
+                ..Default::default()
+            };
+            cell(0, &[centre, room(0), room(2)], title);
+            // (Two tables' fields can have the same id.)
+            let table = |to: u32| d.db.table_of(to).map(|x| x.id);
+            let concealed = layout.objects.iter().any(|o| {
+                let of = |x: (u64, u64, u64)| (table((x.0 & 0xFFF) as u32), x.1 as u32);
+                o.field.is_some_and(|x| of(x) == (table(to), f)) && crate::controls::concealed(o)
+            });
+            let value = LayoutObject {
+                kind: kind::FIELD,
+                field: Some((0x104000 | u64::from(to), u64::from(f), 1)),
+                field_flags: if concealed { field_flags::CONCEALED } else { 0 },
+                format: Some(fmp12::formats::Format::new_default()),
+                ..Default::default()
+            };
+            cell(1, &[], value);
+        }
+        // Painted from the last to the first: read from left to right.
+        paper.objects.reverse();
+        paper
     }
 
     /// Records › Sort by a column header (ascending, then descending).
@@ -142,18 +342,7 @@ impl App {
                 (f.id, (f.name.clone(), read, num))
             })
             .collect();
-        // The font and ink of a field's layout object (else the first
-        // field's), for its column.
-        let look = |f: Option<u32>| {
-            let i = layout
-                .objects
-                .iter()
-                .position(|o| {
-                    o.kind == 1 && f.is_none_or(|f| o.field.is_some_and(|x| x.1 as u32 == f))
-                })
-                .or_else(|| layout.objects.iter().position(|o| o.kind == 1));
-            i.and_then(|i| looks.get(i))
-        };
+        let look = |f: Option<u32>| column_object(layout, f).and_then(|i| looks.get(i));
         let field_look = |f: Option<u32>| {
             let lk = look(f);
             let family = lk
@@ -167,42 +356,11 @@ impl App {
             (family, egui::FontId::new(size, ff), size)
         };
         let layout_to = (layout.table_occurrence & 0xFFF) as u32;
-        // The portals' fields of other tables: (occurrence, field, title).
-        let mut related: Vec<(u32, u32, String)> = Vec::new();
-        let mut fields: Vec<_> = layout.objects.iter().filter(|o| o.kind == 1).collect();
-        fields.sort_by(|a, b| {
-            let (a, b) = (layout.absolute(a), layout.absolute(b));
-            a.left.total_cmp(&b.left).then(a.top.total_cmp(&b.top))
-        });
-        for o in fields {
-            let Some((to, f, _)) = o.field else { continue };
-            let to = (to & 0xFFF) as u32;
-            let Some(rt) = d.db.table_of(to).filter(|x| x.id != t) else {
-                continue;
-            };
-            let Some(field) = rt.fields.iter().find(|x| x.id == f as u32) else {
-                continue;
-            };
-            if !related.iter().any(|r| r.0 == to && r.1 == f as u32) {
-                related.push((to, f as u32, format!("::{}", field.name)));
-            }
-        }
-        let rel_num: Vec<bool> = related
-            .iter()
-            .map(|(to, f, _)| {
-                d.db.table_of(*to)
-                    .and_then(|x| x.fields.iter().find(|y| y.id == *f))
-                    .is_some_and(|y| y.data_type == fmp12::schema::DataType::Number)
-            })
+        let (related, rel_widths) = related_columns(d, t, layout);
+        let num = |f: &u32| names.get(f).is_some_and(|n| n.2);
+        let widths: Vec<f32> = (cols.iter())
+            .map(|f| self.views.width(lid, *f, num(f)))
             .collect();
-        // FileMaker's default widths: 75 for numbers, 120 for the rest.
-        let default = |num: bool| if num { 75.0 } else { 120.0 };
-        let width = |s: &State, f: u32| {
-            let num = names.get(&f).is_some_and(|n| n.2);
-            s.widths.get(&(lid, f)).copied().unwrap_or(default(num))
-        };
-        let widths: Vec<f32> = cols.iter().map(|f| width(&self.views, *f)).collect();
-        let rel_widths: Vec<f32> = rel_num.iter().map(|n| default(*n)).collect();
         let total_w = widths.iter().sum::<f32>() + rel_widths.iter().sum::<f32>();
         let mut action: Option<Action> = None;
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
