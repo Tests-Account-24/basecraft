@@ -436,7 +436,8 @@ fn schema_edits_round_trip() {
             c.field_type,
             FieldType::Calculated {
                 formula: format!("Number & {}::Renamed by BaseCraft", first_to.name),
-                stored: true,
+                // CAL-03 §2.2: it uses a related field.
+                stored: false,
                 context: None,
                 skip_empty: false,
             }

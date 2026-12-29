@@ -479,6 +479,13 @@ pub fn name_key(name: &str) -> Option<Vec<u8>> {
     Some(p)
 }
 
+/// The name index key of `name`: [`name_key`], or for a name with a
+/// character not in this table (Chinese, Hebrew…) `fmstore`'s weights
+/// (REC-03c §2.2, no accents).
+pub fn catalog_key(name: &str) -> Vec<u8> {
+    name_key(name).unwrap_or_else(|| fmstore::tables::collation_key(name).0)
+}
+
 /// Key of a field in the field catalog's second index `[T].[3].[1].[6]`:
 /// field type, data type × 4 (+1 when global), then the name key without
 /// its tertiary part.
@@ -489,7 +496,7 @@ pub fn field_type_key(kind: u8, data_type: u8, global: bool, name: &str) -> Opti
 /// `prefix`, then the name key without its tertiary part: the key of the
 /// catalogs' second indexes (fields by type, value lists by source).
 pub fn index_key(prefix: &[u8], name: &str) -> Option<Vec<u8>> {
-    let k = name_key(name)?;
+    let k = catalog_key(name);
     // Primary weights end at the first 00 00 on an even offset.
     let mut i = 0;
     while k.get(i..i + 2)? != [0, 0] {
