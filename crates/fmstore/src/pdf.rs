@@ -1992,7 +1992,7 @@ pub fn write_pdf(
 /// new font set, the old `/Pages` rewritten with a `/Parent`, a node for
 /// the new pages, a new root `/Pages`, a new `/Catalog` (the old one's
 /// entries, `/OpenAction` unchanged) and `/Info`; `/Prev` and `/ID`
-/// (first value kept).
+/// (first value kept). Refused for what [`appendable`] refuses.
 pub fn append_pdf(
     old: &[u8],
     pages: &[PdfPage],
@@ -2000,12 +2000,7 @@ pub fn append_pdf(
     fonts: &[Font],
     opts: &PdfOptions,
 ) -> Result<Vec<u8>, &'static str> {
-    const BAD: &str = "unreadable PDF";
-    let rd = PdfReader::parse(old).ok_or(BAD)?;
-    let mut end = find_last(old, b"%%EOF").ok_or(BAD)? + 5;
-    while end < old.len() && matches!(old[end], b'\r' | b'\n') {
-        end += 1;
-    }
+    let (rd, end) = appendable(old).ok_or(BAD)?;
     let mut fonts = fonts_of(fonts)?;
     let size = rd.get("Size").and_then(PdfObj::int).ok_or(BAD)?;
     let root_ref = rd.get("Root").and_then(PdfObj::reference).ok_or(BAD)?;
@@ -2032,9 +2027,17 @@ pub fn append_pdf(
     let mut w = Writer {
         buf,
         offsets: BTreeMap::new(),
-        // Room above for the new objects.
+        // Room above for the new objects, clear of the old ones even when
+        // `/Size` is wrong.
         next: u32::try_from(size)
             .ok()
+            .map(|n| {
+                n.max(
+                    rd.xref
+                        .last_key_value()
+                        .map_or(0, |x| x.0.saturating_add(1)),
+                )
+            })
             .filter(|n| *n < u32::MAX / 2)
             .ok_or(BAD)?,
     };
@@ -2073,6 +2076,26 @@ pub fn append_pdf(
             ("Prev", rd.startxref.to_string()),
         ],
     ))
+}
+
+const BAD: &str = "unreadable PDF";
+
+/// Whether [`append_pdf`] can add pages to `old` and lose none: a PDF it
+/// reads, whole and not protected ([`PdfReader::pages`]), with nothing after
+/// its end. Its reader, and where its end is.
+pub fn appendable(old: &[u8]) -> Option<(PdfReader<'_>, usize)> {
+    let rd = PdfReader::parse(old)?;
+    rd.pages()?;
+    let mut end = find_last(old, b"%%EOF")? + 5;
+    let after = &old[end..];
+    // (An update cut short has a `startxref`, or objects, after it.)
+    if end < find_last(old, b"startxref")? || !after.iter().all(|b| b"\0\t\n\x0c\r ".contains(b)) {
+        return None;
+    }
+    while end < old.len() && matches!(old[end], b'\r' | b'\n') {
+        end += 1;
+    }
+    Some((rd, end))
 }
 
 fn find_last(h: &[u8], n: &[u8]) -> Option<usize> {
@@ -2458,6 +2481,40 @@ impl<'a> PdfReader<'a> {
             trailer: trailer?,
             startxref,
         })
+    }
+
+    /// The page objects, in order; `None` for a protected PDF (`/Encrypt`:
+    /// what is copied or added would be in clear among encrypted objects)
+    /// and for a damaged one, whose page tree does not hold the pages it
+    /// counts.
+    pub fn pages(&self) -> Option<Vec<u32>> {
+        if self.get("Encrypt").is_some() {
+            return None;
+        }
+        let root = self.object(self.get("Root")?.reference()?)?;
+        let tree = lookup(root.dict()?, "Pages")?.reference()?;
+        let (mut out, mut seen, mut todo) = (vec![], BTreeSet::new(), vec![tree]);
+        while let Some(n) = todo.pop() {
+            if !seen.insert(n) {
+                return None;
+            }
+            let node = self.object(n)?;
+            let d = node.dict()?;
+            match lookup(d, "Kids") {
+                Some(k) if lookup(d, "Type").and_then(PdfObj::name) != Some("Page") => {
+                    let PdfObj::Array(k) = self.resolve(k)? else {
+                        return None;
+                    };
+                    for k in k.iter().rev() {
+                        todo.push(k.reference()?);
+                    }
+                }
+                _ => out.push(n),
+            }
+        }
+        let count = self.object(tree)?;
+        let count = self.resolve(lookup(count.dict()?, "Count")?)?.int()?;
+        (usize::try_from(count) == Ok(out.len())).then_some(out)
     }
 
     /// A trailer entry.

@@ -3967,11 +3967,12 @@ impl App {
                             || !o.text_runs.is_empty()
                         {
                             let live = o.live_text();
+                            let rank = std::cell::Cell::new(0);
                             let words = |s: &str| {
                                 if !live {
                                     return s.to_string();
                                 }
-                                live_words(doc, &globals, o, s, cto, rec, found_set)
+                                live_words(doc, &globals, o, (s, &rank), cto, rec, found_set)
                             };
                             draw_text(&painter, o, lk, r, words);
                             if let Some(s) = o
@@ -3979,6 +3980,7 @@ impl App {
                                 .as_deref()
                                 .filter(|_| o.kind == fmp12::layouts::kind::TEXT)
                             {
+                                rank.set(0);
                                 chrome::text_node(ui, o, lk, r, || words(s));
                             }
                             continue;
@@ -4028,7 +4030,8 @@ impl App {
         let words = |o: &fmp12::layouts::LayoutObject, cto: u32, rec: Option<usize>| {
             let s = o.text.as_deref().unwrap_or_default();
             if o.live_text() {
-                live_words(doc, &globals, o, s, cto, rec, found_set)
+                let whole = (s, &std::cell::Cell::new(0));
+                live_words(doc, &globals, o, whole, cto, rec, found_set)
             } else {
                 s.to_string()
             }
@@ -4274,18 +4277,19 @@ fn draw_text(
 
 /// Text object `o`'s text `s` as Browse and Find mode show it. LAY-09
 /// §2.2 (M02, M03), v1.11 §2.1.3–§2.1.4: symbols (the page number `?`)
-/// and layout calculations, then merge fields.
+/// and layout calculations (`rank`: [`print::layout_calcs`]), then merge
+/// fields.
 fn live_words(
     doc: &Doc,
     globals: &Globals,
     o: &fmp12::layouts::LayoutObject,
-    s: &str,
+    (s, rank): (&str, &std::cell::Cell<usize>),
     cto: u32,
     rec: Option<usize>,
     found_set: engine::FoundSet,
 ) -> String {
     let s = s.replace("{{1015}}", "?");
-    let s = print::placeholders(&doc.db, o, &s, cto, rec, Some(found_set));
+    let s = print::placeholders(&doc.db, o, (&s, rank), cto, rec, Some(found_set));
     let by_name = o.merges_names();
     merge_fields(doc, globals, &s, by_name, cto, rec, found_set)
 }

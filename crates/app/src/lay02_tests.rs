@@ -531,3 +531,34 @@ fn pop_up_menu_selectable_only() {
     assert_eq!(h.query_all_by_label("S").count(), 0, "no menu");
     assert_eq!(size(&h), "M");
 }
+
+/// LAY-09 §2.1.4: in Browse mode too, each `<<ƒ:…>>` of a text shows the
+/// calculation of its rank when a style run starts between them.
+#[test]
+fn layout_calculations_of_a_styled_text() {
+    let mut app = shop_app();
+    let li = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[li];
+    let mut o = l.objects.iter().find(|o| o.id == 100).unwrap().clone();
+    (o.id, o.kind, o.field) = (900, fmp12::layouts::kind::TEXT, None);
+    o.bounds.right = o.bounds.left + 300.0;
+    o.text = Some("<<ƒ:1>> and <<ƒ:2>>".into());
+    o.text_calcs = vec![tokens("\"one\""), tokens("\"two\"")];
+    // Bold from 0, italic from 7, as stored (FORMAT.md §10).
+    let mut runs: Vec<u8> = [2u32, 0, 0, 7, 1, 2]
+        .iter()
+        .flat_map(|x| x.to_be_bytes())
+        .collect();
+    for (mask, face) in [(0x04u16, 256u16), (0x20, 512)] {
+        runs.extend([1u32, 13].iter().flat_map(|x| x.to_be_bytes()));
+        runs.extend([mask, 0, face, 0].iter().flat_map(|x| x.to_be_bytes()));
+        runs.extend([0; 5]);
+    }
+    o.text_runs = vec![(1, runs)];
+    assert_eq!(o.char_runs().len(), 2, "two style runs");
+    l.objects.push(o);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let shown = painted(&h);
+    assert!(shown.iter().any(|s| s == "one and two"), "{shown:?}");
+}

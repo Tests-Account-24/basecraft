@@ -17,6 +17,9 @@ pub mod picture;
 pub mod raster;
 pub mod svg;
 
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -398,14 +401,12 @@ pub fn paginate(
 
 /// Where `objects`, those of one placed part, print (PRN-01 §2.5, through
 /// `fmstore::paginate::print_objects`), by id, in layout coordinates: one
-/// hidden when printing is left out; one that slides left shrinks to the
-/// width of `text` (`width` measures it in the object's font) and moves
-/// with its left neighbour.
+/// hidden when printing is left out; one that slides left shrinks to
+/// `width` ([`slid_width`]) and moves with its left neighbour.
 fn printed<'a>(
     layout: &Layout,
     objects: impl IntoIterator<Item = &'a LayoutObject>,
-    text: impl Fn(&LayoutObject) -> Option<String>,
-    width: impl Fn(&LayoutObject, &str) -> f64,
+    width: impl Fn(&LayoutObject) -> Option<f64>,
 ) -> std::collections::HashMap<u64, fmp12::layouts::Bounds> {
     let objs: Vec<(&LayoutObject, fmstore::layouts::Object)> = objects
         .into_iter()
@@ -423,16 +424,16 @@ fn printed<'a>(
         })
         .collect();
     let of = |c: &fmstore::layouts::Object| objs.iter().find(|x| x.1.id == c.id).map(|x| x.0);
-    // ponytail: `Measure` sees only the text, so the object being slid is
-    // kept here between the two calls `print_objects` makes for it.
-    let current = std::cell::Cell::new(None);
-    let measure = |s: &str| current.get().map_or(0.0, |o| width(o, s));
+    // ponytail: `Measure` sees only the text, so the width of the object
+    // being slid is kept here between the two calls `print_objects` makes
+    // for it.
+    let current = Cell::new(0.0);
+    let measure = |_: &str| current.get();
     fmstore::paginate::print_objects(
         objs.iter().map(|x| &x.1),
         |c| {
-            let o = of(c)?;
-            current.set(Some(o));
-            text(o)
+            current.set(width(of(c)?)?);
+            Some(String::new())
         },
         &measure,
     )
@@ -710,7 +711,7 @@ impl Ctx<'_> {
     fn merge(
         &self,
         text: &str,
-        calcs: &[Vec<u8>],
+        calcs: (&[Vec<u8>], &Cell<usize>),
         record: Option<usize>,
         group: &[usize],
         body: bool,
@@ -852,9 +853,11 @@ pub fn symbols(
 /// LAY-09 v1.11 §2.1.4: each `<<ƒ:…>>` of `text`, in order, replaced by
 /// the value of the layout calculation of the same rank (`calcs`, the
 /// object's [`fmp12::layouts::LayoutObject::text_calcs`]) for `record`.
+/// `text` may be a piece of the object's text, its pieces given in order:
+/// `rank` counts the calculations of those before it.
 pub fn layout_calcs(
     db: &Database,
-    calcs: &[Vec<u8>],
+    (calcs, rank): (&[Vec<u8>], &Cell<usize>),
     text: &str,
     to: u32,
     record: Option<usize>,
@@ -868,13 +871,12 @@ pub fn layout_calcs(
         found,
         self_value: None,
     };
-    let mut i = 0;
     fmstore::merge::scan(text, |open, inner| {
         if open != '<' || !inner.starts_with('ƒ') {
             return None;
         }
-        let t = calcs.get(i)?;
-        i += 1;
+        let t = calcs.get(rank.get())?;
+        rank.set(rank.get() + 1);
         let v = db
             .eval_tokens_scoped(t, table, to, record, &scope, None)
             .unwrap_or_else(|_| calc::Value::text("?"));
@@ -883,16 +885,17 @@ pub fn layout_calcs(
 }
 
 /// A live text object's placeholders but merge fields: its layout
-/// calculations ([`layout_calcs`]), then its symbols ([`symbols`]).
+/// calculations ([`layout_calcs`], and what `rank` is), then its symbols
+/// ([`symbols`]).
 pub fn placeholders(
     db: &Database,
     o: &fmp12::layouts::LayoutObject,
-    text: &str,
+    (text, rank): (&str, &Cell<usize>),
     to: u32,
     record: Option<usize>,
     found: Option<engine::FoundSet>,
 ) -> String {
-    let t = layout_calcs(db, &o.text_calcs, text, to, record, found);
+    let t = layout_calcs(db, (&o.text_calcs, rank), text, to, record, found);
     symbols(db, &t, to, record, found)
 }
 
@@ -966,6 +969,9 @@ pub struct Out {
     files: std::collections::HashMap<File, Option<File>>,
     /// The pictures of containers stored by reference, by their paths.
     references: std::collections::HashMap<String, Option<File>>,
+    /// What the value lists that depend on no record show for the values
+    /// stored ([`Database::value_list_labels`]).
+    labels: std::collections::HashMap<u32, Option<BTreeMap<String, String>>>,
 }
 
 /// Where text is broken into lines besides `\r` / `\n`.
@@ -1434,6 +1440,25 @@ impl Out {
             let bounds = bounds(r);
             self.shape(Shape::Picture { bounds, data });
         }
+    }
+
+    /// What a field with value list `list` shows for its value `stored` on
+    /// `record`, when the list shows only its second field.
+    fn label(
+        &mut self,
+        ctx: &Ctx,
+        list: u32,
+        record: Option<usize>,
+        stored: &str,
+    ) -> Option<String> {
+        let at = record.map(|r| (ctx.to(), r));
+        let at = ctx.db.value_list_record(list, at);
+        let read = || ctx.db.value_list_labels(list, at);
+        if at.is_some() {
+            return read()?.remove(stored);
+        }
+        let labels = self.labels.entry(list).or_insert_with(read);
+        labels.as_ref()?.get(stored).cloned()
     }
 
     /// What a container field holds, as on screen: its picture at 1 point
@@ -2223,34 +2248,17 @@ fn draw_band(
     // The whole part, cut by the band's clip like a box (PR13).
     let area = (ml, p.top + dy, layout.width.max(1.0), p.height);
     paint_box(out, &plook, area);
-    let at = printed(
-        layout,
-        layout.objects.iter().filter(|o| {
-            let b = layout.absolute(o);
-            band.meets(p, b.top, b.bottom) && !ctx.skipped(o)
-        }),
-        |o| {
-            let s = match ctx.object(o, band.record, group, body)? {
-                Ok(Some(calc::Value::Container(_))) => return None,
-                Ok(v) => v.map(|v| ctx.text(&v)).unwrap_or_default(),
-                Err(no) => return Some(no.into()),
-            };
-            Some(match objects::concealed(o) {
-                true => objects::bullets(&s),
-                false => s,
-            })
-        },
-        |o, s| {
-            let lk = layout
-                .objects
-                .iter()
-                .position(|x| x.id == o.id)
-                .map(|i| &looks[i]);
-            lk.map_or(0.0, |lk| {
-                f64::from(chart::text_width(s, lk.font_size, lk.bold))
-            })
-        },
-    );
+    let here = |o: &LayoutObject| {
+        let b = layout.absolute(o);
+        band.meets(p, b.top, b.bottom) && !ctx.skipped(o)
+    };
+    let widths: std::collections::HashMap<u64, f64> = (layout.objects.iter().zip(looks))
+        .filter(|(o, _)| o.options & fmp12::layouts::SLIDE_LEFT != 0 && here(o))
+        .filter_map(|(o, lk)| Some((o.id, slid_width(out, ctx, o, lk, band.record, group, body)?)))
+        .collect();
+    let at = printed(layout, layout.objects.iter().filter(|o| here(o)), |o| {
+        widths.get(&o.id).copied()
+    });
     // Objects are stored front to back: paint them in reverse.
     for (o, lk) in layout.objects.iter().zip(looks).rev() {
         let Some(ab) = at.get(&o.id) else {
@@ -2416,8 +2424,7 @@ fn draw(
 ) {
     let oc = ctx.at(record);
     let (t, to) = (oc.table, oc.to);
-    // One slid left is as narrow as its value on one line (PRN-01 §2.5),
-    // which that width only estimates.
+    // One slid left is as narrow as its value on one line (PRN-01 §2.5).
     let own = &o.bounds;
     let slid = r.2 + r.3 + 1e-6 < own.right - own.left + own.bottom - own.top;
     let wrap = if slid { Wrap::No } else { Wrap::Field };
@@ -2429,17 +2436,7 @@ fn draw(
         Some(Ok(v)) => v,
         None => None,
     };
-    let shown = value
-        .clone()
-        .unwrap_or_else(|| calc::Value::text(o.text.clone().unwrap_or_default()));
-    let cond;
-    let lk = if o.conditions.is_empty() {
-        lk
-    } else {
-        let style = objects::conditional_style(ctx.db, o, &shown, oc);
-        cond = resolve(ctx.theme, &ObjectStyle::parse(&style));
-        &cond
-    };
+    let lk = &*conditioned(ctx, o, lk, value.as_ref(), record);
     if o.kind == 4 {
         // §2.8.3: from corner to corner, in its style.
         if let Some(b) = lk.borders.iter().find(|s| look::drawn(s)) {
@@ -2462,20 +2459,12 @@ fn draw(
     {
         out.image(p.data(), r);
     }
-    match value.as_ref().filter(|v| !v.is_empty()) {
-        Some(calc::Value::Container(c)) => return out.container(ctx, lk, r, c),
-        Some(v) if objects::concealed(o) => {
-            let s = objects::bullets(&ctx.text(v));
-            return out.text_wrapped(lk, r, &s, wrap);
-        }
-        _ => {}
+    if let Some(calc::Value::Container(c)) = value.as_ref().filter(|v| !v.is_empty()) {
+        return out.container(ctx, lk, r, c);
     }
-    if o.kind == fmp12::layouts::kind::EXTERNAL
-        && let Some(u) = &o.url
-    {
-        // Web viewers print their address (no browser engine here).
-        let url = ctx.db.eval_tokens(u, t, to, record);
-        out.text(lk, r, &url.to_text());
+    if o.kind == fmp12::layouts::kind::EXTERNAL && o.url.is_some() {
+        // No browser engine here: a web viewer prints its box alone. Its
+        // address may hold a key, which is not for who reads the page.
         return;
     }
     if matches!(o.kind, 10 | 14)
@@ -2510,36 +2499,102 @@ fn draw(
         let values = ctx.db.value_list_shown(vl, at);
         return paint_set(out, lk, r, o.display == 4, &values, &checked);
     }
-    let text = if o.field.is_some() {
-        match (&value, &o.format) {
-            (Some(v), Some(f)) => {
-                match format::apply_stored(f, v, ctx.field_stored(o.field, record), &ctx.db.locale)
-                {
-                    Some((s, Some(c))) => {
-                        let mut red = lk.clone();
-                        red.color = look::rgb(c);
-                        out.text_wrapped(&red, r, &s, wrap);
-                        return;
-                    }
-                    Some((s, None)) => s,
-                    None => ctx.text(v),
-                }
-            }
-            (Some(v), None) => ctx.db.plain_text(v),
-            (None, _) => String::new(),
-        }
-    } else if let Some(l) = o.label.as_ref().filter(|_| matches!(o.kind, 10 | 14 | 18)) {
+    if o.field.is_some() {
+        let words = field_words(out, ctx, o, lk, value.as_ref(), record);
+        return paint_words(out, r, &words, wrap);
+    }
+    let text = if let Some(l) = o.label.as_ref().filter(|_| matches!(o.kind, 10 | 14 | 18)) {
         ctx.db.eval_tokens(l, t, to, record).to_text()
     } else if o.text.is_some() {
         // LAY-09 v1.5 §2.5: placeholders are replaced only with the bit.
         if !o.live_text() {
             return paint_styled(out, lk, r, o, str::to_string);
         }
+        let rank = Cell::new(0);
         return paint_styled(out, lk, r, o, |t| {
-            ctx.merge(t, &o.text_calcs, record, group, body, o.merges_names())
+            ctx.merge(
+                t,
+                (&o.text_calcs, &rank),
+                record,
+                group,
+                body,
+                o.merges_names(),
+            )
         });
     } else {
         return;
+    };
+    out.text(lk, r, &text);
+}
+
+/// Object `o`'s look for the `value` it shows on `record`: `lk`, or its
+/// conditional formatting's.
+fn conditioned<'a>(
+    ctx: &Ctx,
+    o: &LayoutObject,
+    lk: &'a Look,
+    value: Option<&calc::Value>,
+    record: Option<usize>,
+) -> Cow<'a, Look> {
+    if o.conditions.is_empty() {
+        return Cow::Borrowed(lk);
+    }
+    let text = || calc::Value::text(o.text.clone().unwrap_or_default());
+    let shown = value.cloned().unwrap_or_else(text);
+    let style = objects::conditional_style(ctx.db, o, &shown, ctx.at(record));
+    Cow::Owned(resolve(ctx.theme, &ObjectStyle::parse(&style)))
+}
+
+/// What a field object shows, in the look it shows it, and its style runs.
+struct Words<'a> {
+    look: Cow<'a, Look>,
+    text: String,
+    styled: Option<engine::Styled>,
+}
+
+/// What field object `o`, no container nor set, shows for `value`.
+fn field_words<'a>(
+    out: &mut Out,
+    ctx: &Ctx,
+    o: &LayoutObject,
+    lk: &'a Look,
+    value: Option<&calc::Value>,
+    record: Option<usize>,
+) -> Words<'a> {
+    let words = |look, text| Words {
+        look,
+        text,
+        styled: None,
+    };
+    let coloured = |c| {
+        let mut l = lk.clone();
+        l.color = look::rgb(c);
+        Cow::Owned(l)
+    };
+    let own = Cow::Borrowed(lk);
+    if let Some(v) = value.filter(|v| !v.is_empty() && objects::concealed(o)) {
+        return words(own, objects::bullets(&ctx.text(v)));
+    }
+    let stored = ctx.field_stored(o.field, record);
+    // SCH-06 §2.3.1: a pop-up menu or drop-down list showing only its
+    // second field names the value there, as Browse mode.
+    if let (1 | 2, Some(list), Some(v)) = (o.display, o.value_list, value) {
+        let label = match stored {
+            Some(s) => out.label(ctx, list, record, s),
+            None => out.label(ctx, list, record, &ctx.text(v)),
+        };
+        if let Some(l) = label {
+            return words(own, l);
+        }
+    }
+    let text = match (value, &o.format) {
+        (Some(v), Some(f)) => match format::apply_stored(f, v, stored, &ctx.db.locale) {
+            Some((s, Some(c))) => return words(coloured(c), s),
+            Some((s, None)) => s,
+            None => ctx.text(v),
+        },
+        (Some(v), None) => ctx.db.plain_text(v),
+        (None, _) => String::new(),
     };
     // PRN-02 v1.6 §2.1a (F30): with placeholder text, an empty field shows
     // its placeholder, evaluated now, in the field's font and size, light
@@ -2548,24 +2603,78 @@ fn draw(
         && ctx.print.appearance == Appearance::Placeholder
         && let Some(ph) = &o.placeholder
     {
-        let s = ctx.db.eval_tokens(ph, t, to, record).to_text();
-        let mut grey = lk.clone();
-        grey.color = look::rgb([0xCC; 3]);
-        out.text_wrapped(&grey, r, &s, wrap);
-        return;
+        let at = ctx.at(record);
+        let s = ctx.db.eval_tokens(ph, at.table, at.to, record).to_text();
+        return words(coloured([0xCC; 3]), s);
     }
     // APP-11: a styled value prints with its runs (shown as stored).
-    if let Some(s) = ctx.field_styled(o.field, record).filter(|s| s.text == text) {
-        let runs = fmp12::layouts::value_char_runs(&s);
-        let aligns = fmp12::layouts::value_paragraph_aligns(&s);
-        let runs = (&runs[..], &aligns[..]);
-        return paint_runs(out, lk, r, &text, runs, wrap, str::to_string);
+    let styled = ctx.field_styled(o.field, record).filter(|s| s.text == text);
+    Words {
+        styled,
+        ..words(own, text)
     }
-    let wrap = match o.field {
-        Some(_) => wrap,
-        None => Wrap::No,
+}
+
+fn paint_words(out: &mut Out, r: Rect, w: &Words, wrap: Wrap) {
+    let Some(s) = &w.styled else {
+        return out.text_wrapped(&w.look, r, &w.text, wrap);
     };
-    out.text_wrapped(lk, r, &text, wrap);
+    let runs = fmp12::layouts::value_char_runs(s);
+    let aligns = fmp12::layouts::value_paragraph_aligns(s);
+    let runs = (&runs[..], &aligns[..]);
+    paint_runs(out, &w.look, r, &w.text, runs, wrap, str::to_string);
+}
+
+/// PRN-01 §2.5: how wide field object `o` is once slid left: its value on
+/// one line as [`draw`] prints it, in the fonts embedded, and the padding
+/// and borders beside it; nothing for an empty one. `None`: as wide as it
+/// is (not a field, a container, 🔸 a checkbox or radio button set).
+fn slid_width(
+    out: &mut Out,
+    ctx: &Ctx,
+    o: &LayoutObject,
+    lk: &Look,
+    record: Option<usize>,
+    group: &[usize],
+    body: bool,
+) -> Option<f64> {
+    if matches!(o.display, 3 | 4) && o.value_list.is_some() {
+        return None;
+    }
+    let value = ctx.object(o, record, group, body)?;
+    let look;
+    let words = match &value {
+        Ok(Some(calc::Value::Container(_))) => return None,
+        Ok(v) => {
+            look = conditioned(ctx, o, lk, v.as_ref(), record);
+            field_words(out, ctx, o, &look, v.as_ref(), record)
+        }
+        Err(no) => Words {
+            look: Cow::Borrowed(lk),
+            text: no.to_string(),
+            styled: None,
+        },
+    };
+    if words.text.is_empty() {
+        return Some(0.0);
+    }
+    // Its lines, drawn nowhere.
+    let from = out.shape_count();
+    paint_words(out, (0.0, 0.0, 0.0, 0.0), &words, Wrap::No);
+    let group = out.pages.last_mut().and_then(|p| p.groups.last_mut())?;
+    let shapes = group.shapes.split_off(from.min(group.shapes.len()));
+    let run = |r: &Run| {
+        let tt = fp::TrueType::parse(&out.fonts.get(r.font)?.data)?;
+        let chars = r.text.chars().filter(|c| !c.is_control());
+        Some(chars.map(|c| fp::run_advance(&tt, r, c)).sum::<f64>())
+    };
+    let line = |s: &Shape| match s {
+        Shape::Block(b) => b.runs.iter().filter_map(run).sum(),
+        _ => 0.0,
+    };
+    let (pad, inset) = (words.look.padding, words.look.insets());
+    let beside = f64::from(pad[1] + inset[1] + pad[3] + inset[3]);
+    Some(shapes.iter().map(line).fold(0.0, f64::max) + beside)
 }
 
 /// An object of a portal row as it prints.

@@ -699,6 +699,8 @@ struct Copy<'a, 'b> {
     objects: &'a mut Vec<PdfObj>,
     /// Source object → document object.
     map: BTreeMap<u32, u32>,
+    /// An object the source has could not be read: the copy would lack it.
+    lost: bool,
 }
 
 impl Copy<'_, '_> {
@@ -722,6 +724,9 @@ impl Copy<'_, '_> {
                     return PdfObj::Ref(m, 0);
                 }
                 let Some(src) = self.rd.object(*n) else {
+                    // (`/XRefStm`: a hybrid file's objects in streams.)
+                    let known = self.rd.xref.contains_key(n);
+                    self.lost |= known || self.rd.get("XRefStm").is_some();
                     return PdfObj::Null;
                 };
                 let m = self.alloc();
@@ -766,7 +771,8 @@ impl PdfDoc {
     }
 
     /// *Ouvrir un PDF*: its pages, version, catalog, `/Info` and first
-    /// `/ID`; `None` when `data` is not a readable PDF.
+    /// `/ID`; `None` when `data` is not a readable PDF, whole and not
+    /// protected.
     pub fn open(data: &[u8], date: String) -> Option<Self> {
         let rd = PdfReader::parse(data)?;
         let version = std::str::from_utf8(data.strip_prefix(b"%PDF-")?.get(..3)?)
@@ -781,12 +787,16 @@ impl PdfDoc {
             rd: &rd,
             objects: &mut doc.objects,
             map,
+            lost: false,
         };
         let catalog = c.dict(cat.dict()?);
         let info = match rd.get("Info").and_then(|i| rd.resolve(i)) {
             Some(PdfObj::Dict(d)) => Some(c.dict(&d)),
             _ => None,
         };
+        if c.lost {
+            return None;
+        }
         doc.catalog = Some(catalog);
         doc.info = info;
         doc.id0 = match rd.get("ID") {
@@ -812,6 +822,7 @@ impl PdfDoc {
     /// Copies `rd`'s pages (numbered first) and what they use; the map
     /// of the objects copied.
     fn copy_pages(&mut self, rd: &PdfReader) -> Option<BTreeMap<u32, u32>> {
+        rd.pages()?;
         let root = rd.get("Root")?.reference()?;
         let tree = rd.object(root)?.get("Pages")?.reference()?;
         let mut found = vec![];
@@ -820,6 +831,7 @@ impl PdfDoc {
             rd,
             objects: &mut self.objects,
             map: BTreeMap::from([(tree, PAGES)]),
+            lost: false,
         };
         let nums: Vec<u32> = found
             .iter()
@@ -839,6 +851,9 @@ impl PdfDoc {
             );
             d.push(("Parent".into(), PdfObj::Ref(PAGES, 0)));
             c.set(m, PdfObj::Dict(d));
+        }
+        if c.lost {
+            return None;
         }
         let map = c.map;
         self.pages.extend(nums);

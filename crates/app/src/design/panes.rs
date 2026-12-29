@@ -85,6 +85,9 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         "All objects above" => "Tous les objets au-dessus",
         "Only objects directly above" => "Objets juste au-dessus uniquement",
         "Also resize enclosing part" => "Redimensionner également l'élément encadrant",
+        "Kept in the file for FileMaker. BaseCraft does not yet apply it in Preview, printing or PDF." => {
+            "Conservé dans le fichier pour FileMaker. BaseCraft ne l'applique pas encore en prévisualisation, à l'impression ni en PDF."
+        }
         "Show grid" => "Afficher la grille",
         "Major grid spacing:" => "Espacement grille principale :",
         "Minor steps:" => "Incréments grille secondaire :",
@@ -2258,6 +2261,13 @@ impl Designer {
             .inner
         {
             set = Some((ly::RESIZE_PART, on));
+        }
+        for (k, area) in [at(o, [21.0, 682.0, 163.0, 15.0]), r]
+            .into_iter()
+            .enumerate()
+        {
+            ui.interact(area, ui.scope_id().with(("slide_up_note", k)), egui::Sense::hover())
+                .on_hover_text(t("Kept in the file for FileMaker. BaseCraft does not yet apply it in Preview, printing or PDF."));
         }
         let mut on = obj.options & HIDE_WHEN_PRINTING != 0;
         if check(

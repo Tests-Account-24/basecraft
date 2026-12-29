@@ -7312,3 +7312,53 @@ fn disable_script_triggers() {
     assert_eq!(global(&h, "$$n").as_deref(), Some("1"));
     i18n::set_french(None);
 }
+
+/// Save Records as PDF appended to a PDF already there: one that cannot be
+/// added to (protected, cut short, no PDF, not readable) keeps its bytes,
+/// error 830 (SCR-23 §2.5); a whole one gets the pages; none, a new file.
+#[test]
+fn appending_never_harms_the_pdf_there() {
+    use script::Answer;
+    let mut app = shop_app();
+    let c = crate::script_ui::PrintChoice::default();
+    let dir = std::env::temp_dir().join(format!("bc_append_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("there.pdf");
+    let ctx = egui::Context::default();
+    let to =
+        |p: &std::path::Path, app: &mut App| app.save_pdf_as(&ctx, p.to_str(), false, true, &c);
+    assert!(matches!(to(&path, &mut app), Answer::Continue), "a new one");
+    let whole = std::fs::read(&path).unwrap();
+    let pages = |b: &[u8]| {
+        fmstore::pdf::PdfReader::parse(b)
+            .unwrap()
+            .pages()
+            .unwrap()
+            .len()
+    };
+    let one = pages(&whole);
+    let at = whole.windows(7).rposition(|w| w == b"trailer").unwrap();
+    let open = at + 2 + whole[at..].windows(2).position(|w| w == b"<<").unwrap();
+    let mut protected = whole.clone();
+    protected.splice(open..open, *b"/Encrypt 9 0 R ");
+    let rd = fmstore::pdf::PdfReader::parse(&protected).unwrap();
+    assert!(rd.get("Encrypt").is_some());
+    let half = whole[..whole.len() / 2].to_vec();
+    for old in [protected, half, b"some text".to_vec(), Vec::new()] {
+        std::fs::write(&path, &old).unwrap();
+        assert!(matches!(to(&path, &mut app), Answer::Error(830)));
+        assert!(app.error.take().is_some(), "said");
+        assert!(std::fs::read(&path).unwrap() == old, "left as it was");
+    }
+    // What cannot be read is not taken for no file.
+    assert!(matches!(to(&dir, &mut app), Answer::Error(830)));
+    app.error = None;
+    std::fs::write(&path, &whole).unwrap();
+    assert!(matches!(to(&path, &mut app), Answer::Continue));
+    let both = std::fs::read(&path).unwrap();
+    assert!(both.starts_with(&whole[..whole.len() - 2]));
+    assert_eq!(pages(&both), 2 * one);
+    let left = std::fs::read_dir(&dir).unwrap().count();
+    assert_eq!(left, 1, "no temporary file");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
