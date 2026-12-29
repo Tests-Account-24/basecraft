@@ -43,10 +43,16 @@ cal15_functions! {
 
 // ---- Get() flags that need no database -----------------------------------------
 
-fn now_utc_micros() -> i128 {
-    let since = web_time::SystemTime::now()
+/// The time since 1970-01-01 00:00 UTC, on the browser's clock in the web
+/// build: what its application gives [`fmlocale::set_clock`].
+pub fn unix_now() -> std::time::Duration {
+    web_time::SystemTime::now()
         .duration_since(web_time::UNIX_EPOCH)
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+fn now_utc_micros() -> i128 {
+    let since = unix_now();
     let epoch = (day_number(1970, 1, 1) - 1) as i128 * 86_400_000_000;
     epoch + since.as_micros() as i128
 }

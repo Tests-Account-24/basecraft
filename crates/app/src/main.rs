@@ -7517,6 +7517,8 @@ fn log_failure(log: &std::path::Path, why: &str) {
 #[cfg(target_arch = "wasm32")]
 fn main() {
     use wasm_bindgen::JsCast;
+    // Before anything reads a clock: std's panics here.
+    calc::functions::set_clock(calc::functions::unix_now);
     calc::functions::read_system_locale();
     // index.html's "Loading BaseCraft…" line: removed once the app runs,
     // replaced by the reason when it cannot start.

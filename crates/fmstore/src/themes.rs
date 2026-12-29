@@ -881,9 +881,7 @@ pub fn write_theme(
 /// timestamp index key, whole seconds. 🔸 UTC: the time zone is not
 /// applied (as [`crate::runtime::system_clock`]).
 pub fn fc03_now() -> Vec<u8> {
-    let unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i128::from(d.as_secs()));
+    let unix = i128::from(fmlocale::unix_now().as_secs());
     let day0 = i128::from(cal15::cal::serial(1970, 1, 1) - 1);
     let key = crate::index::timestamp_key(day0 * cal15::cal::DAY_MICROS + unix * 1_000_000);
     [&[key.len() as u8][..], &key].concat()

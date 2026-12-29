@@ -360,13 +360,12 @@ impl Number {
             let neg = x.is_negative() && y.is_odd_integer();
             return result(Decimal::from_i64(if neg { -1 } else { 1 }));
         }
-        // ponytail: exact powers with more than ~10^6 digits are refused as out
-        // of range rather than computed; no vector comes close.
+        // A power of more than 20 000 digits is worked out on as many as the
+        // largest result has, its decimals and 60 more: an error of one in
+        // the last, `n` < 2^64 times over, stays far below what is kept.
         let power = |n: u64| {
-            if (x.digits().0.len() as u64).saturating_mul(n) > 1_000_000 {
-                return Err(CalcError::OutOfRange);
-            }
-            Ok(x.powi(n))
+            let long = (x.digits().0.len() as u64).saturating_mul(n) > 20_000;
+            x.powi(n, long.then_some(POW_MAX_MAGNITUDE + i64::from(s) + 60))
         };
         if !y.is_negative() {
             if est > (POW_MAX_MAGNITUDE + 1) as f64 {
@@ -375,7 +374,7 @@ impl Number {
             if est < (POW_MIN_MAGNITUDE - 3) as f64 {
                 return result(Decimal::zero());
             }
-            let p = power(y.to_u64().ok_or(CalcError::OutOfRange)?)?;
+            let p = power(y.to_u64().ok_or(CalcError::OutOfRange)?);
             if too_big(&p) {
                 return Err(CalcError::OutOfRange);
             }
@@ -392,7 +391,7 @@ impl Number {
         if est > -(POW_MIN_MAGNITUDE - 3) as f64 {
             return Err(CalcError::DivisionByZero);
         }
-        let p = power(y.neg().to_u64().ok_or(CalcError::OutOfRange)?)?;
+        let p = power(y.neg().to_u64().ok_or(CalcError::OutOfRange)?);
         if p.magnitude() < POW_MIN_MAGNITUDE {
             return Err(CalcError::DivisionByZero);
         }
@@ -833,6 +832,29 @@ mod tests {
         let one = text_to_number(&one, &en).map(|n| n.map(|n| n.to_text(&en)));
         assert_eq!(one, Ok(Some("1".into())));
         assert!(t.elapsed().as_secs() < 30, "{:?}", t.elapsed());
+    }
+
+    /// A decimal base to a large whole power: its value, not error 14,
+    /// and in no time.
+    #[test]
+    fn large_powers_of_decimals() {
+        let en = Locale::EN_US;
+        let ctx = Context::default();
+        let pow = |x: &str, n: i64| {
+            let x = text_to_number(x, &en).unwrap().unwrap();
+            let y = Number::exact(Decimal::from_i64(n)).unwrap();
+            x.pow(&y, &ctx).map(|p| p.to_text(&en))
+        };
+        // e^(10^6 ln 1.0000001) and its inverse.
+        let up = pow("1.0000001", 1_000_000).unwrap();
+        assert!(up.starts_with("1.10517091"), "{up}");
+        let down = pow("1.0000001", -1_000_000).unwrap();
+        assert!(down.starts_with(".90483742"), "{down}");
+        // The same as worked out exactly.
+        let x = Decimal::from_digits(false, "100013698630136986", -17);
+        let (exact, kept) = (x.powi(1500, None), x.powi(1500, Some(480)));
+        assert_eq!(exact.round(400), kept.round(400));
+        assert_eq!(pow("10.5", 1_000_000), Err(CalcError::OutOfRange));
     }
 
     #[test]

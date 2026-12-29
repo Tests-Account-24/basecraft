@@ -12,8 +12,10 @@ mod sql;
 mod system;
 mod text;
 
-pub use datetime::{builtin_get, set_user_name, user_name};
-pub use fmlocale::{computer_locale, set_computer_locale, set_system_locale, system_locale};
+pub use datetime::{builtin_get, set_user_name, unix_now, user_name};
+pub use fmlocale::{
+    computer_locale, set_clock, set_computer_locale, set_system_locale, system_locale,
+};
 pub use json::to_cal01;
 pub(crate) use number::random_u64;
 pub use system::{

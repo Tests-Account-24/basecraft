@@ -979,3 +979,176 @@ fn name_stamp_is_the_user_name() {
     let got: Vec<String> = f.iter().map(|f| raw(&db, t, r, *f)).collect();
     assert_eq!(got, [user.as_str(), &user, "Admin", "Admin"]);
 }
+
+/// A value list taken from date, time and number fields is in the file's
+/// formats whatever they are, its labels too, and a value picked from it
+/// is a member of it (SCH-06 §2.3).
+#[test]
+fn a_field_list_is_in_the_files_formats() {
+    let source = |to, field, second: Option<u32>| fmp12::valuelists::Source::Field {
+        to,
+        field,
+        second: second.map(|f| (to, f)),
+        second_only: second.is_some(),
+        sort_by_second: false,
+        related_from: None,
+        resort: None,
+    };
+    let iso = fmlocale::iso();
+    let mut same = fmlocale::fr_fr().clone();
+    same.time_sep = same.decimal_sep;
+    let same = Box::leak(Box::new(same));
+    let year_first = Locale {
+        date_order: DateOrder::Ymd,
+        elements: Some(iso),
+        decimal: iso.decimal_sep,
+        ..Locale::default()
+    };
+    for (locale, days, times, costs) in [
+        (
+            french(),
+            ["02/12/2019", "15/01/2020"],
+            ["08:30:00", "13:45:30,5"],
+            ["1,5", "10"],
+        ),
+        (
+            year_first,
+            ["2019-12-02", "2020-01-15"],
+            ["08:30:00", "13:45:30.5"],
+            ["1.5", "10"],
+        ),
+        // Its times are written with its decimal separator (LOC-01 §2.7).
+        (
+            Locale {
+                elements: Some(same),
+                ..french()
+            },
+            ["02/12/2019", "15/01/2020"],
+            ["08:30:00", "13:45:30"],
+            ["1,5", "10"],
+        ),
+    ] {
+        let (mut file, mut db, t) = new_file();
+        db.locale = locale.clone();
+        let mut picked = FieldSpec::new("Picked", DataType::Date);
+        let f = add(
+            &mut db,
+            &mut file,
+            t,
+            &[
+                FieldSpec::new("Due", DataType::Date),
+                FieldSpec::new("At", DataType::Time),
+                FieldSpec::new("Cost", DataType::Number),
+            ],
+        );
+        let to = db.occurrences[0].id;
+        let mut list = |name: &str, field, second| {
+            db.add_value_list(&mut file, name, &source(to, field, second))
+                .unwrap()
+        };
+        let lists = [
+            list("days", f[0], None),
+            list("times", f[1], None),
+            list("costs", f[2], None),
+        ];
+        let labelled = list("labelled", f[0], Some(f[2]));
+        picked.validation.value_list = Some(lists[0]);
+        let picked = add(&mut db, &mut file, t, &[picked])[0];
+        db.locale = locale;
+        for i in [1, 0] {
+            let r = db.new_record(t).unwrap();
+            let of = [days[i], times[i], costs[i]];
+            let v = [0, 1, 2].map(|k| (f[k], of[k].to_string()));
+            db.set_values(t, r, &v);
+        }
+        assert_eq!(db.value_list_shown(lists[0], None), days);
+        assert_eq!(db.value_list_shown(lists[1], None), times);
+        assert_eq!(db.value_list_shown(lists[2], None), costs);
+        let labels = db.value_list_labels(labelled, None).unwrap();
+        assert_eq!(labels[days[0]], costs[0]);
+        // `ValueListItems` reads them in a calculation.
+        let v = db.eval_source("ValueListItems ( \"\" ; \"days\" )", t, to, Some(0));
+        assert_eq!(v.to_text(), days.join("\r"));
+        // A pick stores the item: the day it says, a member of the list.
+        db.set_values(t, 0, &[(picked, days[0].into())]);
+        assert_eq!(db.value(t, 0, picked), db.value(t, 1, f[0]));
+        assert!(db.validate(t, 0).is_empty(), "{:?}", db.validate(t, 0));
+    }
+}
+
+/// A time with a fraction of a second is written with the file's decimal
+/// separator and read back (LOC-01 §2.6, LC19).
+#[test]
+fn a_fraction_of_a_second_is_read_back() {
+    use calc::Value;
+    let (mut file, mut db, t) = new_file();
+    let f = add(
+        &mut db,
+        &mut file,
+        t,
+        &[
+            FieldSpec::new("At", DataType::Time),
+            FieldSpec::new("Seen", DataType::Timestamp),
+        ],
+    );
+    db.locale = french();
+    let r = db.new_record(t).unwrap();
+    let v = [
+        (f[0], "13:45:30,5".to_string()),
+        (f[1], "25/11/2020 13:45:30,5".into()),
+    ];
+    db.set_values(t, r, &v);
+    for (f, raw) in v {
+        let v = db.value(t, r, f);
+        assert!(matches!(v, Value::Time(_) | Value::Timestamp(_)), "{v:?}");
+        assert_eq!(engine::stored_text(&v, &db.locale), raw);
+    }
+}
+
+/// A global field's validation looks at its value, the table's: filled, it
+/// is not empty in any record.
+#[test]
+fn a_global_field_is_validated_by_its_own_value() {
+    let (mut file, mut db, t) = new_file();
+    let mut must = FieldSpec::new("gMust", DataType::Number);
+    must.storage.global = true;
+    must.validation.not_empty = true;
+    must.validation.existing = true;
+    must.validation.range = Some(("1".into(), "9".into()));
+    let g = add(&mut db, &mut file, t, &[must])[0];
+    let r = db.new_record(t).unwrap();
+    let rules = |db: &Database| -> Vec<_> {
+        let all = db.validate(t, r);
+        all.into_iter().map(|e| (e.field, e.rule)).collect()
+    };
+    assert_eq!(rules(&db), [(g, engine::Rule::NotEmpty)]);
+    db.set_values(t, r, &[(g, "5".into())]);
+    assert_eq!(rules(&db), []);
+    db.set_values(t, r, &[(g, "50".into())]);
+    assert_eq!(rules(&db), [(g, engine::Rule::Range)]);
+}
+
+/// No record holds a value of a global field (REC-02 §2.2), whatever the
+/// field enters by itself; the global keeps its value.
+#[test]
+fn auto_enter_options_of_a_global_leave_the_record_alone() {
+    let (mut file, mut db, t) = new_file();
+    let mut specs = vec![
+        FieldSpec::new("Name", DataType::Text),
+        auto("gCalc", DataType::Text, "Name & \"!\"", true),
+        FieldSpec::new("gMade", DataType::Date),
+        FieldSpec::new("gChanged", DataType::Date),
+    ];
+    specs[2].auto_enter.stamp = Some(fmp12::schema::AutoStamp::CreationDate);
+    specs[3].auto_enter.stamp = Some(fmp12::schema::AutoStamp::ModificationDate);
+    for s in &mut specs[1..] {
+        s.storage.global = true;
+    }
+    let f = add(&mut db, &mut file, t, &specs);
+    db.set_values(t, 0, &[(f[1], "kept".into())]);
+    let r = db.new_record(t).unwrap();
+    db.set_values(t, r, &[(f[0], "Ada".into())]);
+    let held: Vec<u32> = db.tables[0].records[r].values.keys().copied().collect();
+    assert_eq!(held, [f[0]]);
+    assert_eq!(raw(&db, t, r, f[1]), "kept");
+}

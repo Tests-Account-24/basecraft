@@ -189,17 +189,22 @@ impl Decimal {
         Self::new(self.neg != o.neg, q, -d)
     }
 
-    /// Exact integer power, `n >= 0`.
-    pub(crate) fn powi(&self, mut n: u64) -> Self {
+    /// Integer power, `n >= 0`: exact, or keeping the first `keep` digits
+    /// of each product.
+    pub(crate) fn powi(&self, mut n: u64, keep: Option<i64>) -> Self {
+        let cut = |x: Self| match keep {
+            Some(k) => x.trunc(k - x.magnitude()),
+            None => x,
+        };
         let mut base = self.clone();
         let mut acc = Self::from_i64(1);
         while n > 0 {
             if n & 1 == 1 {
-                acc = acc.mul(&base);
+                acc = cut(acc.mul(&base));
             }
             n >>= 1;
             if n > 0 {
-                base = base.mul(&base);
+                base = cut(base.mul(&base));
             }
         }
         acc
@@ -311,7 +316,7 @@ fn exp_pos(x: &Decimal, d: i64) -> Decimal {
         10
     };
     let w = d + int_digits + s / 3 + GUARD;
-    let r = x.div(&Decimal::from_i64(2).powi(s as u64), w, false);
+    let r = x.div(&Decimal::from_i64(2).powi(s as u64, None), w, false);
     let mut sum = Decimal::from_i64(1);
     let mut term = Decimal::from_i64(1);
     let mut k = 1i64;

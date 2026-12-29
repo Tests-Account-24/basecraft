@@ -315,6 +315,10 @@ impl cal01::Context for Bridge<'_> {
         crate::value::current_year()
     }
 
+    fn context_occurrence(&self) -> Option<String> {
+        self.ctx.borrow_mut().current_occurrence()
+    }
+
     fn self_value(&self) -> Option<cal01::Value> {
         let v = self.ctx.borrow_mut().self_value().ok()?;
         Some(self.out(v))

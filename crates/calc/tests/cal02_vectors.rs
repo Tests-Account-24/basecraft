@@ -13,13 +13,6 @@ use calc::MemoryContext;
 
 const TSV: &str = include_str!("../../cal02/tests/vectors.tsv");
 
-/// Reported, not failed (both locales):
-/// - CT02, CT08: containers are CAL-02 stand-ins (REC-08); calc keeps its
-///   own container rules (no number, not a date: error 500).
-/// - XT23, QA22 `GetAsNumber("abc") = 0`: calc has one empty value, the empty
-///   text, so this compares as text; CAL-02's empty number compares as 0.
-const KNOWN: [&str; 4] = ["CT02", "CT08", "XT23", "QA22"];
-
 fn run(src: &str, locale: calc::Locale) -> String {
     let mut ctx = MemoryContext {
         locale,
@@ -99,9 +92,19 @@ fn matches(expr: &str, expected: &str, got: &str, loc: &Locale) -> bool {
     dec && sig_digits(expected).len() > 28 && close_28(expected, got, loc)
 }
 
+/// CAL-02 §2.10: a container is the number 0, whatever its name's digits.
+#[test]
+fn a_containers_name_is_no_number() {
+    let us = fmlocale::en_us();
+    let file = "Base64Decode ( \"aGk=\" ; \"IMG_1234.jpg\" )";
+    assert_eq!(run(&format!("GetAsNumber ( {file} )"), us), "0");
+    assert_eq!(run(&format!("{file} + 5"), us), "5");
+    assert_eq!(run(&format!("GetAsText ( {file} )"), us), "IMG_1234.jpg");
+}
+
 #[test]
 fn cal02_vectors_through_calc() {
-    let (mut passed, mut skipped, mut failures, mut known) = (0, 0, vec![], vec![]);
+    let (mut passed, mut skipped, mut failures) = (0, 0, vec![]);
     for line in TSV.lines().skip(1) {
         let [_, id, expr, fr, en, en_expr] = line.split('\t').collect::<Vec<_>>()[..] else {
             panic!("malformed line: {line}");
@@ -130,21 +133,15 @@ fn cal02_vectors_through_calc() {
             let line = format!("{id} [{loc}] {src}: want {want:?}, got {got:?}");
             if matches(&src, want, &got, &l02) {
                 passed += 1;
-            } else if KNOWN.contains(&id) {
-                known.push(line);
             } else {
                 failures.push(line);
             }
         }
     }
     println!(
-        "calc via CAL-02 vectors: {passed} passed, {skipped} skipped, {} known differences, {} failed",
-        known.len(),
+        "calc via CAL-02 vectors: {passed} passed, {skipped} skipped, {} failed",
         failures.len()
     );
-    for k in &known {
-        println!("KNOWN {k}");
-    }
     for f in &failures {
         println!("FAIL {f}");
     }

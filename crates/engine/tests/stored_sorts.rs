@@ -329,7 +329,6 @@ fn a_later_repetition_is_found() {
 /// or date field are in the formats of the file (`1,5`, `15/01/2020` in
 /// a French file): what a pop-up menu shows, and what picking one stores.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn a_list_of_a_date_field_gives_items_in_the_files_formats() {
     let mut j = jobs(french());
     let mut got = Vec::new();

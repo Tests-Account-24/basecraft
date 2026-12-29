@@ -441,9 +441,7 @@ pub fn run_step(file: &[u8], path: &Path, dir: Option<&Path>, fs: &mut dyn FileS
     let Some(dir) = dir else {
         return FILE_MISSING;
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let now = fmlocale::unix_now().as_secs();
     match create_package(file, path, dir, &utc_timestamp(now), fs) {
         Ok(_) => 0,
         Err(AddonError::NotFound(_) | AddonError::Write(_)) => FILE_MISSING,

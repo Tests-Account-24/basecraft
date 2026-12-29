@@ -51,6 +51,7 @@
 //! - A write statement is EvaluationError 3.
 
 use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 
 use cal02::{Decimal, Number};
 
@@ -1783,13 +1784,12 @@ impl Run<'_> {
                     .collect()
             };
             let mut groups: Vec<(Vec<V>, Vec<usize>)> = Vec::new();
+            let mut at = HashMap::new();
             for r in kept {
                 let k = key(r);
                 let ks: Vec<_> = k.iter().map(V::key).collect();
-                match groups
-                    .iter_mut()
-                    .find(|(g, _)| g.iter().map(V::key).eq(ks.iter().cloned()))
-                {
+                let i = *at.entry(ks).or_insert(groups.len());
+                match groups.get_mut(i) {
                     Some((_, set)) => set.push(r),
                     None => groups.push((k, vec![r])),
                 }
@@ -2026,15 +2026,8 @@ fn in_list(v: &V, list: &[V], neg: bool) -> V {
 
 /// Keeps the first row of each distinct set of values.
 fn dedupe(rows: &mut Vec<(Vec<V>, Vec<V>)>) {
-    let mut seen = Vec::new();
-    rows.retain(|(vals, _)| {
-        let k: Vec<_> = vals.iter().map(V::key).collect();
-        let new = !seen.contains(&k);
-        if new {
-            seen.push(k);
-        }
-        new
-    });
+    let mut seen = HashSet::new();
+    rows.retain(|(vals, _)| seen.insert(vals.iter().map(V::key).collect::<Vec<_>>()));
 }
 
 /// A number rounded to 16 decimals (CAL-41a §2.3, CAL-41b §2.2).

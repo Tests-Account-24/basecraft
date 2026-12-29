@@ -113,9 +113,7 @@ impl App {
             .path
             .clone()
             .unwrap_or_else(|| PathBuf::from(format!("{}.fmp12", d.name)));
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |t| t.as_secs());
+        let now = calc::functions::unix_now().as_secs();
         let title = l("Créer une extension", "Create Add-on").to_string();
         match addons::create_package(&bytes, &path, folder, &addons::utc_timestamp(now), fs) {
             Ok(p) => self.messages.push((title, p.display().to_string())),

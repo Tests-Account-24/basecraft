@@ -112,7 +112,8 @@ impl Plan {
                 .is_some_and(|x| x.id == f.context || (f.context == 0 && x.base_table == table))
         };
         let mut auto: Vec<Auto> = Vec::new();
-        for f in t.fields.iter().filter(|f| f.kind == FieldKind::Normal) {
+        // 🔸 (Nor does a global field take one, as `Database::auto_value`.)
+        for f in (t.fields.iter()).filter(|f| f.kind == FieldKind::Normal && !f.def.global()) {
             let lookup = f.def.lookup().and_then(|l| db.lookup_keys(&l));
             if f.auto_calc.is_none() && lookup.is_none() {
                 continue;

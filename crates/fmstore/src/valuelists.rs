@@ -34,12 +34,13 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use cal02::{Locale, Number};
+use cal02::Number;
+use fmlocale::LocaleElements;
 
 use crate::fields::DataType;
 use crate::index::Lang;
 use crate::occurrences::{lp, take_lp};
-use crate::relations::{Typed, typed};
+use crate::relations::{Typed, typed_in};
 use crate::stream::{FileError, Key};
 use crate::tables::{
     Author, ENTRIES, HEADER, Items, Meta, ORDER_INDEX, TableError, add_entry, check_name,
@@ -477,9 +478,9 @@ pub trait ValueListFile {
     fn source(&self, _source: u32) -> Option<&dyn ValueListFile> {
         None
     }
-    /// The file locale (numbers, dates).
-    fn locale(&self) -> Locale {
-        Locale::FR_FR
+    /// The file locale (numbers, dates) [`ValueListFile::value`] writes in.
+    fn locale(&self) -> &'static LocaleElements {
+        fmlocale::fr_fr()
     }
 }
 
@@ -574,10 +575,10 @@ fn text_key(lang: Lang, s: &str) -> Vec<u8> {
         .unwrap_or_default()
 }
 
-fn val(raw: &str, ty: DataType, lang: Lang, locale: &Locale) -> Val {
+fn val(raw: &str, ty: DataType, lang: Lang, locale: &'static LocaleElements) -> Val {
     match ty {
         DataType::Text | DataType::Container => Val::Text(text_key(lang, raw)),
-        _ => match typed(raw, ty, locale) {
+        _ => match typed_in(raw, ty, locale) {
             Some(Typed::Num(n)) => Val::Num(n),
             Some(Typed::Int(i)) => Val::Int(i),
             _ => Val::Invalid(text_key(lang, raw)),
@@ -616,14 +617,14 @@ fn field_items(f: &dyn ValueListFile, d: &VlDef) -> Vec<String> {
             } else {
                 s.clone()
             };
-            Some((val(&s, sty, slang, &locale), shown))
+            Some((val(&s, sty, slang, locale), shown))
         })
         .collect();
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     rows.dedup_by(|b, a| a.0.cmp(&b.0).is_eq());
     let mut out: Vec<String> = rows
         .into_iter()
-        .map(|(_, s)| match val(&s, fty, flang, &locale) {
+        .map(|(_, s)| match val(&s, fty, flang, locale) {
             Val::Invalid(_) if !s.is_empty() => "?".to_string(),
             _ => s,
         })

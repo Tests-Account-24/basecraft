@@ -163,15 +163,11 @@ pub fn write(
     Ok(out)
 }
 
-/// Today as (year, month, day); 1900-01-01 where the clock cannot be read.
+/// Today as (year, month, day).
 fn today() -> (i64, u8, u8) {
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Ok(d) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-        let day = calc::value::day_number(1970, 1, 1) + (d.as_secs() / 86_400) as i64;
-        let (y, m, d) = calc::value::civil(day);
-        return (y, m as u8, d as u8);
-    }
-    (1900, 1, 1)
+    let days = fmlocale::unix_now().as_secs() / 86_400;
+    let (y, m, d) = calc::value::civil(calc::value::day_number(1970, 1, 1) + days as i64);
+    (y, m as u8, d as u8)
 }
 
 /// Rows of a DBF file: the field names, then one row per record not marked
