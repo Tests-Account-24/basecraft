@@ -3,16 +3,18 @@
 //! the *Rubrique* field picker (*Définir…*), and what finishing creates:
 //! a header with the column labels (and the date), one leading
 //! sub-summary per category holding the category field, a body with
-//! every chosen field, the layout opening in List view; and, if asked, the
-//! script *Mode Utilisation* / *Activer le modèle* / *Trier les
-//! enregistrements* (categories first, ascending, then the extra keys).
+//! every chosen field, the parts of the subtotals and grand totals, the
+//! layout opening in List view; and, if asked, the script *Mode
+//! Utilisation* / *Activer le modèle* / *Trier les enregistrements*
+//! (categories first, ascending, then the extra keys).
 //!
-//! 🔸 not built (LAY-12 §5): the parts and objects a subtotal or a grand
-//! total adds (screens 5–6 are kept but change nothing), the footer, page
-//! number, layout name, custom text and logo items (screen 7: only *Date
-//! du jour* in the header is placed), what *Exécuter le script
-//! automatiquement* does, and *Ajouter* (new summary field) in
-//! *Rubrique*.
+//! 🔸 not observed: where FileMaker puts a total across its part, and
+//! whether a total above its records also adds a part below them, as
+//! Claris's help says.
+//! 🔸 not built (LAY-12 §5): the footer, page number, layout name, custom
+//! text and logo items (screen 7: only *Date du jour* in the header is
+//! placed), what *Exécuter le script automatiquement* does, and *Ajouter*
+//! (new summary field) in *Rubrique*.
 
 use eframe::egui::{self, Color32, Rect, Sense, Ui};
 use fmp12::layouts::{Bounds, Layout, LayoutObject, Part, anchor, field_flags, part};
@@ -156,10 +158,38 @@ pub struct ReportDef {
     pub categories: Vec<u32>,
     /// The sort keys after the categories.
     pub sort: Vec<Key>,
+    /// Screen 5: summary field, category, placement (0 above its records,
+    /// 1 below, 2 both), with a label.
+    pub subtotals: Vec<(u32, u32, u8, bool)>,
+    /// Screen 6: summary field, placement (0 at the start, 1 at the end,
+    /// 2 both), with a label.
+    pub grand_totals: Vec<(u32, u8, bool)>,
     /// Screen 7, top left / center / right ([`HEADER_ITEMS`]).
     pub header: [u8; 3],
     /// The script to create, by name.
     pub script: Option<String>,
+}
+
+impl ReportDef {
+    /// The totals (summary field, with a label) before the records of
+    /// `category`, or of the whole report, or `after` them.
+    fn totals(&self, category: Option<u32>, after: bool) -> Vec<(u32, bool)> {
+        let here = |place: u8| place == 2 || (place == 1) == after;
+        match category {
+            Some(c) => self
+                .subtotals
+                .iter()
+                .filter(|s| s.1 == c && here(s.2))
+                .map(|s| (s.0, s.3))
+                .collect(),
+            None => self
+                .grand_totals
+                .iter()
+                .filter(|g| here(g.1))
+                .map(|g| (g.0, g.2))
+                .collect(),
+        }
+    }
 }
 
 /// Column step and width: fields one point apart (§2.3: `t` at 141, `n`
@@ -191,29 +221,45 @@ pub fn build(
             })
     };
     let (header, body) = (kept(part::HEADER), kept(part::BODY));
-    let mut parts = vec![Part {
+    // The parts under the header, each with its category and its totals.
+    // Claris's help (Specify Subtotals): a total below the records has a
+    // part of its own holding the category field too, and the part above
+    // them stays, with the category field alone.
+    let summary = |kind: u64, category: Option<usize>, after: bool| {
+        let c = category.map(|j| def.categories[j]);
+        let p = Part {
+            kind,
+            height: SUB_H,
+            break_field: c.map(|c| (def.to, c)),
+            ..Default::default()
+        };
+        (p, category, def.totals(c, after))
+    };
+    let n = def.categories.len();
+    let mut parts = vec![summary(part::LEADING_GRAND_SUMMARY, None, false)];
+    parts.extend((0..n).map(|j| summary(part::LEADING_SUB_SUMMARY, Some(j), false)));
+    let body = Part {
+        height: BODY_H,
+        ..body
+    };
+    parts.push((body, None, Vec::new()));
+    let below = (0..n).rev();
+    parts.extend(below.map(|j| summary(part::TRAILING_SUB_SUMMARY, Some(j), true)));
+    parts.push(summary(part::TRAILING_GRAND_SUMMARY, None, true));
+    parts.retain(|(p, _, totals)| {
+        matches!(p.kind, part::LEADING_SUB_SUMMARY | part::BODY) || !totals.is_empty()
+    });
+    let mut top = HEADER_H;
+    for (p, ..) in &mut parts {
+        p.top = top;
+        top += p.height;
+    }
+    l.parts = vec![Part {
         top: 0.0,
         height: HEADER_H,
         ..header
     }];
-    let mut top = HEADER_H;
-    for c in &def.categories {
-        parts.push(Part {
-            kind: part::LEADING_SUB_SUMMARY,
-            top,
-            height: SUB_H,
-            break_field: Some((def.to, *c)),
-            ..Default::default()
-        });
-        top += SUB_H;
-    }
-    let body_top = top;
-    parts.push(Part {
-        top,
-        height: BODY_H,
-        ..body
-    });
-    l.parts = parts;
+    l.parts.extend(parts.iter().map(|p| p.0.clone()));
     let mut objects: Vec<LayoutObject> = Vec::new();
     let mut add = |o: LayoutObject| {
         let id = objects.len() as u64 + 1;
@@ -260,17 +306,29 @@ pub fn build(
         add(text(name(*f), rect(42.0, x0 + COL * i as f64, 22.0, COL_W)));
     }
     let mut tab = Vec::new();
-    for (j, c) in def.categories.iter().enumerate() {
-        let top = HEADER_H + SUB_H * j as f64 + 11.0;
-        tab.push(add(field(
-            *c,
-            rect(top, 20.0 + COL * j as f64, 32.0, COL_W),
-            70,
-        )));
-    }
-    for (i, f) in def.fields.iter().enumerate() {
-        let b = rect(body_top + 11.0, x0 + COL * i as f64, 22.0, COL_W);
-        tab.push(add(field(*f, b, 61)));
+    for (p, category, totals) in &parts {
+        let top = p.top + 11.0;
+        if let Some(j) = *category {
+            let b = rect(top, 20.0 + COL * j as f64, 32.0, COL_W);
+            tab.push(add(field(def.categories[j], b, 70)));
+        }
+        // 🔸 FileMaker's own placement: here from the first column on, in
+        // the order they were added, each after its label.
+        let mut left = x0;
+        for (f, label) in totals {
+            if *label {
+                add(text(name(*f), rect(top, left, 22.0, COL_W)));
+                left += COL;
+            }
+            tab.push(add(field(*f, rect(top, left, 32.0, COL_W), 70)));
+            left += COL;
+        }
+        if p.kind == part::BODY {
+            for (i, f) in def.fields.iter().enumerate() {
+                let b = rect(top, x0 + COL * i as f64, 22.0, COL_W);
+                tab.push(add(field(*f, b, 61)));
+            }
+        }
     }
     // The list runs front to back: the last made in front.
     objects.reverse();
@@ -379,10 +437,10 @@ pub struct Assistant {
     pub fields: Vec<u32>,
     pub categories: Vec<u32>,
     pub sort: Vec<Key>,
-    /// Screen 5's list: summary field, category, placement (0–2).
-    pub subtotal_list: Vec<(u32, u32, u8)>,
-    /// Screen 6's list: summary field, placement (0–2).
-    pub grand_list: Vec<(u32, u8)>,
+    /// Screens 5 and 6: [`ReportDef::subtotals`] and
+    /// [`ReportDef::grand_totals`], used when screen 1 asks for them.
+    pub subtotal_list: Vec<(u32, u32, u8, bool)>,
+    pub grand_list: Vec<(u32, u8, bool)>,
     /// Screen 7: top left … bottom right ([`HEADER_ITEMS`]).
     pub items: [u8; 6],
     pub script: bool,
@@ -395,9 +453,11 @@ pub struct Assistant {
     value_list: Option<u32>,
     resort: Option<u32>,
     summary: Option<u32>,
+    summary_label: bool,
     category: Option<u32>,
     place: u8,
     grand: Option<u32>,
+    grand_label: bool,
     grand_place: u8,
     picker: Option<Picker>,
 }
@@ -425,9 +485,11 @@ impl Assistant {
             value_list: None,
             resort: None,
             summary: None,
+            summary_label: true,
             category: None,
             place: 0,
             grand: None,
+            grand_label: true,
             grand_place: 1,
             picker: None,
         }
@@ -440,6 +502,16 @@ impl Assistant {
             fields: self.fields.clone(),
             categories: self.categories.clone(),
             sort: self.sort.clone(),
+            subtotals: if self.subtotals {
+                self.subtotal_list.clone()
+            } else {
+                Vec::new()
+            },
+            grand_totals: if self.grand_totals {
+                self.grand_list.clone()
+            } else {
+                Vec::new()
+            },
             header: [self.items[0], self.items[1], self.items[2]],
             script: (self.script && !self.script_name.trim().is_empty())
                 .then(|| self.script_name.trim().to_string()),
@@ -673,13 +745,14 @@ impl Assistant {
                 .clicked()
                     && let (Some(s), Some(c)) = (self.summary, self.category)
                 {
-                    self.subtotal_list.push((s, c, self.place));
+                    self.subtotal_list
+                        .push((s, c, self.place, self.summary_label));
                 }
                 let rows: Vec<(u32, String)> = self
                     .subtotal_list
                     .iter()
                     .enumerate()
-                    .map(|(i, (s, c, p))| {
+                    .map(|(i, (s, c, p, _))| {
                         (
                             i as u32,
                             format!(
@@ -760,13 +833,14 @@ impl Assistant {
                 if wpf::button(ui, r, t("Add Grand Total"), self.grand.is_some(), false).clicked()
                     && let Some(s) = self.grand
                 {
-                    self.grand_list.push((s, self.grand_place));
+                    self.grand_list
+                        .push((s, self.grand_place, self.grand_label));
                 }
                 let rows: Vec<(u32, String)> = self
                     .grand_list
                     .iter()
                     .enumerate()
-                    .map(|(i, (s, p))| {
+                    .map(|(i, (s, p, _))| {
                         (
                             i as u32,
                             format!("{}  —  {}", name(*s), t(places[*p as usize])),
@@ -916,7 +990,13 @@ impl Assistant {
         out
     }
 
-    fn go(&mut self, screen: usize) {
+    /// Shows `screen`, or the next one that way when it is *Sous-totaux*
+    /// or *Totaux généraux* and screen 1 does not ask for it.
+    fn go(&mut self, mut screen: usize) {
+        let back = screen < self.screen;
+        while (screen == 4 && !self.subtotals) || (screen == 5 && !self.grand_totals) {
+            screen = if back { screen - 1 } else { screen + 1 };
+        }
         self.screen = screen;
         self.left = None;
         self.right = None;
@@ -1172,8 +1252,8 @@ impl Assistant {
                 let f = p.field;
                 match p.slot {
                     Slot::Resort => self.resort = f,
-                    Slot::Subtotal => self.summary = f,
-                    Slot::GrandTotal => self.grand = f,
+                    Slot::Subtotal => (self.summary, self.summary_label) = (f, p.label),
+                    Slot::GrandTotal => (self.grand, self.grand_label) = (f, p.label),
                 }
             }
             Some(false) => {}

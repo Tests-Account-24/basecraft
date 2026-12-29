@@ -6864,10 +6864,8 @@ fn report_with_a_script_needs_script_access() {
             def: design::report::ReportDef {
                 to,
                 fields: vec![d],
-                categories: Vec::new(),
-                sort: Vec::new(),
-                header: [0; 3],
                 script: named.then(|| "Print R".to_string()),
+                ..Default::default()
             },
         }));
         assert_eq!(app.error, None);
