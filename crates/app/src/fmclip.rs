@@ -274,6 +274,7 @@ pub fn paste_schema(
     let Some(xml) = snippet(text) else {
         return Ok(None);
     };
+    crate::design::write_layouts(d)?;
     let mut bytes = d.file.bytes().to_vec();
     let out = paste(&mut bytes, &xml, target, &d.db)?;
     d.db.reload_schema(&mut d.file, bytes)
@@ -508,8 +509,12 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(kind, Some(Kind::Fields));
+        // A layout changed and not written yet stays so.
+        d.db.layouts[0].parts[0].height += 20.0;
+        let height = d.db.layouts[0].parts[0].height;
         let p = paste_schema(d, None, Target::Table(tid)).unwrap().unwrap();
         assert_eq!(p.created.len(), 1, "{p:?}");
+        assert_eq!(d.db.layouts[0].parts[0].height, height);
         let t = d.db.tables.iter().find(|t| t.id == tid).unwrap();
         assert!(t.field_by_name("Size 2").is_some());
         // Pasting a snippet typed as text: the text wins.

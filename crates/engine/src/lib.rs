@@ -868,6 +868,59 @@ struct EvalNames<'a> {
     closed: &'a [Table],
 }
 
+/// Calculation token streams: (table, field) -> (key 4, key 5).
+type Streams = BTreeMap<(u32, u32), (Vec<u8>, Vec<u8>)>;
+
+/// The token streams of the fields' calculations (sub-node 5), and of
+/// their validation calculations (sub-node 25). (Range bounds, keys 33 and
+/// 34, come with the schema: SCH-03.)
+fn calc_streams(file: &fmp12::File) -> Result<[Streams; 2], fmp12::Error> {
+    let [mut streams, mut checks] = [Streams::new(), Streams::new()];
+    file.walk_where(
+        |_, b| b == Some(3),
+        |path, c| {
+            let (Some(p), fmp12::Chunk::Kv { key, data }) = (fmp12::int_path(path), c) else {
+                return;
+            };
+            let e = match p.as_slice() {
+                [t, 3, 5, f, 5] => streams.entry((*t, *f)).or_default(),
+                [t, 3, 5, f, 25] => checks.entry((*t, *f)).or_default(),
+                _ => return,
+            };
+            match key {
+                4 => e.0 = data.to_vec(),
+                5 => e.1.extend_from_slice(data),
+                _ => {}
+            }
+        },
+    )?;
+    Ok([streams, checks])
+}
+
+/// The formulas of `file`'s calculated fields spelled with the names of
+/// `named`, a later state of the same file: they differ from that state's
+/// only where the formula itself changed, not where a name did.
+fn formulas_named_in(
+    file: &fmp12::File,
+    named: &fmp12::File,
+) -> Result<BTreeMap<(u32, u32), String>, fmp12::Error> {
+    let names = EvalNames {
+        tables: &[&fmp12::schema::tables(named)?[..], named.external_tables()].concat(),
+        tos: &fmp12::graph::table_occurrences(named)?,
+        customs: fmp12::custom_functions::read(named)?
+            .into_iter()
+            .map(|f| (f.id, f.name))
+            .collect(),
+        closed: &[],
+    };
+    let [streams, _] = calc_streams(file)?;
+    let text = |(at, (k4, k5)): ((u32, u32), (Vec<u8>, Vec<u8>))| {
+        let to = fmp12::calc::context(&k4).unwrap_or(0);
+        Some((at, fmp12::calc::decompile(&k5, to, &names).ok()?))
+    };
+    Ok(streams.into_iter().filter_map(text).collect())
+}
+
 impl fmp12::calc::Names for EvalNames<'_> {
     fn field(&self, to: u32, field: u32) -> Option<String> {
         let bt = self.tos.iter().find(|t| t.id == to)?.base_table;
@@ -922,29 +975,7 @@ impl Database {
     ) -> Result<Self, fmp12::Error> {
         let schema = fmp12::schema::tables(file)?;
         let occurrences = fmp12::graph::table_occurrences(file)?;
-        // Calculation token streams of calculated fields: (table, field) -> (key 4, key 5).
-        let mut streams: BTreeMap<(u32, u32), (Vec<u8>, Vec<u8>)> = BTreeMap::new();
-        // Validation calculations (sub-node 25). (Range bounds, keys 33 and
-        // 34, come with the schema: SCH-03.)
-        let mut checks: BTreeMap<(u32, u32), (Vec<u8>, Vec<u8>)> = BTreeMap::new();
-        file.walk_where(
-            |_, b| b == Some(3),
-            |path, c| {
-                let (Some(p), fmp12::Chunk::Kv { key, data }) = (fmp12::int_path(path), c) else {
-                    return;
-                };
-                let e = match p.as_slice() {
-                    [t, 3, 5, f, 5] => streams.entry((*t, *f)).or_default(),
-                    [t, 3, 5, f, 25] => checks.entry((*t, *f)).or_default(),
-                    _ => return,
-                };
-                match key {
-                    4 => e.0 = data.to_vec(),
-                    5 => e.1.extend_from_slice(data),
-                    _ => {}
-                }
-            },
-        )?;
+        let [streams, checks] = calc_streams(file)?;
         let named = [&schema, file.external_tables()].concat();
         let names = EvalNames {
             tables: &named,
@@ -1204,9 +1235,17 @@ impl Database {
         let mut fresh = Database::load_except(&new, self.access.session.clone(), &kept)?;
         // Calculations defined or changed, by table (CAL-03 §2.1).
         let mut defined = Vec::new();
+        // The formulas before the edit, with the names after it: read when
+        // one is spelled otherwise.
+        let mut was = None;
         for t in fresh.tables.iter_mut() {
             let Some(old) = self.tables.iter_mut().find(|o| o.id == t.id) else {
                 continue;
+            };
+            let mut reworded = |f: &Field| {
+                let was = was.get_or_insert_with(|| formulas_named_in(file, &new));
+                let was = was.as_ref().ok().and_then(|w| w.get(&(t.id, f.id)));
+                was != f.calc.as_ref()
             };
             let changed: Vec<u32> = t
                 .fields
@@ -1215,7 +1254,7 @@ impl Database {
                 .filter(|f| {
                     old.field(f.id).is_none_or(|o| {
                         o.kind != f.kind
-                            || o.calc != f.calc
+                            || (o.calc != f.calc && reworded(f))
                             || o.def.stored() != f.def.stored()
                             || o.def.global() != f.def.global()
                             || repetitions(o) != repetitions(f)

@@ -168,10 +168,23 @@ impl App {
         let mut b = crate::saved_bytes(d, None).map_err(|e| e.to_string())?;
         let st = fmstore::update::Layout::default();
         let left = addons::uninstall(&mut b, m, st).map_err(|e| describe(&e))?;
+        let shown = d.layouts.get(self.layout).map(|l| l.id);
         d.db.reload_schema(&mut d.file, b)
             .map_err(|e| e.to_string())?;
         crate::design::reload_layouts(d);
-        self.layout = self.layout.min(d.layouts.len().saturating_sub(1));
+        self.layout = shown
+            .and_then(|id| d.layouts.iter().position(|l| l.id == id))
+            .unwrap_or(self.layout.min(d.layouts.len().saturating_sub(1)));
+        // Layout mode was on a layout now gone: it goes on on the one shown.
+        if let Some(ds) = &self.designer
+            && d.layouts.iter().all(|l| l.id != ds.layout.id)
+        {
+            let new = d.layouts.get(self.layout);
+            self.designer = new.map(|_| crate::design::Designer::new(d, self.layout));
+            if self.designer.is_none() {
+                self.mode = Some(crate::Mode::Browse);
+            }
+        }
         self.dirty = true;
         self.addons.installed.remove(i);
         Ok(left)
@@ -526,7 +539,6 @@ mod tests {
     /// the add-on uninstalled from the Add-ons window: Save Layout does
     /// not crash and does not bring the removed layout back.
     #[test]
-    #[ignore = "defect found 2026-12-29"]
     fn uninstall_while_layout_mode_is_on_the_add_ons_layout() {
         let tmp = std::env::temp_dir().join(format!("bc_addons_lm_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);

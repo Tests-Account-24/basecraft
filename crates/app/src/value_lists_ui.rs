@@ -747,6 +747,7 @@ impl App {
         let Some(d) = self.doc.as_mut() else {
             return Ok(());
         };
+        crate::design::write_layouts(d)?;
         let mut ed = fmp12::schema_edit::Editor::open(&d.file).map_err(|e| e.to_string())?;
         for id in &dlg.deleted {
             ed.delete_value_list(*id).map_err(|e| e.to_string())?;
@@ -1342,7 +1343,6 @@ mod tests {
     /// made afterwards, also in a file that is not written as it goes
     /// (one never saved here; the web build's files are all so).
     #[test]
-    #[ignore = "defect found 2026-12-29"]
     fn ok_keeps_the_layouts_saved_in_layout_mode() {
         let mut app = App::default();
         app.open("vd".into(), fmp12::schema_edit::new_file("fnd").unwrap());

@@ -2775,10 +2775,23 @@ impl App {
         self.customize_toolbar(&ctx);
     }
 
+    /// The Script Workspace knows the ids scripts were given: the file's
+    /// last one, and those of the scripts there are.
+    fn note_script_ids(&mut self) {
+        let last = (self.doc.as_ref()).and_then(|d| {
+            fmstore::scripts::read_script_header(d.file.bytes())
+                .ok()?
+                .last_id
+        });
+        let all = self.engine.iter().flat_map(|e| &e.scripts).map(|s| s.id);
+        self.workspace.note_id(all.chain(last).max().unwrap_or(0));
+    }
+
     fn open_workspace(&mut self) {
         if self.engine.is_some() && !self.may_edit_scripts() {
             return self.deny();
         }
+        self.note_script_ids();
         if let Some(e) = self.engine.as_ref() {
             self.workspace.show_scripts(&e.scripts);
         }
@@ -4061,14 +4074,14 @@ impl App {
     fn layout_script_ops(&mut self, ops: Vec<design::controls_ui::ScriptOp>) {
         use design::controls_ui::ScriptOp;
         for op in ops {
+            self.note_script_ids();
             let Some(e) = self.engine.as_mut() else {
                 return;
             };
             let ws = &mut self.workspace;
             match op {
                 ScriptOp::New { steps, button } => {
-                    let id = e.scripts.iter().chain(&ws.scripts).map(|s| s.id).max();
-                    let id = id.unwrap_or(0) + 1;
+                    let id = ws.next_id();
                     let s = workspace::fresh_script(&e.scripts, id, steps);
                     e.scripts.push(s.clone());
                     if ws.dirty {

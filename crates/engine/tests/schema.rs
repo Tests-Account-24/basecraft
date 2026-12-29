@@ -824,7 +824,6 @@ fn auto_enter_data_fills_new_records() {
 /// every record when the field is defined or its formula changes). Seen
 /// with `Random`, whose result a new evaluation changes.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn renaming_a_field_keeps_the_stored_results_of_calculations_naming_it() {
     let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Notes").unwrap()).unwrap();
     let mut db = Database::load(&file).unwrap();

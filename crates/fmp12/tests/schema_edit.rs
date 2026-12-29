@@ -1177,3 +1177,65 @@ fn field_edits_drop_their_table_uses() {
     assert!(dropped(&u) && table_uses(&u, &reader).is_empty());
     assert!(kept(&u, &t2e) && kept(&u, &other));
 }
+
+/// A field whose definition names something deleted since is still renamed
+/// and commented: its definition stays as it is.
+#[test]
+fn a_field_naming_something_missing_is_renamed() {
+    let f = fmp12::File::from_bytes(fmp12::schema_edit::new_file("fnd").unwrap()).unwrap();
+    let t = fmp12::schema::tables(&f).unwrap()[0].id;
+    let mut ed = Editor::open(&f).unwrap();
+    let a = ed
+        .add_field(t, &FieldSpec::new("A", DataType::Number))
+        .unwrap();
+    let mut total = FieldSpec::new("S", DataType::Number);
+    total.field_type = FieldType::Summary {
+        op: SummaryOp::Total,
+        field: a,
+        running: false,
+        by: None,
+    };
+    let s = ed.add_field(t, &total).unwrap();
+    let c = ed
+        .add_field(t, &FieldSpec::calculated("C", DataType::Number, "A + 1"))
+        .unwrap();
+    ed.delete_field(t, a).unwrap();
+    let f = reopen(ed.finish().unwrap());
+    let mut ed = Editor::open(&f).unwrap();
+    let was = [s, c].map(|x| ed.field_spec(t, x).unwrap());
+    for (x, name) in [(s, "S2"), (c, "C2")] {
+        ed.rename_field(t, x, name).unwrap();
+        let mut spec = ed.field_spec(t, x).unwrap();
+        spec.comment = "note".into();
+        ed.set_field(t, x, &spec).unwrap();
+    }
+    let f = reopen(ed.finish().unwrap());
+    let ed = Editor::open(&f).unwrap();
+    for (x, name, mut was) in [(s, "S2", was[0].clone()), (c, "C2", was[1].clone())] {
+        was.name = name.into();
+        was.comment = "note".into();
+        assert_eq!(ed.field_spec(t, x).unwrap(), was);
+        assert_eq!(ed.field_id(t, name), Some(x));
+    }
+}
+
+/// « Specify Table » does not take a table's only occurrence, as deleting
+/// it is refused; and a table that has none (a file made so elsewhere)
+/// still takes a field without a calculation.
+#[test]
+fn a_tables_only_occurrence_stays() {
+    let f = fmp12::File::from_bytes(fmp12::schema_edit::new_file("fnd").unwrap()).unwrap();
+    let fnd = fmp12::graph::table_occurrences(&f).unwrap()[0].clone();
+    let mut ed = Editor::open(&f).unwrap();
+    let (t2, to2, _) = ed.add_table("T2").unwrap();
+    assert!(ed.set_occurrence_table(fnd.id, t2, "X").is_err());
+    // The name alone, and one of two occurrences.
+    ed.set_occurrence_table(fnd.id, fnd.base_table, "X")
+        .unwrap();
+    let other = ed.add_occurrence(t2, "T2 2").unwrap();
+    ed.set_occurrence_table(other, fnd.base_table, "Y").unwrap();
+    // T2 deleted keeps its occurrence, which then goes to `fnd`: no rule
+    // against that.
+    ed.delete_table(t2, false).unwrap();
+    ed.set_occurrence_table(to2, fnd.base_table, "Z").unwrap();
+}

@@ -601,7 +601,6 @@ fn the_close_box_ends_the_field_being_typed() {
 /// layout, also when the move before it was of another selection with
 /// the same lowest object id.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn undoing_a_move_keeps_the_objects_of_the_move_before() {
     let app = no_portal(bills(1, 0, 1));
     let d = app.doc.as_ref().unwrap();

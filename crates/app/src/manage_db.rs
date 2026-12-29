@@ -385,9 +385,9 @@ pub(crate) struct Dialog {
     unread: BTreeSet<u32>,
     /// What the user deleted: OK checks that nothing else went missing.
     deleted: Vec<Gone>,
-    /// The calculation dialog left for « Gérer les liens… », back when
-    /// Rubriques is shown again.
-    parked: Option<Options>,
+    /// The calculation dialog left for « Gérer les liens… » and its table,
+    /// back when Rubriques is shown again.
+    parked: Option<(u32, Options)>,
     /// The last edit's formula error, for its faulty part.
     calc_err: Option<fmp12::calc::CompileError>,
 }
@@ -3126,6 +3126,7 @@ impl Dialog {
                     .is_some()
                 {
                     self.deleted.push(Gone::Table(t));
+                    self.parked = self.parked.take().filter(|p| p.0 != t);
                     if occurrences {
                         self.deleted.extend(tos);
                     }
@@ -3176,8 +3177,18 @@ impl Dialog {
 
     /// Options for Field; OK writes the definition into the working copy.
     fn options_dialog(&mut self, ctx: &egui::Context) {
-        if self.options.is_none() && self.tab == Tab::Fields {
-            self.options = self.parked.take();
+        if self.options.is_none()
+            && self.tab == Tab::Fields
+            && let Some((t, o)) = self.parked.take()
+        {
+            // Another table was chosen meanwhile: back to the dialog's.
+            if self.table != t {
+                self.table = t;
+                self.field_sel = None;
+                self.name.clear();
+                self.comment.clear();
+            }
+            self.options = Some(o);
         }
         let Some(mut o) = self.options.take() else {
             return;
@@ -3275,7 +3286,7 @@ impl Dialog {
         }
         if std::mem::take(&mut o.manage_links) {
             // « Gérer les liens… »: the graph, the dialog back with Rubriques.
-            self.parked = Some(o);
+            self.parked = Some((self.table, o));
             self.tab = Tab::Relationships;
             return;
         }
@@ -5392,6 +5403,12 @@ impl App {
             self.manage_db_tab = Some(dlg.tab);
         }
         match close {
+            // The calculation left for the graph is finished (or
+            // cancelled) first: its dialog comes back.
+            Some(true) if dlg.parked.is_some() => {
+                dlg.go(Then::Tab(Tab::Fields));
+                self.manage_db = Some(dlg);
+            }
             Some(true) => {
                 if let Err(e) = self.commit_manage_database(&dlg) {
                     dlg.alert = Some(e);
@@ -7790,7 +7807,6 @@ mod tests {
     /// from the graph: the field is made, or the window stays to say why
     /// not; the typed calculation is not dropped without a word.
     #[test]
-    #[ignore = "defect found 2026-12-29"]
     fn ok_does_not_drop_the_calculation_left_for_manage_relationships() {
         let mut h = harness();
         create(&mut h, "c", Ty::Calc);
@@ -7810,5 +7826,47 @@ mod tests {
         let d = h.state().doc.as_ref().unwrap();
         let made = d.db.tables[0].fields.iter().any(|f| f.name == "c");
         assert!(open || made, "Manage Database closed without the field `c`");
+        // The dialog is back; its OK makes the field, and OK closes.
+        h.run_steps(2);
+        assert!(dlg(&mut h).options.is_some() && dlg(&mut h).parked.is_none());
+        h.get_all_by_label("OK").last().unwrap().click();
+        h.run_steps(4);
+        click(&mut h, "OK");
+        assert!(h.state().manage_db.is_none());
+        let d = h.state().doc.as_ref().unwrap();
+        assert!(d.db.tables[0].fields.iter().any(|f| f.name == "c"));
+    }
+
+    /// The calculation left for the graph belongs to its table: back on
+    /// it whatever table was chosen since, gone with it when deleted.
+    #[test]
+    fn a_parked_calculation_stays_with_its_table() {
+        let mut h = harness();
+        let first = dlg(&mut h).table;
+        let (b, ..) = dlg(&mut h).edit(|ed| ed.add_table("B")).unwrap();
+        for delete in [false, true] {
+            dlg(&mut h).table = b;
+            create(&mut h, "c", Ty::Calc);
+            let d = dlg(&mut h);
+            d.options.as_mut().unwrap().manage_links = true;
+            h.run_steps(2);
+            assert_eq!(dlg(&mut h).parked.as_ref().map(|p| p.0), Some(b));
+            dlg(&mut h).table = first;
+            if delete {
+                dlg(&mut h).ask = Some(Ask::DeleteTable(b, true));
+                h.run_steps(2);
+                h.get_all_by_label(l("Supprimer", "Delete"))
+                    .last()
+                    .unwrap()
+                    .click();
+                h.run_steps(4);
+            }
+            dlg(&mut h).tab = Tab::Fields;
+            h.run_steps(2);
+            let d = dlg(&mut h);
+            assert_eq!(d.options.is_some(), !delete);
+            assert_eq!(d.table, if delete { first } else { b });
+            d.options = None;
+        }
     }
 }

@@ -1209,7 +1209,6 @@ pub(crate) mod tests {
     /// layout renamed in Manage Layouts; Undo takes the step back, not
     /// the name.
     #[test]
-    #[ignore = "defect found 2026-12-29"]
     fn undo_after_a_rename_keeps_the_new_name() {
         let mut h = ml();
         let app = h.state_mut();
