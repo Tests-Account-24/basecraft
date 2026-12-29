@@ -1789,8 +1789,14 @@ impl Editor {
         let node = [sp(&[3, 17, 5]), vec![to_elem(to)]].concat();
         let missing = || EditError::NotFound(format!("table occurrence {to}"));
         let def = self.get(&node, 2).ok_or_else(missing)?;
-        if source == 0 && !self.names().tables.iter().any(|x| x.id == t) {
+        let names = self.names();
+        if source == 0 && !names.tables.iter().any(|x| x.id == t) {
             return Err(EditError::NotFound(format!("table {t}")));
+        }
+        if let Some(o) = names.occurrences.iter().find(|o| o.id == to)
+            && (source != 0 || o.base_table != t)
+        {
+            Self::not_the_only_one(&names, o)?;
         }
         // `02`, the data source `01 nn`, the length-prefixed table.
         let bad = || EditError::Invalid(format!("table occurrence {to}"));
@@ -1840,18 +1846,22 @@ impl Editor {
             .iter()
             .find(|o| o.id == to)
             .ok_or_else(|| EditError::NotFound(format!("table occurrence {to}")))?;
+        Self::not_the_only_one(&names, o)?;
+        self.drop_occurrence(to);
+        Ok(())
+    }
+
+    /// Refuses to take occurrence `o` away from a table of this file that
+    /// has no other.
+    fn not_the_only_one(names: &FileNames, o: &TableOccurrence) -> Res<()> {
         if names.tables.iter().any(|t| t.id == o.base_table)
-            && !names
-                .occurrences
-                .iter()
-                .any(|x| x.id != to && x.base_table == o.base_table)
+            && !(names.occurrences.iter()).any(|x| x.id != o.id && x.base_table == o.base_table)
         {
             return Err(EditError::Invalid(format!(
                 "{} is the only occurrence of its table",
                 o.name
             )));
         }
-        self.drop_occurrence(to);
         Ok(())
     }
 
@@ -2556,13 +2566,41 @@ impl Editor {
             } == *spec
         });
         let before = (self.header.clone(), self.entries.clone(), self.data.clone());
-        let r = self.change_field(t, f, &old, spec);
+        // The formulas and references are then as they were, also those
+        // that name something the file no longer has.
+        let r = if keep && (old.name != spec.name || old.comment != spec.comment) {
+            self.relabel_field(t, f, &old, spec)
+        } else {
+            self.change_field(t, f, &old, spec)
+        };
         if r.is_err() {
             (self.header, self.entries, self.data) = before;
         } else if !keep {
             self.drop_table_uses(t);
         }
         r
+    }
+
+    /// [`Editor::set_field`] of a name and a comment only: the definition
+    /// is not written again.
+    fn relabel_field(&mut self, t: u32, f: u32, old: &Field, spec: &FieldSpec) -> Res<()> {
+        if old.name != spec.name {
+            // SCH-02: the name and its name and type index keys.
+            self.store(&[&[3, 16], &[t, 3]], |b| {
+                fmstore::fields::rename_field(b, t, f, &spec.name, AUTHOR, storage())?;
+                Ok(())
+            })?;
+        }
+        if old.comment != spec.comment {
+            let node = sp(&[t, 3, 5, f]);
+            self.remove_kv(&node, 3);
+            if !spec.comment.is_empty() {
+                self.set(node.clone(), 3, encode_text(&spec.comment));
+            }
+            self.bump(node);
+            self.bump(sp(&[t, 3, 1]));
+        }
+        Ok(())
     }
 
     /// [`Editor::set_field`] once checked: SCH-02's type change and rename
@@ -2777,7 +2815,16 @@ impl Editor {
     /// cache (dropped: FileMaker rebuilds it).
     fn write_field(&mut self, t: u32, f: u32, spec: &FieldSpec) -> Res<()> {
         let node = sp(&[t, 3, 5, f]);
-        let ctx = self.context(t)?;
+        // A table without an occurrence keeps its fields that hold no
+        // calculation editable.
+        let plain = spec.field_type == FieldType::Normal
+            && spec.auto_enter.calculation.is_none()
+            && spec.validation.calculation.is_none()
+            && spec.validation.message.is_none();
+        let ctx = match self.context(t) {
+            Err(_) if plain => 0,
+            c => c?,
+        };
         self.check_field_refs(t, spec)?;
         // Compile first: nothing is written when a calculation is wrong.
         let names = self.names();

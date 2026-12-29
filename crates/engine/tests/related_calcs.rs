@@ -171,3 +171,61 @@ fn nearest_key_with_several_criteria() {
         }
     }
 }
+
+/// A relationship whose far match field is a stored calculation is followed
+/// through its index again once a record typed into is committed: a lookup
+/// reads a few values, not every record of the table.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn index_on_a_stored_calculation_is_back_after_typing() {
+    use engine::work;
+    use fmp12::schema_edit::{Editor, FieldType};
+    let file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("A").unwrap()).unwrap();
+    let mut ed = Editor::open(&file).unwrap();
+    let (a, to) = (ed.table_id("A").unwrap(), ed.occurrence_id("A").unwrap());
+    let x = (ed.add_field(a, &FieldSpec::new("x", DataType::Number))).unwrap();
+    let calc = FieldSpec {
+        field_type: FieldType::Calculated {
+            formula: "x".into(),
+            stored: true,
+            context: None,
+            skip_empty: false,
+        },
+        ..FieldSpec::new("k", DataType::Number)
+    };
+    let k = ed.add_field(a, &calc).unwrap();
+    let same = ed.add_occurrence(a, "Same").unwrap();
+    (ed.add_relationship(&RelationshipSpec::equal(to, x, same, k))).unwrap();
+    let file = fmp12::File::from_bytes(ed.finish().unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let n = 600;
+    for i in 0..n {
+        let r = db.new_record(a).unwrap();
+        db.set_values(a, r, &[(x, i.to_string())]);
+    }
+    let look = |db: &Database, r: usize| work::reads(|| db.related(to, r, same));
+    look(&db, 0);
+    look(&db, 1);
+    let (reads, got) = look(&db, 2);
+    assert_eq!(got, [2]);
+    assert!(reads < 40, "before: {reads} values read");
+
+    // A character typed in record 5, the screen drawn meanwhile.
+    db.typing((a, 5, x), "5".into(), true);
+    let tb = db.table_mut(a, 5).unwrap();
+    tb.raw_edit(5, x).unwrap().push('0');
+    tb.changed_at(5, x);
+    // (Without these two lookups the index is back: the test passes.)
+    assert_eq!(look(&db, 2).1, [2]);
+    assert_eq!(look(&db, 3).1, [3]);
+    // The field left: its calculation follows.
+    db.set_typed((a, 5, x), "50".into());
+    assert_eq!(db.value(a, 5, k).to_text(), "50");
+    // (An index is made at the second lookup.)
+    for r in 2..5 {
+        look(&db, r);
+    }
+    let (reads, got) = look(&db, 6);
+    assert_eq!(got, [6]);
+    assert!(reads < 40, "after the field is left: {reads} values read");
+}

@@ -75,8 +75,8 @@ pub struct State {
     /// and where its text ends.
     pub back: Option<(egui::Id, usize)>,
     /// APP-04 §2.3: the layout history kept over a trip to Browse mode
-    /// (layout id, history).
-    pub layout: Option<(u32, crate::design::LayoutUndo)>,
+    /// (the layout as it was left, history).
+    pub layout: Option<crate::design::KeptUndo>,
     /// The editor that Undo or Redo changed: the click on the menu item
     /// takes the focus from it later in the same frame.
     refocus: Option<egui::Id>,

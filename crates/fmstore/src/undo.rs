@@ -253,25 +253,26 @@ impl<K: PartialEq, S> History<K, S> {
     }
 }
 
-/// The layout-mode history: object id → its state (`None` = absent).
-pub type LayoutHistory<S> = History<u32, Option<S>>;
+/// The layout-mode history: object id (or what `K` names several objects
+/// by) → its state (`None` = absent).
+pub type LayoutHistory<S, K = u32> = History<K, Option<S>>;
 
-impl<S> History<u32, Option<S>> {
+impl<K: PartialEq, S> History<K, Option<S>> {
     /// `Nouveau`: object `id` drawn as `state`.
-    pub fn created(&mut self, id: u32, state: S) {
+    pub fn created(&mut self, id: K, state: S) {
         self.push(Action::New, id, None, Some(state));
     }
     /// `Déplacer`: object `id` moved from `from` to `to`.
-    pub fn moved(&mut self, id: u32, from: S, to: S) {
+    pub fn moved(&mut self, id: K, from: S, to: S) {
         self.push(Action::Move, id, Some(from), Some(to));
     }
     /// `Supprimer`: object `id`, which was `state`, deleted.
-    pub fn deleted(&mut self, id: u32, state: S) {
+    pub fn deleted(&mut self, id: K, state: S) {
         self.push(Action::Delete, id, Some(state), None);
     }
     /// A §2.3.1 step (`Redimensionner` … `Formatage`) on `id`: never
     /// merged with the step before it.
-    pub fn changed(&mut self, action: Action, id: u32, before: S, after: S) {
+    pub fn changed(&mut self, action: Action, id: K, before: S, after: S) {
         self.push(action, id, Some(before), Some(after));
     }
 }

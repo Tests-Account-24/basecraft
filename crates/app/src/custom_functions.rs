@@ -227,6 +227,7 @@ impl App {
         let Some(d) = self.doc.as_mut() else {
             return Ok(());
         };
+        crate::design::write_layouts(d)?;
         let before = (d.db.clone(), d.file.replaced(d.file.bytes().to_vec()));
         // LOC-01 §2.4.1: the formulas are typed in the active locale.
         let loc = d.db.active_locale();
@@ -591,9 +592,17 @@ mod tests {
         edit(&mut h, "params", "x");
         edit(&mut h, "formula", "x * 2");
         h.run_steps(2);
+        // A layout changed and not written yet stays so.
+        let part = |h: &mut Harness<'_, App>, by: f64| {
+            let p = &mut h.state_mut().doc.as_mut().unwrap().db.layouts[0].parts[0];
+            p.height += by;
+            p.height
+        };
+        let height = part(&mut h, 20.0);
         h.get_by_label(t("OK")).click();
         h.run_steps(3);
         assert!(h.ctx.data(|m| m.get_temp::<Dialog>(dialog_id())).is_none());
+        assert_eq!(part(&mut h, 0.0), height);
         let d = h.state().doc.as_ref().unwrap();
         assert_eq!(d.db.custom_functions.list[0].name, "Twice");
         assert_eq!(

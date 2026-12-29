@@ -688,3 +688,28 @@ fn a_label_in_a_hidden_group_is_not_told() {
         assert!(h.query_by_label(other).is_none(), "{other}");
     }
 }
+
+/// Two windows of one file: one left in Layout mode with unsaved changes,
+/// a Browse window in front. Quitting asks about the layout (or saves
+/// it); the app does not close with the changes dropped.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn quit_keeps_a_background_windows_layout_changes() {
+    let mut app = y2();
+    app.new_window();
+    app.enter_layout();
+    let ds = app.designer.as_mut().unwrap();
+    ds.insert_new_text("unsaved".into(), 0);
+    assert!(ds.changed());
+    app.select_window("Y2");
+    assert_eq!(app.front_name(), "Y2");
+    assert_eq!(app.mode(), Mode::Browse);
+    let quits = app.quit();
+    let d = app.doc.as_ref().unwrap();
+    let text = |o: &fmp12::layouts::LayoutObject| o.text.as_deref() == Some("unsaved");
+    let kept = d.layouts.iter().any(|l| l.objects.iter().any(text));
+    assert!(
+        !quits || kept,
+        "the app quits at once; the other window's new text is not in the file"
+    );
+}

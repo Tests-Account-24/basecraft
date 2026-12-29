@@ -703,6 +703,231 @@ mod tests {
         }
     }
 
+    type Log = std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>;
+
+    /// [`serve`] with the status of each reply; returns the requests it
+    /// got too (method, path, body).
+    fn serve_logged(routes: Vec<(&'static str, &'static str, u16, String)>) -> (String, Log) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let log = Log::default();
+        let seen = log.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { continue };
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                let mut parts = line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let path = parts.next().unwrap_or("").to_string();
+                let mut len = 0;
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = h.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                    {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                let body = String::from_utf8_lossy(&body).into_owned();
+                seen.lock()
+                    .unwrap()
+                    .push((method.clone(), path.clone(), body));
+                let (status, reply) = routes
+                    .iter()
+                    .find(|(m, p, _, _)| *m == method && path.starts_with(p))
+                    .map_or((200, "{}".to_string()), |(_, _, s, b)| (*s, b.clone()));
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                s.write_all(head.as_bytes()).unwrap();
+            }
+        });
+        (url, log)
+    }
+
+    /// The hosted file Shop open: one layout, Clients, with the text
+    /// fields Name and City and the record Ada of London. `patch`: the
+    /// server's reply to an edit of that record.
+    fn hosted_shop(patch: (u16, String)) -> (Harness<'static, App>, Log) {
+        hosted_shop_from(App::default(), patch)
+    }
+
+    /// [`hosted_shop`], opened from `app` (which may have a file open).
+    fn hosted_shop_from(mut app: App, patch: (u16, String)) -> (Harness<'static, App>, Log) {
+        let records = ok(
+            r#"{"dataInfo":{"totalRecordCount":1,"foundCount":1,"returnedCount":1},"data":[{"fieldData":{"Name":"Ada","City":"London"},"portalData":{},"recordId":"1","modId":"0"}]}"#,
+        );
+        let meta = ok(
+            r#"{"fieldMetaData":[{"name":"Name","type":"normal","displayType":"editText","result":"text","global":false,"maxRepeat":1},{"name":"City","type":"normal","displayType":"editText","result":"text","global":false,"maxRepeat":1}],"portalMetaData":{}}"#,
+        );
+        let (url, log) = serve_logged(vec![
+            (
+                "POST",
+                "/fmi/data/vLatest/databases/Shop/sessions",
+                200,
+                ok(r#"{"token":"t"}"#),
+            ),
+            (
+                "GET",
+                "/fmi/data/vLatest/databases/Shop/layouts/Clients/records",
+                200,
+                records,
+            ),
+            (
+                "GET",
+                "/fmi/data/vLatest/databases/Shop/layouts/Clients",
+                200,
+                meta,
+            ),
+            (
+                "GET",
+                "/fmi/data/vLatest/databases/Shop/layouts",
+                200,
+                ok(r#"{"layouts":[{"name":"Clients","table":"Clients"}]}"#),
+            ),
+            (
+                "PATCH",
+                "/fmi/data/vLatest/databases/Shop/layouts/Clients/records/1",
+                patch.0,
+                patch.1,
+            ),
+        ]);
+        app.remote.dialog = Some(Dialog {
+            host: url,
+            database: "Shop".into(),
+            account: "api".into(),
+            password: "test123".into(),
+            insecure: false,
+            error: None,
+        });
+        let mut h = crate::ui_tests::harness_for(app);
+        h.run_steps(2);
+        h.get_by_label(t("Open")).click();
+        wait_open(&mut h);
+        assert!(h.state().hosted());
+        (h, log)
+    }
+
+    /// A click in the field showing `value`, then `text` typed over it;
+    /// the field is not left.
+    fn type_over(h: &mut Harness<'static, App>, value: &str, text: &str) {
+        use egui_kittest::kittest::NodeT;
+        let at = h
+            .get_all_by_role(egui::accesskit::Role::TextInput)
+            .find(|n| n.accesskit_node().value().as_deref() == Some(value))
+            .unwrap()
+            .rect()
+            .center();
+        crate::journey_tests::press(h, at);
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(3);
+        assert!(h.state().editing.is_some(), "the record is open");
+    }
+
+    /// The edits the server got, as sent.
+    fn patches(log: &Log) -> Vec<String> {
+        let all = log.lock().unwrap();
+        let patch = all.iter().filter(|(m, ..)| m == "PATCH");
+        patch.map(|(_, _, b)| b.clone()).collect()
+    }
+
+    /// Open Remote with a new file open that was never saved: the hosted
+    /// file opens in a window of its own, as a file opened from the disk
+    /// does, and the first file stays open.
+    #[test]
+    #[ignore = "defect found 2026-12-29"]
+    fn opening_a_hosted_file_keeps_the_file_already_open() {
+        let names = |a: &App| -> Vec<String> {
+            let all = std::iter::once(a).chain(&a.others);
+            all.filter_map(|a| Some(a.doc.as_ref()?.name.clone()))
+                .collect()
+        };
+        // From the disk: both stay.
+        let new = || fmp12::schema_edit::new_file("Notes").unwrap();
+        let mut app = App::default();
+        app.open_more("Local".into(), new());
+        app.open_more("Second".into(), new());
+        assert_eq!(names(&app), ["Local", "Second"]);
+        // From a host.
+        let mut app = App::default();
+        app.open_more("Local".into(), new());
+        assert!(app.doc.as_ref().unwrap().path.is_none(), "never saved");
+        let (h, _) = hosted_shop_from(app, (200, "{}".into()));
+        let mut open = names(h.state());
+        open.sort();
+        assert_eq!(open, ["Local", "Shop"], "the files open after Open Remote");
+    }
+
+    /// Ctrl+W on a hosted file while a field is being typed in: the edit
+    /// is sent to the server before the file closes, as one committed
+    /// before is.
+    #[test]
+    #[ignore = "defect found 2026-12-29"]
+    fn closing_a_hosted_file_sends_the_open_record() {
+        let (mut h, log) = hosted_shop((200, ok(r#"{"modId":"1"}"#)));
+        // Committed, then a frame: sent.
+        type_over(&mut h, "Ada", "Bea");
+        assert!(h.state_mut().commit_then(|_| {}));
+        h.run_steps(3);
+        assert_eq!(
+            patches(&log),
+            [r#"{"fieldData":{"Name":"Bea"},"modId":"0"}"#],
+            "an edit committed before the close"
+        );
+        // Typed, and the window closed from the field.
+        type_over(&mut h, "Bea", "Cy");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::W);
+        h.run_steps(4);
+        assert!(h.state().doc.is_none(), "the file is closed, no question");
+        assert_eq!(
+            patches(&log).get(1).map(String::as_str),
+            Some(r#"{"fieldData":{"Name":"Cy"},"modId":"1"}"#),
+            "the edit typed before Ctrl+W, as the server got it"
+        );
+    }
+
+    /// The server says the session expired (952) when an edit is sent:
+    /// the app logs in again by itself or asks for it, and the edit is
+    /// not given up.
+    #[test]
+    #[ignore = "defect found 2026-12-29"]
+    fn an_expired_session_can_be_renewed() {
+        let expired = r#"{"messages":[{"code":"952","message":"Invalid FileMaker Data API token (*)"}],"response":{}}"#;
+        let (mut h, log) = hosted_shop((401, expired.into()));
+        type_over(&mut h, "Ada", "Bea");
+        assert!(h.state_mut().commit_then(|_| {}));
+        h.run_steps(6);
+        let errors = h.state().remote.session.as_ref().unwrap().errors.clone();
+        let said = |e: &String| e.starts_with("The session expired: log in again.");
+        assert!(errors.len() == 1 && said(&errors[0]), "shown: {errors:?}");
+        let logins = (log.lock().unwrap().iter())
+            .filter(|(m, p, _)| m == "POST" && p.ends_with("/sessions"))
+            .count();
+        let asks = h.state().remote.dialog.is_some();
+        // A later edit of another field: is the first one sent again?
+        type_over(&mut h, "London", "Paris");
+        assert!(h.state_mut().commit_then(|_| {}));
+        h.run_steps(6);
+        let sent = patches(&log);
+        assert!(
+            logins > 1 || asks,
+            "no new login ({logins} in all) and no login dialog; edits sent: {sent:?}"
+        );
+    }
+
     #[test]
     fn open_remote_browse_edit_refuse() {
         let (Ok(url), Ok(account), Ok(password)) = (
@@ -814,5 +1039,60 @@ mod tests {
             None,
         )
         .unwrap();
+    }
+
+    /// Refresh from Server (and Perform Script on Server, which ends with
+    /// it) while a field is being typed in: the edit is sent first; when
+    /// the server refuses it, the refusal stays on screen after the
+    /// records are reloaded.
+    #[test]
+    #[ignore = "defect found 2026-12-29"]
+    fn refresh_keeps_the_error_of_a_refused_edit() {
+        let refused = r#"{"messages":[{"code":"306","message":"Record modification ID does not match"}],"response":{}}"#;
+        let (mut h, log) = hosted_shop((500, refused.into()));
+        type_over(&mut h, "Ada", "Bea");
+        h.state_mut().remote_command(RemoteCommand::Refresh);
+        h.run_steps(4);
+        assert_eq!(patches(&log).len(), 1, "the edit was sent once");
+        let errors = h.state().remote.session.as_ref().unwrap().errors.clone();
+        let a = h.state();
+        let t = a.table().unwrap();
+        let name = a.doc.as_ref().unwrap().db.table(t).unwrap().records[0]
+            .values
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        assert!(
+            !errors.is_empty(),
+            "the server refused « Bea »; the record now holds {name:?} and no error is shown"
+        );
+    }
+
+    /// An edit the server did not take (a failed request): Save sends it
+    /// again, and closing the file does not drop it without a word.
+    #[test]
+    #[ignore = "defect found 2026-12-29"]
+    fn save_sends_again_an_edit_that_failed() {
+        let (mut h, log) = hosted_shop((503, "{}".into()));
+        type_over(&mut h, "Ada", "Bea");
+        assert!(h.state_mut().commit_then(|_| {}));
+        h.run_steps(6);
+        assert_eq!(patches(&log).len(), 1, "sent once");
+        let errors = h.state().remote.session.as_ref().unwrap().errors.clone();
+        assert!(!errors.is_empty(), "the failure is shown");
+        // File > Save.
+        assert!(h.state_mut().remote_save());
+        h.run_steps(4);
+        let after_save = patches(&log).len();
+        // Ctrl+W.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::W);
+        h.run_steps(4);
+        let after_close = patches(&log).len();
+        let closed = h.state().doc.is_none();
+        assert_eq!(
+            (after_save > 1, closed && after_close == after_save),
+            (true, false),
+            "(Save sent it again, the close dropped it silently); errors were {errors:?}"
+        );
     }
 }

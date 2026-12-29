@@ -723,3 +723,78 @@ fn failed_upload_does_not_create_the_record_again() {
         edits[0].body
     );
 }
+
+/// Two layouts on the same table (a list and a detail layout): a record
+/// edited through one shows its new value on the other, and an edit made
+/// there next carries the modification id the server gave for the first
+/// (with the older one FileMaker Server answers 306).
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn two_layouts_of_one_table_share_an_edit() {
+    let base = "/fmi/data/vLatest/databases/BC%20Remote/layouts";
+    let records = |layout: &str| {
+        ok(&format!(
+            r#"{{"dataInfo":{{"database":"BCRemote","layout":"{layout}","table":"Contacts","totalRecordCount":1,"foundCount":1,"returnedCount":1}},"data":[{{"fieldData":{{"City":"London","Name":"Ada"}},"portalData":{{}},"recordId":"1","modId":"0"}}]}}"#
+        ))
+    };
+    let meta = ok(
+        r#"{"fieldMetaData":[{"name":"City","type":"normal","result":"text","global":false,"maxRepeat":1},{"name":"Name","type":"normal","result":"text","global":false,"maxRepeat":1}],"portalMetaData":{}}"#,
+    );
+    let path = |tail: &str| -> &'static str { format!("{base}/{tail}").leak() };
+    let (url, seen) = serve(vec![
+        login_route(),
+        ("GET", path("List/records"), 200, records("List")),
+        ("GET", path("Detail/records"), 200, records("Detail")),
+        ("GET", path("List"), 200, meta.clone()),
+        ("GET", path("Detail"), 200, meta),
+        (
+            "GET",
+            base,
+            200,
+            ok(
+                r#"{"layouts":[{"name":"List","table":"Contacts"},{"name":"Detail","table":"Contacts"}]}"#,
+            ),
+        ),
+        // The server's modification id after each edit of record 1.
+        ("PATCH", path("List/records/1"), 200, ok(r#"{"modId":"1"}"#)),
+        (
+            "PATCH",
+            path("Detail/records/1"),
+            200,
+            ok(r#"{"modId":"2"}"#),
+        ),
+    ]);
+    let c = Client::login(&target(&url), "api", "test123", Options::default()).unwrap();
+    let (mut remote, mut db) = remote::source::Remote::open(c).unwrap();
+    let table = |db: &engine::Database, layout: &str| {
+        let l = db.layouts.iter().find(|l| l.name == layout).unwrap();
+        let to = (l.table_occurrence & 0xFFF) as u32;
+        db.occurrences
+            .iter()
+            .find(|o| o.id == to)
+            .unwrap()
+            .base_table
+    };
+    let (list, detail) = (table(&db, "List"), table(&db, "Detail"));
+    let field =
+        |db: &engine::Database, t: u32, n: &str| db.table(t).unwrap().field_by_name(n).unwrap().id;
+    // The list layout: Ada moves to Paris.
+    db.set_values(list, 0, &[(field(&db, list, "City"), "Paris".into())]);
+    assert!(remote.sync(&db).is_empty());
+    // The detail layout, with no Refresh in between.
+    let city = field(&db, detail, "City");
+    let on_detail = db.value(detail, 0, city).to_text();
+    db.set_values(detail, 0, &[(field(&db, detail, "Name"), "Ada L.".into())]);
+    assert!(remote.sync(&db).is_empty());
+    drop(remote);
+    let seen = seen.lock().unwrap().clone();
+    let patches: Vec<String> = (seen.iter().filter(|s| s.method == "PATCH"))
+        .map(|s| s.body.clone())
+        .collect();
+    assert_eq!(patches.len(), 2, "{patches:?}");
+    assert_eq!(
+        (on_detail.as_str(), patches[1].as_str()),
+        ("Paris", r#"{"fieldData":{"Name":"Ada L."},"modId":"1"}"#),
+        "City on the detail layout after the list's edit; the detail layout's edit as sent"
+    );
+}

@@ -2062,3 +2062,25 @@ fn a_french_computer_and_an_english_file() {
         assert_eq!((values(&h), o.last_error), (want.map(String::from), code));
     }
 }
+
+/// A host without a screen (the CLI's and the MCP server's `run-script`:
+/// [`Host::ui`] left as it is): Print, Save Records as PDF and Save a Copy
+/// as do nothing there, so they must not end with error 0.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn steps_for_the_app_are_no_success_without_a_screen() {
+    let mut wrong = Vec::new();
+    for s in [
+        rawp(sid::PRINT, &[], 0x8080, 1),
+        rawp(sid::SAVE_AS_PDF, &[], 0x80, 1),
+        rawp(sid::SAVE_A_COPY_AS, &[], 0, 1),
+    ] {
+        let id = s.id;
+        let mut h = TestHost::new(PEOPLE);
+        let mut e = Engine::new(vec![script(1, vec![s])]);
+        if e.perform(&mut h, 1, None).last_error == 0 {
+            wrong.push(id);
+        }
+    }
+    assert!(wrong.is_empty(), "error 0 for steps {wrong:?}");
+}

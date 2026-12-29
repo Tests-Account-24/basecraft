@@ -215,3 +215,247 @@ fn text_from_pdf() {
     assert_eq!(ask(empty, "GetTextFromPDF ( Doc )"), "?");
     assert_eq!(ask(empty, "GetTextFromPDF ( \"%PDF-1.4\" )"), "?");
 }
+
+/// The secure fixture with `Photo` in open storage and one record whose
+/// file `x.bat` is said, by the saved file itself, to lie in `folder`.
+fn crafted(folder: &str, payload: &[u8]) -> Database {
+    use fmstore::containers::{REMO, encode_remo};
+    let plain = fmp12::File::open(FIX).unwrap();
+    let secure = Storage::Secure {
+        fewer_folders: false,
+    };
+    let file =
+        fmp12::File::from_bytes(set_field_storage(&plain, secure, Storage::Open).unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let (t, photo) = (db.tables[0].id, db.tables[0].fields[0].id);
+    let r = db.new_record(t).unwrap();
+    db.insert_file(t, r, photo, 1, "x.bat", payload.to_vec());
+    for s in db.tables[0].containers.values_mut() {
+        if s.external().is_some_and(|x| x.file == "x.bat") {
+            s.streams.insert(REMO, encode_remo(folder));
+            s.external_data = None;
+        }
+    }
+    let file = file.replaced(db.save(&file).unwrap()).unwrap();
+    let db = Database::load(&file).unwrap();
+    let paths: Vec<String> = db.tables[0]
+        .containers
+        .values()
+        .filter_map(|s| s.external()?.path())
+        .collect();
+    assert_eq!(paths, [format!("{folder}x.bat")], "the crafted file");
+    db
+}
+
+fn read_files(db: &Database) -> usize {
+    let read = |s: &&fmp12::containers::Stored| s.external_data.is_some();
+    db.tables[0].containers.values().filter(read).count()
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    root
+}
+
+/// Opening a file reads external containers only under the database's
+/// folder: neither a `../` folder nor an absolute one (a UNC path is one
+/// too) taken from the file is read.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn external_container_paths_of_the_file_are_not_read_outside_its_folder() {
+    let root = scratch("verif-external-read");
+    let payload = b"echo outside\r\n";
+    let dir = root.join("pkg/db");
+    std::fs::create_dir_all(dir.join("Files/sec")).unwrap();
+    for sub in ["pkg/outside", "abs"] {
+        std::fs::create_dir_all(root.join(sub)).unwrap();
+        std::fs::write(root.join(sub).join("x.bat"), payload).unwrap();
+    }
+    let absolute =
+        format!("{}/", root.join("abs").display()).replace(std::path::MAIN_SEPARATOR, "/");
+    let mut got = Vec::new();
+    for folder in ["../../../outside/", absolute.as_str()] {
+        let mut db = crafted(folder, payload);
+        db.read_external_containers(&dir);
+        got.push(read_files(&db));
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(
+        got,
+        [0, 0],
+        "files read through `../`, through an absolute folder"
+    );
+}
+
+/// Save As into a folder writes the external containers under that
+/// folder only, whatever folder the file names for them.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn external_container_paths_of_the_file_are_not_written_outside_the_chosen_folder() {
+    let root = scratch("verif-external-write");
+    let payload = b"echo outside\r\n";
+    // The package as received: the database, and the payload where the
+    // file's `../` folder leads from it.
+    let dir = root.join("pkg/db");
+    std::fs::create_dir_all(dir.join("Files/sec")).unwrap();
+    std::fs::create_dir_all(root.join("pkg/escaped")).unwrap();
+    std::fs::write(root.join("pkg/escaped/x.bat"), payload).unwrap();
+    let mut db = crafted("../../../escaped/", payload);
+    db.read_external_containers(&dir);
+    // Save As into `save/chosen`.
+    let chosen = root.join("save/chosen");
+    std::fs::create_dir_all(&chosen).unwrap();
+    let written = db.write_external_containers(&chosen);
+    let outside = root.join("save/escaped/x.bat");
+    let escaped = std::fs::read(&outside).ok();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(
+        escaped.as_deref().map(String::from_utf8_lossy),
+        None,
+        "written beside the chosen folder, at save/escaped/x.bat; the call gave {written:?}"
+    );
+}
+
+/// Every file under `root` that is not under `inside`, relative to `root`.
+fn files_outside(root: &std::path::Path, inside: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if !p.starts_with(inside) {
+                let rel = p.strip_prefix(root).unwrap().display().to_string();
+                out.push(rel.replace(std::path::MAIN_SEPARATOR, "/"));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A file a script puts in an open-storage container (Set Field with
+/// Base64Decode ( data ; name )) is written, at the next save, under the
+/// database's folder only: neither the base folder the file names
+/// (`../`, absolute) nor a name holding `../` leads out of it.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn a_container_set_by_a_calculation_is_not_written_outside_the_database_folder() {
+    let root = scratch("verif-external-setfield");
+    let absolute =
+        format!("{}/", root.join("abs").display()).replace(std::path::MAIN_SEPARATOR, "/");
+    let cases = [
+        (Some("../startup/"), "x.cmd"),
+        (Some(absolute.as_str()), "x.cmd"),
+        // The fixture's own base folder (`Files/sec/`), then Table/Field/.
+        (None, "../../../../../named/x.cmd"),
+    ];
+    let mut got = Vec::new();
+    for (i, (folder, name)) in cases.into_iter().enumerate() {
+        let dir = root.join(format!("pkg{i}/db"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = fmp12::File::open(FIX).unwrap();
+        let secure = Storage::Secure {
+            fewer_folders: false,
+        };
+        let mut bytes = set_field_storage(&plain, secure, Storage::Open).unwrap();
+        if folder.is_some() {
+            let lay = fmstore::update::Layout::default();
+            fmstore::containers::set_base_folder(&mut bytes, folder, lay).unwrap();
+        }
+        // The file as received, opened from `dir`.
+        let file = fmp12::File::from_bytes(bytes).unwrap();
+        let mut db = Database::load(&file).unwrap();
+        assert_eq!(db.base_folder, folder.unwrap_or("Files/sec/"), "case {i}");
+        let (t, photo, to) = (
+            db.tables[0].id,
+            db.tables[0].fields[0].id,
+            db.occurrences[0].id,
+        );
+        let r = db.new_record(t).unwrap();
+        // "echo outside" in Base64.
+        let calc = format!("Base64Decode ( \"ZWNobyBvdXRzaWRl\" ; \"{name}\" )");
+        let v = db.eval_source(&calc, t, to, Some(r));
+        let text = db.store_value(t, photo, &v);
+        db.set_values(t, r, &[(photo, text)]);
+        let written = db.write_external_containers(&dir).map(|w| w.len());
+        got.push((files_outside(&root, &dir), written.ok()));
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+    let none: Vec<(Vec<String>, Option<usize>)> = Vec::new();
+    let outside: Vec<_> = got.into_iter().filter(|g| !g.0.is_empty()).collect();
+    assert_eq!(
+        outside, none,
+        "files written outside the database's folder (and the count the save gave)"
+    );
+}
+
+/// A file inserted into a global container field is still there after a
+/// save and a reopen, as one inserted into a record's field is.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn a_file_in_a_global_container_survives_a_save() {
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Items").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let mut logo = FieldSpec::new("gLogo", DataType::Container);
+    logo.storage.global = true;
+    let logo = db.add_field(&mut file, t, &logo).unwrap();
+    let pic = db
+        .add_field(&mut file, t, &FieldSpec::new("Pic", DataType::Container))
+        .unwrap();
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let r = db.new_record(t).unwrap();
+    db.insert_file(t, r, pic, 1, "a.txt", b"of a record".to_vec());
+    db.insert_file(t, r, logo, 1, "logo.txt", b"of the global".to_vec());
+    let files = |db: &Database| -> Vec<String> {
+        let all = db.table(t).unwrap().containers.values();
+        let mut v: Vec<_> = all
+            .map(|s| String::from_utf8_lossy(s.data()).into_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(files(&db), ["of a record", "of the global"]);
+    let reference = db.table(t).unwrap().globals[&logo].clone();
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let db = Database::load(&file).unwrap();
+    assert_eq!(
+        db.table(t).unwrap().globals.get(&logo),
+        Some(&reference),
+        "the global still refers to its file"
+    );
+    assert_eq!(
+        files(&db),
+        ["of a record", "of the global"],
+        "the files of the table's store after save and reopen"
+    );
+}
+
+/// A 17 MB file inserted into an embedded container field comes back
+/// whole after a save and a reopen.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn a_large_embedded_container_file_is_read_back_whole() {
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Items").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let pic = db
+        .add_field(&mut file, t, &FieldSpec::new("Pic", DataType::Container))
+        .unwrap();
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let r = db.new_record(t).unwrap();
+    let data: Vec<u8> = (0..17_000_000u32).map(|i| (i % 251) as u8).collect();
+    db.insert_file(t, r, pic, 1, "big.bin", data.clone());
+    let file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let db = Database::load(&file).unwrap();
+    let all = &db.table(t).unwrap().containers;
+    assert_eq!(all.len(), 1);
+    let back = all.values().next().unwrap().data();
+    assert_eq!(back.len(), data.len(), "bytes read back");
+    assert!(back[..] == data[..], "the same bytes");
+}

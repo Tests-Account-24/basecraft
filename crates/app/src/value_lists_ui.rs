@@ -747,6 +747,7 @@ impl App {
         let Some(d) = self.doc.as_mut() else {
             return Ok(());
         };
+        crate::design::write_layouts(d)?;
         let mut ed = fmp12::schema_edit::Editor::open(&d.file).map_err(|e| e.to_string())?;
         for id in &dlg.deleted {
             ed.delete_value_list(*id).map_err(|e| e.to_string())?;
@@ -1336,6 +1337,57 @@ mod tests {
         assert_eq!(ev("ValueListNames ( \"\" )"), "L1\rL2");
         assert_eq!(ev("ValueListItems ( \"\" ; \"L1\" )"), "b\ra\r-\ra\r c ");
         i18n::set_french(None);
+    }
+
+    /// A layout saved in Layout mode stays saved when a value list is
+    /// made afterwards, also in a file that is not written as it goes
+    /// (one never saved here; the web build's files are all so).
+    #[test]
+    fn ok_keeps_the_layouts_saved_in_layout_mode() {
+        let mut app = App::default();
+        app.open("vd".into(), fmp12::schema_edit::new_file("fnd").unwrap());
+        // Layout mode: the first part made taller, then Save Layout.
+        let d = app.doc.as_mut().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        let height = ds.layout.parts[0].height + 20.0;
+        ds.layout.parts[0].height = height;
+        ds.apply(d);
+        app.dirty = true;
+        let layout = app.layout;
+        // What File › Save would write.
+        let written = |h: &Harness<'_, App>| {
+            let d = h.state().doc.as_ref().unwrap();
+            let bytes = crate::saved_bytes(d, None).unwrap();
+            let f = fmp12::File::from_bytes(bytes).unwrap();
+            fmp12::layouts::layouts(&f).unwrap()[layout].parts[0].height
+        };
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        crate::prefs::get();
+        i18n::set_french(Some(true));
+        let before = written(&h);
+        let ctx = h.ctx.clone();
+        h.state_mut().open_value_lists(&ctx);
+        h.run_steps(2);
+        click(&mut h, "Créer...");
+        click(&mut h, "OK");
+        h.get_all_by_label("OK").last().unwrap().click();
+        h.run_steps(3);
+        let closed = dialog(&h).is_none();
+        let lists = h.state().doc.as_ref().unwrap().db.value_lists.len();
+        let after = written(&h);
+        let shown = h.state().doc.as_ref().unwrap().layouts[layout].parts[0].height;
+        i18n::set_french(None);
+        assert!(
+            closed && lists == 1,
+            "the value list is made: {closed}, {lists}"
+        );
+        assert_eq!(before, height, "written before the value list");
+        assert_eq!(
+            (after, shown),
+            (height, height),
+            "the part's height written after the value list, and the one on screen"
+        );
     }
 
     /// V12: Annuler with changes asks; Supprimer drops them all.

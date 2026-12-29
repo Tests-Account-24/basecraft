@@ -818,3 +818,65 @@ fn auto_enter_data_fills_new_records() {
     let copy = db.duplicate_record(t, r).unwrap();
     assert!(db.value(t, copy, f).is_empty());
 }
+
+/// Renaming a field a stored calculation names changes no formula: the
+/// results stored in the records stay (CAL-03 §2.1: evaluated again for
+/// every record when the field is defined or its formula changes). Seen
+/// with `Random`, whose result a new evaluation changes.
+#[test]
+fn renaming_a_field_keeps_the_stored_results_of_calculations_naming_it() {
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Notes").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let name = db
+        .add_field(&mut file, t, &FieldSpec::new("Nom", DataType::Text))
+        .unwrap();
+    let draw = FieldSpec::calculated("Draw", DataType::Text, "Nom & Random");
+    let draw = db.add_field(&mut file, t, &draw).unwrap();
+    for n in ["ada", "bob"] {
+        let r = db.new_record(t).unwrap();
+        db.set_values(t, r, &[(name, n.into())]);
+    }
+    let mut file = fmp12::File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let stored = |db: &Database| -> Vec<String> {
+        let all = db.tables[0].records.iter();
+        all.map(|r| r.values[&draw].clone()).collect()
+    };
+    let before = stored(&db);
+    assert!(
+        before[0].len() > 4 && before[0].starts_with("ada"),
+        "{before:?}"
+    );
+    // Another change of the schema leaves them.
+    db.add_field(&mut file, t, &FieldSpec::new("Other", DataType::Text))
+        .unwrap();
+    assert_eq!(stored(&db), before, "after a field was added");
+    db.rename_field(&mut file, t, name, "Nom de famille")
+        .unwrap();
+    assert_eq!(stored(&db), before, "after Nom was renamed");
+}
+
+/// `GetFieldName ( field )` gives `occurrence::field` (CAL-21 §2.2), for
+/// a field of the calculation's own occurrence written without it too.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn get_field_name_of_an_unqualified_field_names_its_occurrence() {
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Notes").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let (t, to) = (db.tables[0].id, db.occurrences[0].id);
+    assert_eq!(db.occurrences[0].name, "Notes");
+    db.add_field(&mut file, t, &FieldSpec::new("Name", DataType::Text))
+        .unwrap();
+    let who = FieldSpec::calculated("Who", DataType::Text, "GetFieldName ( Name )");
+    let who = db.add_field(&mut file, t, &who).unwrap();
+    let r = db.new_record(t).unwrap();
+    let typed = |s: &str| db.eval_source(s, t, to, Some(r)).to_text();
+    let got = [
+        typed("GetFieldName ( Notes::Name )"),
+        typed("GetFieldName ( Name )"),
+        typed("GetFieldName ( Evaluate ( \"Name\" ) )"),
+        db.value(t, r, who).to_text(),
+    ];
+    assert_eq!(got, ["Notes::Name"; 4]);
+}

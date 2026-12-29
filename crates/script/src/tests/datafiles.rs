@@ -1486,3 +1486,156 @@ fn scr24_save_records_as_snapshot_link() {
     assert!(x.contains("rowCount=\"1\""), "{x}");
     assert!(x.contains("<![CDATA[3]]>"), "{x}");
 }
+
+/// Import Records [No dialog; Update matching records; Add remaining]
+/// whose stored target is another table than the window's: the records of
+/// that table (all of them: nothing has narrowed its found set) that match
+/// are updated, the other rows are added; none is added twice.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn import_update_into_another_table_matches_its_records() {
+    let mut h = host("othertable-update");
+    let db = &mut h.h.db;
+    let mut key = db.tables[0].fields[0].clone();
+    (key.id, key.name) = (1, "Key".into());
+    let mut pet = key.clone();
+    (pet.id, pet.name) = (2, "Pet".into());
+    let mut pets = engine::Table::new(131, "Pets", vec![key, pet]);
+    for (k, p) in [("1", "Cat"), ("2", "Dog")] {
+        let r = pets.new_record();
+        pets.records[r].values = [(1, k.to_string()), (2, p.to_string())].into();
+    }
+    db.tables.push(pets);
+    db.occurrences.push(fmp12::graph::TableOccurrence {
+        id: 131,
+        name: "Pets".into(),
+        base_table: 131,
+        ..Default::default()
+    });
+    let dir = h.disk.folder.clone().unwrap();
+    std::fs::write(dir.join("pets.csv"), "1,Chat\r\n2,Chien\r\n3,Fish\r\n").unwrap();
+    let mut imp = st(35, 0x80, 1, Some("file:pets.csv"), None, &[]);
+    // Occurrence 131; update matching, add remaining; UTF-8; column 1
+    // matches field 1, column 2 goes to field 2.
+    let add = crate::io::import_opt::ADD_REMAINING;
+    let k = vec![4, 3, 0xD0, 0, 3, 2, add, 5, 0, 2, 2, 1, 1, 2, 2, 1, 2, 0];
+    imp.raw_params.kv.insert((vec![], 132), k);
+    assert_eq!(run(&mut Engine::new(Vec::new()), &mut h, imp), 0);
+    let pets = &h.h.db.tables[1].records;
+    let pets: Vec<String> = (pets.iter())
+        .map(|r| format!("{} {}", r.values[&1], r.values[&2]))
+        .collect();
+    assert_eq!(pets, ["1 Chat", "2 Chien", "3 Fish"]);
+}
+
+/// Export Field Contents of a container kept outside the file, whose file
+/// was not read (it is not beside the database): nothing to export, so an
+/// error, and the file already at the stored path stays.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn export_field_contents_of_an_unread_outside_file_writes_nothing() {
+    const DOC: u32 = 90;
+    let mut h = host("efc-outside");
+    let db = &mut h.h.db;
+    let mut f = db.tables[0].fields.last().unwrap().clone();
+    (f.id, f.name, f.data_type) = (DOC, "Doc".into(), fmp12::schema::DataType::Container);
+    db.tables[0].fields.push(f);
+    let file = Value::Container(calc::value::Container {
+        name: "doc.txt".into(),
+        data: b"contents".to_vec(),
+        ..Default::default()
+    });
+    let raw = db.store_value(T, DOC, &file);
+    for r in db.tables[0].records.iter_mut() {
+        r.values.insert(DOC, raw.clone());
+    }
+    let dir = h.disk.folder.clone().unwrap();
+    let mut ef = st(132, 0, 0, Some("file:out.bin"), None, &[]);
+    ef.raw[6..11].copy_from_slice(&[4, 3, 0xD0, 0, (T - 128) as u8]);
+    ef.raw[12..15].copy_from_slice(&[2, 1, DOC as u8]);
+    ef.raw[18..20].copy_from_slice(&[0, 1]);
+    let mut e = Engine::new(Vec::new());
+    // The file read: exported byte for byte.
+    assert_eq!(run(&mut e, &mut h, ef.clone()), 0);
+    assert_eq!(std::fs::read(dir.join("out.bin")).unwrap(), b"contents");
+    // Kept outside (REC-08 §2.3), and its file not found when the database
+    // was opened.
+    for c in h.h.db.tables[0].containers.values_mut() {
+        *c = fmp12::containers::Stored::new_open("doc.txt", "doc.txt", "S/Doc/", vec![1]);
+        c.external_data = None;
+    }
+    let code = run(&mut e, &mut h, ef);
+    let there = std::fs::read(dir.join("out.bin")).unwrap();
+    assert_eq!(
+        (code != 0, String::from_utf8_lossy(&there).as_ref()),
+        (true, "contents")
+    );
+}
+
+/// A variable after a path prefix (`file:$$p`) is replaced by its value, as
+/// a variable alone is. (That FileMaker reads this form so is not in a
+/// spec: IO-06 lists `$Variable` alone among the examples.)
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn a_variable_after_a_path_prefix_is_replaced() {
+    let mut h = host("prefixed-variable");
+    let mut e = Engine::new(Vec::new());
+    let dir = h.disk.folder.clone().unwrap();
+    let key = ("$$p".to_string(), 1);
+    // Export Field Contents [People::Name] to the stored path.
+    let export = |path: &str| {
+        let mut ef = st(132, 0, 0, Some(path), None, &[]);
+        ef.raw[6..11].copy_from_slice(&[4, 3, 0xD0, 0, (T - 128) as u8]);
+        ef.raw[12..15].copy_from_slice(&[2, 1, NAME as u8]);
+        ef.raw[18..20].copy_from_slice(&[0, 1]);
+        ef
+    };
+    // The variable alone.
+    e.session
+        .globals
+        .insert(key.clone(), Value::text("file:alone.txt"));
+    assert_eq!(run(&mut e, &mut h, export("$$p")), 0);
+    assert!(dir.join("alone.txt").exists());
+    // After the prefix.
+    e.session.globals.insert(key, Value::text("report.txt"));
+    assert_eq!(run(&mut e, &mut h, export("file:$$p")), 0);
+    let mut made: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    made.sort();
+    assert_eq!(made, ["alone.txt", "report.txt"]);
+}
+
+/// Rename File on a file outside the database's folder: once the user has
+/// agreed (to the file, and at most to its new name), the file is renamed.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn rename_file_outside_the_folder_ends_once_allowed() {
+    let mut h = host("ren");
+    let out = folder("ren-out");
+    std::fs::write(out.join("a.txt"), "x").unwrap();
+    let fm = format!(
+        "/{}",
+        out.join("a.txt").to_string_lossy().replace('\\', "/")
+    );
+    let fm = fm.replacen("//", "/", 1);
+    let mut e = Engine::new(Vec::new());
+    let s = st(RENAME_FILE, 0x4000, 0, Some(&fm), None, &["\"b.txt\""]);
+    let mut run = e.start_step(&mut h, &s);
+    let (mut answer, mut asked) = (Answer::Start, 0);
+    let o = loop {
+        match run.resume(&mut e, &mut h, answer) {
+            Status::Finished(o) => break o,
+            // Allow, each time; five times is already three too many.
+            Status::Suspended(Suspend::Ui(UiRequest::ConfirmFile { .. })) if asked < 5 => {
+                asked += 1;
+                answer = Answer::Continue;
+            }
+            st => panic!("allowed {asked} times ({:?}), then {st:?}", h.asked),
+        }
+    };
+    assert_eq!(o.last_error, 0);
+    assert!(out.join("b.txt").exists());
+    let _ = std::fs::remove_dir_all(&out);
+}

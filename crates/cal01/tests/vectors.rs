@@ -109,3 +109,37 @@ fn cal01_vectors() {
     }
     assert!(failures.is_empty(), "{} vectors failed", failures.len());
 }
+
+/// CAL-01 §2.1 « Names with spaces », NS06 and NS07: after the first
+/// word, a word of a name may start with a digit or `$`; the same for a
+/// field's name (« Adresse 2 »). NS01 is the same form with a letter.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn a_later_word_of_a_name_may_start_with_a_digit_or_a_dollar() {
+    let (loc, mut ctx) = file(true);
+    let field = |f: &str, v: &str| {
+        (
+            "cal15_test".to_string(),
+            f.to_string(),
+            Value::Text(v.into()),
+        )
+    };
+    ctx.fields.push(field("Adresse 2", "rue B"));
+    ctx.fields.push(field("Adresse bis", "rue C"));
+    let mut got = Vec::new();
+    for src in [
+        "Let(a b=1;a b)",
+        "Adresse bis & \"x\"",
+        "Let(a 1=1;a 1)",
+        "Let(a $b=1;1)",
+        "Adresse 2 & \"x\"",
+        "Evaluate ( \"Adresse 2\" )",
+    ] {
+        let out = evaluate(src, loc, &mut ctx);
+        got.push(match out.error {
+            0 => out.text(loc),
+            e => format!("error {e}"),
+        });
+    }
+    assert_eq!(got, ["1", "rue Cx", "1", "1", "rue Bx", "rue B"]);
+}

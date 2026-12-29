@@ -359,8 +359,13 @@ pub enum Snap {
     Layout(Box<Layout>),
 }
 
-/// The layout-mode undo history (APP-04).
-pub type LayoutUndo = fmstore::undo::LayoutHistory<Snap>;
+/// The layout-mode undo history (APP-04), a step keyed by the ids of all
+/// its objects: only moves of the same selection merge.
+pub type LayoutUndo = fmstore::undo::LayoutHistory<Snap, Vec<u64>>;
+
+/// A history kept while its layout is not edited, with the layout as it
+/// was then.
+pub type KeptUndo = (Box<Layout>, LayoutUndo);
 
 /// What an edit did to the layout.
 enum Step {
@@ -576,11 +581,6 @@ fn file_ids(doc: &Doc, l: u32) -> (BTreeSet<u64>, u64) {
         .collect();
     let last = ids.last().copied().unwrap_or(0).max(last);
     (ids, last)
-}
-
-/// A history key for object `id`.
-fn undo_key(id: u64) -> u32 {
-    u32::try_from(id).unwrap_or(u32::MAX)
 }
 
 /// The Fields tab's drag payload: fields of occurrence `to`.
@@ -1192,8 +1192,14 @@ impl Designer {
                 retype(o, t);
             }
         }
-        doc.layouts[self.index] = self.layout.clone();
         let l = self.layout.id;
+        // Its place may have changed since this designer was made; a
+        // layout the file no longer has does not come back.
+        let Some(i) = doc.layouts.iter().position(|x| x.id == l) else {
+            return;
+        };
+        self.index = i;
+        doc.layouts[i] = self.layout.clone();
         doc.triggers.layouts.insert(l, self.layout.triggers.clone());
         doc.triggers.objects.retain(|k, _| k.0 != l);
         for o in self
@@ -1343,9 +1349,7 @@ impl Designer {
     /// Records the edit from layout `before` to the current one
     /// ([`Designer::classify`]).
     fn record(&mut self, before: Layout, named: Option<Action>) {
-        // ponytail: the step's key is its lowest object id, so moves of
-        // two selections sharing it merge.
-        let key = |v: &Objs| v.iter().map(|(_, o)| o.id).min().map_or(0, undo_key);
+        let key = |v: &Objs| v.iter().map(|(_, o)| o.id).collect();
         match self.classify(&before, named) {
             None => {}
             Some(Step::New(o)) => self.history.created(key(&o), Snap::Objs(o)),
@@ -1354,7 +1358,7 @@ impl Designer {
             Some(Step::Other(a)) => {
                 let after = Snap::Layout(Box::new(self.layout.clone()));
                 let before = Snap::Layout(Box::new(before));
-                self.history.changed(a, 0, before, after);
+                self.history.changed(a, Vec::new(), before, after);
             }
         }
     }
@@ -1425,16 +1429,27 @@ impl Designer {
         self.history.next_actions()
     }
 
-    /// The layout id and its history, kept over a trip to Browse mode
+    /// The layout and its history, kept over a trip to Browse mode
     /// (APP-04 §2.3).
-    pub fn into_history(mut self) -> (u32, LayoutUndo) {
+    pub fn into_history(mut self) -> KeptUndo {
         self.settle();
-        (self.layout.id, self.history)
+        (Box::new(self.layout), self.history)
     }
 
-    /// Takes back the history kept for this layout.
-    pub fn with_history(mut self, kept: Option<(u32, LayoutUndo)>) -> Self {
-        if let Some((_, h)) = kept.filter(|(id, _)| *id == self.layout.id) {
+    /// Takes back the history kept for this layout. The name and the
+    /// catalog flags Manage Layouts changed since are no step of it: its
+    /// whole-layout states take them.
+    pub fn with_history(mut self, kept: Option<KeptUndo>) -> Self {
+        if let Some((was, mut h)) = kept.filter(|(l, _)| l.id == self.layout.id) {
+            for s in h.states_mut().flatten() {
+                let Snap::Layout(l) = s else { continue };
+                if l.name == was.name {
+                    l.name.clone_from(&self.layout.name);
+                }
+                if l.flags == was.flags {
+                    l.flags = self.layout.flags;
+                }
+            }
             self.history = h;
         }
         self
@@ -7236,7 +7251,8 @@ pub fn reload_layouts(d: &mut Doc) {
 }
 
 /// Writes the document's layouts (and their pictures and print setups)
-/// into `d.file`, before a schema edit on the layout catalog.
+/// into `d.file`, before a schema edit: reloading the schema reads the
+/// layouts from there.
 pub fn write_layouts(d: &mut Doc) -> Result<(), String> {
     let e = |e: &dyn std::fmt::Display| e.to_string();
     let bytes = fmp12::save::save_layouts_with_icons(&d.file, &d.db.layouts, &d.db.pictures)

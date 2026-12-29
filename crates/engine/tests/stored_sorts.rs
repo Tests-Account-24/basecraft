@@ -324,3 +324,32 @@ fn a_later_repetition_is_found() {
         Ok(vec![0])
     );
 }
+
+/// SCH-06 §2.3 (V09, V10): the items of a value list taken from a number
+/// or date field are in the formats of the file (`1,5`, `15/01/2020` in
+/// a French file): what a pop-up menu shows, and what picking one stores.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn a_list_of_a_date_field_gives_items_in_the_files_formats() {
+    let mut j = jobs(french());
+    let mut got = Vec::new();
+    for field in ["Cost", "Due"] {
+        let f = j.field(&j.tasks, field);
+        let source = Source::Field {
+            to: j.tasks.id,
+            field: f,
+            second: None,
+            second_only: false,
+            sort_by_second: false,
+            related_from: None,
+            resort: None,
+        };
+        let id = j.db.add_value_list(&mut j.file, field, &source).unwrap();
+        j.db.locale = french();
+        got.push(j.db.value_list_shown(id, None).join(" "));
+    }
+    assert_eq!(
+        got,
+        ["1,5 2 3 10", "02/12/2019 15/01/2020 28/02/2020 04/03/2020"]
+    );
+}

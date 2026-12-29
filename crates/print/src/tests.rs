@@ -2010,6 +2010,46 @@ fn pdf_checkbox_set_of_related_values() {
     assert!(has(&bytes, "(Ada) Tj"));
 }
 
+/// SCH-06 §2.3.1 in print: a pop-up menu whose value list shows only its
+/// second field's values prints that value, as Browse mode shows it, not
+/// the stored one.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn pdf_pop_up_menu_prints_the_second_field() {
+    let mut db = db(&PEOPLE);
+    let to = db.layouts[0].table_occurrence as u32 & 0xFFF;
+    // Name as a pop-up menu: the name is stored, the city shown.
+    let o = db.layouts[0].objects.iter_mut().find(|o| o.id == 4);
+    let o = o.unwrap();
+    (o.display, o.value_list) = (2, Some(1));
+    db.value_lists.push(fmp12::valuelists::ValueList {
+        id: 1,
+        name: "cities".into(),
+        source: fmp12::valuelists::Source::Field {
+            to,
+            field: NAME,
+            second: Some((to, CITY)),
+            second_only: true,
+            sort_by_second: false,
+            related_from: None,
+            resort: None,
+        },
+        raw: Vec::new(),
+    });
+    // What Browse mode shows for the stored names.
+    let labels = db.value_list_labels(1, None).unwrap_or_default();
+    assert_eq!(labels.get("Di").map(String::as_str), Some("Oslo"));
+    let found = sorted(&db);
+    let sort = [(CITY, Order::Ascending)];
+    let paper = Paper::letter();
+    let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &sort, &paper, None).unwrap();
+    assert_eq!(
+        (has(&bytes, "(Oslo) Tj"), has(&bytes, "(Di) Tj")),
+        (true, false),
+        "the PDF has the shown value, the stored value"
+    );
+}
+
 /// An account of a copy of [Read-Only Access] changed by `change`.
 fn access(change: impl FnOnce(&mut fmp12::security::PrivilegeSet)) -> engine::Access {
     use fmp12::security::{Account, Security};
@@ -2825,4 +2865,95 @@ fn values_print_in_the_active_form() {
     calc::functions::set_use_system_formats(false);
     assert!(has(&printed(), "(on 3/4/2026 at 1.5) Tj"));
     calc::functions::set_use_system_formats(true);
+}
+
+/// LAY-09 §2.1.4: each `<<ƒ:…>>` of a text object shows the layout
+/// calculation of its rank, also when a style run starts between two of
+/// them (the first in bold here).
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn two_layout_calculations_in_a_styled_text() {
+    let calc = |s: &str| fmp12::calc::compile(s, 0, &NoNames).unwrap().tokens;
+    let shown = |styled: bool| {
+        let mut db = db(&PEOPLE);
+        let mut o = obj(1, 0.0, 0.0, None, Some("<<ƒ:1>> and <<ƒ:2>>"));
+        o.bounds.right = 400.0;
+        o.text_calcs = vec![calc("\"one\""), calc("\"two\"")];
+        if styled {
+            // Two character runs: bold from 0, italic from 7 (after the
+            // first placeholder), as `pdf_styled_text` stores them.
+            let style = |mask: u16, face: u16| {
+                let mut v: Vec<u8> = [mask, 0, face, 0]
+                    .iter()
+                    .flat_map(|x| x.to_be_bytes())
+                    .collect();
+                v.extend([0; 5]);
+                v
+            };
+            let mut b = 2u32.to_be_bytes().to_vec();
+            for (s, i) in [(0u32, 0u32), (7, 1)] {
+                b.extend(s.to_be_bytes());
+                b.extend(i.to_be_bytes());
+            }
+            b.extend(2u32.to_be_bytes());
+            for st in [style(0x04, 256), style(0x20, 512)] {
+                b.extend(1u32.to_be_bytes());
+                b.extend((st.len() as u32).to_be_bytes());
+                b.extend(st);
+            }
+            o.text_runs = vec![(1, b)];
+            assert_eq!(o.char_runs().len(), 2, "two style runs");
+        }
+        body_only(&mut db, 20.0, vec![o]);
+        let (out, _) = print_records(&db, &[0]);
+        blocks(&out)[0].0.clone()
+    };
+    assert_eq!(shown(false), "one and two", "without style runs");
+    assert_eq!(shown(true), "one and two", "a style run between the two");
+}
+
+/// PRN-01 §2.5: a field that slides left is as wide as its value: the
+/// value is whole in Preview and PDF, not cut by the field's padding.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn a_field_slid_left_shows_its_whole_value() {
+    let mut db = db(&[("Ada", "Rome", "1")]);
+    let mut o = obj(1, 0.0, 0.0, Some(NAME), None);
+    o.options = fmp12::layouts::SLIDE_LEFT;
+    body_only(&mut db, 20.0, vec![o]);
+    let (out, _) = print_records(&db, &[0]);
+    let b = blocks(&out);
+    assert_eq!(b.len(), 1, "{b:?}");
+    let lk = resolve(None, &ObjectStyle::default());
+    // The narrowest « Ada » can be: the width the sliding itself uses.
+    let needed = f64::from(chart::text_width("Ada", lk.font_size, lk.bold));
+    let clip = b[0].1.right - b[0].1.left;
+    assert!(
+        clip >= needed - 1e-6,
+        "« Ada » needs {needed} pt, its clip is {clip} pt wide (padding {:?})",
+        lk.padding
+    );
+}
+
+/// « Sliding up » with « also resize enclosing part » (Inspector): a
+/// record whose first line is empty takes less height in Preview and PDF,
+/// so the next record starts higher than a whole part below.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn sliding_up_closes_an_empty_line() {
+    use fmp12::layouts::{RESIZE_PART, SLIDE_UP};
+    let mut db = db(&[("", "Rome", ""), ("", "Oslo", "")]);
+    let mut name = obj(1, 0.0, 0.0, Some(NAME), None);
+    let mut city = obj(2, 20.0, 0.0, Some(CITY), None);
+    name.options = SLIDE_UP | RESIZE_PART;
+    city.options = SLIDE_UP | RESIZE_PART;
+    body_only(&mut db, 60.0, vec![name, city]);
+    let (out, _) = print_records(&db, &[0, 1]);
+    let b = blocks(&out);
+    let top = |s: &str| b.iter().find(|b| b.0 == s).map(|b| b.1.top).expect(s);
+    let step = top("Oslo") - top("Rome");
+    assert!(
+        step < 60.0,
+        "the second record is {step} pt below the first"
+    );
 }

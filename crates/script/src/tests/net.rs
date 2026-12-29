@@ -1486,3 +1486,44 @@ fn data_api_portal_fields_of_other_tables() {
     let pets = &j["response"]["data"][0]["portalData"]["Pets"];
     assert_eq!([&pets[0]["People::Age"], &pets[1]["People::Age"]], [34, 34]);
 }
+
+/// Insert from URL in the background with a URL that differs at each
+/// evaluation (a cache buster): the request is sent once, and the run
+/// ends with its response when the host continues.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn insert_from_url_in_the_background_with_a_changing_url() {
+    let (url, seen) = serve(vec![("200 OK", "", "one"), ("200 OK", "", "two")]);
+    let mut h = Background(host("url-bg-uuid"));
+    let mut e = Engine::new(Vec::new());
+    let opt = 0x1000_0000 | 0x80 | 0x1000;
+    let src = format!("\"{url}/x?nonce=\" & Get ( UUID )");
+    let step = st(INSERT_FROM_URL, opt, 0, None, Some("$$r"), &[&src, ""]);
+    let mut r = e.start_step(&mut h, &step);
+    let st = r.resume(&mut e, &mut h, Answer::Start);
+    assert!(
+        matches!(&st, Status::Suspended(Suspend::Ui(UiRequest::Fetch { .. }))),
+        "{st:?}"
+    );
+    while !e.fetch_done() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let st = r.resume(&mut e, &mut h, Answer::Continue);
+    if !matches!(st, Status::Finished(_)) {
+        // The second request, if any, is given the time to arrive.
+        while !e.fetch_done() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    let sent: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|s| s.path.clone())
+        .collect();
+    assert!(
+        matches!(st, Status::Finished(_)) && sent.len() == 1,
+        "after the response: {st:?}; requests the server got: {sent:?}; $$r = {:?}",
+        g(&e, "$$r")
+    );
+}

@@ -313,9 +313,24 @@ pub struct Workspace {
     /// Control open).
     toggled: BTreeSet<&'static str>,
     script_search: String,
+    /// The highest script id known to have been given.
+    last_id: u32,
 }
 
 impl Workspace {
+    /// Ids up to `id` were given: none of them is given again.
+    pub(crate) fn note_id(&mut self, id: u32) {
+        self.last_id = self.last_id.max(id);
+    }
+
+    /// The id of a new script: never one a script had, which buttons,
+    /// triggers and steps may still hold (`17/1` key 0, SCR-01 §2.1).
+    pub(crate) fn next_id(&mut self) -> u32 {
+        self.note_id(self.scripts.iter().map(|s| s.id).max().unwrap_or(0));
+        self.last_id += 1;
+        self.last_id
+    }
+
     /// Opens the workspace on the engine's scripts (keeps unsaved edits).
     pub fn show_scripts(&mut self, scripts: &[Script]) {
         if !self.dirty {
@@ -482,7 +497,7 @@ impl Workspace {
     }
 
     fn new_script(&mut self) {
-        let id = self.scripts.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+        let id = self.next_id();
         let script = fresh_script(&self.scripts, id, Vec::new());
         let name = script.name.clone();
         let at = self
@@ -500,7 +515,7 @@ impl Workspace {
     /// A new folder and its end marker `--` (options 1 and 2, as
     /// `fmstore::scripts::create_folder` writes them), after the selection.
     fn new_folder(&mut self) {
-        let id = self.scripts.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+        let id = self.next_id();
         let base = tw("New Folder");
         let name = std::iter::once(base.to_string())
             .chain((2..).map(|n| format!("{base} {n}")))
@@ -516,7 +531,8 @@ impl Workspace {
             options,
             steps: Vec::new(),
         };
-        self.scripts.insert(at, entry(id + 1, "--".into(), 2));
+        let end = self.next_id();
+        self.scripts.insert(at, entry(end, "--".into(), 2));
         self.scripts.insert(at, entry(id, name.clone(), 1));
         self.selected = Some(id);
         self.select_step(None);
@@ -572,7 +588,8 @@ impl Workspace {
             return;
         };
         let end = self.block_end(i);
-        self.scripts.drain(i..=end);
+        let gone = self.scripts.drain(i..=end).map(|s| s.id).max();
+        self.note_id(gone.unwrap_or(0));
         self.selected = None;
         self.select_step(None);
         self.changed();
@@ -1588,7 +1605,7 @@ impl Workspace {
 
     /// A separator « - » after the selection.
     fn new_separator(&mut self) {
-        let id = self.scripts.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+        let id = self.next_id();
         let at = self
             .selected
             .and_then(|s| self.scripts.iter().position(|x| x.id == s))
@@ -5187,5 +5204,45 @@ mod kittests {
         );
         assert_eq!(app.engine.as_ref().unwrap().scripts, before);
         assert!(app.workspace.open && app.workspace.dirty);
+    }
+
+    /// The same in a file reopened after the deletion: the file's last id
+    /// counts.
+    #[test]
+    fn a_new_script_goes_on_from_the_files_last_id() {
+        let mut app = crate::App::default();
+        app.open("ids".into(), fmp12::schema_edit::new_file("ids").unwrap());
+        let script = |id| fresh_script(&[], id, Vec::new());
+        let d = app.doc.as_mut().unwrap();
+        for list in [vec![script(11), script(12)], vec![script(11)]] {
+            let b = fmp12::scripts_save::save_scripts(&d.file, &list).unwrap();
+            d.file = d.file.replaced(b).unwrap();
+        }
+        app.engine.as_mut().unwrap().scripts = vec![script(11)];
+        app.open_workspace();
+        app.workspace.new_script();
+        app.workspace.new_folder();
+        let mut ids: Vec<u32> = app.workspace.scripts.iter().map(|s| s.id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [11, 13, 14, 15]);
+    }
+
+    /// The script made last is deleted, then New Script: the new script
+    /// does not take the deleted one's id, which buttons, triggers and
+    /// Perform Script steps may still hold (the file keeps the last id
+    /// assigned for that, SCR-01).
+    #[test]
+    fn a_new_script_does_not_take_a_deleted_scripts_id() {
+        let mut w = Workspace::default();
+        let script = |id| fresh_script(&[], id, Vec::new());
+        w.show_scripts(&[script(11), script(12)]);
+        w.selected = Some(12);
+        w.delete_script();
+        w.new_script();
+        let ids: Vec<u32> = w.scripts.iter().map(|s| s.id).collect();
+        assert!(
+            !ids.contains(&12),
+            "the new script has the deleted id: {ids:?}"
+        );
     }
 }

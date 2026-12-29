@@ -17,8 +17,9 @@
 //!   greyed (§2.9).
 //!
 //! Each OK writes into the file in memory (`fmstore::menus`), and so do
-//! *Dupliquer* and *Supprimer*: the dialog has no Cancel, so this is what
-//! §2.9's « on *OK* » gives.
+//! *Dupliquer* and *Supprimer*; *Annuler* and the close box put the menus
+//! back as they were when the dialog opened (§2.9: « on *OK* »), 🔸 after
+//! the question Manage Value Lists asks.
 //!
 //! Items, and the menus of a set, are moved by their ⬍ handle or Ctrl+↑ /
 //! Ctrl+↓ (🔸 as BaseCraft's other lists; the order is the item table's,
@@ -89,6 +90,9 @@ pub fn t(key: &'static str) -> &'static str {
             "Les menus standard de FileMaker (indiqués entre crochets \"[ ]\") peuvent être inclus, mais ne sont pas personnalisables."
         }
         "Cancel" => "Annuler",
+        "Are you sure you want to discard all changes made in this window?" => {
+            "Souhaitez-vous vraiment supprimer toutes les modifications effectuées dans cette fenêtre ?"
+        }
         "<None>" => "<Aucun>",
         "Menus/Comments (Click to toggle)" => "Menus/Commentaires (Cliquer pour permuter)",
         "Update" => "Mettre à jour",
@@ -426,6 +430,10 @@ struct Dialog {
     error: Option<String>,
     /// §2.9: each tab's last column shows the comments (header clicked).
     comments: [bool; 2],
+    /// The file's menus when the dialog opened, for *Annuler*.
+    was: Option<std::sync::Arc<mn::State>>,
+    /// *Annuler* with changes: the question shows.
+    discard: bool,
 }
 
 impl Dialog {
@@ -489,6 +497,9 @@ impl App {
             tab: 1,
             ..Dialog::default()
         };
+        if let Some(d) = &self.doc {
+            dlg.was = mn::read_state(d.file.bytes()).ok().map(Into::into);
+        }
         self.read_custom_menus(&mut dlg);
         dlg.selected = dlg.menus.first().map(|m| m.0);
         dlg.set_selected = dlg.sets.first().map(|s| s.0);
@@ -556,7 +567,34 @@ impl App {
         let shut = wpf::dialog(ctx, "manage_custom_menus", &title, [620.0, 480.0], |ui| {
             click = main_page(ui, &mut dlg);
         });
-        let done = shut || matches!(click, Some(Click::Ok));
+        let mut done = matches!(click, Some(Click::Ok));
+        if shut || matches!(click, Some(Click::Cancel)) {
+            dlg.discard = self.menus_changed(&dlg);
+            done = !dlg.discard;
+        }
+        if dlg.discard {
+            egui::Modal::new(dialog_id().with("discard")).show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(t(
+                    "Are you sure you want to discard all changes made in this window?",
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button(t("Delete")).clicked() {
+                        dlg.discard = false;
+                        let was = dlg.was.clone();
+                        match self.write_file(|b| {
+                            was.map_or(Ok(()), |w| mn::restore(b, &w, Default::default()))
+                        }) {
+                            Ok(()) => done = true,
+                            Err(e) => dlg.error = Some(e),
+                        }
+                    }
+                    if ui.button(t("Cancel")).clicked() {
+                        dlg.discard = false;
+                    }
+                });
+            });
+        }
         match click {
             Some(Click::Edit) => {
                 if let Some(id) = dlg.selected {
@@ -618,12 +656,19 @@ impl App {
         });
     }
 
+    /// Whether the file's menus are not those the dialog opened on.
+    fn menus_changed(&self, dlg: &Dialog) -> bool {
+        let now = (self.doc.as_ref()).and_then(|d| mn::read_state(d.file.bytes()).ok());
+        dlg.was.is_some() && now.as_ref() != dlg.was.as_deref()
+    }
+
     /// Runs `f` on a copy of the file's bytes, then reloads the schema.
     fn write_file(
         &mut self,
         f: impl FnOnce(&mut Vec<u8>) -> Result<(), fmstore::scripts::ScriptError>,
     ) -> Result<(), String> {
         let d = self.doc.as_mut().ok_or("no file")?;
+        crate::design::write_layouts(d)?;
         let mut b = d.file.bytes().to_vec();
         f(&mut b).map_err(|e| format!("{e:?}"))?;
         d.db.reload_schema(&mut d.file, b)
@@ -752,6 +797,7 @@ for a custom menu, or create an empty menu.",
     /// `02` = `3F`) or one started from standard menu `number`.
     fn create_custom_menu(&mut self, number: Option<u32>) -> Result<u32, String> {
         let d = self.doc.as_mut().ok_or("no file")?;
+        crate::design::write_layouts(d)?;
         let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
         let mut b = d.file.bytes().to_vec();
         let id = match number {
@@ -1159,6 +1205,7 @@ for a custom menu, or create an empty menu.",
             };
             items.push((item, install));
         }
+        crate::design::write_layouts(d)?;
         let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
         let mut b = d.file.bytes().to_vec();
         let err = |x: fmstore::scripts::ScriptError| format!("{x:?}");
@@ -2064,6 +2111,7 @@ fn fill_selected(ui: &egui::Ui, r: egui::Rect) {
 #[derive(Clone, Copy)]
 enum Click {
     Ok,
+    Cancel,
     Edit,
     /// *Menus par défaut du fichier* changed to this set.
     Default(u32),
@@ -2116,10 +2164,8 @@ fn main_page(ui: &mut egui::Ui, dlg: &mut Dialog) -> Option<Click> {
     if b(456.0, 75.0, "OK", true, false).clicked() {
         click = Some(Click::Ok);
     }
-    // Each change is already written (see the module): *Annuler* closes,
-    // as the close box does.
     if b(536.0, 75.0, t("Cancel"), true, false).clicked() {
-        click = Some(Click::Ok);
+        click = Some(Click::Cancel);
     }
     click
 }
@@ -2367,6 +2413,43 @@ mod tests {
         h.state_mut().open_custom_menus(&ctx);
         h.run_steps(2);
         h
+    }
+
+    /// §2.9: nothing is kept before *OK*. *Annuler* after a menu made and
+    /// the default set changed asks, then puts the file's menus back; the
+    /// layouts saved in Layout mode stay.
+    #[test]
+    fn cancel_puts_the_menus_back() {
+        let mut h = opened();
+        let bytes = |h: &Harness<'_, App>| h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let was = mn::read_state(&bytes(&h)).unwrap();
+        let height = {
+            let app = h.state_mut();
+            let d = app.doc.as_mut().unwrap();
+            let mut ds = crate::design::Designer::new(d, 0);
+            ds.layout.parts[0].height += 20.0;
+            ds.apply(d);
+            ds.layout.parts[0].height
+        };
+        let who = fmp12::save::AUTHOR;
+        let app = h.state_mut();
+        app.create_custom_menu(None).unwrap();
+        app.write_file(|b| {
+            let s = mn::create_menu_set(b, "S1", "", &[], who, Default::default())?;
+            mn::write_default_set(b, s, Default::default())
+        })
+        .unwrap();
+        assert_ne!(mn::read_state(&bytes(&h)).unwrap(), was);
+        click_last(&mut h, "Annuler");
+        assert!(h.ctx.data(|m| m.get_temp::<Dialog>(dialog_id())).is_some());
+        click_last(&mut h, "Supprimer");
+        let open = h.ctx.data(|m| m.get_temp::<Dialog>(dialog_id())).is_some();
+        let d = h.state().doc.as_ref().unwrap();
+        let shown = d.db.layouts[0].parts[0].height;
+        let now = mn::read_state(&bytes(&h)).unwrap();
+        i18n::set_french(None);
+        assert!(!open && now == was);
+        assert_eq!(shown, height);
     }
 
     /// v1.4 §2.5, CM10 through egui's input: *Créer…* starts from a

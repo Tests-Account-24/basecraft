@@ -510,6 +510,137 @@ fn shortcuts_end_the_field_being_typed() {
     calc::functions::set_use_system_formats(false);
 }
 
+/// A click on the status toolbar's Next record button ends the field
+/// being typed too: the date typed (system formats, so only in the
+/// editor until then) is in the record that is left.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn a_toolbar_click_ends_the_field_being_typed() {
+    let mut h = run(bills(2, 0, 1));
+    calc::functions::set_use_system_formats(true);
+    enter(&mut h, 102, 0);
+    retype(&mut h, "16/02/2021");
+    let typed = editor(&h);
+    let at = h.get_by_label(toolbar::tx("Next record")).rect().center();
+    // A real click: pressed in one frame, released in a later one.
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: M::NONE,
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+    let got = (values(&h, "Bills", "Ne")[0].clone(), shown(&mut h).1);
+    calc::functions::set_use_system_formats(false);
+    assert_eq!(
+        typed.as_deref(),
+        Some("16/02/2021"),
+        "the editor before the click"
+    );
+    assert_eq!(got, ("2/16/2021".to_string(), "B2".to_string()));
+}
+
+/// The window's close box (or Alt+F4) ends the field being typed before
+/// the file is written and the app closes: the date typed (system
+/// formats, so only in the editor until then) is in the file on disk.
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn the_close_box_ends_the_field_being_typed() {
+    use egui::{ViewportCommand, ViewportEvent, ViewportId};
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/verif-close-box");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("bills.fmp12");
+    // A file opened from a path: written as it goes, closed with no question.
+    let mut app = bills(2, 0, 1);
+    app.doc.as_mut().unwrap().path = Some(path.clone());
+    let mut h = run(app);
+    calc::functions::set_use_system_formats(true);
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Nice");
+    enter(&mut h, 102, 0);
+    retype(&mut h, "16/02/2021");
+    let typed = editor(&h);
+    // The close box: the close request of the application window.
+    let root = h.input_mut().viewports.entry(ViewportId::ROOT);
+    root.or_default().events.push(ViewportEvent::Close);
+    h.step();
+    let out = &h.output().viewport_output;
+    let commands = out.get(&ViewportId::ROOT).unwrap().commands.clone();
+    let cancelled = commands.contains(&ViewportCommand::CancelClose);
+    // A close put off is given its frames.
+    if cancelled {
+        h.run_steps(4);
+    }
+    calc::functions::set_use_system_formats(false);
+    let on_disk = fmp12::File::open(&path).ok().map(|f| {
+        let db = Database::load(&f).unwrap();
+        let t = db.tables.iter().find(|t| t.name == "Bills").unwrap();
+        let v = |n: &str| t.raw(0, t.field_by_name(n).unwrap().id).cloned();
+        (v("Ville").unwrap_or_default(), v("Ne").unwrap_or_default())
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        typed.as_deref(),
+        Some("16/02/2021"),
+        "the editor before the close"
+    );
+    assert_eq!(
+        on_disk,
+        Some(("Nice".to_string(), "2/16/2021".to_string())),
+        "Ville and Ne of the file on disk after the close request (close cancelled: {cancelled})"
+    );
+}
+
+/// Layout mode: undoing or redoing a move leaves every object on the
+/// layout, also when the move before it was of another selection with
+/// the same lowest object id.
+#[test]
+fn undoing_a_move_keeps_the_objects_of_the_move_before() {
+    let app = no_portal(bills(1, 0, 1));
+    let d = app.doc.as_ref().unwrap();
+    let ids = |ds: &design::Designer| -> Vec<u64> {
+        let mut v: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();
+        v.sort_unstable();
+        v
+    };
+    let left = |ds: &design::Designer, id: u64| {
+        let o = ds.layout.objects.iter().find(|o| o.id == id);
+        o.map(|o| o.bounds.left)
+    };
+    // Object 100 alone, then 100 and 101 together; Undo.
+    let mut ds = design::Designer::new(d, app.layout);
+    let all = ids(&ds);
+    let at = (left(&ds, 100).unwrap(), left(&ds, 101).unwrap());
+    ds.select([100]);
+    ds.nudge(10.0, 0.0);
+    ds.select([100, 101]);
+    ds.nudge(10.0, 0.0);
+    let moved = (left(&ds, 100), left(&ds, 101));
+    ds.undo();
+    let after_undo = ids(&ds);
+    // The other order: 100 and 101 together, then 100 alone; Undo, Redo.
+    let mut ds = design::Designer::new(d, app.layout);
+    ds.select([100, 101]);
+    ds.nudge(10.0, 0.0);
+    ds.select([100]);
+    ds.nudge(10.0, 0.0);
+    ds.undo();
+    ds.redo();
+    let after_redo = ids(&ds);
+    assert_eq!(moved, (Some(at.0 + 20.0), Some(at.1 + 10.0)), "the moves");
+    assert_eq!(
+        (after_undo, after_redo),
+        (all.clone(), all),
+        "the layout's objects after Undo, and after Undo then Redo"
+    );
+}
+
 /// The same with a timestamp refused (no time, LAY-03 §2.11.2): the
 /// record is not left, and the alert is in the interface's language.
 #[test]
@@ -4965,4 +5096,89 @@ fn a_date_in_a_custom_dialog_is_the_systems() {
     assert!(h.state().active.is_none());
     assert_eq!(values(&h, "Bills", "Ne"), ["4/3/2026"]);
     calc::functions::set_use_system_formats(false);
+}
+
+/// A script paused inside Open Transaction … Commit Transaction, and a
+/// button's Perform Script (« current script: Resume ») clicked meanwhile:
+/// once the paused script has gone on to its Commit Transaction, what it
+/// set before the pause and after it is all there, or none of it. (Without
+/// the button, all of it.)
+#[test]
+#[ignore = "defect found 2026-12-29"]
+fn a_buttons_script_keeps_the_paused_scripts_transaction() {
+    use fmp12::scripts::{FieldRef, Script, Step, StepParams, id};
+    for button in [false, true] {
+        let mut app = bills(1, 0, 1);
+        let d = app.doc.as_mut().unwrap();
+        let shown = d.layouts[app.layout].clone();
+        let l = d.db.layouts.iter_mut().find(|l| l.id == shown.id).unwrap();
+        *l = shown;
+        let to = d.db.occurrences.iter().find(|o| o.name == "Bills").unwrap();
+        let t = d.db.table(to.base_table).unwrap();
+        let names = script::text::Names {
+            db: &d.db,
+            scripts: &[],
+        };
+        let set = |field: &str, value: &str| {
+            let mut step = Step::new(id::SET_FIELD);
+            step.params = StepParams::SetField {
+                field: Some(FieldRef {
+                    to: to.id,
+                    field: t.field_by_name(field).unwrap().id,
+                    repetition: 1,
+                }),
+                value: Some(names.compile(value).unwrap()),
+                repetition: None,
+            };
+            step
+        };
+        let mut pause = Step::new(id::PAUSE_RESUME);
+        pause.params = StepParams::Pause(None);
+        let mut ran = Step::new(id::SET_VARIABLE);
+        ran.params = StepParams::SetVariable {
+            name: "$$ran".into(),
+            value: Some(names.compile("1").unwrap()),
+            repetition: None,
+        };
+        let a = vec![
+            Step::new(id::OPEN_TRANSACTION),
+            set("Nom", "\"before\""),
+            pause,
+            set("Ville", "\"after\""),
+            Step::new(id::COMMIT_TRANSACTION),
+        ];
+        let script = |id, name: &str, steps| Script {
+            id,
+            name: name.into(),
+            steps,
+            ..Default::default()
+        };
+        app.engine.as_mut().unwrap().scripts = vec![script(1, "A", a), script(2, "B", vec![ran])];
+        let mut h = run(app);
+        h.state_mut().start_run(move |e, x| e.start(x, 1, None));
+        h.run_steps(3);
+        assert!(h.state().active.is_some(), "not paused");
+        if button {
+            // Perform Script [B], the current script resumed afterwards.
+            let mut b = Step::new(id::PERFORM_SCRIPT);
+            b.params = StepParams::PerformScript {
+                script: Some(2),
+                parameter: None,
+            };
+            b.arg = 3;
+            h.state_mut().run_button(b, 0.0);
+            let e = h.state().engine.as_ref().unwrap();
+            let ran = e.session.globals.get(&("$$ran".to_string(), 1));
+            assert_eq!(ran.map(|v| v.to_text()).as_deref(), Some("1"), "B ran");
+        } else {
+            h.state_mut().answer(script::Answer::Continue, 0.0);
+        }
+        h.run_steps(3);
+        assert!(h.state().active.is_none(), "A has not ended");
+        let got = [values(&h, "Bills", "Nom"), values(&h, "Bills", "Ville")].concat();
+        assert!(
+            got == ["before", "after"] || got == ["B1", "V1"],
+            "button {button}: {got:?}"
+        );
+    }
 }

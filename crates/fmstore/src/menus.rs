@@ -1476,6 +1476,25 @@ pub fn write_default_set(file: &mut Vec<u8>, set: u32, storage: Layout) -> Resul
     Ok(())
 }
 
+/// The menus and the menu sets of a file as they are ([`read_state`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct State(Items);
+
+/// The catalogs `40` and `41` (the default set included), to put back
+/// with [`restore`].
+pub fn read_state(file: &[u8]) -> Result<State, ScriptError> {
+    let mut m = crate::tables::items_under(file, &base(MENU_SETS))?;
+    m.append(&mut crate::tables::items_under(file, &base(MENUS))?);
+    Ok(State(m))
+}
+
+/// Puts the menus and the menu sets back as `state` has them.
+pub fn restore(file: &mut Vec<u8>, state: &State, storage: Layout) -> Result<(), ScriptError> {
+    let now = read_state(file)?;
+    commit(file, &now.0, &state.0, storage).map_err(TableError::from)?;
+    Ok(())
+}
+
 /// The set a layout uses: its field 3, or for 0 (*[Menus par défaut du
 /// fichier]*) the file's `default` (§2.4).
 pub fn layout_set(field3: u32, default: u32) -> u32 {
