@@ -372,7 +372,11 @@ pub fn object_node(
 
 /// A painted region named for screen readers and the visual tests.
 pub fn region(ui: &Ui, rect: Rect, label: &str) {
-    let label = &crate::i18n::shown(label);
+    // (Only the interface's own names: others may be the file's.)
+    let label = &match label {
+        "en-tête" | "en-tête de colonnes" => crate::i18n::shown(label),
+        _ => label.to_string(),
+    };
     let r = ui.interact(
         rect,
         ui.scope_id().with(("bc_region", label)),

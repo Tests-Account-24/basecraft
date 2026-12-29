@@ -755,6 +755,21 @@ fn a_validation_message_is_not_translated() {
     h.get_by_label(own);
 }
 
+/// A menu item or a script of the file named as one of FileMaker's words is
+/// named so to a screen reader too; the interface's own part is not.
+#[test]
+fn a_region_named_by_the_file_is_not_translated() {
+    crate::i18n::set_french(Some(false));
+    let h = egui_kittest::Harness::new_ui(|ui| {
+        let at = |y| egui::Rect::from_min_size(egui::pos2(0.0, y), egui::vec2(50.0, 10.0));
+        crate::chrome::region(ui, at(0.0), "Copier");
+        crate::chrome::region(ui, at(20.0), "en-tête de colonnes");
+    });
+    h.get_by_label("Copier");
+    h.get_by_label("column headers");
+    crate::i18n::set_french(None);
+}
+
 /// A layout showing a calculation that reads a field through the very
 /// relationship it is the match field of (0.1.2 ended on it: its stack was
 /// full). 🔸 It shows empty; FileMaker's own value is not measured.
