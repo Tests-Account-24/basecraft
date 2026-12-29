@@ -524,6 +524,68 @@ fn a_printed_table_conceals() {
     assert_eq!(text, format!("Name Amount ::Owner\r{row}"));
 }
 
+/// A concealed field's column shows bullets on the screen: a cell typed in,
+/// a summary and a portal's fields, but not `<No Access>`; a field of the
+/// same id in another table shows its text. Screen readers are told no more.
+#[test]
+fn a_tables_cells_conceal() {
+    use fmp12::layouts::field_flags::CONCEALED;
+    use fmp12::security::{NO_ACCESS, RecordAccess, TableAccess};
+    let (mut app, i) = big(1, 1);
+    assert_eq!(i.name, i.owner);
+    let d = app.doc.as_mut().unwrap();
+    let pay = FieldSpec::new("Pay", DataType::Text);
+    let pay = (d.db.add_field(&mut d.file, i.small.0, &pay)).unwrap();
+    d.db.set_values(i.big.0, 0, &[(i.amount, "4217".into())]);
+    d.db.set_values(i.small.0, 0, &[(pay, "42 a day".into())]);
+    place(&mut app, (i.big.1, i.name), 0.0);
+    let hidden = [
+        (i.big.1, i.amount),
+        (i.big.1, i.total),
+        (i.small.1, i.owner),
+        (i.small.1, pay),
+    ];
+    for (n, f) in hidden.into_iter().enumerate() {
+        place(&mut app, f, 110.0 * (n + 1) as f64).field_flags = CONCEALED;
+    }
+    let mut h = shown_as(app, View::Table);
+    h.run_steps(3);
+    let row = |h: &Harness<'_, App>| -> Vec<String> {
+        let texts = drawn(h).into_iter().map(|t| t.0);
+        let row = texts.skip_while(|t| t != "::Pay").skip(1);
+        row.filter(|t| t != "+").collect()
+    };
+    let told = |h: &Harness<'_, App>| {
+        let all = h.root().children_recursive();
+        let mut all = all.filter_map(|n| n.accesskit_node().value());
+        all.any(|v| v.contains("42"))
+    };
+    let dots = |n| "\u{2022}".repeat(n);
+    assert_eq!(row(&h), ["r0", &dots(4), &dots(4), &dots(2), &dots(8)]);
+    assert!(!told(&h));
+
+    h.get_by_role(Role::PasswordInput).focus();
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("42".into()));
+    h.run_steps(3);
+    assert_eq!(row(&h)[1], dots(2));
+    assert!(!told(&h));
+    let db = &h.state().doc.as_ref().unwrap().db;
+    assert_eq!(db.field_text(i.big.0, 0, i.amount, 1), "42");
+
+    crate::ui_tests::restrict(h.state_mut(), |s| {
+        let mut a = TableAccess {
+            access: RecordAccess::ALL,
+            ..Default::default()
+        };
+        a.fields.insert(pay, NO_ACCESS);
+        s.tables.insert(i.small.0, a);
+    });
+    h.run_steps(3);
+    assert_eq!(row(&h)[3..], [dots(2), tr(engine::NO_ACCESS_TEXT).into()]);
+}
+
 /// Enter Preview Mode counts the pages Preview shows: in Table view the
 /// table's, not the layout's.
 #[test]
