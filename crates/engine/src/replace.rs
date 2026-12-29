@@ -260,7 +260,14 @@ pub fn replace_hit(
         return false;
     };
     if was == text {
-        restyle(db, table, r, hit.field, &[hit.range.clone()], &fr.replace);
+        restyle(
+            db,
+            table,
+            r,
+            hit.field,
+            std::slice::from_ref(&hit.range),
+            &fr.replace,
+        );
     }
     db.set_values(table, r, &[(hit.field, new)]);
     db.visit(table, r);

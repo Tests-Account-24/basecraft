@@ -486,7 +486,8 @@ fn open_storage() {
     db.insert_file(t, again, c, 1, "hello.txt", b"Hello".to_vec());
     let raw = |r| db.tables[0].raw(r, c).cloned();
     assert_eq!(raw(again), raw(b));
-    assert_eq!(db.write_external_containers(&dir).unwrap(), [hello.clone()]);
+    let back = db.write_external_containers(&dir).unwrap();
+    assert_eq!(back, std::slice::from_ref(hello));
     assert_eq!(std::fs::read(hello).unwrap(), b"Hello");
     let Value::Container(v) = db.value(t, b, c) else {
         panic!("no container");
