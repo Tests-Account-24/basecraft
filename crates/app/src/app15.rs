@@ -54,15 +54,15 @@ pub struct State {
 
 /// §2.6: a horizontal strip graduated in points from 0, a label every
 /// 100, smaller ticks every 10 (longer every 50).
-pub fn ruler(ui: &mut egui::Ui) {
+pub fn ruler(ui: &mut egui::Ui, zoom: f32) {
     let r = ui.max_rect();
     let p = ui.painter();
     p.rect_filled(r, 0.0, egui::Color32::from_gray(245));
     let ink = egui::Color32::from_gray(90);
     let font = egui::FontId::proportional(9.0);
     let mut x = 0;
-    while r.left() + x as f32 <= r.right() {
-        let at = r.left() + x as f32;
+    while r.left() + x as f32 * zoom <= r.right() {
+        let at = r.left() + x as f32 * zoom;
         let h = match x % 100 {
             0 => r.height(),
             50 => r.height() * 0.5,

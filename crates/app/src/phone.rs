@@ -1,8 +1,8 @@
 //! Phone mode: the web page on a narrow or touch-first screen. One ☰
 //! menu, a one-column Launch Center, larger touch targets, the layout
 //! zoomed to the screen width, pinch to zoom, and no Layout mode. The zoom
-//! scales the layout only (a transformed layer), not the menus and bars;
-//! the desktop app keeps zooming the whole UI.
+//! scales the layout only (a transformed layer), not the menus and bars,
+//! as in the desktop app.
 //! Long presses open context menus already (egui's `secondary_clicked`).
 
 use eframe::egui::{self, emath::TSTransform};
@@ -88,17 +88,19 @@ impl App {
         }
     }
 
+    /// The window's zoom, 1 for 100 %.
+    pub(crate) fn zoom_scale(&self) -> f32 {
+        match self.win.zoom {
+            0 => 1.0,
+            z => z.clamp(25, 400) as f32 / 100.0,
+        }
+    }
+
     /// The layout at the window's zoom, in a layer of its own scaled about
     /// the top left of `ui` (a scroll area's content): egui scales its
     /// painting and its input. `ui` gets the scaled size, for scrolling.
     pub(crate) fn zoomed_content(&mut self, ui: &mut egui::Ui) {
-        let z = if self.win.zoom == 0 {
-            100
-        } else {
-            self.win.zoom
-        }
-        .clamp(25, 400) as f32
-            / 100.0;
+        let z = self.zoom_scale();
         let origin = ui.max_rect().min;
         let layer = egui::LayerId::new(ui.layer_id().order, ui.scope_id().with("bc_zoomed"));
         ui.ctx().set_sublayer(ui.layer_id(), layer);

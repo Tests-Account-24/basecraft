@@ -1354,6 +1354,8 @@ impl App {
                 // APP-02: the whole of key `02 18` through
                 // `fmstore::file_options`, and the data entry choice in key
                 // `02 06` too (LOC-01); else only the underline bit.
+                let entry = self.spell.file_opts.as_ref();
+                let entry = entry.map(|o| o.flags.text_entry.option());
                 let w = match self.spell.file_opts.take() {
                     Some(mut o) => {
                         o.flags.underline_questionable = on;
@@ -1372,6 +1374,13 @@ impl App {
                         Ok(f) => {
                             d.triggers = fmp12::triggers::triggers(&f).unwrap_or_default();
                             d.file = f;
+                            // LOC-01 §2.3 item 2: a new choice counts at once.
+                            if let Some(e) = entry.filter(|e| *e != d.db.data_entry) {
+                                d.db.data_entry = e;
+                                let mut now = calc::functions::use_system_formats();
+                                now.option_changed(e);
+                                calc::functions::set_use_system_formats(now.0);
+                            }
                             self.dirty = true;
                             self.spell.underline = Some(on);
                         }
@@ -1744,7 +1753,6 @@ monde
     /// chosen in File Options takes effect on the open file at once: Use
     /// System Formats is off, without closing the file.
     #[test]
-    #[ignore = "defect found 2026-12-29"]
     fn data_entry_choice_takes_effect_at_once() {
         use fmstore::file_options::TextEntry;
         let mut h = harness_for(notes_app("x"));

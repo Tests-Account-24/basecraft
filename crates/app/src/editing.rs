@@ -6,6 +6,7 @@
 
 use eframe::egui;
 use fmp12::schema::DataType;
+use fmp12::triggers::event;
 use fmstore::undo::Action;
 use script::{FieldKey, FieldState};
 
@@ -90,6 +91,83 @@ pub struct State {
     /// Insert › From Index…: the field, its values, the one picked,
     /// *Mots un par un*.
     index: Option<(Focus, Vec<String>, Option<usize>, bool)>,
+    /// The field typed in and not left yet ([`App::leave_field`]).
+    typing: Option<Typing>,
+    /// A trigger's script starts: the field typed in is not left for it.
+    pub stays: bool,
+    /// A window behind is being drawn: the field typed in is not its own.
+    pub behind: bool,
+}
+
+/// A field typed in: what [`App::leave_field`] needs to leave it from
+/// anywhere, its editor drawn again or not.
+struct Typing {
+    ctx: egui::Context,
+    /// Its window ([`script::Window::id`]).
+    window: u32,
+    edit: egui::Id,
+    at: FieldKey,
+    /// The id of its record, which may move (none: a global's table may
+    /// have no record).
+    record: Option<u32>,
+    /// The layout and the record shown (by id) while it is typed in.
+    shown: (usize, Option<u32>),
+    /// Its object and portal row; none in Table view.
+    object: Option<(u64, Option<usize>)>,
+    /// Its text is set; which of [`LEFT`] is to happen next.
+    left: Option<usize>,
+}
+
+/// What leaving a changed field runs, in order.
+const LEFT: [u16; 3] = [
+    event::OBJECT_VALIDATE,
+    event::OBJECT_SAVE,
+    event::OBJECT_EXIT,
+];
+
+/// Our wording.
+const TYPED_NOT_SAVED: &str = "A script left a record that does not pass its validation. The value being typed was not saved.";
+
+/// Editor `edit` of value `at` holds nothing typed any more: what it kept
+/// must not be written later.
+pub(crate) fn forget_typing(ctx: &egui::Context, edit: egui::Id, at: FieldKey) {
+    ctx.data_mut(|d| {
+        d.remove_temp::<bool>(crate::modified_id(at));
+        d.remove_temp::<(String, String)>(edit.with("system_form"));
+        d.remove_temp::<String>(edit.with("refused_was"));
+    });
+}
+
+impl Typing {
+    /// The text typed, with that it started from in the system's form, or
+    /// alone in the record. `None`: the field was left, or its record is
+    /// gone. The place of the record is brought up to date.
+    fn text(&mut self, db: &engine::Database) -> Option<(Option<String>, String)> {
+        let m = crate::modified_id(self.at);
+        self.ctx.data(|d| d.get_temp::<bool>(m))?;
+        let (t, rec, key) = self.at;
+        let table = db.table(t)?;
+        if table.records.get(rec).map(|r| r.id) != self.record {
+            self.ctx.data_mut(|d| d.remove_temp::<bool>(m));
+            self.at.1 = crate::records::index_of(db, t, self.record?)?;
+            let m = crate::modified_id(self.at);
+            self.ctx.data_mut(|d| d.insert_temp(m, true));
+        }
+        let form = self.edit.with("system_form");
+        let kept = self.ctx.data(|d| d.get_temp::<(String, String)>(form));
+        Some(match kept {
+            Some((init, typed)) => (Some(init), typed),
+            None => (None, table.raw(self.at.1, key).cloned().unwrap_or_default()),
+        })
+    }
+}
+
+impl State {
+    /// The stored text of the field typed in.
+    pub(crate) fn typed_text(&self, db: &engine::Database) -> Option<String> {
+        let (t, rec, key) = self.typing.as_ref()?.at;
+        db.table(t)?.raw(rec, key).cloned()
+    }
 }
 
 /// The Table view cell being edited.
@@ -337,6 +415,250 @@ impl App {
         if self.edits.held.is_none() && !waits {
             self.leaving.was_in = None;
         }
+    }
+
+    /// After a window is drawn: the field typed in, for
+    /// [`Self::leave_field`]. One no longer drawn (its tab panel, the view
+    /// or the scroll changed) is left, if its text reads.
+    pub(crate) fn note_typing(&mut self, ctx: &egui::Context) {
+        if self.edits.behind {
+            return;
+        }
+        let window = self.win.id;
+        let typed = |at| ctx.data(|d| d.get_temp::<bool>(crate::modified_id(at)).is_some());
+        // Its editor told that it was left.
+        self.edits
+            .typing
+            .take_if(|x| x.window == window && x.left.is_none() && !typed(x.at));
+        if self.mode() == Mode::Browse
+            && let Some(f) = last_focus(ctx).filter(|f| ctx.memory(|m| m.has_focus(f.id)))
+            && let Some(at) = f.record
+            && typed(at)
+        {
+            let table = self.doc.as_ref().and_then(|d| d.db.table(at.0));
+            let record = table.and_then(|t| Some(t.records.get(at.1)?.id));
+            if self.edits.typing.as_ref().is_some_and(|x| x.edit != f.id) {
+                self.leave_field();
+            }
+            let shown = self.shown_now();
+            self.edits.typing = Some(Typing {
+                ctx: ctx.clone(),
+                window,
+                edit: f.id,
+                at,
+                record,
+                shown,
+                object: crate::object_of(ctx, f.id),
+                left: None,
+            });
+            return;
+        }
+        let hidden = |x: &Typing| x.window == window && ctx.read_response(x.edit).is_none();
+        if self.edits.typing.as_ref().is_some_and(hidden) && self.typed_reads() {
+            self.leave_field();
+        }
+    }
+
+    /// The record is reverted: so is what is being typed in it.
+    pub(crate) fn revert_typing(&mut self) {
+        let window = self.win.id;
+        if let Some(x) = self.edits.typing.take_if(|x| x.window == window) {
+            forget_typing(&x.ctx, x.edit, x.at);
+        }
+    }
+
+    /// The layout and the record shown (by id).
+    fn shown_now(&mut self) -> (usize, Option<u32>) {
+        let r = self.current_record();
+        let id = || {
+            let t = self.doc.as_ref()?.db.table(self.table()?)?;
+            Some(t.records.get(r?)?.id)
+        };
+        (self.layout, id())
+    }
+
+    /// Whether the text typed is no refused entry.
+    fn typed_reads(&mut self) -> bool {
+        let (Some(x), Some(d)) = (self.edits.typing.as_mut(), self.doc.as_ref()) else {
+            return true;
+        };
+        let text = x.text(&d.db);
+        text.is_none_or(|(_, s)| d.db.entered_text(x.at.0, x.at.2, &s).is_ok())
+    }
+
+    /// Leaves the field typed in, if there is one: whatever leaves the
+    /// record or its window comes through here, since its editor may never
+    /// be drawn again. As when Tab leaves it, its text is read and set,
+    /// with what follows it, then OnObjectValidate, OnObjectSave and
+    /// OnObjectExit run. False when the entry is refused (its alert shows)
+    /// or a trigger keeps the field or waits.
+    pub(crate) fn leave_field(&mut self) -> bool {
+        // Drawn while another window has it, or for a script.
+        if self.edits.stays
+            || self
+                .edits
+                .typing
+                .as_ref()
+                .is_none_or(|x| x.window != self.win.id)
+        {
+            return true;
+        }
+        let (Some(mut x), Some(d)) = (self.edits.typing.take(), self.doc.as_mut()) else {
+            return true;
+        };
+        let ctx = x.ctx.clone();
+        if x.left.is_none() {
+            if crate::entry_refused(&ctx) {
+                self.edits.typing = Some(x);
+                return false;
+            }
+            let Some((init, typed)) = x.text(&d.db) else {
+                forget_typing(&ctx, x.edit, x.at);
+                return true;
+            };
+            let (t, rec, key) = x.at;
+            if init.as_ref() == Some(&typed) {
+                // Unchanged: the stored text stays.
+                forget_typing(&ctx, x.edit, x.at);
+                return true;
+            }
+            // Left, a drop-down list takes the completion too.
+            let typed = crate::controls::take_completed(&ctx, x.edit, &typed).unwrap_or(typed);
+            let read = init.is_some() || !calc::functions::use_system_formats().0;
+            let form = x.edit.with("system_form");
+            ctx.data_mut(|d| d.remove_temp::<(String, String)>(form));
+            let mut was = None;
+            if let Some(s) = d.db.table_mut(t, rec).and_then(|y| y.raw_mut(rec, key)) {
+                let raw = std::mem::replace(s, typed);
+                was = init.is_some().then_some(raw);
+            }
+            let field = engine::split_rep_key(key).0;
+            let ty = crate::system_type(&d.db, t, field).map(|y| (y, d.db.locale.clone()));
+            let state = (false, true, read, false);
+            let edit = (x.edit, was, None, ty.as_ref());
+            crate::commit_entry(&ctx, &mut d.db, x.at, state, edit);
+            if crate::entry_refused(&ctx) {
+                self.edits.typing = Some(x);
+                return false;
+            }
+            let mut global = false;
+            if let Some(tb) = d.db.tables.iter_mut().find(|y| y.id == t) {
+                tb.held_globals.remove(&key);
+                global = tb.is_global(key);
+            }
+            // A trigger's script may have committed the record meanwhile.
+            self.committed(t);
+            if !global && self.editing.is_none() {
+                self.editing = self.table().zip(self.current_record());
+            }
+            // The editor, if it is drawn again, has nothing left to tell.
+            let entered = x.edit.with("before");
+            let entered = ctx.data_mut(|d| d.remove_temp::<String>(entered));
+            ctx.memory_mut(|m| m.surrender_focus(x.edit));
+            if x.object.is_none() || entered.is_none() {
+                return true;
+            }
+        }
+        let Some((o, row)) = x.object else {
+            return true;
+        };
+        let m = crate::modified_id(x.at);
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::NULL.with(("bc_validate", o)), (x.edit, m, row));
+            d.insert_temp(egui::Id::NULL.with(("bc_exit", o)), (x.edit, row));
+        });
+        for (i, ev) in LEFT.into_iter().enumerate().skip(x.left.unwrap_or(0)) {
+            // As in `object_events`: OnObjectSave waits for no other script.
+            if ev == event::OBJECT_SAVE && self.active.is_some() {
+                self.fire_object(o, ev);
+                continue;
+            }
+            let t = self.object_trigger(o, ev);
+            if self.run_pre(t, Some(o), Default::default()) {
+                continue;
+            }
+            let keep = move |a: &mut App| {
+                a.edits.typing = None;
+                a.leaving.still = (ev != event::OBJECT_EXIT).then_some(o);
+                a.back_to(&ctx, o);
+            };
+            if self.pre_runs() {
+                x.left = Some(i);
+                self.edits.typing = Some(x);
+                self.leaving.refused = Some(Box::new(keep));
+            } else {
+                keep(self);
+            }
+            return false;
+        }
+        true
+    }
+
+    /// A script ran while a field was typed in, `was` its stored text
+    /// before. The script's own value of the field stays; a field the
+    /// script took away from the user is left, and its record committed.
+    pub(crate) fn typing_after_script(&mut self, was: Option<String>) {
+        let Some(mut x) = self.edits.typing.take_if(|x| x.left.is_none()) else {
+            return;
+        };
+        let ctx = x.ctx.clone();
+        let (old, same) = (x.at, self.edits_value(x.at) == was);
+        let text = self.doc.as_ref().and_then(|d| x.text(&d.db));
+        let Some((init, typed)) = text else {
+            forget_typing(&ctx, x.edit, old);
+            return;
+        };
+        let here = self.win.id == x.window && self.mode() == Mode::Browse;
+        let here = here && self.shown_now() == x.shown && old == x.at;
+        if !same && old == x.at {
+            // Its editor shows it.
+            forget_typing(&ctx, x.edit, old);
+            return;
+        }
+        if here {
+            self.edits.typing = Some(x);
+            return;
+        }
+        forget_typing(&ctx, x.edit, old);
+        forget_typing(&ctx, x.edit, x.at);
+        if init.as_ref() == Some(&typed) {
+            return;
+        }
+        let read = init.is_some() || !calc::functions::use_system_formats().0;
+        let (t, rec, key) = x.at;
+        let Some(d) = self.doc.as_mut() else { return };
+        let typed = match read.then(|| d.db.entered_text(t, key, &typed)) {
+            Some(Err(e)) => {
+                self.messages.push((String::new(), crate::refusal_text(&e)));
+                return;
+            }
+            Some(Ok(v)) => v,
+            None => typed,
+        };
+        let before = d.db.table(t).and_then(|y| y.records.get(rec).cloned());
+        d.db.set_typed(x.at, typed);
+        if let Some(tb) = d.db.tables.iter_mut().find(|y| y.id == t) {
+            tb.held_globals.remove(&key);
+        }
+        let global = d.db.table(t).is_some_and(|y| y.is_global(key));
+        if global || fmp12::graph::external_source(t).is_some() {
+            self.changed(t);
+            self.commit_foreign();
+        } else if d.db.validate_commit(t, rec, false, true).is_empty() {
+            d.db.commit_record(t, rec);
+            self.changed(t);
+        } else {
+            let y = d.db.table_mut(t, rec);
+            if let (Some(y), Some(b)) = (y.and_then(|y| y.records.get_mut(rec)), before) {
+                *y = b;
+            }
+            self.messages
+                .push((String::new(), crate::tr(TYPED_NOT_SAVED).into()));
+        }
+    }
+
+    fn edits_value(&self, (t, rec, key): FieldKey) -> Option<String> {
+        self.doc.as_ref()?.db.table(t)?.raw(rec, key).cloned()
     }
 
     /// A shortcut that leaves the record or its mode while a field is

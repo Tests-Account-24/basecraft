@@ -363,14 +363,14 @@ impl App {
     }
 
     /// [`App::keep_left`] once no dialog is open.
-    fn back_to(&mut self, ctx: &egui::Context, o: u64) {
+    pub(crate) fn back_to(&mut self, ctx: &egui::Context, o: u64) {
         self.leaving.back = Self::left_at(ctx, o).map(|(edit, row)| (o, row, Some(edit)));
         ctx.request_repaint();
     }
 
     /// Field object `o`, whose value was not accepted, is validated again
     /// when it is left again.
-    fn still_modified(&self, ctx: &egui::Context, o: u64) {
+    pub(crate) fn still_modified(&self, ctx: &egui::Context, o: u64) {
         type Left = (egui::Id, egui::Id, Option<usize>);
         let v = egui::Id::NULL.with(("bc_validate", o));
         if let Some((_, m, _)) = ctx.data(|d| d.get_temp::<Left>(v)) {

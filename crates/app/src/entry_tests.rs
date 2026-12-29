@@ -514,7 +514,6 @@ fn shortcuts_end_the_field_being_typed() {
 /// being typed too: the date typed (system formats, so only in the
 /// editor until then) is in the record that is left.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn a_toolbar_click_ends_the_field_being_typed() {
     let mut h = run(bills(2, 0, 1));
     calc::functions::set_use_system_formats(true);
@@ -548,7 +547,6 @@ fn a_toolbar_click_ends_the_field_being_typed() {
 /// the file is written and the app closes: the date typed (system
 /// formats, so only in the editor until then) is in the file on disk.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn the_close_box_ends_the_field_being_typed() {
     use egui::{ViewportCommand, ViewportEvent, ViewportId};
     let dir =
@@ -5180,4 +5178,457 @@ fn a_buttons_script_keeps_the_paused_scripts_transaction() {
             "button {button}: {got:?}"
         );
     }
+}
+
+/// `bills` with one more field of each kind that is typed in another form
+/// than it is stored in, on the layout: a time (120), a decimal number
+/// (121), a global date (122), a date's second repetition (123).
+fn every_kind() -> App {
+    let mut app = bills(3, 2, 3);
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+    let mut add = |id: u64, name: &str, ty, global: bool, rep: u16| {
+        let mut f = FieldSpec::new(name, ty);
+        f.storage.global = global;
+        f.storage.repetitions = rep;
+        let f = d.db.add_field(&mut d.file, b, &f).unwrap();
+        let l = &mut d.layouts[li];
+        let mut o = l.objects.iter().find(|o| o.id == 102).unwrap().clone();
+        let left = 10.0 + 130.0 * (id - 120) as f64;
+        (o.id, o.bounds.left, o.bounds.right) = (id, left, left + 120.0);
+        let up = l.parts.iter().find(|p| p.kind == 4).unwrap().top;
+        (o.bounds.top, o.bounds.bottom) = (up + 160.0, up + 182.0);
+        let to = o.field.unwrap().0;
+        o.field = Some((to, u64::from(f), u32::from(rep).into()));
+        l.objects.push(o);
+        l.tab_order.push(id);
+    };
+    add(120, "Heure", DataType::Time, false, 1);
+    add(121, "Prix", DataType::Number, false, 1);
+    add(122, "G", DataType::Date, true, 1);
+    add(123, "Rep", DataType::Date, false, 2);
+    app
+}
+
+/// A real click on `label`: moved to, pressed and released in one frame
+/// each.
+fn real_click(h: &mut Harness<'_, App>, label: &str) {
+    let at = h.query_all_by_label(label).last();
+    let at = at.unwrap_or_else(|| panic!("no {label}")).rect().center();
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: M::NONE,
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+}
+
+/// `every_kind` running, system formats on, the last bill not found (so
+/// that Show All is on).
+fn typing_kinds(app: App) -> Harness<'static, App> {
+    let mut h = run(app);
+    let a = h.state_mut();
+    let t = a.table().unwrap();
+    let o = a.on(t);
+    a.found(o).pop();
+    calc::functions::set_use_system_formats(true);
+    h.run_steps(2);
+    h
+}
+
+/// Finding 0 of the 2026-12-29 review: every button of the status toolbar
+/// and of the layout bar leaves the field being typed in first.
+#[test]
+fn every_toolbar_button_ends_the_field_being_typed() {
+    for label in [
+        "Next record",
+        "Show All",
+        "New Record",
+        "Delete Record",
+        "Share",
+        "Find",
+        "Sort",
+        "List View",
+        "Table View",
+        "Preview",
+        "Edit Layout",
+    ] {
+        let mut h = typing_kinds(every_kind());
+        enter(&mut h, 102, 0);
+        retype(&mut h, "16/02/2021");
+        real_click(&mut h, label);
+        let got = values(&h, "Bills", "Ne")[0].clone();
+        calc::functions::set_use_system_formats(false);
+        assert_eq!(got, "2/16/2021", "{label}");
+    }
+}
+
+/// The same for every kind of field, by a click, a script's button, the
+/// close box and a call that knows of no field.
+#[test]
+fn every_kind_of_field_is_kept_when_the_record_is_left() {
+    type Way = (&'static str, fn(&mut Harness<'_, App>));
+    let ways: [Way; 5] = [
+        ("toolbar", |h| real_click(h, "Next record")),
+        ("layout", |h| {
+            h.state_mut().new_record();
+        }),
+        ("quit", |h| {
+            h.state_mut().quit();
+        }),
+        ("script", |h| {
+            let step = fmp12::scripts::Step::new(fmp12::scripts::id::COMMIT);
+            h.state_mut().run_button(step, 0.0);
+        }),
+        ("copy", |h| {
+            h.state_mut().commit_record();
+        }),
+    ];
+    for (id, table, field, text, want) in [
+        (101, "Bills", "Ville", "Nice", "Nice"),
+        (102, "Bills", "Ne", "16/02/2021", "2/16/2021"),
+        (
+            103,
+            "Bills",
+            "Quand",
+            "16/02/2021 10:30",
+            "2/16/2021 10:30 AM",
+        ),
+        (112, "Lines", "Qty", "1,5", "1.5"),
+        (120, "Bills", "Heure", "10:30", "10:30"),
+        (121, "Bills", "Prix", "2,75", "2.75"),
+        (122, "Bills", "G", "16/02/2021", "2/16/2021"),
+        (123, "Bills", "Rep", "16/02/2021", "2/16/2021"),
+    ] {
+        for (name, way) in &ways {
+            let mut h = typing_kinds(every_kind());
+            enter(&mut h, id, 0);
+            retype(&mut h, text);
+            assert_eq!(editor(&h).as_deref(), Some(text), "{field}");
+            way(&mut h);
+            h.run_steps(4);
+            let db = &h.state().doc.as_ref().unwrap().db;
+            let t = db.tables.iter().find(|t| t.name == table).unwrap();
+            let f = t.field_by_name(field).unwrap().id;
+            let mut got: Vec<_> = t.records[0].values.iter().collect();
+            got.extend(&t.globals);
+            let at = |k: &u32| engine::split_rep_key(*k).0 == f;
+            got.retain(|(k, v)| at(k) && !v.is_empty());
+            let got: Vec<_> = got.into_iter().map(|x| x.1.clone()).collect();
+            // Seconds or not, as the file writes a time.
+            let got = got.concat();
+            let kept = got.trim_end_matches(":00") == want || got == format!("{want}:00 AM");
+            calc::functions::set_use_system_formats(false);
+            assert!(kept, "{field} by {name}: {got:?}, not {want}");
+        }
+    }
+}
+
+/// A click on the toolbar runs what leaving the field runs: what follows
+/// it (lookups, auto-enter calculations) and its triggers, once each; the
+/// False of OnObjectValidate keeps the field and the record.
+#[test]
+fn a_toolbar_click_runs_what_leaving_the_field_runs() {
+    use crate::trigger_tests::{on_object, script, trigger};
+    let mut app = with_autos(no_portal(bills(2, 0, 1)));
+    for (id, ev, letter) in [(91, event::OBJECT_SAVE, "S"), (92, event::OBJECT_EXIT, "X")] {
+        script(&mut app, id, "log", &format!("$$log & \"{letter}\""), None);
+        on_object(&mut app, 100, trigger(ev, id));
+    }
+    script(&mut app, 93, "log", "$$log & \"V\"", Some("$$stop <> 1"));
+    on_object(&mut app, 100, trigger(event::OBJECT_VALIDATE, 93));
+    let mut h = run(app);
+    fn globals<'a>(h: &'a mut Harness<'_, App>) -> &'a mut Globals {
+        &mut h.state_mut().engine.as_mut().unwrap().session.globals
+    }
+    let log = |h: &mut Harness<'_, App>| {
+        let v = globals(h).remove(&("$$log".to_string(), 1));
+        v.map(|v| v.to_text()).unwrap_or_default()
+    };
+    globals(&mut h).insert(("$$stop".into(), 1), calc::Value::int(1));
+    enter(&mut h, 100, 0);
+    retype(&mut h, "C");
+    for _ in 0..2 {
+        real_click(&mut h, toolbar::tx("Next record"));
+        assert_eq!(log(&mut h), "V", "asked once a click");
+        assert_eq!(shown(&mut h).1, "C", "the record stays");
+        assert_eq!(editor(&h).as_deref(), Some("C"), "so does the field");
+    }
+    globals(&mut h).remove(&("$$stop".into(), 1));
+    real_click(&mut h, toolbar::tx("Next record"));
+    assert_eq!(log(&mut h), "VSX");
+    assert_eq!(shown(&mut h).1, "B2");
+    assert_eq!(values(&h, "Bills", "nR")[0], "C|x");
+}
+
+/// An entry that is no date keeps the field and the record, whatever was
+/// to leave them, and shows its alert; nothing is stored.
+#[test]
+fn a_refused_entry_stops_what_leaves_the_record() {
+    let mut h = typing_kinds(every_kind());
+    enter(&mut h, 102, 0);
+    retype(&mut h, "12/25/26");
+    real_click(&mut h, toolbar::tx("Next record"));
+    let refused = crate::entry_refused(&h.ctx);
+    let quit = h.state_mut().quit();
+    let (ne, at) = (values(&h, "Bills", "Ne")[0].clone(), shown(&mut h).1);
+    h.get_by_label("OK").click();
+    h.run_steps(5);
+    let back = editor(&h);
+    retype(&mut h, "16/02/2021");
+    real_click(&mut h, toolbar::tx("Next record"));
+    let after = values(&h, "Bills", "Ne")[0].clone();
+    calc::functions::set_use_system_formats(false);
+    assert!(refused && !quit);
+    assert_eq!((ne.as_str(), at.as_str()), ("", "B1"));
+    assert_eq!(back.as_deref(), Some("12/25/26"));
+    assert_eq!(after, "2/16/2021");
+}
+
+/// A timer's script that goes away while a date is typed: the date is in
+/// its record. One that stays disturbs neither the typing nor its text; one
+/// that sets the field has the last word until the next key.
+#[test]
+fn a_timers_script_keeps_what_is_typed() {
+    use fmp12::scripts::{Step, id};
+    let timer = |h: &mut Harness<'_, App>, steps: Vec<Step>| {
+        let e = h.state_mut().engine.as_mut().unwrap();
+        e.scripts = vec![fmp12::scripts::Script {
+            id: 90,
+            name: "Timer".into(),
+            steps,
+            ..Default::default()
+        }];
+        let queue = &mut h.state_mut().trigger_queue;
+        queue.push_back((90, None, (0, None)));
+        h.run_steps(4);
+    };
+    let ne = |h: &Harness<'_, App>| values(h, "Bills", "Ne")[0].clone();
+    let mut h = typing_kinds(every_kind());
+    enter(&mut h, 102, 0);
+    retype(&mut h, "16/0");
+    timer(&mut h, vec![Step::new(id::COMMIT)]);
+    let during = (editor(&h), ne(&h), crate::entry_refused(&h.ctx));
+    typed(&mut h, "2/2021");
+    timer(&mut h, vec![Step::new(id::COMMIT)]);
+    key(&mut h, Key::Tab);
+    let (stayed, open) = (ne(&h), h.state().editing.is_some());
+    // Goes to another layout, then to another record.
+    let mut gone = Vec::new();
+    for step in [to_new_record(), Step::new(id::ENTER_FIND_MODE)] {
+        enter(&mut h, 102, 0);
+        retype(&mut h, "17/03/2022");
+        timer(&mut h, vec![step]);
+        gone.push((ne(&h), h.state().dirty || h.state().editing.is_some()));
+        h.state_mut().mode = Some(Mode::Browse);
+        let t = h.state_mut().table().unwrap();
+        let o = h.state().on(t);
+        h.state_mut().current.insert(o, 0);
+        let d = h.state_mut().doc.as_mut().unwrap();
+        let f = d.db.table(t).unwrap().field_by_name("Ne").unwrap().id;
+        d.db.set_values(t, 0, &[(f, String::new())]);
+        h.run_steps(3);
+    }
+    calc::functions::set_use_system_formats(false);
+    assert_eq!(during, (Some("16/0".into()), String::new(), false));
+    assert_eq!((stayed.as_str(), open), ("2/16/2021", true));
+    for (v, unsaved) in gone {
+        assert_eq!((v.as_str(), unsaved), ("3/17/2022", true));
+    }
+}
+
+fn to_new_record() -> fmp12::scripts::Step {
+    fmp12::scripts::Step::new(fmp12::scripts::id::NEW_RECORD)
+}
+
+/// What was typed is not written a second time: coming back to the record
+/// after its date was changed elsewhere shows and keeps the new one.
+#[test]
+fn nothing_typed_is_written_again_later() {
+    let mut h = typing_kinds(every_kind());
+    enter(&mut h, 102, 0);
+    retype(&mut h, "16/02/2021");
+    real_click(&mut h, toolbar::tx("Next record"));
+    let a = h.state_mut();
+    let t = a.table().unwrap();
+    let d = a.doc.as_mut().unwrap();
+    let f = d.db.table(t).unwrap().field_by_name("Ne").unwrap().id;
+    d.db.set_values(t, 0, &[(f, "1/2/2023".into())]);
+    ctrl(&mut h, Key::ArrowUp);
+    let (at, back) = (shown(&mut h).1, values(&h, "Bills", "Ne")[0].clone());
+    enter(&mut h, 102, 0);
+    let boxed = editor(&h);
+    key(&mut h, Key::Tab);
+    let after = values(&h, "Bills", "Ne")[0].clone();
+    // Nor is it after Revert Record.
+    enter(&mut h, 102, 0);
+    retype(&mut h, "17/03/2022");
+    h.state_mut().revert_record();
+    h.run_steps(2);
+    real_click(&mut h, toolbar::tx("Next record"));
+    let reverted = values(&h, "Bills", "Ne")[0].clone();
+    calc::functions::set_use_system_formats(false);
+    assert_eq!((at.as_str(), back.as_str()), ("B1", "1/2/2023"));
+    assert_eq!(boxed.as_deref(), Some("02/01/2023"));
+    assert_eq!([after, reverted], ["1/2/2023"; 2]);
+}
+
+/// Table view's cells and another window: the date is in the record, and
+/// open with the window left (FileMaker 26 keeps the record open there).
+#[test]
+fn a_table_cell_and_another_window_keep_the_date() {
+    let mut h = typing_kinds(no_portal(bills(3, 0, 1)));
+    h.state_mut().set_view(View::Table);
+    h.run_steps(4);
+    let cell = h.query_all_by_role(Role::TextInput).filter(|n| {
+        let v = n.accesskit_node().value();
+        crate::ui_tests::below_toolbar(n) && v.as_deref() == Some("")
+    });
+    let at = cell.map(|n| n.rect()).min_by(|a, b| {
+        let of = |r: &egui::Rect| (r.top() as i32, r.left() as i32);
+        of(a).cmp(&of(b))
+    });
+    press(&mut h, at.unwrap().center());
+    h.run_steps(3);
+    retype(&mut h, "16/02/2021");
+    let typed_in = editor(&h);
+    real_click(&mut h, toolbar::tx("Next record"));
+    let cell = values(&h, "Bills", "Ne")[0].clone();
+    // Another window.
+    h.state_mut().set_view(View::Form);
+    ctrl(&mut h, Key::ArrowUp);
+    h.run_steps(3);
+    let first = h.state().front_name();
+    let mut w = h.state_mut().whole_window().unwrap();
+    (w.id, w.name) = (w.id + 1, "Two".into());
+    h.state_mut().engine.as_mut().unwrap().windows.push(w);
+    h.run_steps(3);
+    enter(&mut h, 102, 0);
+    retype(&mut h, "17/03/2022");
+    h.state_mut().select_window("Two");
+    h.run_steps(3);
+    let others = values(&h, "Bills", "Ne")[0].clone();
+    h.state_mut().select_window(&first);
+    h.run_steps(3);
+    let back = values(&h, "Bills", "Ne")[0].clone();
+    calc::functions::set_use_system_formats(false);
+    assert_eq!(typed_in.as_deref(), Some("16/02/2021"));
+    assert_eq!(cell, "2/16/2021");
+    assert_eq!((others.as_str(), back.as_str()), ("2/16/2021", "3/17/2022"));
+}
+
+/// A find request keeps the date typed when a button of the toolbar is
+/// clicked: another request, then back.
+#[test]
+fn a_request_keeps_the_date_typed() {
+    let mut h = typing_kinds(every_kind());
+    ctrl(&mut h, Key::F);
+    enter(&mut h, 102, 0);
+    typed(&mut h, "16/02/2021");
+    real_click(&mut h, toolbar::tx("New Request"));
+    let reqs = h.state().requests.clone();
+    calc::functions::set_use_system_formats(false);
+    let kept = |r: &(BTreeMap<u32, String>, bool)| r.0.values().any(|v| v == "16/02/2021");
+    assert!(reqs.iter().any(kept), "{reqs:?}");
+}
+
+/// A second and a third window of the running file, behind the first.
+fn more_windows(h: &mut Harness<'_, App>, names: &[&str]) {
+    let w = h.state_mut().whole_window().unwrap();
+    for (i, n) in names.iter().enumerate() {
+        let mut w = w.clone();
+        (w.id, w.name) = (w.id + 1 + i as u32, (*n).into());
+        h.state_mut().engine.as_mut().unwrap().windows.push(w);
+    }
+    h.run_steps(3);
+}
+
+/// Finding 63: a background window with an open edit does not close while
+/// the front one has an alert to answer: nothing typed is lost.
+#[test]
+fn a_background_window_waits_for_the_front_ones_alert() {
+    let mut h = run(with_range(false, false));
+    let first = h.state().front_name();
+    more_windows(&mut h, &["Two"]);
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Nice");
+    h.state_mut().select_window("Two");
+    h.run_steps(3);
+    // A new record cannot stay open behind; this one is not valid.
+    ctrl(&mut h, Key::N);
+    enter(&mut h, 102, 0);
+    typed(&mut h, "50");
+    h.state_mut().close_named(&first);
+    h.run_steps(3);
+    assert!(h.state().alert.is_some());
+    assert!(h.state().window_names().contains(&first), "still open");
+    click(&mut h, "Revert Field");
+    h.run_steps(3);
+    assert!(!h.state().window_names().contains(&first), "closed now");
+    assert!(!h.state().any_parked());
+    assert_eq!(values(&h, "Bills", "Ville")[0], "Nice");
+}
+
+/// Finding 108: the open edit of a window that shares its name with a more
+/// recent one is committed at the first attempt.
+#[test]
+fn windows_of_one_name_are_told_apart() {
+    let mut h = run(no_portal(bills(2, 0, 1)));
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Nice");
+    more_windows(&mut h, &["Two"]);
+    let own = h.state().win.id;
+    h.state_mut().select_window("Two");
+    h.run_steps(2);
+    // The first window's name is the last one's too.
+    let e = h.state_mut().engine.as_mut().unwrap();
+    let mut w = e.windows[0].clone();
+    (w.id, e.windows[0].name) = (99, "Same".into());
+    w.name = "Same".into();
+    e.windows.push(w);
+    assert!(h.state().has_parked(own));
+    assert!(h.state_mut().commit_windows());
+    assert_eq!(values(&h, "Bills", "Ville")[0], "Nice");
+}
+
+/// Finding 109: a deletion whose relationship deletes a record open in
+/// another window is refused, as that record's own deletion is.
+#[test]
+fn a_cascade_leaves_a_record_open_elsewhere() {
+    let mut app = bills(1, 1, 2);
+    let d = app.doc.as_mut().unwrap();
+    let flags = d.db.relationships[0].raw.last_mut().unwrap();
+    *flags |= fmp12::graph::RIGHT_DELETE;
+    let mut h = run(app);
+    let (lines, was) = {
+        let db = &h.state().doc.as_ref().unwrap().db;
+        let t = db.tables.iter().find(|t| t.name == "Lines").unwrap();
+        (t.id, t.records[0].clone())
+    };
+    // Open in another window.
+    let front = h.state().win.id;
+    assert!(h.state_mut().park_new(front + 1, lines, 0));
+    let bills = h.state_mut().table().unwrap();
+    assert!(h.state_mut().remove_records(bills, &[0]).is_none());
+    assert_eq!(values(&h, "Bills", "Nom"), ["B1"]);
+    assert_eq!(values(&h, "Lines", "Item"), ["L1"]);
+    assert_eq!(
+        was.id,
+        h.state()
+            .doc
+            .as_ref()
+            .unwrap()
+            .db
+            .table(lines)
+            .unwrap()
+            .records[0]
+            .id
+    );
+    assert_eq!(h.state().messages.len(), 1);
 }

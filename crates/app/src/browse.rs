@@ -899,11 +899,13 @@ impl App {
             None => self.m5.timer_at = None,
         }
         // Zoom (Set Zoom Level, View › Zoom).
-        // ponytail: the whole UI zooms, menus included; zooming only the
-        // layout needs a scaled painter in the drawing code.
-        // Phone mode scales the layout alone (`phone.rs`).
+        // The layout alone, in its own scaled layer (`phone.rs`).
+        // ponytail: in Layout mode the whole UI still zooms, menus and
+        // dialogs included; the canvas needs its pointer work done in a
+        // scaled layer first.
         self.phone_frame(ctx);
-        let zoom = if self.phone { 100 } else { self.win.zoom };
+        let canvas = self.designer.is_some() && !self.phone;
+        let zoom = if canvas { self.win.zoom } else { 100 };
         if self.m5.zoom != zoom {
             self.m5.zoom = zoom;
             ctx.set_zoom_factor(zoom.clamp(25, 400) as f32 / 100.0);
@@ -1991,6 +1993,7 @@ recherche enregistrée ou en modifier les critères de recherche.",
         if !self.revertible() {
             return;
         }
+        self.revert_typing();
         self.m8.drafts.clear();
         // Other files' records go back with it (a portal's rows), or alone.
         let foreign = self.foreign_pending();

@@ -643,7 +643,7 @@ impl App {
             k("Record navigation", "Request navigation"),
         );
         let book = |on| if on { chrome::BOOK } else { chrome::BOOK_OFF };
-        let prev = pos > 0;
+        let prev = pos > 0 && self.offers("Previous");
         if chrome::button(
             ui,
             at([6.0, 9.0, 30.0, 29.0]),
@@ -659,7 +659,7 @@ impl App {
         {
             self.step_record(false);
         }
-        let next = pos + 1 < count;
+        let next = pos + 1 < count && self.offers("Next");
         if chrome::button(
             ui,
             at([39.0, 9.0, 30.0, 29.0]),
@@ -1085,7 +1085,7 @@ impl App {
             ),
         ];
         for (key, icon, ib, cx, cw, on) in tools {
-            let on = on && all;
+            let on = on && self.offers(key);
             let ir = chrome::at(o, ib);
             let left = ir.left().min(o.x + cx) - 3.0;
             let right = ir.right().max(o.x + cx + cw) + 3.0;
@@ -1214,11 +1214,25 @@ impl App {
         match mode {
             Mode::Browse => {
                 if shown("Show All")
-                    && tool(ui, Icon::ShowAll, "Show All", all && found < total, labels)
+                    && tool(
+                        ui,
+                        Icon::ShowAll,
+                        "Show All",
+                        self.offers("Show All") && found < total,
+                        labels,
+                    )
                 {
                     self.show_all();
                 }
-                if shown("New Record") && tool(ui, Icon::New, "New Record", all && access, labels) {
+                if shown("New Record")
+                    && tool(
+                        ui,
+                        Icon::New,
+                        "New Record",
+                        self.offers("New Record") && access,
+                        labels,
+                    )
+                {
                     self.new_record();
                 }
                 if shown("Delete Record")
@@ -1226,7 +1240,7 @@ impl App {
                         ui,
                         Icon::Delete,
                         "Delete Record",
-                        all && access && found > 0,
+                        self.offers("Delete Record") && access && found > 0,
                         labels,
                     )
                 {
@@ -1234,18 +1248,26 @@ impl App {
                 }
                 ui.separator();
                 if shown("Find") {
-                    if tool(ui, Icon::Find, "Find", all, labels) {
+                    if tool(ui, Icon::Find, "Find", self.offers("Find"), labels) {
                         self.enter_find();
                     }
                     ui.add_enabled_ui(all, |ui| {
                         ui.menu_button("▾", |ui| self.saved_finds_menu(ui));
                     });
                 }
-                if shown("Sort") && tool(ui, Icon::Sort, "Sort", all && found > 0, labels) {
+                if shown("Sort")
+                    && tool(
+                        ui,
+                        Icon::Sort,
+                        "Sort",
+                        self.offers("Sort") && found > 0,
+                        labels,
+                    )
+                {
                     self.open_sort(false);
                 }
                 ui.separator();
-                if shown("Share") && tool(ui, Icon::Share, "Share", true, labels) {
+                if shown("Share") && tool(ui, Icon::Share, "Share", self.offers("Share"), labels) {
                     self.messages.push((
                         String::new(),
                         tx("Sharing a file needs FileMaker Server.").into(),
@@ -1615,7 +1637,7 @@ impl App {
                 &ui,
                 at([397.0, 4.0, 98.0, 18.0]),
                 tr("Preview"),
-                self.all_menus(),
+                self.offers("Preview"),
                 chrome::BUTTON,
             )
             .clicked()
@@ -1648,7 +1670,7 @@ impl App {
                 } else {
                     tr("Edit Layout")
                 },
-                self.all_menus(),
+                self.offers("Edit Layout"),
                 chrome::BUTTON,
             )
             .clicked()
