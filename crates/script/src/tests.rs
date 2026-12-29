@@ -1692,6 +1692,7 @@ mod net;
 mod portals;
 mod privileges;
 mod rec07;
+mod spec_gaps;
 mod steps;
 mod triggers;
 
@@ -1742,6 +1743,7 @@ fn insert_text_where() {
 fn editing_with_no_or_another_field() {
     use crate::steps::{bit, sid};
     let mut h = TestHost::new(PEOPLE);
+    steps::with_fields(&mut h);
     let mut e = Engine::new(vec![]);
     let mut none = raw_step(sid::COPY, T, NAME, &[], 0);
     none.raw[6..20].fill(0);

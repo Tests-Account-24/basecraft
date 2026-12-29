@@ -56,6 +56,64 @@ pub(crate) fn get(seen: &mut Seen, param: &str) -> Option<calc::Value> {
     calc::functions::cal01_get(p, seen)
 }
 
+/// The layouts as `Get ( LayoutNumber )` and Go to Layout count them: no
+/// folders nor folder ends (CAL-33 §2.2), nor those of no access.
+pub(crate) fn numbered_layouts(
+    db: &engine::Database,
+) -> impl Iterator<Item = &fmp12::layouts::Layout> {
+    db.layouts
+        .iter()
+        .filter(|l| !l.is_folder() && crate::layout_seen(db, l.id))
+}
+
+/// The window's own `Get` values, with a script running or not (CAL-31,
+/// CAL-32, CAL-33): its name and mode, its layout, its file, and the current
+/// request in Find mode (CAL-33 §2.4). `None`: another's to answer.
+pub(crate) fn window_flag(seen: &Seen, flag: &str) -> Option<calc::Value> {
+    use calc::Value;
+    let (w, db) = (seen.window, seen.db);
+    let h = &w.host;
+    let number = |n: usize| Some(Value::int(n as i64));
+    let file = |t: &str| (!h.file_name.is_empty()).then(|| Value::text(t));
+    // Of no access (FileMaker 26): no name, number 0.
+    let layout = crate::seen_layout(db, w.layout);
+    // Where no record is read: a calculation of one keeps its own number.
+    let request = w.mode == Mode::Find && seen.record.is_none();
+    match flag.to_ascii_lowercase().as_str() {
+        "windowname" => Some(Value::text(&w.name)),
+        "windowmode" => number(match w.mode {
+            Mode::Browse => 0,
+            Mode::Find => 1,
+            Mode::Preview => 2,
+        }),
+        "filename" => file(&h.file_name),
+        "filepath" => file(&h.file_path),
+        "filesize" => h.file_size.map(|s| Value::int(s as i64)),
+        "layoutname" => Some(layout.map_or_else(Value::empty, |l| Value::text(&l.name))),
+        "layoutnumber" => {
+            let at = numbered_layouts(db).position(|l| l.id == w.layout);
+            number(at.map_or(0, |i| i + 1))
+        }
+        // Records via this layout: 0 none, 1 view only, 2 modifiable.
+        "layoutaccess" => {
+            let access = layout.map_or(0, |l| db.layout_records(l.id).saturating_sub(1));
+            number(access.into())
+        }
+        // The occurrence's name, not its table's (CAL-33 §2.2).
+        "layouttablename" => {
+            let l = db.layouts.iter().find(|l| l.id == w.layout)?;
+            let to = (l.table_occurrence & 0xFFF) as u32;
+            let o = db.occurrences.iter().find(|o| o.id == to)?;
+            Some(Value::text(&o.name))
+        }
+        "foundcount" if request => number(w.requests.len()),
+        "recordnumber" if request => number(w.current_request + 1),
+        // Every request's is 1 (CAL-33 §2.4).
+        "recordid" if request => number(1),
+        _ => None,
+    }
+}
+
 fn int(n: impl Into<i64>) -> V {
     V::Text(n.into().to_string())
 }
@@ -130,6 +188,11 @@ impl Seen<'_> {
         if !w.object.is_empty() {
             return w.object.clone();
         }
+        // Go to Portal Row names none (CAL-34 §2.1); Go to Field in a row
+        // does (SCR-11 §2.2).
+        if w.portal_row > 0 {
+            return String::new();
+        }
         let layout = crate::seen_layout(self.db, w.layout);
         w.field
             .and_then(|f| {
@@ -160,8 +223,8 @@ impl cal01::Context for Seen<'_> {
         let h = &w.host;
         let field = w.field.is_some();
         match param {
-            "WindowTop" => int(w.top.max(0.0) as i64),
-            "WindowLeft" => int(w.left.max(0.0) as i64),
+            "WindowTop" => int(w.top as i64),
+            "WindowLeft" => int(w.left as i64),
             "WindowWidth" => int(w.width.max(0.0) as i64),
             "WindowHeight" => int(w.height.max(0.0) as i64),
             "WindowContentWidth" => h.content.map_or_else(V::empty, |c| pts(c.0)),

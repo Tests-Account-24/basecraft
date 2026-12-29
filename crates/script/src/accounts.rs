@@ -188,6 +188,10 @@ impl Engine {
             RESET_ACCOUNT_PASSWORD => db.reset_account_password(&name, &password, flag(s)),
             ENABLE_ACCOUNT => db.enable_account(&name, !flag(s)),
             // Change Password: old password, then the new one.
+            // SCR-18 §2.4: with neither set, 0 and nothing changes.
+            CHANGE_PASSWORD if s.raw_params.calc(0).is_none() && s.raw_params.calc(1).is_none() => {
+                Ok(())
+            }
             CHANGE_PASSWORD => db.change_password(&name, &password),
             // Without dialog (with it: `relogin_dialog`).
             RE_LOGIN => db.relogin(&name, &password),

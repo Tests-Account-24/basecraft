@@ -130,6 +130,8 @@ impl Engine {
         if top.body.pres.is_none() {
             let s = top.body.code.steps[top.pc].clone();
             let evs = self.pre_events(host, top, &s);
+            top.body.left = None;
+            top.body.leaves = evs.iter().any(|e| e.0 == event::OBJECT_EXIT);
             top.body.pres = Some(evs);
         }
         loop {
@@ -143,8 +145,25 @@ impl Engine {
                 .filter(|v| !v.is_empty())
                 .map(|v| v.remove(0))
             else {
+                // Nothing refused: the step deals with the field itself.
+                let w = host.window();
+                if let Some(was) = top.body.left.take()
+                    && (was.id, was.layout, w.field) == (w.id, w.layout, None)
+                {
+                    (w.field, w.object, w.selection) = (was.field, was.object, was.selection);
+                    w.portal_row = was.portal_row;
+                }
                 return false;
             };
+            // SCR-04 §2.3, §2.4: OnRecordCommit's script runs with the field
+            // already left, and it stays left when the script refuses.
+            if ev.0 == event::RECORD_COMMIT
+                && std::mem::take(&mut top.body.leaves)
+                && host.trigger(ev.0, ev.1).is_some()
+            {
+                top.body.left = Some(host.window().clone());
+                host.window().leave_field();
+            }
             if self.push_trigger(run, host, ev, Kind::Pre) {
                 return true;
             }
@@ -309,15 +328,25 @@ impl Engine {
                 }
             }
             (StepParams::GoToField { field, .. }, _) => {
-                if *field != host.window().field || !host.window().object.is_empty() {
+                let w = host.window();
+                let (at, named) = (w.field, w.object.clone());
+                let own = |f| crate::field_object(host, f).is_some_and(|n| n == named);
+                if *field != at || !(named.is_empty() || at.is_some_and(own)) {
                     leave(&mut v);
                 }
             }
             (StepParams::GoToObject { .. }, _) => leave(&mut v),
             (_, sid::NEXT_FIELD | sid::PREVIOUS_FIELD) => leave(&mut v),
             (_, sid::CLOSE_WINDOW) => {
-                let name = self.window_name(host, frame, s).ok().flatten();
-                let front = name.is_none_or(|n| host.window().name.eq_ignore_ascii_case(&n));
+                // SCR-16 §2.3: no such window (112), nothing closes.
+                let front = match self.window_name(host, frame, s) {
+                    Ok(Some(n)) => self.window_at(host, &n).map(|i| i.is_none()),
+                    Ok(None) => Ok(true),
+                    Err(e) => Err(e),
+                };
+                let Ok(front) = front else {
+                    return v;
+                };
                 if front {
                     leave(&mut v);
                     commit(&mut v);

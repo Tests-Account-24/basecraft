@@ -596,3 +596,48 @@ fn a_pause_fires_no_trigger_for_the_users_move() {
     let log = &e.session.globals[&("$$log".to_string(), 1)];
     assert_eq!(log.to_text(), "-");
 }
+
+/// SCR-04 §2.3, §2.4: OnRecordCommit's script sees no active field, and none
+/// is active when it refuses the commit.
+#[test]
+fn record_commit_runs_with_the_field_left() {
+    let go = step(
+        id::GO_TO_FIELD,
+        StepParams::GoToField {
+            field: Some(field(NAME)),
+            select: false,
+        },
+    );
+    let mut h = host(&[(event::RECORD_COMMIT, None, 6)]);
+    let see = super::steps::var_c(&h.h, "$$seen", "\"[\" & Get ( ActiveFieldName ) & \"]\"");
+    let main = vec![go, set_field(NAME, "\"Zed\""), plain(id::COMMIT)];
+    let mut e = engine(main, true);
+    e.scripts.push(script(6, vec![see, exit("0")]));
+    e.session.capture = true;
+    e.perform(&mut h, 1, None);
+    assert_eq!(global(&e, "$$seen"), "[]");
+    assert_eq!(h.h.win.field, None);
+    assert_eq!(e.open.len(), 1, "not committed");
+}
+
+/// SCR-16 §2.3: Close Window on a window that is not there is 112 and runs
+/// no OnWindowClose script; names compare whatever their case.
+#[test]
+fn closing_a_missing_window_fires_nothing() {
+    let on = [
+        (event::WINDOW_CLOSE, None, 2),
+        (event::LAST_WINDOW_CLOSE, None, 3),
+    ];
+    for (name, error, log) in [("zz", 112, ""), ("ÉTÉ", 0, "AB")] {
+        let mut h = host(&on);
+        h.h.win.name = "Été".into();
+        let name = super::steps::calc(&h.h, &format!("\"{name}\""));
+        let close = super::steps::rawp(sid::CLOSE_WINDOW, &[name], 0, 1);
+        let mut e = engine(vec![close], true);
+        let o = e.perform(&mut h, 1, None);
+        assert_eq!(global(&e, "$$log"), log);
+        if error != 0 {
+            assert_eq!(o.last_error, error);
+        }
+    }
+}

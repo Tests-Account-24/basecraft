@@ -1116,6 +1116,8 @@ fn debugger_stepping() {
 
 #[test]
 fn transactions() {
+    // The step names below are the English interface's.
+    fmstore::english::set_english(true);
     let mut h = TestHost::new(PEOPLE);
     let open = || rawp(sid::OPEN_TRANSACTION, &[], 0, 0);
     let commit = || rawp(sid::COMMIT_TRANSACTION, &[], 0, 0);
@@ -1211,6 +1213,8 @@ fn record_modification_count() {
 /// Transaction on Error is off.
 #[test]
 fn transaction_revert_on_error() {
+    // The step names below are the English interface's.
+    fmstore::english::set_english(true);
     let mut h = TestHost::new(PEOPLE);
     for f in h.db.tables[0].fields.iter_mut().filter(|f| f.id == NAME) {
         f.def.options.resize(26, 0);
@@ -1498,6 +1502,7 @@ fn web_viewer_steps_reach_the_host() {
         l.objects.push(fmp12::layouts::LayoutObject {
             id: 77,
             name: "Web".into(),
+            external: Some((fmp12::layouts::WEB_VIEWER, 0)),
             ..Default::default()
         });
     }
@@ -1823,6 +1828,7 @@ fn set_web_viewer_unknown_action_resets() {
         .push(fmp12::layouts::LayoutObject {
             id: 77,
             name: "n1".into(),
+            external: Some((fmp12::layouts::WEB_VIEWER, 0)),
             ..Default::default()
         });
     let name = calc(&h.0, "\"n1\"");

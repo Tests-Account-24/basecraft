@@ -41,6 +41,8 @@ pub(super) fn field_def(id: u32, name: &str, kind: u8, dt: u8, o: Options) -> en
 }
 
 fn host() -> TestHost {
+    // The step names below are the English interface's.
+    fmstore::english::set_english(true);
     let mut h = TestHost::new(PEOPLE);
     let o = Options::PLAIN;
     let mut sn = field_def(SN, "sN", 1, 2, o.with_serial_on_create(true));

@@ -94,6 +94,7 @@ fn replace_in_a_calculation_field() {
 #[test]
 fn paste_of_an_empty_clipboard() {
     let mut h = TestHost::new(PEOPLE);
+    super::steps::with_fields(&mut h);
     let steps = vec![
         set_field(NAME, "\"\""),
         raw_step(sid::COPY, T, NAME, &[], 0x80),
