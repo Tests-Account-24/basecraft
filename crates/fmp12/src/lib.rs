@@ -158,6 +158,7 @@ impl Error {
                 }
                 _ => source.damage(),
             },
+            Error::Unreached(_) => Some(HeaderError::Damaged(Damage::NeedsRecovery)),
             _ => None,
         }
     }
@@ -458,8 +459,7 @@ impl File {
         (2..=self.sector_count())
             .filter(|id| !reached.contains(id))
             .filter_map(|id| fmstore::pages::Page::at(&self.bytes, id))
-            .filter(|p| p.kind() == fmstore::pages::KIND_LEAF && p.bytes()[0] == 0)
-            .filter(|p| p.bytes().iter().any(|&b| b != 0))
+            .filter(fmstore::pages::Page::lost_leaf)
             .count()
     }
 

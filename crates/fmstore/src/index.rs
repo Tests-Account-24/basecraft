@@ -885,8 +885,7 @@ pub fn update_indexes(
     let fc = read_fc(&before, &t);
     // The stored index without `records`, plus `fresh` (built from those
     // records alone: `before` holds no other).
-    let merged = |node: &[Key], fresh: Index| -> Result<Index, IndexError> {
-        let mut idx = read_from(&before, node)?;
+    let merged = |mut idx: Index, fresh: Index| -> Index {
         for ids in idx.values_mut() {
             ids.retain(|id| !records.contains(id));
         }
@@ -894,7 +893,7 @@ pub fn update_indexes(
             idx.entry(k).or_default().extend(ids);
         }
         idx.retain(|_, ids| !ids.is_empty());
-        Ok(idx)
+        idx
     };
     let mut was = Items::new();
     for items in crate::tree::scan_under_each(old, &prefixes[3..])? {
@@ -902,9 +901,9 @@ pub fn update_indexes(
     }
     let el = elements_of(&before);
     // The keys of `f` for each of `records` still in the file.
-    let typed = |f: u16, ty: DataType, node: &[Key]| -> Result<Index, IndexError> {
+    let typed = |f: u16, ty: DataType, idx: &Index| -> Index {
         let mut stored: BTreeMap<u32, Vec<Key>> = BTreeMap::new();
-        for ((_, k), ids) in read_from(&before, node)? {
+        for ((_, k), ids) in idx {
             for id in ids.intersection(records) {
                 stored.entry(*id).or_default().push(k.clone());
             }
@@ -931,14 +930,16 @@ pub fn update_indexes(
                 idx.entry((Sub::Whole, k)).or_default().insert(id);
             }
         }
-        Ok(idx)
+        idx
     };
     let mut m = before.clone();
     let mut dropped = Vec::new();
     for f in fields {
         let node = field_node(&t, f)?;
         if let Some(ty) = key_type(&before, &t, f) {
-            let idx = merged(&node, typed(f, ty, &node)?)?;
+            let idx = read_from(&before, &node)?;
+            let fresh = typed(f, ty, &idx);
+            let idx = merged(idx, fresh);
             write_to(&mut m, &node, &idx, true);
             continue;
         }
@@ -949,7 +950,7 @@ pub fn update_indexes(
             .and_then(|d| d.options().index_lang().lang());
         match lang.map(|l| rebuild(&before, &t, f, l)) {
             Some(Ok(fresh)) => {
-                let mut idx = merged(&node, fresh)?;
+                let mut idx = merged(read_from(&before, &node)?, fresh);
                 keep_subs(&mut idx, &flagged_subs(&before, &t, u32::from(f)));
                 write_to(&mut m, &node, &idx, false);
             }

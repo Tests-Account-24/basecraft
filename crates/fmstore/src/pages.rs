@@ -151,6 +151,11 @@ impl<'a> Page<'a> {
     pub fn stamp(&self) -> u32 {
         self.u32(STAMP)
     }
+    /// Whether this page, which the index does not name, is a leaf in use:
+    /// a page of zeros (STO-01 C10) or a deleted one holds nothing.
+    pub fn lost_leaf(&self) -> bool {
+        self.kind() == KIND_LEAF && self.bytes[0] == 0 && self.bytes.iter().any(|&b| b != 0)
+    }
     /// The whole 4076-byte data area.
     pub fn data_area(&self) -> &'a [u8] {
         &self.bytes[PAGE_HEADER_LEN..]

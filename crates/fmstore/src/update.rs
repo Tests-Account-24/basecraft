@@ -278,6 +278,12 @@ impl Tree {
             }
             levels[k] = level;
         }
+        // [`write`] keeps only the pages of the tree.
+        for p in (2..page_count(file) as u32).filter(|&p| !seen[p as usize]) {
+            if Page::at(file, p).is_some_and(|x| x.lost_leaf()) {
+                return Err(FileError::Unnamed { page: p });
+            }
+        }
         Ok(Self {
             levels,
             next: page_count(file) as u32,

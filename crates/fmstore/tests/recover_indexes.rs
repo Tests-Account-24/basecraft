@@ -185,3 +185,78 @@ fn returns_alone_are_an_empty_value() {
         }
     }
 }
+
+/// Random values and random damage under `t/01`: after Recover every index
+/// is exact, or gone with its flags; no index damage changes a record.
+#[test]
+fn random_index_damage_leaves_no_index_wrong() {
+    let mut rng = common::Rng(0x2026_1229);
+    let texts = [
+        "",
+        "\r",
+        "\r\r",
+        "a\r\rb",
+        "e\u{301}t\u{e9}",
+        "\u{627}\u{653}",
+        " ",
+        "?",
+        "3,5",
+        "deux mots",
+        "\u{1100}\u{1161}",
+        "\n",
+    ];
+    for round in 0..12 {
+        let (mut f, t, [k, n]) = sample();
+        let astral = round % 4 == 0;
+        for i in 0..12 {
+            let mut r = Record::default();
+            for x in [k, n] {
+                for rep in 1..=1 + rng.below(3) as u16 {
+                    let v = texts[rng.below(texts.len())].to_string();
+                    r.fields.entry(x).or_default().insert(rep, v);
+                }
+            }
+            if astral && i == 0 {
+                r.fields.entry(k).or_default().insert(1, "abc".into());
+            }
+            create_record_with(&mut f, t, &r, WriteWith::default(), LAY).unwrap();
+        }
+        let table = node(&f, k)[0].clone();
+        let under = |f: &[u8], sub: u8| -> Vec<_> {
+            let mut all = scan_items(f).unwrap();
+            all.retain(|(x, _)| x.full.len() > 2 && x.full[0] == table && x.full[1] == [sub]);
+            all
+        };
+        let keys = under(&f, 1);
+        if astral {
+            let v = fmstore::text::encode_text("abc");
+            let (at, _) = under(&f, 5).into_iter().find(|i| i.1 == v).unwrap();
+            put(&mut f, at, fmstore::text::encode_text("\u{20BB7}"), LAY).unwrap();
+        }
+        for _ in 0..rng.below(20) {
+            let at = keys[rng.below(keys.len())].0.clone();
+            if rng.below(2) == 0 {
+                delete(&mut f, &at, LAY).unwrap();
+            } else if at.kind == fmstore::tree::ItemKind::Value {
+                let v = rng.bytes(9);
+                put(&mut f, at, v, LAY).unwrap();
+            }
+        }
+        let was = under(&f, 5);
+        for timing in [IndexTiming::Now, IndexTiming::Later] {
+            let (out, _) = run(&f, timing);
+            assert!(under(&out, 5) == was, "{round}");
+            for x in [k, n] {
+                if !flagged(&out, t, x) {
+                    assert!(read_index(&out, t, x).unwrap().is_empty(), "{round}: {x}");
+                    let dropped = timing == IndexTiming::Later || (astral && x == k);
+                    assert!(dropped, "{round}: {x} dropped");
+                    continue;
+                }
+                assert!(timing == IndexTiming::Now, "{round}: {x} kept");
+                let d = verify_index(&out, t, x, Lang::French).unwrap();
+                assert!(d.is_empty(), "{round}: {x}: {d:?}");
+            }
+        }
+    }
+}

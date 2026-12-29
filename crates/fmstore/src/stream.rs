@@ -616,6 +616,11 @@ pub enum FileError {
     Shared {
         page: u32,
     },
+    /// A leaf with data that no index entry names: [`crate::update`] would
+    /// erase it.
+    Unnamed {
+        page: u32,
+    },
     /// The items read up to this page are past what
     /// [`crate::tree::Budget`] allows for the whole file.
     Expands {
@@ -640,6 +645,7 @@ impl fmt::Display for FileError {
                 write!(f, "index page {page}: pop `40` at byte {offset}")
             }
             Self::Shared { page } => write!(f, "page {page} is named twice by the index"),
+            Self::Unnamed { page } => write!(f, "page {page} holds data and is not in the index"),
             Self::Expands { page } => write!(
                 f,
                 "page {page}: the file expands to far more data than a FileMaker file can hold"
