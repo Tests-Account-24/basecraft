@@ -14,6 +14,11 @@ pub fn set_english(on: bool) {
     ENGLISH.with(|e| e.set(on));
 }
 
+/// [`set_english`]'s setting.
+pub(crate) fn is_english() -> bool {
+    ENGLISH.with(Cell::get)
+}
+
 /// `text` in the interface's language.
 pub fn shown(text: &str) -> String {
     match ENGLISH.with(Cell::get) {

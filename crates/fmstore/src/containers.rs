@@ -1540,10 +1540,16 @@ pub fn get_as_text(file: &[u8], table: u32, value: &Value) -> Result<String, Con
 // ---------------------------------------------------------------- field
 
 /// A text constant of a calculation (CAL-42a §2.3): `13`, the character
-/// count, the text XOR-5A, `00`. `None` over 255 characters (🔸).
+/// count, the text XOR-5A, `00`. The count takes two bytes, `8000 | n`,
+/// from 128 characters (CAL-42b §2.4); `None` over 32 767.
 pub fn text_constant(text: &str) -> Option<Vec<u8>> {
-    let n = u8::try_from(crate::text::char_count(text)).ok()?;
-    Some([&[0x13, n][..], &encode_text(text), &[0]].concat())
+    let n = u16::try_from(crate::text::char_count(text)).ok()?;
+    let count = match n {
+        0..=0x7F => vec![n as u8],
+        0x80..=0x7FFF => (0x8000 | n).to_be_bytes().to_vec(),
+        _ => return None,
+    };
+    Some([&[0x13][..], &count, &encode_text(text), &[0]].concat())
 }
 
 /// The default open-storage folder (§2.1): table name, then field name.
