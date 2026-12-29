@@ -1322,6 +1322,8 @@ impl App {
             }
             // No window's found set follows before that.
             self.foreign_moved(at, open);
+        } else if self.chain_elsewhere(&doomed) {
+            return None;
         }
         let (ids, open) = (self.found_ids(), self.open_ids());
         let gone = self.doc.as_mut()?.db.take_doomed(&doomed);

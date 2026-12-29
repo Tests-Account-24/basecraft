@@ -46,6 +46,45 @@ pub struct State {
     /// SCH-08 v1.6 §2.10: the overriding shortcuts (key, modifiers) of
     /// the custom bar last built, with their commands.
     custom_keys: Vec<(u8, u8, Act)>,
+    /// What the custom bar last built offers; `None`: the standard bar.
+    offered: Option<Offered>,
+    /// It has an item whose command is not known.
+    unsure: bool,
+}
+
+/// The commands and shortcuts of a custom menu bar (SCH-08 §2.2).
+struct Offered {
+    acts: Vec<String>,
+    keys: Vec<String>,
+}
+
+impl Offered {
+    fn add(&mut self, nodes: &[Node]) {
+        for n in nodes {
+            match n {
+                Node::Item(i) => {
+                    self.acts.push(format!("{:?}", i.act));
+                    self.keys.push(i.keys.clone());
+                }
+                Sep => {}
+                Node::Sub { items, .. } | Node::Dyn(items) => self.add(items),
+            }
+        }
+    }
+
+    fn has(&self, act: &Act, keys: &str) -> bool {
+        let act = format!("{act:?}");
+        self.acts.contains(&act) || !keys.is_empty() && self.keys.iter().any(|k| k == keys)
+    }
+}
+
+/// The first item of `nodes` with the shortcut `keys`.
+fn with_keys<'a>(nodes: &'a [Node], keys: &str) -> Option<&'a Item> {
+    nodes.iter().find_map(|n| match n {
+        Node::Item(i) => (i.keys == keys).then_some(i),
+        Sep => None,
+        Node::Sub { items, .. } | Node::Dyn(items) => with_keys(items, keys),
+    })
 }
 
 impl State {
@@ -600,6 +639,75 @@ impl App {
         });
     }
 
+    /// Whether the status toolbar's button `name` is on: the account's
+    /// menus have every command, and the custom menu set shown, if any, has
+    /// this one (SCH-08 §2.2).
+    pub(crate) fn offers(&self, name: &str) -> bool {
+        let (act, keys) = match name {
+            "Show All" => (Act::ShowAll, "Ctrl+J"),
+            "New Record" => (Act::NewRecord, "Ctrl+N"),
+            "Delete Record" => (Act::Delete { all: false }, "Ctrl+E"),
+            "Find" => (Act::Mode(Mode::Find), "Ctrl+F"),
+            "Sort" => (Act::Sort, "Ctrl+S"),
+            "Preview" => (Act::Mode(Mode::Preview), "Ctrl+U"),
+            "Edit Layout" => (Act::Mode(Mode::Layout), "Ctrl+L"),
+            "Next" => (Act::Step { next: true }, "Ctrl+Down"),
+            "Previous" => (Act::Step { next: false }, "Ctrl+Up"),
+            // Sharing has no command here.
+            _ => (Act::None, "-"),
+        };
+        let o = self.menu_state.offered.as_ref();
+        (name == "Share" || self.all_menus())
+            && o.is_none_or(|o| !matches!(act, Act::None) && o.has(&act, keys))
+    }
+
+    /// The shortcuts of the View and Records (or Requests) menus' commands
+    /// that the custom menu set leaves out do nothing. 🔸 The file's and
+    /// the edited field's own (Open, Close, Exit, Copy…) stay.
+    pub(crate) fn drop_unoffered_keys(&mut self, ctx: &egui::Context) {
+        use egui::{Event, Key};
+        let shortcut = |e: &Event| {
+            let Event::Key {
+                key,
+                pressed: true,
+                modifiers: m,
+                ..
+            } = e
+            else {
+                return None;
+            };
+            let name = match key {
+                Key::ArrowUp => "Up",
+                Key::ArrowDown => "Down",
+                Key::Equals => "=",
+                k => k.name(),
+            };
+            let on = [(m.command, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")];
+            let mods: String = on.iter().filter(|x| x.0).map(|x| x.1).collect();
+            (m.command || *key == Key::F3).then(|| format!("{mods}{name}"))
+        };
+        if self.menu_set_now() <= fmstore::menus::STANDARD_SET
+            || !ctx.input(|i| i.events.iter().any(|e| shortcut(e).is_some()))
+        {
+            return;
+        }
+        // This window's, not the one last drawn.
+        self.whole_menu_bar(ctx);
+        let Some(o) = &self.menu_state.offered else {
+            return;
+        };
+        let mut own = self.view_menu();
+        own.extend(match self.mode() {
+            Mode::Find => self.requests_menu(),
+            _ => self.records_menu(),
+        });
+        let off = |keys: &str| with_keys(&own, keys).is_some_and(|i| !o.has(&i.act, keys));
+        ctx.input_mut(|i| {
+            i.events
+                .retain(|e| !shortcut(e).is_some_and(|keys| off(&keys)));
+        });
+    }
+
     /// The menus, in the menu bar or in the ☰ button of phone mode.
     pub(crate) fn menus(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -625,7 +733,18 @@ impl App {
 
     fn whole_menu_bar(&mut self, ctx: &egui::Context) -> Vec<Menu> {
         self.menu_state.custom_keys.clear();
+        self.menu_state.unsure = false;
+        self.menu_state.offered = None;
         if let Some(bar) = self.custom_bar(ctx) {
+            // 🔸 An item not known may be any command: nothing is off then.
+            if !self.menu_state.unsure {
+                let mut o = Offered {
+                    acts: Vec::new(),
+                    keys: Vec::new(),
+                };
+                bar.iter().for_each(|m| o.add(&m.items));
+                self.menu_state.offered = Some(o);
+            }
             return bar;
         }
         let mode = self.mode();
@@ -747,7 +866,10 @@ impl App {
             1 => self.format_menu(ctx),
             2 => self.scripts_menu(),
             3 => self.window_menu(ctx),
-            4..fmstore::menus::FIRST_MENU => Vec::new(),
+            4..fmstore::menus::FIRST_MENU => {
+                self.menu_state.unsure = true;
+                Vec::new()
+            }
             _ => items.iter().map(|x| self.custom_item(ctx, x)).collect(),
         }
     }
@@ -833,6 +955,7 @@ impl App {
                 items,
             };
         }
+        use fmstore::menus::STANDARD_COMMANDS;
         // SCH-08 v1.5 §2.8: by the item's command id; by its shortcut or
         // standard name (its place in the copied menu) for other ids.
         // v1.8 §2.13: an overridden action runs its step; one BaseCraft
@@ -873,6 +996,10 @@ impl App {
                 _ => Act::None,
             })
         };
+        let known = |id| STANDARD_COMMANDS.iter().any(|c| c.0 == id);
+        if matches!(act, Act::None) && x.shortcut.is_none() && x.command != 0 && !known(x.command) {
+            self.menu_state.unsure = true;
+        }
         // The command's own shortcut runs the step too, not the command.
         // ponytail: Ctrl+X/C/V reach egui as Cut, Copy and Paste events and
         // stay the app's; take those events here if one is overridden.
@@ -5129,7 +5256,6 @@ mod available_commands_tests {
     /// commands the set leaves out are greyed (New Record among them);
     /// the shortcut of such a command does nothing either.
     #[test]
-    #[ignore = "defect found 2026-12-29"]
     fn a_custom_set_without_new_record_turns_it_off() {
         use fmstore::menus::{self as mn, NewItem, NewMenu, OPTIONS_OBSERVED, cmd};
         let shop = shop_app();
@@ -5174,6 +5300,18 @@ mod available_commands_tests {
         let made = rows(&h) - had;
         let b = h.get_by_label(toolbar::tx("New Record"));
         let greyed = b.accesskit_node().is_disabled();
+        for k in [egui::Key::E, egui::Key::F, egui::Key::L, egui::Key::S] {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, k);
+            h.run_steps(3);
+            let a = h.state();
+            assert!(a.mode() == Mode::Browse, "{k:?}");
+            let asked = h.query_all_by_label_contains("Permanently").next();
+            assert!(asked.is_none(), "{k:?}");
+        }
+        for b in ["Find", "Sort", "Share", "Next record", "Delete Record"] {
+            let b = h.get_by_label(toolbar::tx(b));
+            assert!(b.accesskit_node().is_disabled());
+        }
         assert_eq!(
             (made, greyed),
             (0, true),
@@ -5184,7 +5322,6 @@ mod available_commands_tests {
     /// View > Zoom In zooms the layout, not the menus, the toolbars and
     /// the dialogs (as phone mode already does, `phone_mode_at_narrow_width`).
     #[test]
-    #[ignore = "defect found 2026-12-29"]
     fn zoom_scales_the_layout_only() {
         let mut h = harness_for(shop_app());
         h.run_steps(3);

@@ -693,7 +693,6 @@ fn a_label_in_a_hidden_group_is_not_told() {
 /// a Browse window in front. Quitting asks about the layout (or saves
 /// it); the app does not close with the changes dropped.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn quit_keeps_a_background_windows_layout_changes() {
     let mut app = y2();
     app.new_window();

@@ -1241,7 +1241,7 @@ impl App {
     /// Cancel first (`browse::save_ui`; false: the action is not done).
     fn commit(&mut self) -> bool {
         // An alert already waits for its answer.
-        if self.asking() {
+        if self.asking() || !self.leave_field() {
             return false;
         }
         if self.editing.is_some() && !self.auto_save() {
@@ -1256,7 +1256,7 @@ impl App {
     /// False or validation fails (with a message).
     fn commit_record(&mut self) -> bool {
         // The script of a trigger on this very edit asks something first.
-        if self.pre_asks() {
+        if self.pre_asks() || !self.leave_field() {
             return false;
         }
         // A new record left without typing is open too (SCR-14 §2.2).
@@ -1611,6 +1611,7 @@ impl App {
         let d = self.doc.as_mut()?;
         let mut engine = self.engine.take()?;
         let before = d.related_cache.fingerprint(&d.db);
+        let typed = self.edits.typed_text(&d.db);
         let mut disk = std::mem::take(&mut self.steps_ui.disk);
         disk.folder = d
             .path
@@ -1709,6 +1710,7 @@ impl App {
         // « Conserver l'ordre de tri »: a script changed a key of the
         // user's sort.
         self.keep_sorts();
+        self.typing_after_script(typed);
         self.settle_parked();
         self.settle_lines();
         // FND-08: the script's Perform Finds join the recent finds (🔸
@@ -1844,6 +1846,14 @@ impl App {
 
     /// Answers the waiting run and continues it.
     fn answer(&mut self, a: script::Answer, now: f64) {
+        // What was typed during a pause is there when the script goes on.
+        let paused = |x: &Active| matches!(x.wait, script::Suspend::Pause(_));
+        if self.active.as_ref().is_some_and(paused)
+            && matches!(a, script::Answer::Continue)
+            && !self.leave_field()
+        {
+            return;
+        }
         let Some(mut act) = self.active.take() else {
             return;
         };
@@ -1962,11 +1972,14 @@ impl App {
         if let Some(e) = self.engine.as_mut() {
             e.trigger = Default::default();
         }
+        // The user did not leave the field he types in.
+        self.edits.stays = true;
         self.start_run(move |e, h| {
             let mut run = e.start(h, script, value);
             run.fired_by(h, ev, object);
             run
         });
+        self.edits.stays = false;
     }
 
     /// Does `f`, with [Full Access] when `full`: what a full-access
@@ -5319,6 +5332,13 @@ fn note_focus(
     ctx.data_mut(|d| d.insert_temp(focused_key(), f));
 }
 
+/// The object of editor `edit`, the one being edited, and its row's record;
+/// none in Table view.
+pub(crate) fn object_of(ctx: &egui::Context, edit: egui::Id) -> Option<(u64, Option<usize>)> {
+    let f: FocusedField = ctx.data(|d| d.get_temp(focused_key()))?;
+    (f.0 == edit).then_some(f.3)
+}
+
 /// CAL-34: the field the user is in (it still has the keyboard), with its
 /// object's name and its selection (0-based start, size).
 fn app_focus(ctx: &egui::Context) -> Option<(fmp12::scripts::FieldRef, String, (usize, usize))> {
@@ -6254,7 +6274,7 @@ fn draw_field(
                             let row = c.left_row();
                             // A modified field: OnObjectValidate (which can
                             // keep the focus in it), then OnObjectSave.
-                            let m = egui::Id::NULL.with(("modified", t, rec, key));
+                            let m = modified_id((t, rec, key));
                             if changed || ui.data(|d| d.get_temp::<bool>(m)).is_some() {
                                 let v = egui::Id::NULL.with(("bc_validate", o.id));
                                 ui.data_mut(|d| d.insert_temp(v, (edit_id, m, row)));
@@ -6311,7 +6331,7 @@ fn draw_field(
             }
             let state = (changed, left, read, refusing);
             let edit = (edit_id, edit_before, start, sys_loc.as_ref());
-            commit_entry(ui, &mut doc.db, (t, rec, key), state, edit);
+            commit_entry(ui.ctx(), &mut doc.db, (t, rec, key), state, edit);
         }
     }
 }
@@ -6422,13 +6442,16 @@ pub(crate) fn system_edit_end(
     }
     *left = true;
     ui.data_mut(|d| d.remove_temp::<(String, String)>(sys_id));
+    let m = modified_id((t, rec, key));
     if typed == init {
         // Unchanged: the stored text stays.
         *changed = false;
-        let m = egui::Id::NULL.with(("modified", t, rec, key));
         ui.data_mut(|d| d.remove_temp::<bool>(m));
         return None;
     }
+    // Now the record changes: a trigger's script may have committed it
+    // since the last key.
+    *changed = true;
     Some(std::mem::replace(s, typed))
 }
 
@@ -6448,23 +6471,23 @@ type Edit<'a> = (
 /// typed text in the active field, the insertion point after it, nothing
 /// stored; the alert asks.
 pub(crate) fn commit_entry(
-    ui: &egui::Ui,
+    ctx: &egui::Context,
     db: &mut Database,
     (t, rec, key): (u32, usize, u32),
     (changed, left, read, refusing): (bool, bool, bool, bool),
     (edit_id, edit_before, start, sys_loc): Edit<'_>,
 ) {
     let first = edit_id.with("refused_was");
-    let Some(msg) = commit_field(ui, db, (t, rec, key), (changed, start), left, read) else {
+    let Some(msg) = commit_field(ctx, db, (t, rec, key), (changed, start), left, read) else {
         if left && !refusing {
-            ui.data_mut(|d| d.remove_temp::<String>(first));
+            ctx.data_mut(|d| d.remove_temp::<String>(first));
         }
         return;
     };
-    let was = ui
+    let was = ctx
         .data(|d| d.get_temp::<String>(first))
         .or(edit_before)
-        .or_else(|| ui.data(|d| d.get_temp::<String>(edit_id.with("before"))))
+        .or_else(|| ctx.data(|d| d.get_temp::<String>(edit_id.with("before"))))
         .unwrap_or_default();
     let raw = db.table_mut(t, rec).and_then(|x| x.raw_mut(rec, key));
     let typed = raw.as_ref().map_or(0, |s| s.chars().count());
@@ -6474,9 +6497,9 @@ pub(crate) fn commit_entry(
         let typed = std::mem::replace(s, was.clone());
         let init = system_form(&was, *dt, loc);
         let sys_id = edit_id.with("system_form");
-        ui.data_mut(|d| d.insert_temp(sys_id, (init, typed)));
+        ctx.data_mut(|d| d.insert_temp(sys_id, (init, typed)));
     }
-    ui.data_mut(|d| {
+    ctx.data_mut(|d| {
         d.insert_temp(first, was.clone());
         d.insert_temp(edit_id.with("refocus"), true);
         d.insert_temp(
@@ -6490,16 +6513,24 @@ pub(crate) fn commit_entry(
             },
         );
     });
-    ui.memory_mut(|m| m.request_focus(edit_id));
-    set_cursor(ui.ctx(), edit_id, typed);
+    ctx.memory_mut(|m| m.request_focus(edit_id));
+    set_cursor(ctx, edit_id, typed);
 }
 
-/// Whether the refusal alert of editor `edit_id` is open: the field is not
-/// left meanwhile.
+/// Whether the refusal alert of editor `edit_id` is open, or was just
+/// answered OK (it has the keyboard a frame later): the field is not left
+/// meanwhile.
 pub(crate) fn refusing(ui: &egui::Ui, edit_id: egui::Id) -> bool {
     ui.data(|d| d.get_temp::<Refused>(refused_id()))
         .is_some_and(|x| x.edit == edit_id)
         || editing::refused_in(ui) == Some(edit_id)
+        || ui.data(|d| d.get_temp::<bool>(edit_id.with("refused_back")).is_some())
+}
+
+/// Set while the value `at` (table, record, key) is typed in, until its
+/// field is left.
+pub(crate) fn modified_id(at: (u32, usize, u32)) -> egui::Id {
+    egui::Id::NULL.with(("modified", at.0, at.1, at.2))
 }
 
 /// The value `at` (table, record, key) is changed in place, to be set when
@@ -6510,7 +6541,7 @@ pub(crate) fn note_modified(
     at: (u32, usize, u32),
     was: String,
 ) {
-    let key = egui::Id::NULL.with(("modified", at.0, at.1, at.2));
+    let key = modified_id(at);
     let first = ctx.data_mut(|d| {
         let first = d.get_temp::<bool>(key).is_none();
         d.insert_temp(key, true);
@@ -6526,22 +6557,26 @@ pub(crate) fn note_modified(
 /// A refusal stores nothing and gives FileMaker's message; the field
 /// stays modified.
 fn commit_field(
-    ui: &egui::Ui,
+    ctx: &egui::Context,
     db: &mut Database,
     (t, rec, field): (u32, usize, u32),
     (changed, start): (bool, Option<String>),
     left: bool,
     read: bool,
 ) -> Option<String> {
-    let key = egui::Id::NULL.with(("modified", t, rec, field));
+    let key = modified_id((t, rec, field));
     if changed {
-        note_modified(ui.ctx(), db, (t, rec, field), start.unwrap_or_default());
+        note_modified(ctx, db, (t, rec, field), start.unwrap_or_default());
         // The field could be modified before; a global opens no record.
         if db.table(t).is_some_and(|x| !x.is_global(field)) {
             db.hold(t, rec);
         }
     }
-    if !left || !ui.data_mut(|d| d.remove_temp::<bool>(key)).unwrap_or(false) {
+    if !left
+        || !ctx
+            .data_mut(|d| d.remove_temp::<bool>(key))
+            .unwrap_or(false)
+    {
         return None;
     }
     let v = db
@@ -6553,7 +6588,7 @@ fn commit_field(
             Ok(v) => v,
             Err(refusal) => {
                 let msg = refusal_text(&refusal);
-                ui.data_mut(|d| d.insert_temp(key, true));
+                ctx.data_mut(|d| d.insert_temp(key, true));
                 return Some(msg);
             }
         }
@@ -6919,6 +6954,7 @@ impl App {
             && ctx.memory(|m| m.top_modal_layer().is_none())
         {
             self.edits.back = None;
+            ctx.data_mut(|d| d.remove_temp::<bool>(edit.with("refused_back")));
             if !ctx.memory(|m| m.has_focus(edit)) {
                 ctx.memory_mut(|m| m.request_focus(edit));
                 set_cursor(ctx, edit, typed);
@@ -6944,7 +6980,10 @@ impl App {
         };
         ctx.data_mut(|d| d.remove::<Refused>(refused_id()));
         if i != 0 {
-            ctx.data_mut(|d| d.insert_temp(rf.edit.with("refocus"), true));
+            ctx.data_mut(|d| {
+                d.insert_temp(rf.edit.with("refocus"), true);
+                d.insert_temp(rf.edit.with("refused_back"), true);
+            });
             ctx.memory_mut(|m| m.request_focus(rf.edit));
             set_cursor(ctx, rf.edit, rf.typed);
             self.edits.back = Some((rf.edit, rf.typed));
@@ -6960,11 +6999,7 @@ impl App {
         {
             *s = rf.was;
         }
-        ctx.data_mut(|d| {
-            d.remove_temp::<bool>(egui::Id::NULL.with(("modified", t, rec, key)));
-            d.remove_temp::<(String, String)>(rf.edit.with("system_form"));
-            d.remove_temp::<String>(rf.edit.with("refused_was"));
-        });
+        editing::forget_typing(ctx, rf.edit, (t, rec, key));
         ctx.memory_mut(|m| m.surrender_focus(rf.edit));
     }
 
@@ -6977,6 +7012,7 @@ impl App {
         }
         let key = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         self.drop_refused_keys(ctx);
+        self.drop_unoffered_keys(ctx);
         if self.engine.is_some() && key(M::COMMAND | M::SHIFT, Key::S) {
             self.open_workspace();
             focus_tool_window(ctx, workspace::KEY);
@@ -7124,7 +7160,7 @@ impl App {
             egui::Panel::top("app15_ruler")
                 .frame(egui::Frame::NONE)
                 .exact_size(16.0)
-                .show(ui, app15::ruler);
+                .show(ui, |ui| app15::ruler(ui, self.zoom_scale()));
         }
         let view = self.layout_view();
         if let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_mut()) {
@@ -7228,11 +7264,12 @@ impl App {
                 bar_outer_margin: 0.0,
                 ..egui::style::ScrollStyle::solid()
             };
+            let zoom = self.zoom_scale();
             let wide = self
                 .doc
                 .as_ref()
                 .and_then(|d| d.layouts.get(self.layout))
-                .is_some_and(|l| l.width as f32 + 17.0 > ui.available_width());
+                .is_some_and(|l| l.width as f32 * zoom + 17.0 > ui.available_width());
             let area = if wide {
                 egui::ScrollArea::both()
             } else {
@@ -7261,7 +7298,7 @@ impl App {
                 .auto_shrink(false)
                 .scroll_bar_visibility(bars)
                 .show(ui, |ui| {
-                    if self.phone {
+                    if self.phone || self.zoom_scale() != 1.0 {
                         self.zoomed_content(ui);
                     } else {
                         self.content(ui);
@@ -7294,6 +7331,7 @@ impl App {
                 }
             }
             self.dirty |= self.dirty_before.take() == Some(true);
+            self.note_typing(ui.ctx());
         });
     }
 

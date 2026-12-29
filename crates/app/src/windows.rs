@@ -387,7 +387,12 @@ impl App {
             d.and_then(|d| d.db.table(*t)?.records.get(*r))
                 .is_none_or(|now| now.id != x.id)
         });
-        self.unpark();
+        // What the front one cannot leave behind (a new record typed in, other
+        // files' records) is still open here, while the other is drawn: its
+        // own edit stays aside, or it would be taken for the front one's.
+        if !self.any_open() {
+            self.unpark();
+        }
         if self.designer.is_some() {
             self.mode = Some(Mode::Layout);
         }
@@ -396,16 +401,30 @@ impl App {
 
     /// Brings window `name` to the front (Window menu, a click in it).
     pub fn select_window(&mut self, name: &str) {
-        if self.bg_index(name).is_none() {
+        let i = self.bg_index(name);
+        let w = i.and_then(|i| self.engine.as_ref()?.windows.get(i));
+        if let Some(id) = w.map(|w| w.id) {
+            self.select_id(id);
+        }
+    }
+
+    /// [`Self::select_window`] by [`script::Window::id`]: two windows may
+    /// have one name.
+    pub(crate) fn select_id(&mut self, id: u32) {
+        let index = |a: &App| a.engine.as_ref()?.windows.iter().position(|w| w.id == id);
+        if index(self).is_none() {
             return;
         }
-        // FileMaker 26: the record stays open in the window left.
-        let n = name.to_string();
-        if !self.may_leave_window() && !self.commit_then(move |a| a.select_window(&n)) {
+        // The field typed in is left; FileMaker 26: the record stays open
+        // in the window left.
+        let left = self.leave_field();
+        if !self.or_later(left, move |a| a.select_id(id))
+            || !self.may_leave_window() && !self.commit_then(move |a| a.select_id(id))
+        {
             return;
         }
         // The commit's trigger may have closed or renamed windows.
-        let Some(i) = self.bg_index(name) else { return };
+        let Some(i) = index(self) else { return };
         if self.swap_with(i)
             && let Some(e) = self.engine.as_mut()
         {
@@ -543,8 +562,23 @@ impl App {
 
     pub(crate) fn close_named(&mut self, name: &str) {
         // A record is open in it: its alerts show with it in front.
-        if self.win_of(name).is_some_and(|w| self.has_parked(w.id)) {
+        let parked = |a: &App| a.win_of(name).is_some_and(|w| a.has_parked(w.id));
+        if name != self.front_name() && parked(self) {
+            // The front one is left first, whose own alerts wait for their
+            // answer: the window stays until then.
+            let n = name.to_string();
+            let left = self.leave_field();
+            if !self.or_later(left, {
+                let n = n.clone();
+                move |a| a.close_named(&n)
+            }) || !self.may_leave_window() && !self.commit_then(move |a| a.close_named(&n))
+            {
+                return;
+            }
             self.select_window(name);
+            if name != self.front_name() {
+                return;
+            }
         }
         if self.designer.is_some() && name == self.front_name() {
             self.leave_layout(design::Then::Exit);
@@ -597,6 +631,9 @@ impl App {
     /// it goes); a file that cannot be written asks before dropping them
     /// ([`App::close_question`]).
     pub fn close_file(&mut self) {
+        if !self.layouts_settled() {
+            return;
+        }
         let foreign = |a: &App| a.doc.as_ref().is_some_and(|d| d.db.foreign_pending());
         if foreign(self) || self.any_parked() {
             let ok = self.commit_windows();
@@ -968,10 +1005,12 @@ impl App {
             // The field asked to take the keyboard is the front window's.
             let first = self.find_focus.take();
             let asked = crate::objects::take_focus(ui.ctx());
+            self.edits.behind = true;
             ui.push_id(("bc_window", name), |ui| {
                 self.window_ui(ui, keys);
                 self.context_menu(ui.ctx());
             });
+            self.edits.behind = false;
             crate::objects::give_focus(ui.ctx(), asked);
             self.find_focus = first;
             self.swap_with(i);
@@ -1123,18 +1162,45 @@ impl App {
     /// after the last [`App::close_question`] answer the app closes.
     pub fn quit(&mut self) -> bool {
         let mut ok = self.quit_file();
+        let mine = crate::Formats::now();
         for a in &mut self.others {
+            // Its typed text is read in its own formats.
+            a.formats.unwrap_or(mine).set();
             ok = a.quit_file() && ok;
         }
+        mine.set();
         ok
+    }
+
+    /// The layout changes not saved yet, of any window of the file: saved
+    /// (without asking when it is the user's choice), or asked about with
+    /// their window in front (false).
+    fn layouts_settled(&mut self) -> bool {
+        let changed = |ds: &Option<design::Designer>| ds.as_ref().is_some_and(|ds| ds.changed());
+        loop {
+            if !changed(&self.designer) {
+                let left = self.wins.extras.iter().filter(|x| changed(&x.1.designer));
+                let mut left = left.map(|x| x.0.clone());
+                let Some(name) = left.find(|n| self.bg_index(n).is_some()) else {
+                    return true;
+                };
+                self.select_window(&name);
+                if !changed(&self.designer) {
+                    return false;
+                }
+            }
+            self.leave_layout(design::Then::Exit);
+            if self.designer.is_some() {
+                return false;
+            }
+        }
     }
 
     fn quit_file(&mut self) -> bool {
         if self.doc.is_none() {
             return true;
         }
-        if self.designer.as_ref().is_some_and(|ds| ds.changed()) {
-            self.leave_layout(design::Then::Exit);
+        if !self.layouts_settled() {
             return false;
         }
         if self.workspace.dirty {
@@ -1157,6 +1223,9 @@ impl App {
 
     /// Closes all the windows of the file.
     fn close_all(&mut self) {
+        if !self.layouts_settled() {
+            return;
+        }
         let ok = self.commit_windows();
         if !self.or_later(ok, Self::close_all) {
             return;

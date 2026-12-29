@@ -155,6 +155,9 @@ pub fn tr(key: &'static str) -> &'static str {
         "The record being modified in this window was deleted. Its changes are lost." => {
             "L'enregistrement en cours de modification dans cette fenêtre a été supprimé. Ses modifications sont perdues."
         }
+        "A script left a record that does not pass its validation. The value being typed was not saved." => {
+            "Un script a quitté un enregistrement qui ne satisfait pas sa validation. La valeur en cours de saisie n'a pas été enregistrée."
+        }
         "A window was closed with a record that does not pass its validation. Its changes were not saved." => {
             "Une fenêtre a été fermée avec un enregistrement qui ne satisfait pas sa validation. Ses modifications ne sont pas enregistrées."
         }

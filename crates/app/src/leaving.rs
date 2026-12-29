@@ -38,6 +38,8 @@ pub(crate) struct State {
     /// The alert came from Tab: nothing is committed.
     tabbed: Option<Tabbed>,
     pub back: Option<Back>,
+    /// The field object to go back to, whose value was not accepted.
+    pub still: Option<u64>,
     /// The field a shortcut left: active again where the shortcut goes.
     pub was_in: Option<u64>,
     /// An alert that stopped quitting was answered: quit again.
@@ -197,6 +199,9 @@ impl App {
         let Some((o, row, edit)) = self.leaving.back.take() else {
             return;
         };
+        if self.leaving.still.take() == Some(o) {
+            self.still_modified(ctx, o);
+        }
         match edit {
             Some(edit) if ctx.memory(|m| m.has_focus(edit)) => self.objs.focus = Some(o),
             Some(edit) => self.keep_field(ctx, o, edit, row),
@@ -428,6 +433,15 @@ impl App {
         self.mode() == Mode::Layout || self.can_park()
     }
 
+    /// A record is open in the front window.
+    pub(crate) fn any_open(&self) -> bool {
+        self.editing.is_some()
+            || self.created.is_some()
+            || !self.m8.lines.is_empty()
+            || !self.m8.removed.is_empty()
+            || self.foreign_pending()
+    }
+
     /// The front window goes to the back: its open edit goes with it.
     pub(crate) fn park(&mut self) {
         if let Some((t, r)) = self.created.filter(|_| self.editing.is_none())
@@ -578,14 +592,15 @@ impl App {
             if !self.commit() {
                 return false;
             }
-            let window = self.leaving.parked.first().map(|p| p.window);
             let back = self.engine.iter().flat_map(|e| &e.windows);
-            let Some(w) = back.into_iter().find(|w| Some(w.id) == window) else {
+            let mut back = back.map(|w| w.id);
+            let Some(window) = back.find(|w| self.has_parked(*w)) else {
+                // Those of a window that is gone.
+                self.settle_parked();
                 return true;
             };
-            let name = w.name.clone();
-            self.select_window(&name);
-            if Some(self.win.id) != window {
+            self.select_id(window);
+            if self.win.id != window {
                 return false;
             }
         }
@@ -664,14 +679,9 @@ impl App {
 
     /// [`Self::open_elsewhere`] for the records a deletion takes here and
     /// in other files.
-    // ponytail: this file's own records open in its other windows go, as
-    // when a relationship of this file alone deletes them.
     pub(crate) fn chain_elsewhere(&mut self, doomed: &[(u32, usize, u32)]) -> bool {
-        let (taken, files) = (self.taken(), self.open_in_other_files());
-        let other = |t: u32| fmp12::graph::external_source(t).is_some();
-        let open = |&(t, _, id): &(u32, usize, u32)| {
-            files.contains(&(t, id)) || other(t) && taken.contains(&(t, id))
-        };
+        let taken = self.taken();
+        let open = |&(t, _, id): &(u32, usize, u32)| taken.contains(&(t, id));
         let hit = !taken.is_empty() && doomed.iter().any(open);
         if hit {
             self.messages.push((String::new(), tr(ELSEWHERE).into()));
@@ -738,8 +748,7 @@ impl App {
         }
         if let Some(f) = toolbar::last_focus(ctx) {
             if let Some(at) = f.record {
-                let m = egui::Id::NULL.with(("modified", at.0, at.1, at.2));
-                ctx.data_mut(|d| d.remove_temp::<bool>(m));
+                editing::forget_typing(ctx, f.id, at);
             }
             ctx.memory_mut(|m| m.surrender_focus(f.id));
         }

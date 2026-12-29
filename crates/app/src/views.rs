@@ -593,7 +593,7 @@ impl App {
                 let read = !calc::functions::use_system_formats().0 || edit_before.is_some();
                 let state = (changed, left, read, refusing);
                 let edit = (edit_id, edit_before, Some(was), sys_loc.as_ref());
-                crate::commit_entry(ui, &mut d.db, (t, rec, f), state, edit);
+                crate::commit_entry(ui.ctx(), &mut d.db, (t, rec, f), state, edit);
             }
             for (k, (to, f, name)) in related.iter().enumerate() {
                 let w = rel_widths[k];
