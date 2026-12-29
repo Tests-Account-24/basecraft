@@ -436,6 +436,7 @@ impl Remote {
             custom_functions: Default::default(),
             base_folder: String::new(),
             container_dir: None,
+            container_folders: Vec::new(),
             encrypted_at_rest: false,
             pictures: Default::default(),
             saved: Default::default(),

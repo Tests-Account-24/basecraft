@@ -176,7 +176,6 @@ fn nearest_key_with_several_criteria() {
 /// through its index again once a record typed into is committed: a lookup
 /// reads a few values, not every record of the table.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn index_on_a_stored_calculation_is_back_after_typing() {
     use engine::work;
     use fmp12::schema_edit::{Editor, FieldType};

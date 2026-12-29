@@ -461,10 +461,13 @@ pub struct Database {
     /// database's folder (REC-08 v1.3 §2.1,
     /// [`fmstore::containers::base_folder`]).
     pub base_folder: String,
-    /// Where external storage lies on disk, once read from there
+    /// The database's folder, once external storage was read from there
     /// ([`Database::read_external_containers`]): a new file takes no name
     /// in use there.
     pub container_dir: Option<std::path::PathBuf>,
+    /// Folders outside the database's own where the user agreed to keep
+    /// container files ([`Database::outside_container_folders`]).
+    pub container_folders: Vec<std::path::PathBuf>,
     /// The file is protected with encryption at rest (FORMAT.md §17): new
     /// secure-storage containers then take AES-256 keys (`REMO` flag 2).
     pub encrypted_at_rest: bool,
@@ -1085,6 +1088,7 @@ impl Database {
             custom_functions,
             base_folder: fmstore::containers::base_folder(file.bytes()).unwrap_or_default(),
             container_dir: None,
+            container_folders: Vec::new(),
             encrypted_at_rest: file.is_encrypted(),
             pictures: fmp12::containers::layout_pictures(file)?,
             access: Access {
@@ -1322,29 +1326,60 @@ impl Database {
     /// `fmstore::containers::read` refuses them), stay unread (FileMaker
     /// then shows the file name only). Secure storage files are read at
     /// their SEC-04 path and decrypted (the stored MD5 refuses nothing,
-    /// SEC-04 §2.5).
+    /// SEC-04 §2.5). A file outside `dir` is not looked for, unless the
+    /// user agreed to its folder ([`Self::container_folders`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_external_containers(&mut self, dir: &std::path::Path) {
-        use fmstore::containers::{DirDisk, Disk, md5};
-        let base = self.external_base(dir);
-        self.container_dir = Some(base.clone());
-        let disk = DirDisk(base);
+        use fmstore::containers::md5;
+        let places = self.container_places(dir);
+        self.container_dir = Some(dir.to_path_buf());
+        let read = |p: String| std::fs::read(places.at(&p).ok()?).ok();
         for t in self.tables.iter_mut() {
             for s in t.containers.values_mut() {
                 let Some(x) = s.external() else { continue };
+                // Inserted since, not written yet: not on disk.
+                if s.uid.is_none() && s.external_data.is_some() {
+                    continue;
+                }
                 if let Some(p) = x.path() {
-                    s.external_data = disk
-                        .read(&p)
-                        .ok()
-                        .filter(|b| b.len() as u64 == x.size && md5(b) == x.md5);
+                    s.external_data =
+                        read(p).filter(|b| b.len() as u64 == x.size && md5(b) == x.md5);
                     continue;
                 }
                 s.external_data = s
                     .secure_path()
-                    .and_then(|p| disk.read(&p).ok())
+                    .and_then(read)
                     .and_then(|b| s.decrypt_secure(&b));
             }
         }
+    }
+
+    /// The folders outside `dir`, the database's, where the file says its
+    /// container files lie, and the user has not agreed to
+    /// ([`Self::container_folders`]): nothing is read or written there.
+    pub fn outside_container_folders(&self, dir: &std::path::Path) -> BTreeSet<std::path::PathBuf> {
+        let places = self.container_places(dir);
+        let fields = self.tables.iter().flat_map(|t| &t.fields);
+        let new = fields
+            .filter(|f| f.def.external_storage().is_some())
+            .filter_map(|_| places.at("").err());
+        let stored = self.tables.iter().flat_map(|t| t.containers.values());
+        stored
+            .filter_map(|s| s.external()?.path().or_else(|| s.secure_path()))
+            .filter_map(|p| places.at(&p).err())
+            .chain(new)
+            // In a folder already allowed: a name that is no file name.
+            .filter(|f| !places.allowed().any(|a| f.starts_with(a)))
+            .collect()
+    }
+
+    /// The base folder of external storage for a database in `dir`, in full.
+    pub fn container_base(&self, dir: &std::path::Path) -> std::path::PathBuf {
+        self.container_places(dir).base
+    }
+
+    fn container_places(&self, dir: &std::path::Path) -> ContainerPlaces {
+        ContainerPlaces::new(dir, &self.base_folder, &self.container_folders)
     }
 
     /// Writes the files of containers kept in external storage into the
@@ -1365,17 +1400,16 @@ impl Database {
     /// [`Self::write_external_containers`]; the files written go to `out`,
     /// with the bytes they replaced, also when one fails
     /// ([`remove_placed`] undoes them). `Err` too, once the others are
-    /// written, when a new file finds another one under its name: neither
-    /// is lost without a word.
+    /// written, when a new file finds another one under its name, or has
+    /// its place in a folder the user did not agree to: neither is lost
+    /// without a word.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn place_external_containers(
         &self,
         dir: &std::path::Path,
         out: &mut Placed,
     ) -> std::io::Result<()> {
-        use fmstore::containers::{DirDisk, Disk};
-        let base = self.external_base(dir);
-        let mut disk = DirDisk(base.clone());
+        let places = self.container_places(dir);
         let mut taken = None;
         for t in &self.tables {
             for s in t.containers.values() {
@@ -1391,14 +1425,25 @@ impl Database {
                 ) else {
                     continue;
                 };
-                let path = base.join(&p);
+                let path = match places.at(&p) {
+                    Ok(path) => path,
+                    Err(folder) => {
+                        let e = std::io::ErrorKind::PermissionDenied;
+                        let why = format!(
+                            "container files not written outside the file's folder: {}",
+                            folder.display()
+                        );
+                        taken = Some(std::io::Error::new(e, why));
+                        continue;
+                    }
+                };
                 let mut old = None;
                 if path.exists() {
                     // Read from there, or seen there since.
                     if s.uid.is_some() {
                         continue;
                     }
-                    let there = disk.read(&p)?;
+                    let there = std::fs::read(&path)?;
                     if s.streams.contains_key(b"ENCR") {
                         // The same content, left by a deleted record under
                         // a key nothing holds any more.
@@ -1415,7 +1460,11 @@ impl Database {
                         continue;
                     }
                 }
-                disk.write(&p, &data)?;
+                if let Some(folder) = path.parent() {
+                    std::fs::create_dir_all(folder)?;
+                }
+                // Never a partial file under the final name.
+                fmstore::session::write_atomic(&path, &data)?;
                 out.push((path, old));
             }
         }
@@ -1475,13 +1524,6 @@ impl Database {
             }
         }
         Ok(changed)
-    }
-
-    /// The base folder of external storage ("[database location]/…").
-    // ponytail: other base directories and absolute ones are not used.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn external_base(&self, dir: &std::path::Path) -> std::path::PathBuf {
-        dir.join(&self.base_folder)
     }
 
     /// Adds a table (with its occurrence and layout); returns its id.
@@ -2070,13 +2112,14 @@ impl Database {
     /// container field given a file, the file joins the table's container
     /// store (once per distinct content, as FileMaker keeps it) and the
     /// text refers to it; anything else in the field's type ([`as_type`])
-    /// as [`stored_text`].
+    /// as [`stored_text`]. A file of external storage whose place is
+    /// outside the database's folder, by its name or the base folder, and
+    /// not agreed to by the user is kept in the database.
     pub fn store_value(&mut self, table: u32, field: u32, v: &Value) -> String {
         if let (Value::Container(_), Some(_)) = (v, self.origin_of(table)) {
             return self.store_foreign(table, field, v);
         }
         let loc = self.locale.clone();
-        let base = self.container_dir.clone();
         let dt = (self.table(table).and_then(|t| t.field(field)))
             .map_or(DataType::Text, |f| f.data_type);
         let Some(t) = self.tables.iter_mut().find(|t| t.id == table) else {
@@ -2087,7 +2130,16 @@ impl Database {
         match v {
             Value::Container(c) if container && c.path.is_empty() && !c.data.is_empty() => {
                 use fmp12::containers::Storage;
-                let storage = t.field(field).and_then(|f| f.def.external_storage());
+                let known = self.container_dir.as_deref();
+                // ponytail: a database without a folder yet is taken to be
+                // in the current one; its first save checks again.
+                let places = ContainerPlaces::new(
+                    known.unwrap_or(std::path::Path::new("")),
+                    &self.base_folder,
+                    &self.container_folders,
+                );
+                let storage = (t.field(field).and_then(|f| f.def.external_storage()))
+                    .filter(|_| places.at("").is_ok());
                 let s = if let Some(Storage::Secure { fewer_folders }) = storage {
                     Stored::new_secure(
                         &c.name,
@@ -2102,8 +2154,12 @@ impl Database {
                     // a folder calculation of the field is not evaluated.
                     let fname = t.field(field).map(|f| f.name.clone()).unwrap_or_default();
                     let dir = format!("{}/{}/", t.name, fname);
-                    let file = external_name(t, base.as_deref(), &dir, &c.name, &c.data);
-                    Stored::new_open(&c.name, &file, &dir, c.data.clone())
+                    let on_disk = known.map(|_| &places);
+                    let file = external_name(t, on_disk, &dir, &c.name, &c.data);
+                    match places.at(&format!("{dir}{file}")) {
+                        Ok(_) => Stored::new_open(&c.name, &file, &dir, c.data.clone()),
+                        Err(_) => Stored::new(&c.name, c.data.clone()),
+                    }
                 } else {
                     Stored::new(&c.name, c.data.clone())
                 };
@@ -2868,6 +2924,7 @@ impl Database {
         }
         // REC-01 v1.1: the copy keeps the modification count (`FC`).
         let (src, mods) = (from.values.clone(), from.modifications);
+        let (styles, calc_styles) = (from.styles.clone(), from.calc_styles.clone());
         let r = self.new_record_with(table, false)?;
         let t = self.tables.iter_mut().find(|t| t.id == table)?;
         let own =
@@ -2877,6 +2934,10 @@ impl Database {
         let new = t.records.get_mut(r)?;
         new.values = src;
         new.values.retain(|f, _| !ids.contains(f));
+        new.styles = styles;
+        new.styles.retain(|f, _| !ids.contains(f));
+        new.calc_styles = calc_styles;
+        new.calc_styles.retain(|f, _| !ids.contains(f));
         new.modifications = mods;
         self.assign_serials(table, r, When::Create);
         for f in &own {
@@ -4499,17 +4560,18 @@ pub fn stored_text(v: &Value, loc: &fmp12::schema::Locale) -> String {
 /// File name for `data` in folder `dir` of open external storage: its own
 /// name, or `name_1.ext`, `name_2.ext`… when another file has it (as
 /// FileMaker Pro 26 names a second red.png red_1.png).
-/// One left on disk under `base` by a deleted record keeps its name too.
+/// One left on disk under `places` by a deleted record keeps its name too.
 fn external_name(
     t: &Table,
-    base: Option<&std::path::Path>,
+    places: Option<&ContainerPlaces>,
     dir: &str,
     name: &str,
     data: &[u8],
 ) -> String {
     let on_disk = |f: &str| {
-        let p = base.map(|b| b.join(dir).join(f)).filter(|p| p.exists());
-        p.is_some_and(|p| std::fs::read(p).ok().as_deref() != Some(data))
+        let p = places.and_then(|x| x.at(&format!("{dir}{f}")).ok());
+        p.filter(|p| p.exists())
+            .is_some_and(|p| std::fs::read(p).ok().as_deref() != Some(data))
     };
     let taken = |f: &str| {
         on_disk(f)
@@ -4523,6 +4585,71 @@ fn external_name(
     };
     // REC-08 v1.3 §2.5 (H06): `p_1.png`.
     fmstore::containers::free_name(name, taken)
+}
+
+/// Where the files of external storage may lie. The base folder, the
+/// folder and the name of each file are the database file's own words: they
+/// may lead anywhere (`../`, a full path, another computer, which would get
+/// the user's credentials), so only [`ContainerPlaces::at`] makes a path of
+/// them.
+struct ContainerPlaces {
+    /// The database's folder.
+    root: std::path::PathBuf,
+    base: std::path::PathBuf,
+    /// [`Database::container_folders`].
+    agreed: Vec<std::path::PathBuf>,
+}
+
+impl ContainerPlaces {
+    fn new(dir: &std::path::Path, base: &str, agreed: &[std::path::PathBuf]) -> ContainerPlaces {
+        ContainerPlaces {
+            root: full_path(&dir.join(".")),
+            base: full_path(&dir.join(".").join(base)),
+            agreed: agreed.to_vec(),
+        }
+    }
+
+    fn allowed(&self) -> impl Iterator<Item = &std::path::Path> {
+        std::iter::once(&self.root)
+            .chain(&self.agreed)
+            .map(|f| f.as_path())
+    }
+
+    /// The file `path` of the base folder in full, when it lies in the
+    /// database's folder or in one the user agreed to; else the folder to
+    /// ask about. The disk is not touched.
+    fn at(&self, path: &str) -> Result<std::path::PathBuf, std::path::PathBuf> {
+        let p = full_path(&self.base.join(path));
+        let within = |f: &std::path::Path| {
+            // `a.txt:b` is a hidden stream of `a.txt` on Windows.
+            p.strip_prefix(f)
+                .is_ok_and(|r| !cfg!(windows) || !r.to_string_lossy().contains(':'))
+        };
+        if self.allowed().any(within) {
+            Ok(p)
+        } else if within(&self.base) {
+            Err(self.base.clone())
+        } else {
+            Err(p.parent().unwrap_or(&p).to_path_buf())
+        }
+    }
+}
+
+/// `p` in full, without `.` and `..`; the disk is not touched.
+fn full_path(p: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let p = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut out = std::path::PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c.as_os_str()),
+        }
+    }
+    out
 }
 
 /// Files written outside the database, each with the bytes it replaced.
@@ -5715,6 +5842,7 @@ pub(crate) mod tests {
             custom_functions: Default::default(),
             base_folder: String::new(),
             container_dir: None,
+            container_folders: Vec::new(),
             encrypted_at_rest: false,
             pictures: BTreeMap::new(),
             saved: Default::default(),

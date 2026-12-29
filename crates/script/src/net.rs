@@ -242,7 +242,18 @@ mod native {
             let dont_encode = s.options & uf::DONT_ENCODE_URL != 0;
             let (resp, code, keep) = match uf::request(&url, dont_encode, &o, &read, &named)? {
                 Source::File(path) => {
-                    let body = std::fs::read(&path).map_err(|_| curl::CONNECTION_FAILED)?;
+                    // Through the host, as every file step: one without
+                    // files refuses. Never from another computer, which
+                    // would get the user's credentials.
+                    let p = crate::files::on_this_computer(path.as_ref())
+                        .ok_or(curl::CONNECTION_FAILED)?;
+                    let p = p.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+                    let body = host
+                        .file_read(&format!("file:/{}", p.trim_start_matches('/')))
+                        .map_err(|e| match e {
+                            error::UNAVAILABLE => e,
+                            _ => curl::CONNECTION_FAILED,
+                        })?;
                     let (code, keep) = uf::status_error(200, &Default::default(), body.is_empty());
                     let r = remote::http::Response {
                         body,

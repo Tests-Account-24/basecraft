@@ -176,7 +176,6 @@ fn every_calculated_style_is_saved() {
 /// Duplicate Record keeps the text formatting of the values it copies: the
 /// copy shows the same runs and is saved with them.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn duplicate_keeps_the_style_runs() {
     let (file, mut db, t, ids) = file_with(&[("t", DataType::Text, false)]);
     let tf = ids[0];
@@ -206,4 +205,19 @@ fn duplicate_keeps_the_style_runs() {
         Some(bold("abcd", 1..3)),
         "the copy, saved"
     );
+}
+
+/// Runs that go back, as only a damaged or crafted value has: a
+/// calculation reads each character once.
+#[test]
+fn runs_that_go_back_repeat_no_text() {
+    let (_, db, _, _) = file_with(&[("t", DataType::Text, false)]);
+    let mut s = bold("abcdé", 0..5);
+    let style = s.chars[0].1;
+    s.chars = [0, 3, 1, 3, 90].map(|at| (at, style)).to_vec();
+    let calc::Value::Styled { text, runs } = db.styled_value(&s) else {
+        panic!("styled")
+    };
+    let all: String = runs.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!((text.as_str(), all.as_str()), ("abcdé", "abcdé"));
 }
