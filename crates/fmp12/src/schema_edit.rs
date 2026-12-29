@@ -3282,17 +3282,56 @@ impl Editor {
         if indexed && records && !same_index {
             // From the records, as a save does (REC-05 §2.4); an index that
             // cannot be made is left to FileMaker, its bits cleared.
-            // `[2]`: the formats numbers and dates are read in (REC-04).
-            let built = self.store(&[&[2], &[3, 16], &[t]], |b, _| {
-                fmstore::index::rebuild_indexes(b, t, storage())
-                    .map_err(|e| EditError::Invalid(e.to_string()))
-            });
-            if built.is_err() {
+            if self.build_index(t, f).is_err() {
                 options[8] &= !0xA0;
                 self.set(node, 2, options);
             }
         }
         self.unstore_dependents(t, f);
+        Ok(())
+    }
+
+    /// Builds the index `[t].[1].[f]` from the records. `fmstore` is given
+    /// an image of what it reads for that only: the formats `[2]`, the
+    /// table's catalog, field `f` and its values (a large table's other
+    /// values would cost minutes).
+    fn build_index(&mut self, t: u32, f: u32) -> Res<()> {
+        let (tp, fp) = (path_elem(t), path_elem(f));
+        let wanted = |e: &&Entry| match e.path.as_slice() {
+            [a, b, rest @ ..] if *a == tp => match (b.as_slice(), rest) {
+                ([3], [x, id, ..]) => x[..] != [5] || *id == fp,
+                ([3], _) | ([5], []) => true,
+                ([5], [_, rest @ ..]) => {
+                    let key = rest.first().map_or(write::item_key(&e.item), |k| k);
+                    let of = fmstore::record::parse_field_key(key);
+                    e.item == [0x80] && rest.is_empty()
+                        || of.is_none_or(|(id, _)| u32::from(id) == f)
+                }
+                _ => false,
+            },
+            [a, b, ..] if a[..] == [3] => b[..] == [16],
+            [a, ..] => *a == tp || a[..] == [2] || a[..] == [3],
+            [] => true,
+        };
+        let all = self.entries.iter().chain(self.data.iter());
+        let mut part: Vec<Entry> = all.filter(wanted).cloned().collect();
+        write::sort(&mut part);
+        let mut bytes = write::build(&self.header, &part)?;
+        drop(part);
+        let failed = |why: String| EditError::Invalid(format!("index of field {f}: {why}"));
+        let dropped = fmstore::index::rebuild_indexes(&mut bytes, t, storage())
+            .map_err(|e| failed(e.to_string()))?;
+        if !dropped.is_empty() {
+            return Err(failed("a value has no key".into()));
+        }
+        let made = File::from_bytes(bytes)?.subset(|a, b| a == t && b == Some(1))?;
+        let ip = sp(&[t, 1, f]);
+        self.ensure(sp(&[t, 1]));
+        let made = write::entries_to_rewrite(&made)?.into_iter();
+        let made = made.filter(|e| e.path.starts_with(&ip));
+        let (data, entries): (Vec<_>, Vec<_>) = made.partition(|e| is_data(&e.path));
+        self.entries.extend(entries);
+        std::sync::Arc::make_mut(&mut self.data).extend(data);
         Ok(())
     }
 
