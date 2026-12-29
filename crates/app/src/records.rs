@@ -1388,11 +1388,15 @@ impl App {
     /// duplicated, as part of the layout's record's edit (FileMaker 26's
     /// step). Not in a master-detail portal, whose row is that record.
     fn duplicate_row(&mut self) -> bool {
+        let what = t("Duplicate Record");
         let (Some((to, _, _, portal)), Some((t, r))) = (self.m8.portal_row, self.portal_row())
         else {
             return false;
         };
         let at = self.layout_record();
+        if at.is_some_and(|x| x.0 != t) && self.remote_refuses(what) {
+            return true;
+        }
         let Some(d) = self.doc.as_mut().filter(|_| at.is_some_and(|x| x.0 != t)) else {
             return false;
         };

@@ -241,6 +241,9 @@ pub(crate) fn state_id() -> egui::Id {
 impl App {
     /// Opens *Gérer les modèles*, the current layout selected.
     pub(crate) fn open_manage_layouts(&mut self, ctx: &egui::Context) {
+        if self.remote_refuses(t("Manage Layouts")) {
+            return;
+        }
         let Some(d) = self.doc.as_ref() else { return };
         let st = State {
             selected: d.layouts.get(self.layout).map(|l| l.id),

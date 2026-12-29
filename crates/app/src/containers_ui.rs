@@ -44,6 +44,9 @@ pub fn shown(folder: &str) -> String {
 impl App {
     /// File › Manage › Containers…: the dialog on the open file.
     pub(crate) fn open_containers(&mut self) {
+        if self.remote_refuses(l("Gérer les conteneurs", "Manage Containers")) {
+            return;
+        }
         let Some(d) = self.doc.as_ref() else { return };
         let b = d.file.bytes();
         let folder = fmstore::containers::base_folder(b).unwrap_or_default();

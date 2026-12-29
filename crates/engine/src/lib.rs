@@ -842,6 +842,9 @@ pub struct Access {
     /// The file is read-only on disk: the account steps give 6 and write
     /// nothing (SEC-01 v1.2 L20).
     pub read_only: bool,
+    /// A file hosted elsewhere, of which only the records are here: its
+    /// schema is not changed ([`Database::may_edit_schema`]).
+    pub hosted: bool,
     /// The records (table, index) the account may not view, in a file
     /// another one shows ([`Database::into_external`]).
     pub hidden: BTreeSet<(u32, usize)>,
@@ -1124,6 +1127,7 @@ impl Database {
                 security: Some(fmp12::security::Security::load(file)?),
                 pending: Vec::new(),
                 read_only: false,
+                hosted: false,
                 hidden: BTreeSet::new(),
                 elevated: false,
                 layout: None,
@@ -1216,6 +1220,10 @@ impl Database {
     /// SEC-02 §2.1: the schema is changed with full access only, as the
     /// Manage dialogs and script steps open.
     pub fn may_edit_schema(&self) -> Result<(), EditError> {
+        if self.access.hosted {
+            let why = "The schema of a hosted file cannot be changed through the Data API.";
+            return Err(EditError::Invalid(why.into()));
+        }
         if self.full_access() {
             return Ok(());
         }

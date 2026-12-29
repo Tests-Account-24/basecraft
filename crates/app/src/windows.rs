@@ -611,7 +611,8 @@ impl App {
             return;
         }
         self.flush();
-        if self.dirty && self.doc.is_some() && !self.hosted() {
+        self.remote_flush();
+        if self.dirty && self.doc.is_some() {
             self.ask_close = true;
             return;
         }
@@ -1147,7 +1148,8 @@ impl App {
             return false;
         }
         self.flush();
-        if self.dirty && !self.hosted() {
+        self.remote_flush();
+        if self.dirty {
             self.ask_close = true;
             self.quit_after = true;
             return false;

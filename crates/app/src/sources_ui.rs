@@ -145,6 +145,12 @@ impl App {
     /// The same, *Type* ODBC chosen when `odbc` (SCH-05 §2.6's « Ajouter
     /// source de données ODBC... »).
     pub(crate) fn open_data_sources_as(&mut self, ctx: &egui::Context, odbc: bool) {
+        if self.remote_refuses(l(
+            "Gérer les sources de données externes",
+            "Manage External Data Sources",
+        )) {
+            return;
+        }
         // Editing a source reads its file again: nothing left pending in it.
         if self.doc.is_none() {
             return;

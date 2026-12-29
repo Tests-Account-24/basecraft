@@ -72,6 +72,9 @@ pub(crate) fn in_use_message(theme: &str, layout: &str) -> String {
 impl App {
     /// File › Manage › Themes…
     pub(crate) fn open_manage_themes(&mut self) {
+        if self.remote_refuses(l("Gérer les thèmes", "Manage Themes")) {
+            return;
+        }
         let Some(d) = self.doc.as_ref() else { return };
         self.manage_themes = Some(Dialog {
             work: d.file.bytes().to_vec(),

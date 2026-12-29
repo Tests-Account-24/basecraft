@@ -27,8 +27,17 @@ pub enum Error {
     FileMaker { code: u32, message: String },
     /// An HTTP error without a FileMaker error code.
     Http { status: u16, message: String },
-    /// No connection, TLS failure (untrusted certificate…), timeout.
+    /// No connection, TLS failure (untrusted certificate…): nothing was sent.
     Transport(String),
+    /// The connection failed once the request may have reached the server
+    /// (a cut, a timeout): whether it was done is not known.
+    Lost(String),
+    /// A new record whose creation got no answer: records were added on
+    /// the server since, one of which may be it
+    /// ([`source::Remote::doubts`]).
+    Unconfirmed,
+    /// A value the Data API does not take, so not sent.
+    NotSendable(String),
     /// A reply BaseCraft does not understand, or a bad URL.
     Protocol(String),
 }
@@ -74,6 +83,19 @@ impl Error {
             _ => Kind::Other,
         }
     }
+
+    /// Whether a write that failed so may have been done all the same.
+    fn unsure(&self) -> bool {
+        matches!(
+            self,
+            Error::Lost(_) | Error::Protocol(_) | Error::Http { status: 500.., .. }
+        )
+    }
+
+    /// Whether the next request would fail alike: no server, no session.
+    fn stops(&self) -> bool {
+        matches!(self, Error::Transport(_) | Error::Lost(_)) || self.kind() == Kind::Expired
+    }
 }
 
 impl std::fmt::Display for Error {
@@ -105,6 +127,12 @@ impl std::fmt::Display for Error {
                  test server with a self-signed one, accept it explicitly)"
             ),
             Error::Transport(m) => write!(f, "connection failed: {m}"),
+            Error::Lost(m) => write!(f, "connection failed before the server answered: {m}"),
+            Error::Unconfirmed => write!(
+                f,
+                "the server did not confirm a new record, and may already hold it"
+            ),
+            Error::NotSendable(m) => write!(f, "{m}: not sent, the Data API does not take it"),
             Error::Protocol(m) => write!(f, "unexpected reply: {m}"),
         }
     }
@@ -259,13 +287,23 @@ fn agent(options: Options) -> ureq::Agent {
 }
 
 /// Plain HTTP only to this machine (tests); a password must not cross a
-/// network in clear.
+/// network in clear. No user name in the host: what precedes an `@` is not
+/// the machine connected to.
 fn check_scheme(host: &str) -> Result<()> {
     let h = host.to_ascii_lowercase();
+    let port = |p: &str| {
+        p.is_empty()
+            || p.strip_prefix(':')
+                .is_some_and(|n| n.parse::<u16>().is_ok())
+    };
     let local = ["http://127.0.0.1", "http://localhost", "http://[::1]"]
         .iter()
-        .any(|p| h == *p || h.starts_with(&format!("{p}:")));
-    if h.starts_with("https://") || local {
+        .any(|p| h.strip_prefix(p).is_some_and(port));
+    if h.contains('@') {
+        Err(Error::Protocol(
+            "the host must be given without a user name (no @)".into(),
+        ))
+    } else if h.starts_with("https://") || local {
         Ok(())
     } else {
         Err(Error::Protocol(format!(
@@ -437,14 +475,40 @@ fn layout_meta(j: &Json) -> LayoutMeta {
     }
 }
 
-/// Layout names, folders flattened.
-fn layout_names(a: &Json, out: &mut Vec<String>) {
+/// Layout (or script) names and the layouts' tables, folders flattened.
+fn layout_names(a: &Json, out: &mut Vec<(String, String)>) {
     for l in a.as_array().map(Vec::as_slice).unwrap_or_default() {
         if l["isFolder"].as_bool() == Some(true) {
             layout_names(&l["folderLayoutNames"], out);
         } else {
-            out.push(text(&l["name"]));
+            out.push((text(&l["name"]), text(&l["table"])));
         }
+    }
+}
+
+/// What a failed exchange says of its request: not sent, or perhaps done.
+fn failed(e: ureq::Error) -> Error {
+    use std::io::ErrorKind as Io;
+    use ureq::{Error as E, Timeout};
+    let m = e.to_string();
+    let unsent = match &e {
+        E::HostNotFound
+        | E::ConnectionFailed
+        | E::BadUri(_)
+        | E::Http(_)
+        | E::InvalidProxyUrl
+        | E::Tls(_)
+        | E::Timeout(Timeout::Resolve | Timeout::Connect) => true,
+        E::Io(x) => matches!(
+            x.kind(),
+            Io::ConnectionRefused | Io::HostUnreachable | Io::NetworkUnreachable
+        ),
+        _ => false,
+    };
+    if unsent || m.contains("certificate") {
+        Error::Transport(m)
+    } else {
+        Error::Lost(m)
     }
 }
 
@@ -476,7 +540,6 @@ fn exchange(
     auth: &str,
     body: Option<&Json>,
 ) -> Result<Json> {
-    let transport = |e: ureq::Error| Error::Transport(e.to_string());
     let mut resp = match (method, body) {
         ("GET", _) => agent.get(url).header("Authorization", auth).call(),
         ("DELETE", _) => agent.delete(url).header("Authorization", auth).call(),
@@ -491,20 +554,19 @@ fn exchange(
                 .send(b)
         }
     }
-    .map_err(transport)?;
+    .map_err(failed)?;
     reply(&mut resp)
 }
 
 /// A Data API reply: its JSON, or the FileMaker / HTTP error it carries.
 fn reply(resp: &mut ureq::http::Response<ureq::Body>) -> Result<Json> {
-    let transport = |e: ureq::Error| Error::Transport(e.to_string());
     let status = resp.status().as_u16();
     let raw = resp
         .body_mut()
         .with_config()
         .limit(512 * 1024 * 1024)
         .read_to_string()
-        .map_err(transport)?;
+        .map_err(|e| Error::Lost(e.to_string()))?;
     let j: Json = match serde_json::from_str(&raw) {
         Ok(j) => j,
         Err(_) => {
@@ -623,6 +685,11 @@ impl Client {
 
     /// Layout names (folders flattened).
     pub fn layouts(&self) -> Result<Vec<String>> {
+        Ok(self.layout_tables()?.into_iter().map(|l| l.0).collect())
+    }
+
+    /// Layout names, each with the table the server names for it.
+    fn layout_tables(&self) -> Result<Vec<(String, String)>> {
         let j = self.call("GET", "layouts", None)?;
         let mut out = Vec::new();
         layout_names(&j["response"]["layouts"], &mut out);
@@ -634,7 +701,7 @@ impl Client {
         let j = self.call("GET", "scripts", None)?;
         let mut out = Vec::new();
         layout_names(&j["response"]["scripts"], &mut out);
-        Ok(out)
+        Ok(out.into_iter().map(|s| s.0).collect())
     }
 
     /// Fields, portals and value lists of a layout.
@@ -662,6 +729,7 @@ impl Client {
     }
 
     /// Records of a layout's table (`GET …/records`): range, sort, portals.
+    /// None (401) is an empty page.
     pub fn records(&self, layout: &str, q: &Query) -> Result<Page> {
         let mut query = Vec::new();
         if q.offset > 0 {
@@ -680,7 +748,10 @@ impl Client {
         if !query.is_empty() {
             path = format!("{path}?{}", query.join("&"));
         }
-        Ok(page(&self.call("GET", &path, None)?))
+        match self.call("GET", &path, None) {
+            Err(e) if e.kind() == Kind::NoMatch => Ok(Page::default()),
+            r => r.map(|j| page(&j)),
+        }
     }
 
     /// One record by id.
@@ -693,8 +764,8 @@ impl Client {
         page(&j)
             .records
             .into_iter()
-            .next()
-            .ok_or_else(|| Error::Protocol("no record in the reply".into()))
+            .find(|r| r.id == id)
+            .ok_or_else(|| Error::Protocol("not the record asked for".into()))
     }
 
     /// Find (`POST …/_find`): FileMaker find requests, in order, omit
@@ -734,10 +805,10 @@ impl Client {
             &format!("{}/records", Self::layout_path(layout)),
             Some(&json!({"fieldData": fields_json(fields)})),
         )?;
-        Ok((
-            num(j["response"].get("recordId")),
-            num(j["response"].get("modId")),
-        ))
+        match num(j["response"].get("recordId")) {
+            0 => Err(Error::Protocol("no record id for the new record".into())),
+            id => Ok((id, num(j["response"].get("modId")))),
+        }
     }
 
     /// Edits a record; with `mod_id`, only if nobody changed it since
@@ -758,7 +829,10 @@ impl Client {
             &format!("{}/records/{id}", Self::layout_path(layout)),
             Some(&body),
         )?;
-        Ok(num(j["response"].get("modId")))
+        match j["response"].get("modId") {
+            None => Err(Error::Protocol("no modification id for the edit".into())),
+            id => Ok(num(id)),
+        }
     }
 
     pub fn delete(&self, layout: &str, id: u32) -> Result<()> {
@@ -826,7 +900,7 @@ impl Client {
                 &format!("multipart/form-data; boundary={boundary}"),
             )
             .send(&body[..])
-            .map_err(|e| Error::Transport(e.to_string()))?;
+            .map_err(failed)?;
         let j = reply(&mut resp)?;
         Ok(num(j["response"].get("modId")))
     }
@@ -926,6 +1000,12 @@ mod tests {
         assert!(Target::parse("https://host").is_err());
         assert!(check_scheme("http://fms.example.com").is_err());
         assert!(check_scheme("http://127.0.0.1:9000").is_ok());
+        assert!(check_scheme("http://localhost").is_ok());
         assert!(check_scheme("https://fms.example.com").is_ok());
+        // The machine connected to is the one after the @.
+        assert!(check_scheme("http://localhost:80@fms.example.com").is_err());
+        assert!(check_scheme("http://127.0.0.1:x@fms.example.com").is_err());
+        assert!(check_scheme("https://localhost@fms.example.com").is_err());
+        assert!(check_scheme("http://localhost:80.example.com").is_err());
     }
 }
