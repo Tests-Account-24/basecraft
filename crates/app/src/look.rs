@@ -969,6 +969,7 @@ mod tests {
         let lk = Look {
             borders: [(4.0, Color32::BLACK); 4],
             padding: [3.0, 6.0, 2.0, 6.0],
+            valign: 0,
             font_size: 12.0,
             ..Look::default()
         };
@@ -999,7 +1000,8 @@ mod tests {
             assert!(t.galley.rect.width() <= inner.width() + 0.5);
             // (Bold without a bold face: a second copy 0.6 to the right.)
             assert!((t.pos.x + t.galley.rect.left() - inner.left()).abs() < 0.7);
-            assert!((t.pos.y + t.galley.rect.top() - inner.top()).abs() < 0.6);
+            let down = t.pos.y + t.galley.rect.top() - inner.top();
+            assert!(down.abs() < 0.6, "{down}");
             assert!(clip.right() <= inner.right() && clip.bottom() <= r.bottom() - 4.0);
         }
     }

@@ -337,7 +337,10 @@ mod tests {
             };
             let pages = |paper: print::Paper| {
                 let pages = print::paginate(&d.db, &l, &[0, 0, 0, 0], &[], &paper);
-                (paper.height - paper.margins[0] - paper.margins[2], pages.len())
+                (
+                    paper.height - paper.margins[0] - paper.margins[2],
+                    pages.len(),
+                )
             };
             let preview = pages(super::paper(setup, &l));
             assert_eq!(preview, pages(super::pdf_paper(setup, &l)));
