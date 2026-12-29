@@ -1,6 +1,6 @@
 # Usability: what a user can do today
 
-**Usable: 65 of 86 capabilities** (✅ only; 20 🟡 partial and 1 ❌ missing count as not usable) · recounted 2026-12-28 against the code: three rows completed (Themes, Insert date / time / user name, Page breaks), and three that were ✅ despite a real limit moved to 🟡 (Preview, Popovers and button bars, Web viewers and charts) (ranked work list: [GAPS.md](GAPS.md))
+**Usable: 65 of 87 capabilities** (✅ only; 21 🟡 partial and 1 ❌ missing count as not usable) · recounted 2026-12-28 against the code: three rows completed (Themes, Insert date / time / user name, Page breaks), and three that were ✅ despite a real limit moved to 🟡 (Preview, Popovers and button bars, Web viewers and charts) (ranked work list: [GAPS.md](GAPS.md))
 
 Progress was tracked per specification, and no test walked a user's path: a user once
 could not create fields because the Manage Database dialog did not exist, and nothing
@@ -160,7 +160,7 @@ Bugs the journey found, fixed with it:
 
 | Capability | Status | Where in the UI | Gap |
 |------------|:------:|-----------------|-----|
-| Preview mode | 🟡 | View › Preview Mode | portal rows shown as in the PDF (boxes, field values, merge text and button labels, without data formatting or pictures); layouts wider than the page are cut at the printable width |
+| Preview mode | 🟡 | View › Preview Mode | portal rows shown as in the PDF (boxes, field values, pictures, conditional formats, merge text and button labels); sliding up is not applied; layouts wider than the page are cut at the printable width |
 | Print | 🟡 | File › Print… (every mode) | BaseCraft's PDF handed to the OS viewer; its Print dialog picks records being browsed / current / blank and the first page number; printer and copies are the OS viewer's; a Print step's stored paper and orientation are used |
 | Page setup (paper size, orientation) | 🟡 | File › Print Setup…, Preview toolbar | paper (A4, Letter, Legal, A3, A5, A6, B5, Executive, Tabloid, or a step's own size) and orientation for Preview, Print and PDF; also set by the Print Setup step's stored setup; saved in the file, as FileMaker does; no printer choice or scale |
 | Save records as PDF or Excel | ✅ | File › Save/Send Records As | Excel: found set or current record, name row, worksheet, title, subject, author; fields in portals are left out |

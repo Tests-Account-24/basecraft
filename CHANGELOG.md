@@ -120,6 +120,26 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Changed
 
+- **Security.** Container files kept outside the database's folder (another
+  folder, a network share) are read and written only after you agree; in the
+  command line, with `--container-folder`. A script cannot overwrite, delete or
+  rename an open database (800). Script Debugger and Data Viewer need an account
+  that may modify the scripts. « Allow exporting » also covers Copy All Records
+  and Snapshot Link. A host address with a user name (`@`) is refused.
+- **The Windows installer offers BaseCraft in « Open with » for .fmp12 files and
+  no longer replaces the program that opens them.** If 0.1.2 or earlier took
+  them over, choose FileMaker Pro again with Open with › Always.
+- macOS: Finder no longer offers BaseCraft for .fmp12 files, because it opened
+  without the file. Use File › Open… or drop the file on the window.
+- View › Zoom scales the layout only, not the menus, toolbars and dialogs
+  (Layout mode still zooms everything).
+- `run-script` (command line, MCP): steps that need the application (Print, Save
+  as PDF / Excel, Save a Copy as, Open URL, Send Mail…) give error 3 instead of
+  0, and so does Insert from URL with `file:`. Set Error Logging [On] gives 3:
+  BaseCraft writes no error log.
+- `new-file` never replaces a file and `print-pdf` refuses the open database. In
+  the MCP server, `password_env` must be named `BASECRAFT_FMS_…`. PDFs made for
+  printing are removed from the temporary folder at a later print or start.
 - Script breakpoints are set in the Script Workspace's margin only while the
   Script Debugger is open, and belong to the script's unsaved changes until it is
   saved. They stay on their step when steps are added, moved or deleted. Remove
@@ -196,6 +216,83 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- **A date, time, timestamp or decimal number being typed was lost when a
+  toolbar button was clicked, or the window closed, before leaving the field.**
+  Every way of leaving a field now keeps it and runs its triggers. After a
+  refused date, OK goes back to the field.
+- **Files in global containers were lost at save, and files over about 16.5 MB
+  stored in the database were cut when it was opened again.**
+- An edit left open in a window behind could be mixed with a new record typed in
+  the front window, or dropped when closing. Quitting or closing no longer drops
+  the unsaved layout changes of a window behind. A deletion that would take a
+  record being edited in another window is refused.
+- Layout mode: undoing or redoing a move no longer removes objects when the move
+  before was of another selection; Undo no longer takes back a name or hidden
+  flag set in Manage Layouts.
+- Manage Value Lists, Custom Functions, Custom Menus and pasting schema no
+  longer lose layout changes not yet written to the file (web version, files
+  that could not be written). Uninstalling an add-on while editing its layout no
+  longer crashes.
+- Renaming a field, table occurrence or custom function no longer re-evaluates
+  the stored calculations that name it. A field whose definition names something
+  deleted can be renamed and commented.
+- A new script never takes the id of a deleted one, so an old button no longer
+  runs it.
+- Manage Database: OK no longer drops a calculation left for « Manage
+  Relationships… »; Specify Table no longer takes away a table's only
+  occurrence. Manage Custom Menus: Cancel and the close box discard the changes,
+  after a question.
+- A custom menu set also turns off the shortcuts and toolbar buttons of the
+  commands it leaves out. The Data entry choice of File Options takes effect at
+  once.
+- Go to Portal Row [Next; Exit after last] leaves the loop, and a portal with a
+  scroll bar is reached to its last row; before, adding a line could overwrite
+  an existing one.
+- Insert from URL sends its request once when its URL changes at each
+  evaluation. Rename File outside the database's folder no longer asks again and
+  again. A variable after a path prefix (`file:$path`) is replaced.
+- A button's script run during a pause no longer reverts the paused script's
+  transaction, and a move made during Pause/Resume Script no longer fires its
+  triggers twice.
+- Imports: 0.1 in an Excel file arrived as 0.10000000000000001; an import into
+  another table updates its records instead of adding them all; a chosen
+  delimiter handles blank lines and quotes as the default one does.
+- Duplicate Record keeps the text styles. Values BaseCraft cannot read are kept
+  when the record is edited. Export Field Contents of an outside file that was
+  not read gives error 100 and writes nothing.
+- Value lists taken from a date, time or decimal number field are in the file's
+  formats; picking an item stores the right value. Times with fractions of a
+  second read back in decimal-comma files; Excel export writes real dates for
+  year-first and day-first 12-hour files.
+- Formulas: names with a word starting with a digit (« Adresse 2 ») are
+  accepted; `GetFieldName` names the table occurrence of an unqualified field; a
+  container counts as 0 as a number; large powers of decimal numbers are
+  calculated; ExecuteSQL DISTINCT, UNION and GROUP BY are faster. Errors are in
+  the interface's language.
+- A global field's validation looks at the global's value; its auto-enter
+  options no longer write in records.
+- Preview, printing and PDF show the second field of a value list for pop-up
+  menus and drop-down lists, as Browse mode does. A text with several layout
+  calculations and mixed styles shows each one's own value. A field that slides
+  left is no longer cut by its padding. A web viewer's address, which could hold
+  a key, is no longer printed.
+- The PDF script steps, and appending to a PDF, refuse a protected or damaged
+  PDF (error 830) instead of writing a file with lost pages.
+- Hosted files: edits are no longer lost on Close, Quit, Refresh, a dropped
+  connection or an expired session: they are sent again, or you are asked. You
+  can log in again when the session expires. New records show the server's
+  serials and calculations, layouts of one table share edits, and deletes and
+  emptied containers reach the server. Fields the Data API does not write are
+  read-only, and schema dialogs are refused. Opening a hosted file keeps the
+  file already open.
+- Web version: value lists, saving indexed number or date fields, and
+  conditional formatting no longer stop the application; dates typed without a
+  year take the current year. It carries the licences of its components.
+- Save a Copy as XML no longer crashes on a damaged layout whose objects contain
+  themselves. Recover rebuilds the indexes and clears the cached settings when
+  only those boxes are ticked; the log said so but the file was unchanged.
+- Windows: BaseCraft no longer opens a console window. If it stops by itself,
+  the reason is in `crash.log` in its settings folder.
 - A calculation that needs itself (for example through the relationship it is the
   match field of) no longer closes the application; it reads as empty. A very long
   chain of calculations is `?` on the records too deep only, and its memory is

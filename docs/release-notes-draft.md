@@ -14,7 +14,7 @@ BaseCraft contains no Claris code, binaries, artwork, themes, templates or
 documentation text.
 
 This is an early version. What works and what does not is measured in
-[USABILITY.md](USABILITY.md) (65 of 86 user capabilities usable from the UI)
+[USABILITY.md](USABILITY.md) (65 of 87 user capabilities usable from the UI)
 and [COVERAGE.md](COVERAGE.md). The full list of changes is in
 [CHANGELOG.md](../CHANGELOG.md).
 
@@ -29,7 +29,7 @@ Every package holds the app (`basecraft`) and the command line
 **Windows 10 and 11 (x64, arm64)**
 
 - `basecraft-0.1.0-windows-<arch>.msi`: installs to Program Files, adds a
-  Start menu entry and opens `.fmp12` files.
+  Start menu entry and is offered in « Open with » for `.fmp12` files.
 - `basecraft-0.1.0-windows-<arch>-portable.zip`: unzip and run
   `basecraft.exe`.
 - SmartScreen may warn about an unknown publisher: More info › Run anyway.
