@@ -5632,3 +5632,211 @@ fn a_cascade_leaves_a_record_open_elsewhere() {
     );
     assert_eq!(h.state().messages.len(), 1);
 }
+
+/// Two bills, the date on the first of a slide control's two panels.
+fn on_a_slide() -> App {
+    let mut app = bills(2, 0, 1);
+    let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+    let top = l.parts.iter().find(|p| p.kind == 4).unwrap().top;
+    let bounds = Bounds {
+        top: top + 100.0,
+        left: 10.0,
+        bottom: top + 190.0,
+        right: 300.0,
+    };
+    let object = |id, kind, parent| LayoutObject {
+        id,
+        kind,
+        parent,
+        options: fmp12::layouts::anchor::LEFT | fmp12::layouts::anchor::TOP,
+        bounds: match parent {
+            None => bounds.clone(),
+            Some(_) => Bounds {
+                top: 0.0,
+                left: 0.0,
+                bottom: 90.0,
+                right: 290.0,
+            },
+        },
+        ..Default::default()
+    };
+    let slide = [
+        object(200, K::SLIDE_CONTROL, None),
+        object(201, K::SLIDE_PANEL, Some(200)),
+        object(202, K::SLIDE_PANEL, Some(200)),
+    ];
+    // (Front to back: under its field.)
+    l.objects.extend(slide);
+    let o = l.objects.iter_mut().find(|o| o.id == 102).unwrap();
+    o.parent = Some(201);
+    (o.bounds.top, o.bounds.bottom) = (10.0, 32.0);
+    (o.bounds.left, o.bounds.right) = (10.0, 130.0);
+    app
+}
+
+/// A field left because its panel went behind, whose trigger asks: the
+/// question comes once, and what was typed is kept.
+#[test]
+fn a_field_gone_behind_asks_once() {
+    use crate::trigger_tests::{asker, on_object, trigger};
+    use fmp12::triggers::event;
+    let mut ends = Vec::new();
+    for (ev, answer) in [
+        (event::OBJECT_VALIDATE, "Yes"),
+        (event::OBJECT_SAVE, "Yes"),
+        (event::OBJECT_EXIT, "Yes"),
+        (event::OBJECT_VALIDATE, "No"),
+        (event::OBJECT_EXIT, "No"),
+    ] {
+        let mut app = on_a_slide();
+        asker(&mut app, 90, "n");
+        on_object(&mut app, 102, trigger(ev, 90));
+        let mut h = run(app);
+        calc::functions::set_use_system_formats(true);
+        // The panel's place on the layout, as `enter` cannot tell it.
+        let l = layout(&h);
+        let b = l.absolute(l.objects.iter().find(|o| o.id == 102).unwrap());
+        let origin: egui::Pos2 = (h.ctx)
+            .data(|d| d.get_temp(egui::Id::NULL.with("bc_browse_origin")))
+            .unwrap();
+        press(
+            &mut h,
+            origin + egui::vec2(b.left as f32 + 30.0, b.top as f32 + 10.0),
+        );
+        h.run_steps(2);
+        retype(&mut h, "16/02/2021");
+        let was = editor(&h);
+        real_click(&mut h, "Panel 2");
+        let mut asked = 0;
+        while h.state().active.is_some() && asked < 4 {
+            asked += 1;
+            h.get_by_label(answer).click();
+            h.run_steps(5);
+        }
+        ctrl(&mut h, Key::ArrowDown);
+        assert_eq!(shown(&mut h).1, "B2", "{ev} {answer}: the record is left");
+        ends.push((
+            (ev, answer),
+            was,
+            asked,
+            values(&h, "Bills", "Ne")[0].clone(),
+        ));
+    }
+    calc::functions::set_use_system_formats(false);
+    for (ev, was, asked, date) in ends {
+        assert_eq!(was.as_deref(), Some("16/02/2021"), "{ev:?}");
+        assert_eq!((asked, date.as_str()), (1, "2/16/2021"), "{ev:?}");
+    }
+}
+
+/// Zoomed, a press on a drop-down list's arrow is on the arrow: it opens
+/// the list, then closes it, in the field entered.
+#[test]
+fn a_drop_down_arrow_when_zoomed() {
+    use crate::trigger_tests::{on_object, script, trigger};
+    for zoom in [50, 100, 200] {
+        let mut app = liste(1, ff::ARROW, "Six");
+        script(&mut app, 90, "x", "$$x & \"X\"", None);
+        on_object(
+            &mut app,
+            101,
+            trigger(fmp12::triggers::event::OBJECT_EXIT, 90),
+        );
+        app.win.zoom = zoom;
+        let mut h = run(app);
+        for open in [true, false, true] {
+            let at = h.get_by_label(controls::t("Show List")).rect().center();
+            let at = ui_tests::zoomed(&h.ctx) * at;
+            h.event(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: M::NONE,
+                });
+                h.run_steps(3);
+            }
+            h.run_steps(4);
+            assert_eq!(is_open(&h), open, "{zoom} %");
+            assert_eq!(h.state().m8.focus, Some(101), "{zoom} %");
+        }
+        let left = crate::trigger_tests::global(&h, "$$x");
+        assert_eq!(left, "", "{zoom} %: the field was left");
+    }
+}
+
+/// Undo and Redo after the field was left by a toolbar button do not bring
+/// the text back in another record.
+#[test]
+fn undo_after_a_field_left_by_the_toolbar() {
+    let mut h = typing_kinds(every_kind());
+    enter(&mut h, 102, 0);
+    retype(&mut h, "16/02/2021");
+    real_click(&mut h, toolbar::tx("Next record"));
+    for k in [Key::Z, Key::Y, Key::Z] {
+        ctrl(&mut h, k);
+    }
+    calc::functions::set_use_system_formats(false);
+    let days = values(&h, "Bills", "Ne");
+    assert_eq!(days, ["2/16/2021", "", ""]);
+}
+
+/// A line typed in a portal's empty row, then the record left at once: one
+/// line is made, for the bill it was typed in.
+#[test]
+fn a_new_line_left_by_the_toolbar_is_made_once() {
+    let mut h = typing_kinds(bills(3, 1, 3));
+    enter(&mut h, 111, 1);
+    typed(&mut h, "New");
+    real_click(&mut h, toolbar::tx("Next record"));
+    h.run_steps(5);
+    calc::functions::set_use_system_formats(false);
+    assert_eq!(values(&h, "Lines", "Item"), ["L1", "New"]);
+    assert_eq!(values(&h, "Lines", "BillId"), ["1", "1"]);
+    assert_eq!(shown(&mut h).1, "B2");
+}
+
+/// What an input method or a paste put in the field is kept once when the
+/// toolbar leaves it, and its triggers run once each, in their order.
+#[test]
+fn accents_and_a_paste_left_by_the_toolbar() {
+    use crate::trigger_tests::{global, on_object, script, trigger};
+    use fmp12::triggers::event;
+    for (o, put, field, want) in [
+        (
+            100,
+            egui::Event::Ime(egui::ImeEvent::Commit("é".into())),
+            "Nom",
+            "é",
+        ),
+        (
+            102,
+            egui::Event::Paste("16/02/2021".into()),
+            "Ne",
+            "2/16/2021",
+        ),
+    ] {
+        let mut app = every_kind();
+        for (id, ev, c) in [
+            (90, event::OBJECT_VALIDATE, "V"),
+            (91, event::OBJECT_SAVE, "S"),
+            (92, event::OBJECT_EXIT, "X"),
+        ] {
+            script(&mut app, id, "log", &format!("$$log & \"{c}\""), None);
+            on_object(&mut app, o, trigger(ev, id));
+        }
+        let mut h = typing_kinds(app);
+        enter(&mut h, o, 0);
+        h.key_press_modifiers(M::COMMAND, Key::A);
+        h.run_steps(1);
+        h.event(put);
+        h.run_steps(2);
+        real_click(&mut h, toolbar::tx("Next record"));
+        h.run_steps(10);
+        calc::functions::set_use_system_formats(false);
+        assert_eq!(values(&h, "Bills", field)[0], want);
+        assert_eq!(global(&h, "$$log"), "VSX", "{field}");
+        assert_eq!(h.state_mut().current_record(), Some(1));
+    }
+}

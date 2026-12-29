@@ -701,7 +701,12 @@ impl App {
             Mode::Find => self.requests_menu(),
             _ => self.records_menu(),
         });
-        let off = |keys: &str| with_keys(&own, keys).is_some_and(|i| !o.has(&i.act, keys));
+        // The way back to Browse stays: no menu of the set may be there in
+        // this mode, the standard ones included.
+        let back = |a: &Act| matches!(a, Act::Mode(Mode::Browse));
+        let off = |keys: &str| {
+            with_keys(&own, keys).is_some_and(|i| !back(&i.act) && !o.has(&i.act, keys))
+        };
         ctx.input_mut(|i| {
             i.events
                 .retain(|e| !shortcut(e).is_some_and(|keys| off(&keys)));
@@ -5312,6 +5317,13 @@ mod available_commands_tests {
             let b = h.get_by_label(toolbar::tx(b));
             assert!(b.accesskit_node().is_disabled());
         }
+        // Preview has no menu of this set's, but a way out.
+        h.state_mut().run_menu(&ctx, Act::Mode(Mode::Preview));
+        h.run_steps(3);
+        assert!(h.state().mode() == Mode::Preview);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::B);
+        h.run_steps(3);
+        assert!(h.state().mode() == Mode::Browse, "Ctrl+B leaves Preview");
         assert_eq!(
             (made, greyed),
             (0, true),

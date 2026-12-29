@@ -1250,6 +1250,29 @@ mod tests {
         assert!(!h.state().dirty);
     }
 
+    /// Logging in again refused by the user: not asked for at each frame,
+    /// nor is the edit sent again by itself; the next one asks again.
+    #[test]
+    fn logging_in_again_can_be_put_off() {
+        let expired = r#"{"messages":[{"code":"952","message":"Invalid FileMaker Data API token (*)"}],"response":{}}"#;
+        let (mut h, log, _) = hosted_shop_from(App::default(), (401, expired.into()));
+        type_over(&mut h, "Ada", "Bea");
+        assert!(h.state_mut().commit_then(|_| {}));
+        h.run_steps(6);
+        h.get_by_label(t("Cancel")).click();
+        h.run_steps(3);
+        let sent = log.lock().unwrap().len();
+        h.run_steps(20);
+        assert!(h.state().remote.dialog.is_none());
+        assert_eq!(log.lock().unwrap().len(), sent);
+        assert!(h.state().dirty, "the edit waits");
+        type_over(&mut h, "Bea", "Cleo");
+        assert!(h.state_mut().commit_then(|_| {}));
+        h.run_steps(6);
+        assert!(h.state().remote.dialog.is_some());
+        assert_eq!(patches(&log).len(), 2);
+    }
+
     #[test]
     fn open_remote_browse_edit_refuse() {
         let (Ok(url), Ok(account), Ok(password)) = (

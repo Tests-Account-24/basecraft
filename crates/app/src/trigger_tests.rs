@@ -69,7 +69,7 @@ fn on_layout(app: &mut App, t: Trigger) {
     d.triggers.layouts.entry(l).or_default().push(t);
 }
 
-fn global(h: &Harness<'_, App>, var: &str) -> String {
+pub(crate) fn global(h: &Harness<'_, App>, var: &str) -> String {
     let g = &h.state().engine.as_ref().unwrap().session.globals;
     g.get(&(var.to_lowercase(), 1))
         .map(|v| v.to_text())
@@ -656,7 +656,7 @@ fn clearing_an_empty_field_is_not_a_change() {
 
 /// Script `sid`: `$$<var>` + 1, « Yes » / « No », then
 /// Exit Script [ Yes was chosen ].
-fn asker(app: &mut App, sid: u32, var: &str) {
+pub(crate) fn asker(app: &mut App, sid: u32, var: &str) {
     script(
         app,
         sid,

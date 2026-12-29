@@ -147,7 +147,7 @@ pub fn draw(
 ) -> Option<Action> {
     let resp = ui.interact(r, id(ui, target), Sense::click());
     let pass = ui.ctx().cumulative_pass_nr();
-    let visible = painter.clip_rect().intersect(r);
+    let visible = crate::phone::to_global(ui) * painter.clip_rect().intersect(r);
     let id = shown_id(ui.ctx());
     ui.ctx().data_mut(|d| {
         let s = d.get_temp_mut_or_default::<Shown>(id);

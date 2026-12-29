@@ -942,11 +942,32 @@ fn docs_app() -> (App, u32, u32) {
 /// into it; dropped elsewhere it is opened, as before.
 #[test]
 fn drop_file_on_container_inserts_it() {
-    let (app, t, c) = docs_app();
+    for zoom in [100, 200] {
+        drop_file_at(zoom);
+    }
+}
+
+/// The layout's place on the screen (what accessibility bounds leave out).
+pub(crate) fn zoomed(ctx: &egui::Context) -> egui::emath::TSTransform {
+    let layers: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+    let mut all = (layers.into_iter()).filter_map(|l| ctx.layer_transform_to_global(l));
+    all.next().unwrap_or_default()
+}
+
+fn drop_file_at(zoom: u32) {
+    let (mut app, t, c) = docs_app();
+    app.win.zoom = zoom;
     let mut h = harness_for(app);
     h.run_steps(3);
-    let shown = container::shown(&h.ctx);
-    let (r, _) = shown.first().copied().expect("the container is drawn");
+    let origin: egui::Pos2 = (h.ctx)
+        .data(|d| d.get_temp(egui::Id::NULL.with("bc_browse_origin")))
+        .unwrap();
+    // (`docs_app`'s object, 10 pt into the body.)
+    let a = h.state();
+    let l = &a.doc.as_ref().unwrap().layouts[a.layout];
+    let b = &l.objects.iter().find(|o| o.id == 100).unwrap().bounds;
+    let min = origin + egui::vec2(b.left as f32, b.top as f32);
+    let r = zoomed(&h.ctx) * egui::Rect::from_min_size(min, egui::vec2(200.0, 100.0));
     let file = || -> egui::DroppedFileHandle {
         std::sync::Arc::new(Dropped("note.txt".into(), b"hello".to_vec()))
     };
