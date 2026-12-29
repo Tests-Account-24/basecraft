@@ -2910,7 +2910,14 @@ impl App {
         };
         let layout = layout;
         if mode == Mode::Preview {
-            self.pages = preview::draw(ui, doc, &layout, &found, &sort, self.page);
+            let table = view == View::Table;
+            let layout = if table {
+                self.table_on_paper(t, &layout)
+            } else {
+                layout
+            };
+            let Some(doc) = self.doc.as_ref() else { return };
+            self.pages = preview::draw(ui, doc, &layout, table, &found, &sort, self.page);
             self.page = self.page.min(self.pages.saturating_sub(1));
             return;
         }
@@ -4592,6 +4599,9 @@ impl script::Host for AppHost<'_> {
         let Some(l) = self.db.layouts.iter().find(|l| l.id == w.layout) else {
             return 1;
         };
+        // (The columns make no difference to the count.)
+        let table = (w.view == View::Table).then(|| views::paper_rows(l));
+        let l = table.as_ref().unwrap_or(l);
         let sort: Vec<(u32, engine::Order)> = w
             .sort
             .iter()
