@@ -848,8 +848,12 @@ pub fn run(d: &mut Doc, args: &[String]) -> Res<Json> {
     }
 }
 
-/// `new-file <out> [--table Name]`: a new, empty database.
+/// `new-file <out> [--table Name]`: a new, empty database, never in the
+/// place of a file.
 pub fn new_file(out: &str, table: &str) -> Res<Json> {
+    if std::path::Path::new(out).exists() {
+        return Err(format!("{out}: already there"));
+    }
     let bytes = fmp12::schema_edit::new_file(table).map_err(|e| e.to_string())?;
     fmstore::session::write_atomic(std::path::Path::new(out), &bytes)
         .map_err(|e| format!("{out}: {e}"))?;

@@ -396,7 +396,11 @@ impl Database {
     fn followed<T: Kept>(&self, (was, x): Slot<T>, tb: &Table, field: u32) -> Option<Slot<T>> {
         let written: BTreeSet<usize> = tb.records.since(was)?.collect();
         let mut x = x;
-        // (With none, reading every record stays right.)
+        // None could be made of the older records (one was being typed in):
+        // asked again.
+        if matches!(x, Some(None)) {
+            return None;
+        }
         if let Some(Some(x)) = &mut x {
             let x = Arc::make_mut(x);
             for r in written {

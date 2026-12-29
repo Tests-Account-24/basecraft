@@ -8,6 +8,8 @@
 //!
 //! Written to the file on OK, through `fmstore`.
 
+use std::path::{Path, PathBuf};
+
 use eframe::egui;
 use eframe::egui::Color32;
 
@@ -41,7 +43,86 @@ pub fn shown(folder: &str) -> String {
     )
 }
 
+/// Reads the container files the database `db`, the file `path`, keeps
+/// outside: in its own folder and those the user agreed to for it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_outside(db: &mut engine::Database, path: &Path) {
+    let agreed = crate::prefs::get().container_folders;
+    let own = agreed.iter().filter_map(|l| l.split_once('\t'));
+    db.container_folders = own
+        .filter(|(f, _)| Path::new(f) == path)
+        .map(|(_, d)| d.into())
+        .collect();
+    if let Some(dir) = path.parent() {
+        db.read_external_containers(dir);
+    }
+}
+
 impl App {
+    /// The file open keeps container files in folders outside its own that
+    /// the user has not agreed to: asked before anything is read there.
+    pub(crate) fn container_question(&mut self, ctx: &egui::Context) {
+        if !self.messages.is_empty() || self.security.login.is_some() {
+            return;
+        }
+        let Some(folders) = &self.container_ask else {
+            return;
+        };
+        let (mut yes, mut no) = (false, false);
+        egui::Modal::new(egui::Id::NULL.with("container_folders")).show(ctx, |ui| {
+            ui.set_max_width(480.0);
+            ui.heading(l("Fichiers de conteneurs", "Container files"));
+            ui.label(l(
+                "Ce fichier conserve des fichiers de conteneurs hors de son dossier :",
+                "This file keeps container files outside its own folder:",
+            ));
+            // ponytail: ten at most are asked about at once, the others
+            // at the next opening.
+            for f in folders {
+                ui.monospace(f.display().to_string());
+            }
+            ui.label(l(
+                "N'autorisez que des dossiers que vous connaissez. Un dossier d'un autre ordinateur reçoit votre identification Windows. Sans autorisation, ces fichiers ne sont pas affichés, leurs liens sont conservés et les nouveaux fichiers sont stockés dans la base de données.",
+                "Allow only folders you know. A folder on another computer receives your Windows sign-in. Without it these files are not shown, their links are kept, and new files are stored in the database.",
+            ));
+            no = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            ui.horizontal(|ui| {
+                yes = ui.button(l("Autoriser", "Allow")).clicked();
+                no |= ui.button(l("Ne pas autoriser", "Don't Allow")).clicked();
+            });
+        });
+        if !(yes || no) {
+            return;
+        }
+        let folders = self.container_ask.take().unwrap_or_default();
+        if yes {
+            self.agree_container_folders(folders);
+        }
+    }
+
+    /// The user chose or allowed `folders` for the open file's containers:
+    /// remembered for this file, and read.
+    fn agree_container_folders(&mut self, folders: Vec<PathBuf>) {
+        let Some(d) = self.doc.as_mut() else { return };
+        if let Some(path) = &d.path {
+            let mut p = crate::prefs::get();
+            for f in &folders {
+                let line = format!("{}\t{}", path.display(), f.display());
+                // One line of the settings file, or for this session only.
+                let one = line.chars().filter(|c| c.is_control()).count() == 1;
+                if one && !p.container_folders.contains(&line) {
+                    p.container_folders.push(line);
+                }
+            }
+            crate::prefs::set(p);
+        }
+        d.db.container_folders.extend(folders);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = d.path.as_deref().and_then(Path::parent) {
+            d.db.read_external_containers(dir);
+        }
+    }
+
     /// File › Manage › Containers…: the dialog on the open file.
     pub(crate) fn open_containers(&mut self) {
         if self.remote_refuses(l("Gérer les conteneurs", "Manage Containers")) {
@@ -135,7 +216,8 @@ impl App {
         let old = fmstore::containers::base_folder(&b).unwrap_or_default();
         let new = dl.folder.clone().unwrap_or_default();
         let mut changed = false;
-        if new != old {
+        let changed_base = new != old;
+        if changed_base {
             if let Err(e) = fmstore::containers::set_base_folder(&mut b, dl.folder.as_deref(), lay)
             {
                 self.error = Some(e.to_string());
@@ -162,6 +244,14 @@ impl App {
                 d.file = f;
                 d.db.base_folder = new;
                 self.dirty = true;
+                // The base folder typed here is the user's own choice.
+                let dir = d.path.as_deref().and_then(Path::parent);
+                let dir = dir.unwrap_or(Path::new(""));
+                let base = d.db.container_base(dir);
+                let inside = std::path::absolute(dir).is_ok_and(|dir| base.starts_with(dir));
+                if changed_base && !inside {
+                    self.agree_container_folders(vec![base]);
+                }
             }
             Err(e) => self.error = Some(e.to_string()),
         }
@@ -401,5 +491,62 @@ mod tests {
         h.get_by_label("OK").click();
         h.run_steps(2);
         assert_eq!(file(&h).0, "");
+    }
+
+    /// A file whose base folder lies elsewhere on the disk: asked at
+    /// opening, nothing read before; refused, asked again next time;
+    /// allowed, read, and not asked again for this file.
+    #[test]
+    fn a_container_folder_elsewhere_is_asked_about() {
+        const FIX: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../fmp12/tests/fixtures/secure/plain/sec.fmp12"
+        );
+        let root = std::env::temp_dir().join(format!("basecraft-elsewhere-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, elsewhere) = (root.join("db"), root.join("elsewhere"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let base = format!("{}/", elsewhere.display()).replace('\\', "/");
+        // The fixture, its container files moved to `elsewhere`.
+        let file = fmp12::File::open(FIX).unwrap();
+        let mut db = engine::Database::load(&file).unwrap();
+        db.read_external_containers(Path::new(FIX).parent().unwrap());
+        db.base_folder.clone_from(&base);
+        db.container_folders = vec![db.container_base(&dir)];
+        assert!(!db.write_external_containers(&dir).unwrap().is_empty());
+        let mut b = file.bytes().to_vec();
+        fmstore::containers::set_base_folder(&mut b, Some(&base), Default::default()).unwrap();
+        let path = dir.join("sec.fmp12");
+        std::fs::write(&path, b).unwrap();
+
+        let mut h = harness_for(App::default());
+        let count = |db: &engine::Database| {
+            let all = db.tables[0].containers.values();
+            all.filter(|s| s.external_data.is_some()).count()
+        };
+        let whole = count(&db);
+        assert!(whole > 0);
+        let read = |h: &egui_kittest::Harness<'_, App>| count(&h.state().doc.as_ref().unwrap().db);
+        let open = |h: &mut egui_kittest::Harness<'_, App>| {
+            h.state_mut().load_path(&path);
+            h.run_steps(3);
+        };
+        let title = l("Fichiers de conteneurs", "Container files");
+        open(&mut h);
+        h.get_by_label(title);
+        h.get_by_label(&db.container_base(&dir).display().to_string());
+        assert_eq!(read(&h), 0);
+        h.get_by_label(l("Ne pas autoriser", "Don't Allow")).click();
+        h.run_steps(3);
+        assert!(h.query_by_label(title).is_none());
+        assert_eq!(read(&h), 0);
+        open(&mut h);
+        h.get_by_label(l("Autoriser", "Allow")).click();
+        h.run_steps(3);
+        assert_eq!(read(&h), whole);
+        open(&mut h);
+        assert!(h.query_by_label(title).is_none());
+        assert_eq!(read(&h), whole);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

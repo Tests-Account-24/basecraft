@@ -56,6 +56,11 @@
 //! on stdin after a prompt (the password is never printed). Saving it
 //! writes it encrypted again with the same password.
 //!
+//! Container files a database keeps outside its own folder (a full path, a
+//! share) are read and written only in the folders given with
+//! `--container-folder DIR` (also for `mcp`); the others are named in a
+//! warning, and their links are kept.
+//!
 //! `--remote https://host/Database --account A --password-env VAR` runs
 //! `info`, `records`, `find`, `new`, `set`, `delete` and `run-script` on a
 //! file hosted by FileMaker Server, through its Data API (`hosted.rs`).
@@ -131,7 +136,14 @@ impl Doc {
         let mut db = db;
         // Container files kept in open external storage next to the file.
         if let Some(dir) = std::path::Path::new(path).parent() {
+            db.container_folders = CONTAINER_FOLDERS.get().cloned().unwrap_or_default();
             db.read_external_containers(dir);
+            for f in db.outside_container_folders(dir) {
+                eprintln!(
+                    "warning: {path}: container files in {} are not read (outside the file's folder; allow it with --container-folder)",
+                    f.display()
+                );
+            }
         }
         // Criteria are read, and scripts run, in the file's formats.
         // ponytail: one for the process, the last file opened's.
@@ -329,6 +341,10 @@ impl Doc {
         Ok(json!({ "saved": out }))
     }
 }
+
+/// `--container-folder`: folders outside a file's own where it may keep
+/// container files, in full.
+static CONTAINER_FOLDERS: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
 
 /// `--encryption-password`: prompt for it when the variable is not set.
 static ASK_ENCRYPTION_PASSWORD: std::sync::atomic::AtomicBool =
@@ -924,6 +940,16 @@ fn main_inner() -> Res<Json> {
         args.remove(i);
         ASK_ENCRYPTION_PASSWORD.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    let mut folders = Vec::new();
+    while let Some(i) = args.iter().position(|a| a == "--container-folder") {
+        args.remove(i);
+        if i == args.len() {
+            return Err("--container-folder needs a folder".into());
+        }
+        let f = args.remove(i);
+        folders.push(std::path::absolute(&f).map_err(|e| format!("{f}: {e}"))?);
+    }
+    let _ = CONTAINER_FOLDERS.set(folders);
     // A file hosted by FileMaker Server (`hosted.rs`).
     if let Some(c) = hosted::conn(&mut args, login.as_ref())? {
         let (cmd, rest) = args.split_first().ok_or("usage: basecraft-cli <command> --remote https://host/Database --account A --password-env VAR …")?;

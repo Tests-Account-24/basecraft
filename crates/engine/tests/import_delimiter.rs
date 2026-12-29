@@ -14,7 +14,6 @@ fn rows(format: Format, text: &str, delimiter: Option<char>) -> Vec<Vec<String>>
 /// A double quote inside an unquoted value is data: the rows after it stay
 /// rows (as the same text with commas, read with no chosen delimiter).
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn quote_inside_a_value_keeps_the_following_rows() {
     let plain = rows(
         Format::Csv,
@@ -32,7 +31,6 @@ fn quote_inside_a_value_keeps_the_following_rows() {
 
 /// A blank line is no record, with a chosen delimiter as without.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn blank_line_is_no_record() {
     let plain = rows(Format::Csv, "a,1\n\nb,2\n", None);
     assert_eq!(plain.len(), 2, "{plain:?}");
@@ -43,7 +41,6 @@ fn blank_line_is_no_record() {
 /// IO-01 §2.3: in tab-separated text quotes are data; choosing the tab as
 /// the delimiter keeps them.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn tab_text_keeps_its_quotes() {
     let plain = rows(Format::Tab, "\"j4 quoted\"\tx\n", None);
     assert_eq!(plain, [["\"j4 quoted\"", "x"]]);

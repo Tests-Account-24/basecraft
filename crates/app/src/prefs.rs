@@ -155,6 +155,9 @@ pub struct Prefs {
     /// Edit › Spelling › Select Dictionaries: the main dictionary, a word
     /// list file (empty: none installed).
     pub dictionary: String,
+    /// Folders outside a file's own where the user agreed that it keeps
+    /// container files: the file, a tab, the folder.
+    pub container_folders: Vec<String>,
     /// Other settings by key (`name=value` lines), kept as written.
     pub extra: BTreeMap<String, String>,
 }
@@ -222,6 +225,7 @@ impl Default for Prefs {
             recent: Vec::new(),
             favorites: Vec::new(),
             dictionary: String::new(),
+            container_folders: Vec::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -255,6 +259,9 @@ impl Prefs {
         if !self.dictionary.is_empty() {
             s += &format!("dictionary={}\n", self.dictionary);
         }
+        for r in &self.container_folders {
+            s += &format!("container_folder={r}\n");
+        }
         for (k, v) in &self.extra {
             s += &format!("{k}={v}\n");
         }
@@ -283,6 +290,7 @@ impl Prefs {
                 "recent" => p.recent.push(v.to_string()),
                 "favorite" => p.favorites.push(v.to_string()),
                 "dictionary" => p.dictionary = v.to_string(),
+                "container_folder" => p.container_folders.push(v.to_string()),
                 _ => {
                     p.extra.insert(k.into(), v.into());
                 }
@@ -848,6 +856,7 @@ mod tests {
             recent: vec!["C:\\a.fmp12".into(), "/b/c.fmp12".into()],
             favorites: vec!["/d.fmp12".into()],
             dictionary: "C:\\words.txt".into(),
+            container_folders: vec!["C:\\a.fmp12\tD:\\files".into()],
             extra: [("https_tunnel".into(), "true".into())].into(),
         };
         assert_eq!(Prefs::from_text(&p.to_text()), p);

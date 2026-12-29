@@ -77,14 +77,23 @@ impl Database {
 
     /// Stored runs `s` as styled text for a calculation.
     pub fn styled_value(&self, s: &Styled) -> Value {
-        let n = s.text.chars().count();
+        // Where each character starts, and the end: the text is walked once.
+        let at: Vec<usize> = (s.text.char_indices().map(|c| c.0))
+            .chain([s.text.len()])
+            .collect();
+        let n = at.len() - 1;
+        // The runs are the file's: one never starts before the last ended.
+        let mut done = 0;
         let runs: Vec<Run> = s
             .chars
             .iter()
             .enumerate()
             .map(|(k, (start, c))| {
                 let end = s.chars.get(k + 1).map_or(n, |r| r.0 as usize).min(n);
-                let text = s.text.chars().take(end).skip(*start as usize).collect();
+                let start = (*start as usize).clamp(done, n);
+                let end = end.max(start);
+                done = end;
+                let text = s.text[at[start]..at[end]].to_string();
                 let mut f = Format {
                     font: c
                         .has(mask::FONT)

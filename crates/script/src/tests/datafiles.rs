@@ -95,6 +95,7 @@ pub(super) fn host(name: &str) -> FileHost {
         disk: Disk {
             folder: Some(folder(name)),
             confirmed: Vec::new(),
+            open: Vec::new(),
         },
         asked: Vec::new(),
         ui: Vec::new(),
@@ -1492,7 +1493,6 @@ fn scr24_save_records_as_snapshot_link() {
 /// that table (all of them: nothing has narrowed its found set) that match
 /// are updated, the other rows are added; none is added twice.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn import_update_into_another_table_matches_its_records() {
     let mut h = host("othertable-update");
     let db = &mut h.h.db;
@@ -1532,7 +1532,6 @@ fn import_update_into_another_table_matches_its_records() {
 /// was not read (it is not beside the database): nothing to export, so an
 /// error, and the file already at the stored path stays.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn export_field_contents_of_an_unread_outside_file_writes_nothing() {
     const DOC: u32 = 90;
     let mut h = host("efc-outside");

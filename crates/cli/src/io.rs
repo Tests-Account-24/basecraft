@@ -311,6 +311,7 @@ pub fn print_pdf(d: &Doc, layout: &str, o: &Opts) -> Res<Json> {
     };
     let (bytes, pages) =
         print::pdf_from(&d.db, &charts, l.id, &found, &sort, &paper, None, &print)?;
+    d.not_itself(out)?;
     std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
     Ok(json!({ "path": out, "pages": pages, "records": found.len(), "layout": l.name }))
 }
@@ -691,5 +692,21 @@ mod tests {
         assert_eq!(r["pages"], 1);
         assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `new-file` and `print-pdf` never take the place of a database.
+    #[test]
+    fn a_database_is_never_replaced_by_an_output() {
+        let dir = std::env::temp_dir().join(format!("basecraft-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("db.fmp12").to_str().unwrap().to_string();
+        crate::schema::new_file(&p, "People").unwrap();
+        let was = std::fs::read(&p).unwrap();
+        assert!(crate::schema::new_file(&p, "Other").is_err());
+        let mut d = Doc::open(&p, None).unwrap();
+        let layout = d.db.layouts[0].name.clone();
+        assert!(run(&mut d, "print-pdf", &args(&[&layout, "-o", &p])).is_err());
+        assert!(std::fs::read(&p).unwrap() == was);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

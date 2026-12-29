@@ -572,6 +572,10 @@ fn net03_file_urls() {
             ("f.txt".into(), "file-ok é".as_bytes().to_vec())
         );
     }
+    // A host without files (CLI, MCP) refuses it as the other file steps.
+    let mut bare = TestHost::new(PEOPLE);
+    let step = fetch(&format!("file:/{p}"), "", true);
+    assert_eq!(e.run_step(&mut bare, &step).last_error, 3);
     let missing = format!("file:/{}", p.replace("f.txt", "nope.txt"));
     assert_eq!(run(&mut e, &mut h, fetch(&missing, "", true)), 1631);
     assert_eq!(

@@ -591,8 +591,31 @@ fn reassembly() {
     assert_eq!(&s[15..19], &[0x07, 0x01, 0x03, 0xE8]);
     assert_eq!(slice_key(127), Ok(vec![0x7F]));
     assert_eq!(slice_key(128), Ok(vec![0x80, 0x00]));
-    assert_eq!(slice_key(128 + 0x7FFF), Ok(vec![0xFF, 0xFF]));
-    assert_eq!(slice_key(128 + 0x8000), Err(EncodeError::KeyOverflow));
+    // STO-04 §2.5: slice numbers are key numbers.
+    assert_eq!(slice_key(16_511), Ok(vec![0xBF, 0xFF]));
+    assert_eq!(slice_key(16_512), Ok(vec![0xC0, 0, 0]));
+    assert_eq!(slice_key(16_512 + 0x40_0000), Err(EncodeError::KeyOverflow));
+
+    // A 17 MB value joins again, also with the two-byte keys (`C000`…)
+    // BaseCraft 0.1.2 wrote from slice 16 512 on.
+    let big = filler(17_000_000);
+    let events = ok(slice_value(&big, SliceHeader::Length));
+    for old in [false, true] {
+        let mut view = std::collections::BTreeMap::new();
+        for (n, e) in events.iter().enumerate() {
+            let Event::Value { key, value, .. } = e else {
+                panic!("a value")
+            };
+            let key = match old && n >= 16_512 {
+                true => (0x8000 + (n - 128) as u16).to_be_bytes().to_vec(),
+                false => key.clone(),
+            };
+            view.insert(vec![key], value.clone());
+        }
+        fmstore::stream::join_slices(&mut view);
+        assert_eq!(view.len(), 1, "old keys: {old}");
+        assert!(view[&vec![vec![0]]] == big, "old keys: {old}");
+    }
 
     // A damaged stream is reported with its page.
     let (mut f, _) = file_with(&[push(&[1]), val(&[1], &[1])]);

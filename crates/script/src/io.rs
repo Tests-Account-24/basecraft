@@ -728,7 +728,12 @@ impl Engine {
         let found = if tid == table {
             host.window().found.to_vec()
         } else {
-            Vec::new()
+            // ponytail: another table's found set is every record the
+            // account may view, not the one its own windows have.
+            let db = host.db();
+            let n = db.table(tid).map_or(0, |t| t.records.len());
+            let view = |r: &usize| db.can(engine::Action::View, tid, Some(*r));
+            (0..n).filter(view).collect()
         };
         let foreign = host.db().foreign(tid).is_some();
         let mut rep = engine::import::Report::default();
@@ -891,6 +896,10 @@ impl Engine {
                     Ok(d) => d,
                     Err(e) => return Some(Err(e)),
                 }
+            }
+            // Kept outside the database, and its file was not read there.
+            Value::Container(c) if c.data.is_empty() && !c.name.is_empty() => {
+                return Some(Err(crate::files::FILE_MISSING));
             }
             Value::Container(c) => c.data,
             _ => utf16_text(&text),

@@ -17,7 +17,7 @@ use fmstore::runtime::FileSystem;
 use fmstore::textio::FolderOptions;
 
 use crate::charset::{self, Charset};
-use crate::export::{Format, GROUP_SEPARATOR, VERTICAL_TAB};
+use crate::export::{Format, GROUP_SEPARATOR};
 use crate::external::converted;
 use crate::{Database, Enter, Rule, rep_key, repetitions, stored_text};
 
@@ -39,15 +39,12 @@ pub fn read_rows_in(
     delimiter: Option<char>,
 ) -> Result<Vec<Vec<String>>, String> {
     let text = || charset::decode(bytes, cs);
-    let vt = |s: &str| s.replace(VERTICAL_TAB, "\r");
-    let delimited = |d: char| {
-        csv(&text(), d)
-            .into_iter()
-            .map(|r| r.iter().map(|c| vt(c)).collect())
-            .collect()
-    };
     match (format, delimiter) {
-        (Format::Csv | Format::Merge | Format::Tab, Some(d)) => Ok(delimited(d)),
+        (Format::Csv | Format::Merge | Format::Tab, Some(d)) => {
+            // IO-01 §2.3: quotes are data in tab-separated text.
+            let quotes = (format, d) != (Format::Tab, '\t');
+            Ok(fmstore::textio::parse_with(&text(), d, quotes))
+        }
         (Format::Csv, None) => Ok(fmstore::textio::parse(
             &text(),
             fmstore::textio::Format::Csv,
@@ -277,45 +274,6 @@ pub fn fmp12_rows(
     let of = |&f: &_| t.field(f).filter(|f| readable(&src, t, f));
     let fields: Vec<Option<&crate::Field>> = from.fields.iter().map(of).collect();
     Ok(source_table(&src, t, &fields, locale))
-}
-
-/// Values separated by `delim` (comma-separated values): quoted values may
-/// hold the delimiter, doubled quotes and line breaks; records end with CR,
-/// LF or CR LF.
-fn csv(s: &str, delim: char) -> Vec<Vec<String>> {
-    let mut rows = Vec::new();
-    let mut row = Vec::new();
-    let mut cell = String::new();
-    let mut quoted = false;
-    let mut chars = s.chars().peekable();
-    let mut any = false;
-    while let Some(c) = chars.next() {
-        any = true;
-        match (quoted, c) {
-            (true, '"') if chars.peek() == Some(&'"') => {
-                chars.next();
-                cell.push('"');
-            }
-            (true, '"') => quoted = false,
-            (true, c) => cell.push(c),
-            (false, '"') => quoted = true,
-            (false, c) if c == delim => row.push(std::mem::take(&mut cell)),
-            (false, '\r' | '\n') => {
-                if c == '\r' && chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
-                row.push(std::mem::take(&mut cell));
-                rows.push(std::mem::take(&mut row));
-                any = false;
-            }
-            (false, c) => cell.push(c),
-        }
-    }
-    if any {
-        row.push(cell);
-        rows.push(row);
-    }
-    rows
 }
 
 /// Which field each source column goes to.

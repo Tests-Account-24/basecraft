@@ -183,6 +183,9 @@ fn normalize(p: &Path) -> PathBuf {
 pub struct Disk {
     pub folder: Option<PathBuf>,
     pub confirmed: Vec<PathBuf>,
+    /// The databases open in windows: a script does not write over, delete
+    /// or rename one.
+    pub open: Vec<PathBuf>,
 }
 
 impl Disk {
@@ -193,6 +196,9 @@ impl Disk {
     /// A path the script may write: inside the folder or confirmed.
     fn writable(&self, fm: &str) -> Result<PathBuf, u32> {
         let (p, inside) = self.path(fm)?;
+        if (self.open.iter()).any(|q| fmstore::session::same_file(q, &p)) {
+            return Err(FILE_WRITE);
+        }
         if inside || self.confirmed.contains(&p) {
             Ok(p)
         } else {
@@ -330,5 +336,31 @@ mod tests {
             candidates("\r file:a \n\nfile:b").collect::<Vec<_>>(),
             ["file:a", "file:b"]
         );
+    }
+
+    /// A database open in a window is not written over, deleted or renamed
+    /// by a script; the files beside it are.
+    #[test]
+    fn an_open_database_is_left_alone() {
+        let dir = std::env::temp_dir().join(format!("basecraft-inuse-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["db.fmp12", "a.txt"] {
+            std::fs::write(dir.join(f), f).unwrap();
+        }
+        let disk = Disk {
+            folder: Some(dir.clone()),
+            confirmed: Vec::new(),
+            open: vec![dir.join("db.fmp12")],
+        };
+        let used = Err(FILE_WRITE);
+        assert_eq!(disk.write("file:db.fmp12", b"x", false), used);
+        assert_eq!(disk.write_at("file:db.fmp12", 0, b"x"), used);
+        assert_eq!(disk.target("file:sub/../db.fmp12", false).err(), used.err());
+        assert_eq!(disk.delete("file:db.fmp12"), used);
+        assert_eq!(disk.rename("file:db.fmp12", "file:c"), used);
+        assert_eq!(disk.rename("file:a.txt", "file:db.fmp12"), used);
+        assert_eq!(std::fs::read(dir.join("db.fmp12")).unwrap(), b"db.fmp12");
+        assert_eq!(disk.write("file:a.txt", b"x", false), Ok(()));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

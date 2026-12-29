@@ -521,6 +521,25 @@ fn save_edits(
         // Drop what is regenerated; keep other non-field keys of edited
         // records (key 252, the modification count, is written below).
         let mut kept_meta: BTreeMap<u32, BTreeMap<Vec<u8>, Vec<u8>>> = BTreeMap::new();
+        let edited = |e: &Entry| -> Option<u32> {
+            let at = e.path.len() >= 3
+                && e.path[0] == tp
+                && e.path.get(1).and_then(|x| crate::path_int(x)) == Some(5);
+            let r = key_int(e.path.get(2).filter(|_| at)?)?;
+            new(&r).is_some().then_some(r)
+        };
+        let mut olds: BTreeMap<u32, BTreeMap<_, _>> = BTreeMap::new();
+        for e in &entries {
+            if let Some(r) = edited(e)
+                && let Some((k, v)) = entry_item(e)
+            {
+                olds.entry(r).or_default().insert(k, v);
+            }
+        }
+        let unread: BTreeMap<u32, BTreeSet<Vec<u8>>> = olds
+            .into_iter()
+            .filter_map(|(r, old)| Some((r, unread_keys(&old, table, new(&r)?))))
+            .collect();
         entries.retain(|e| {
             // Compare spelled elements: a TO reference `D0 00 02` also reads as 130.
             let int = |i: usize| e.path.get(i).and_then(|x| crate::path_int(x));
@@ -537,6 +556,12 @@ fn save_edits(
                             .and_then(|x| key_int(x))
                             .filter(|r| changed.contains(r)) =>
                     {
+                        if let Some(keys) = unread.get(&r)
+                            && let Some((k, _)) = entry_item(e)
+                            && k.full.get(3).is_some_and(|k| keys.contains(k))
+                        {
+                            return true;
+                        }
                         if e.path.len() == 3
                             && new(&r).is_some()
                             && let Some((k, v)) = entry_item(e)
@@ -689,7 +714,14 @@ fn save_in_place(
             }
             let mut count = 0;
             let mut kept_meta: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+            let old: BTreeMap<_, _> = old.into_iter().collect();
+            let unread = new.as_ref().map(|n| unread_keys(&old, table, n));
             for (k, v) in old {
+                if let (Some(keys), Some(at)) = (&unread, k.full.get(3))
+                    && keys.contains(at)
+                {
+                    continue;
+                }
                 let key = (k.kind == fmstore::tree::ItemKind::Value && k.full.len() == 4)
                     .then(|| k.full[3].as_slice());
                 if key == Some(&[252]) {
@@ -789,6 +821,39 @@ fn save_in_place(
         fmstore::index::update_indexes(&mut out, e.table.id, &ids, Layout::default()).ok()?;
     }
     Some(out)
+}
+
+/// The keys of an edited record (its items `old`, full keys from the table
+/// on) that stay as they are, with all they hold: the value of a field that
+/// could not be read, which `values` lacks, and a long value under a key
+/// that stays ([`schema::kept_key`]).
+fn unread_keys(
+    old: &BTreeMap<fmstore::tree::ItemKey, Vec<u8>>,
+    table: &schema::Table,
+    values: &BTreeMap<u32, String>,
+) -> BTreeSet<Vec<u8>> {
+    let mut keep = BTreeSet::new();
+    let mut read = None;
+    for (k, v) in old {
+        let Some(raw) = k.full.get(3).filter(|raw| !keep.contains(*raw)) else {
+            continue;
+        };
+        if let Some(f) = schema::value_key(raw, table) {
+            if v.is_empty() || values.get(&f).is_some_and(|v| !v.is_empty()) {
+                continue;
+            }
+            // Emptied by the edit, or never read.
+            let (n, rep) = schema::split_rep_key(f);
+            let rec = read.get_or_insert_with(|| fmstore::record::record_of(old, &k.full[..3]));
+            let was = |n: u16| rec.fields.get(&n)?.get(&u16::try_from(rep).ok()?);
+            if u16::try_from(n).ok().and_then(was).is_none() {
+                keep.insert(raw.clone());
+            }
+        } else if k.full.len() > 4 && schema::kept_key(raw, table).as_ref() == Some(raw) {
+            keep.insert(raw.clone());
+        }
+    }
+    keep
 }
 
 /// The leaf item an entry of this writer encodes (its key spelled as in
@@ -2118,6 +2183,58 @@ mod tests {
             assert_eq!(get(short, 200), Some(encode_text("hidden")));
             assert_eq!(get(short, 201), Some(encode_text("hidden 2")));
             assert_eq!(read(&File::from_bytes(out).unwrap()), now);
+        }
+    }
+
+    /// A value that cannot be read, and a long one of a repetition the
+    /// field no longer has, stay whole when another field is edited; one
+    /// typed in its place replaces it.
+    #[test]
+    fn values_not_read_survive_an_edit() {
+        use crate::schema_edit::{Editor, FieldSpec};
+        use fmstore::tree::ItemKey;
+        let new = crate::schema_edit::new_file("T").unwrap();
+        let mut ed = Editor::open(&File::from_bytes(new).unwrap()).unwrap();
+        let t = ed.table_id("T").unwrap();
+        let mut add = |name: &str| {
+            let spec = FieldSpec::new(name, schema::DataType::Text);
+            ed.add_field(t, &spec).unwrap()
+        };
+        let (a, b) = (add("A"), add("B"));
+        let f = File::from_bytes(ed.finish().unwrap()).unwrap();
+        let rec = Values::from([(a, "1".into())]);
+        let none = BTreeMap::new();
+        let mut base = save_records_in(&f, &[(t, [(1, rec)].into())].into(), &none, true).unwrap();
+        let mut put = BTreeMap::new();
+        // A header with a third word no form has, and a hidden repetition.
+        for (k, last) in [(vec![b as u8], 9u8), (vec![b as u8, 3], 4)] {
+            let at = vec![path_elem(t), vec![5], vec![1], k];
+            let v = |k: u8| ItemKey::value([at.clone(), vec![vec![k]]].concat());
+            put.insert(ItemKey::marker(at.clone()), Some(vec![]));
+            put.insert(v(0), Some(vec![0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, last]));
+            put.insert(v(1), Some(encode_text("é")));
+        }
+        fmstore::update::apply(&mut base, &put, Default::default()).unwrap();
+        let base = File::from_bytes(base).unwrap();
+        for in_place in [true, false] {
+            let save = |rec: Values| {
+                let data = [(t, [(1, rec)].into())].into();
+                let out = save_records_in(&base, &data, &none, in_place).unwrap();
+                let all = fmstore::tree::scan_items(&out).unwrap();
+                all.into_iter().collect::<BTreeMap<_, _>>()
+            };
+            let items = save(Values::from([(a, "2".into())]));
+            for (k, v) in &put {
+                assert_eq!(items.get(k), v.as_ref(), "{k:?} {in_place}");
+            }
+            let items = save(Values::from([(a, "2".into()), (b, "new".into())]));
+            let at = |k: &[&[u8]]| {
+                let rec = [path_elem(t), vec![5], vec![1]].into_iter();
+                ItemKey::value(rec.chain(k.iter().map(|k| k.to_vec())).collect())
+            };
+            let b = [b as u8];
+            assert_eq!(items.get(&at(&[&b])), Some(&encode_text("new")));
+            assert_eq!(items.get(&at(&[&b, &[0]])), None, "{in_place}");
         }
     }
 

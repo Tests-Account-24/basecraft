@@ -369,6 +369,21 @@ fn read_store(file: &File, table: Option<u32>) -> Result<BTreeMap<u32, Stored>, 
                     e.extend_from_slice(data);
                 }
             }
+            // Slices 16 512 and up: a 3-byte key (STO-04 §2.5), with the
+            // value behind it in one run when that has a fixed size.
+            ([tag], Chunk::KvLong { .. } | Chunk::Data(_)) => {
+                let (key, data) = match c {
+                    Chunk::KvLong { key, data } => (*key, *data),
+                    Chunk::Data(d) => d.split_at_checked(3).unwrap_or_default(),
+                    _ => return,
+                };
+                if key.len() == 3
+                    && key[0] >= 0xC0
+                    && let Ok(tag) = <[u8; 4]>::try_from(*tag)
+                {
+                    s.streams.entry(tag).or_default().extend_from_slice(data);
+                }
+            }
             _ => {}
         }
     };
@@ -394,7 +409,7 @@ pub fn ref_name(path: &str) -> &str {
 const INLINE_MAX: usize = 1000;
 
 /// Rebuilds `file`'s container stores so that they hold what its records
-/// refer to: containers of `stores` (table id → store id → container) that
+/// and global values refer to: containers of `stores` (table id → store id → container) that
 /// the file lacks are added, the use counts (key 18) are recounted from
 /// the record values, and containers no record uses any more are removed.
 /// Containers already in the file keep their bytes, unless `stores` gives
@@ -420,12 +435,18 @@ pub fn save_containers(
             continue;
         }
         let mut uses: BTreeMap<u32, u32> = BTreeMap::new();
-        for values in crate::schema::records(file, table)?.values() {
-            for v in values.values() {
-                if let Some(rec08::Value::Entry(id)) = rec08::Value::parse(v) {
-                    *uses.entry(id).or_default() += 1;
-                }
+        let mut count = |v: &str| {
+            if let Some(rec08::Value::Entry(id)) = rec08::Value::parse(v) {
+                *uses.entry(id).or_default() += 1;
             }
+        };
+        for values in crate::schema::records(file, table)?.values() {
+            values.values().for_each(|v| count(v));
+        }
+        // A global container's file is in the same store.
+        let globals = fmstore::records::read_globals(file.bytes(), t).map_err(Error::Record)?;
+        for reps in globals.fields.values() {
+            reps.values().for_each(|v| count(v));
         }
         // Containers whose streams changed (re-keyed for an encrypted
         // copy, [`Stored::into_secure`]) are written anew under their id.

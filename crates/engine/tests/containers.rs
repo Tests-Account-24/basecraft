@@ -262,7 +262,6 @@ fn scratch(name: &str) -> std::path::PathBuf {
 /// folder: neither a `../` folder nor an absolute one (a UNC path is one
 /// too) taken from the file is read.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn external_container_paths_of_the_file_are_not_read_outside_its_folder() {
     let root = scratch("verif-external-read");
     let payload = b"echo outside\r\n";
@@ -291,7 +290,6 @@ fn external_container_paths_of_the_file_are_not_read_outside_its_folder() {
 /// Save As into a folder writes the external containers under that
 /// folder only, whatever folder the file names for them.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn external_container_paths_of_the_file_are_not_written_outside_the_chosen_folder() {
     let root = scratch("verif-external-write");
     let payload = b"echo outside\r\n";
@@ -341,7 +339,6 @@ fn files_outside(root: &std::path::Path, inside: &std::path::Path) -> Vec<String
 /// database's folder only: neither the base folder the file names
 /// (`../`, absolute) nor a name holding `../` leads out of it.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn a_container_set_by_a_calculation_is_not_written_outside_the_database_folder() {
     let root = scratch("verif-external-setfield");
     let absolute =
@@ -395,7 +392,6 @@ fn a_container_set_by_a_calculation_is_not_written_outside_the_database_folder()
 /// A file inserted into a global container field is still there after a
 /// save and a reopen, as one inserted into a record's field is.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn a_file_in_a_global_container_survives_a_save() {
     let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Items").unwrap()).unwrap();
     let mut db = Database::load(&file).unwrap();
@@ -438,7 +434,6 @@ fn a_file_in_a_global_container_survives_a_save() {
 /// A 17 MB file inserted into an embedded container field comes back
 /// whole after a save and a reopen.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn a_large_embedded_container_file_is_read_back_whole() {
     let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Items").unwrap()).unwrap();
     let mut db = Database::load(&file).unwrap();
@@ -458,4 +453,59 @@ fn a_large_embedded_container_file_is_read_back_whole() {
     let back = all.values().next().unwrap().data();
     assert_eq!(back.len(), data.len(), "bytes read back");
     assert!(back[..] == data[..], "the same bytes");
+}
+
+/// A base folder elsewhere on the disk: used once the user agreed to it.
+/// Without that nothing is read or written there, the links stay, and a
+/// file inserted meanwhile is kept in the database.
+#[test]
+fn a_base_folder_elsewhere_is_used_only_when_agreed_to() {
+    let root = scratch("fix-agreed-folder");
+    let (dir, elsewhere) = (root.join("db"), root.join("elsewhere"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = format!("{}/", elsewhere.display()).replace(std::path::MAIN_SEPARATOR, "/");
+    let plain = fmp12::File::open(FIX).unwrap();
+    let secure = Storage::Secure {
+        fewer_folders: false,
+    };
+    let mut bytes = set_field_storage(&plain, secure, Storage::Open).unwrap();
+    let lay = fmstore::update::Layout::default();
+    fmstore::containers::set_base_folder(&mut bytes, Some(&base), lay).unwrap();
+    let mut file = fmp12::File::from_bytes(bytes).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let (t, photo) = (db.tables[0].id, db.tables[0].fields[0].id);
+    let agreed = db.container_base(&dir);
+    let mut insert = |db: &mut Database, name: &str| {
+        let r = db.new_record(t).unwrap();
+        db.insert_file(t, r, photo, 1, name, name.as_bytes().to_vec());
+        file = file.replaced(db.save(&file).unwrap()).unwrap();
+        let written = db.write_external_containers(&dir).unwrap().len();
+        (Database::load(&file).unwrap(), written)
+    };
+    let data = |db: &Database, name: &str| {
+        let all = &db.tables[0].containers;
+        let s = all.values().find(|s| s.name == name).unwrap();
+        (s.external().is_some(), s.data().to_vec())
+    };
+    // Agreed to: written there, and read again.
+    db.container_folders = vec![agreed.clone()];
+    db.read_external_containers(&dir);
+    let (mut db, written) = insert(&mut db, "a.txt");
+    assert_eq!(written, 1);
+    assert_eq!(files_outside(&root, &dir).len(), 1);
+    // Opened without it: the folder to ask about, nothing read.
+    let ask = db.outside_container_folders(&dir);
+    assert!(ask.iter().eq([&agreed]), "{ask:?}");
+    db.read_external_containers(&dir);
+    assert_eq!(data(&db, "a.txt"), (true, vec![]));
+    let (mut db, written) = insert(&mut db, "b.txt");
+    assert_eq!(written, 0);
+    assert_eq!(files_outside(&root, &dir).len(), 1);
+    assert_eq!(data(&db, "b.txt"), (false, b"b.txt".to_vec()));
+    // Agreed to later: the link was not lost.
+    db.container_folders = vec![agreed];
+    db.read_external_containers(&dir);
+    assert!(db.outside_container_folders(&dir).is_empty());
+    assert_eq!(data(&db, "a.txt"), (true, b"a.txt".to_vec()));
+    std::fs::remove_dir_all(&root).unwrap();
 }

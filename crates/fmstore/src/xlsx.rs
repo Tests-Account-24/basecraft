@@ -30,7 +30,8 @@
 //! out). Cells: `s` a shared string, `str` / `inlineStr` / `e` text, others
 //! a number as written. A row missing from the file is an empty row.
 //! [`import_text`] turns a cell into the stored text of a field (choices,
-//! 🔸): a number field gets the digits with the file's decimal separator;
+//! 🔸): a number field gets the digits with the file's decimal separator,
+//! without the tail of a double's 17 digits ([`digits`]);
 //! a time the time of day, rounded to the second, written `hh:mm` without
 //! seconds and `hh:mm:ss` with them (§2.6's `01:00`); a timestamp its date
 //! and that time (`15/01/2020 08:30`); a text cell is kept whatever the
@@ -1190,6 +1191,27 @@ fn short_time(secs: i64, loc: &LocaleElements) -> String {
     }
 }
 
+/// The digits of a number cell. Excel writes a double with up to 17
+/// digits, 0.1 as `0.10000000000000001`: the shortest text of the same
+/// double, which is what was typed there. As written otherwise: a whole
+/// number, or more digits than a double has.
+fn digits(v: &str) -> String {
+    let mantissa = v.split(['e', 'E']).next().unwrap_or(v);
+    let n = mantissa
+        .trim_start_matches(['-', '+', '0', '.'])
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .count();
+    if !(16..=17).contains(&n) || !mantissa.contains('.') {
+        return v.to_string();
+    }
+    let short = v.parse::<f64>().map(|f| f.to_string());
+    short
+        .ok()
+        .filter(|s| s.len() < v.len())
+        .unwrap_or_else(|| v.to_string())
+}
+
 /// The text stored for `cell` in a field of type `ty` (§2.6, module
 /// notes). A text cell is kept as it is; a number cell is: in a number
 /// field, its digits with the file's decimal separator; in a date field,
@@ -1204,7 +1226,7 @@ pub fn import_text(cell: &XCell, ty: DataType, loc: &'static LocaleElements) -> 
     let day = |f: f64| (f * 86_400.0).round() as i64;
     let date = |days: i64| cal15::text::format_date(excel_epoch() + days, None, loc);
     match (ty, v.parse::<f64>()) {
-        (DataType::Number, _) => v.replace('.', &loc.decimal_sep.to_string()),
+        (DataType::Number, _) => digits(v).replace('.', &loc.decimal_sep.to_string()),
         (DataType::Date, Ok(f)) => date(f.floor() as i64),
         (DataType::Time, Ok(f)) => short_time(day(f).rem_euclid(86_400), loc),
         (DataType::Timestamp, Ok(f)) => {
@@ -1215,7 +1237,7 @@ pub fn import_text(cell: &XCell, ty: DataType, loc: &'static LocaleElements) -> 
                 short_time(s.rem_euclid(86_400), loc)
             )
         }
-        _ => v.clone(),
+        _ => digits(v),
     }
 }
 
@@ -1243,7 +1265,6 @@ mod tests {
     /// FileMaker itself stores was not observed; IO-02 §2.6 has no
     /// decimal written by Excel.)
     #[test]
-    #[ignore = "defect found 2026-12-29"]
     fn excel_decimals_are_imported_without_the_double_tail() {
         let loc = fmlocale::en_us();
         let got: Vec<String> = [
@@ -1255,5 +1276,15 @@ mod tests {
         .map(|(v, ty)| import_text(&XCell::Num(v.to_string()), *ty, loc))
         .collect();
         assert_eq!(got, ["0.1", "2.3", "1.1"]);
+        // Kept: digits no double's text has, whole numbers, short forms.
+        for v in [
+            "3.14159265358979323846",
+            "1234567890123456",
+            "1234567.891234567",
+            "1E-5",
+        ] {
+            let got = import_text(&XCell::Num(v.into()), DataType::Text, loc);
+            assert_eq!(got, v);
+        }
     }
 }

@@ -347,7 +347,7 @@ pub enum EncodeError {
     BadFlags(u8),
     /// One instruction, with the restated path, does not fit in a page.
     DoesNotFit,
-    /// [`slice_value`]: more slices than the 2-byte slice keys can number.
+    /// [`slice_value`]: more slices than the slice keys can number.
     KeyOverflow,
     /// [`crate::tree::build`]: entry `i` has an empty full key or is not
     /// strictly above entry `i − 1` (STO-03b §2.6 writer).
@@ -493,16 +493,31 @@ pub fn encode_pages(events: &[Event], capacity: usize) -> Result<Vec<Vec<u8>>, E
     Ok(pages)
 }
 
-/// The key of slice `n` (STO-03b §2.7 answer 4): `00` is the header, 1 …
-/// 127 one byte, 128 and above `8000 + (n − 128)` on two bytes.
+/// The key of slice `n` (STO-03b §2.7 answer 4): `00` is the header, then
+/// a key number (STO-04 §2.5): three bytes from slice 16 512.
 pub fn slice_key(n: usize) -> Result<Key, EncodeError> {
-    match n {
-        0..=127 => Ok(vec![n as u8]),
-        _ => match u16::try_from(n - 128) {
-            Ok(v) if v <= 0x7FFF => Ok((0x8000 | v).to_be_bytes().to_vec()),
-            _ => Err(EncodeError::KeyOverflow),
-        },
-    }
+    u32::try_from(n)
+        .ok()
+        .and_then(crate::tables::key_number)
+        .ok_or(EncodeError::KeyOverflow)
+}
+
+/// The two-byte key BaseCraft up to 0.1.2 gave slice `n` from 16 512 on
+/// (`C000`…), still read in the files it wrote.
+fn old_slice_key(n: usize) -> Option<Key> {
+    let v = u16::try_from(n.checked_sub(128)?).ok()?;
+    (0x4000..0x8000)
+        .contains(&v)
+        .then(|| (0x8000 | v).to_be_bytes().to_vec())
+}
+
+/// The key slice `n` of the value at `at` has in `view`.
+pub(crate) fn slice_at(view: &View, at: &[Key], n: usize) -> Option<FullKey> {
+    [slice_key(n).ok(), old_slice_key(n)]
+        .into_iter()
+        .flatten()
+        .map(|k| [at, &[k]].concat())
+        .find(|k| view.contains_key(k))
 }
 
 /// The header form of a value stored as a node (STO-03c §2.4, STO-04
@@ -669,15 +684,11 @@ pub fn join_slices(view: &mut View) -> Vec<FullKey> {
         .collect();
     let mut done = Vec::new();
     for (head, total) in heads {
-        let at = |n| -> Option<FullKey> {
-            let mut full = head[..head.len() - 1].to_vec();
-            full.push(slice_key(n).ok()?);
-            Some(full)
-        };
+        let at = |view: &View, n| slice_at(view, &head[..head.len() - 1], n);
         let (mut joined, mut slices) = (Vec::new(), Vec::new());
         let mut n = 1;
         while joined.len() < total {
-            let Some(full) = at(n) else { break };
+            let Some(full) = at(view, n) else { break };
             let Some(v) = view.get(&full) else { break };
             if v.is_empty() || v.len() > SLICE_LEN || joined.len() % SLICE_LEN != 0 {
                 break;
@@ -686,7 +697,7 @@ pub fn join_slices(view: &mut View) -> Vec<FullKey> {
             slices.push(full);
             n += 1;
         }
-        let more = at(n).is_some_and(|k| view.contains_key(&k));
+        let more = at(view, n).is_some();
         if joined.len() == total && !more {
             for k in &slices {
                 view.remove(k);
