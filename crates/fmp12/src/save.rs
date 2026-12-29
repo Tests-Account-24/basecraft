@@ -988,10 +988,28 @@ pub fn text_literal_tokens(s: &str) -> Vec<u8> {
     fmstore::containers::text_constant(&s).unwrap_or_default()
 }
 
+/// Source form → executable form of the formulas read from layouts since
+/// the start ([`keep_exec`]).
+static EXECS: std::sync::Mutex<BTreeMap<Vec<u8>, Vec<u8>>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Remembers the executable form of a layout formula just read. The app
+/// holds source forms only, and may write one back into a file that no
+/// longer has it (undo after a save) or never had it (a copy into another
+/// file): [`exec_form`].
+pub(crate) fn keep_exec(source: &[u8], exec: &[u8]) {
+    let mut kept = EXECS.lock().unwrap_or_else(|e| e.into_inner());
+    // BaseCraft 0.1.3 and before wrote the source form in its place: any
+    // other is better.
+    if !exec.is_empty() && kept.get(source).is_none_or(|k| k == source && k != exec) {
+        kept.insert(source.to_vec(), exec.to_vec());
+    }
+}
+
 /// The executable form (key 6) of the source form `tokens`. When it cannot
-/// be derived (a plug-in's function…), the one `file` holds beside the same
-/// source form; without one, an error: the source form is never written in
-/// its place, FileMaker would evaluate it.
+/// be derived (a plug-in's function…), the one read beside the same source
+/// form ([`keep_exec`], else anywhere in `file`); without one, an error:
+/// the source form is never written in its place, FileMaker would evaluate
+/// it.
 fn exec_form(file: &File, tokens: &[u8]) -> Result<Vec<u8>, Error> {
     if tokens.is_empty() {
         return Ok(Vec::new());
@@ -1000,6 +1018,11 @@ fn exec_form(file: &File, tokens: &[u8]) -> Result<Vec<u8>, Error> {
         Ok(v) => return Ok(v),
         Err(e) => e,
     };
+    let kept = EXECS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(v) = kept.get(tokens) {
+        return Ok(v.clone());
+    }
+    drop(kept);
     fmstore::layouts::stored_exec(file.bytes(), tokens)
         .map_err(|e| Error::Layout(e.to_string()))?
         .ok_or_else(|| Error::Layout(format!("a formula cannot be written: {}", e.message)))

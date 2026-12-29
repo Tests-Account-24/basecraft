@@ -2016,6 +2016,8 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
 /// A CAL-42a calculation node: `05` source, `06` executable, either cut
 /// when it is long (STO-03b §2.7).
 fn calc_at(m: &Items, at: &[Key]) -> Option<Calc> {
+    // Most objects have none: one look-up, not one a key.
+    crate::tables::under(m, at).next()?;
     let form = |k: u8| scripts::read_cut(m, &join(at, &[&[k]])).ok().flatten();
     Some(Calc {
         source: form(0x05)?,
@@ -2977,9 +2979,11 @@ pub fn set_text_flags(r: &mut Block, flags: u64) {
 }
 
 /// LAY-09 v1.5 §2.5: what a writer stores in 7.1 for `text`:
-/// [`TEXT_PLACEHOLDERS`] when it holds a placeholder, else 0.
+/// [`TEXT_PLACEHOLDERS`] when it holds a placeholder, else 0. `text` may be
+/// as typed, its fields and symbols by name: the callers store the
+/// identifiers later. 🔸 So a name that is none's sets the bit too.
 pub fn text_flags_for(text: &str) -> u64 {
-    if crate::merge::has_stored_placeholder(text) {
+    if crate::merge::has_placeholder(text) {
         TEXT_PLACEHOLDERS
     } else {
         0
@@ -3552,7 +3556,7 @@ pub fn in_spatial_index(objs: &LayoutObjects, id: u32) -> bool {
     };
     // Also inside a portal: what a group in one holds.
     let in_portal = || {
-        holders(objs, id)
+        holders(&holder_map(objs), id)
             .iter()
             .any(|&p| objs.get(p).is_some_and(|p| p.kind == OBJ_PORTAL))
     };
@@ -3565,32 +3569,47 @@ pub fn in_spatial_index(objs: &LayoutObjects, id: u32) -> bool {
         && !in_portal()
 }
 
-/// The object whose field 6 lists `id`: [`LayoutObjects::parent`], or a
-/// portal.
-fn holder(objs: &LayoutObjects, id: u32) -> Option<u32> {
-    let id = Value::Int(u64::from(id));
-    objs.objects
-        .iter()
-        .find(|o| o.record.all(6).any(|v| *v == id))
-        .map(|o| o.id)
+/// Each object a field 6 lists → the object listing it:
+/// [`LayoutObjects::parent`], or a portal.
+fn holder_map(objs: &LayoutObjects) -> BTreeMap<u32, u32> {
+    let mut map = BTreeMap::new();
+    for o in &objs.objects {
+        for v in o.record.all(6) {
+            if let Value::Int(c) = v
+                && let Ok(c) = u32::try_from(*c)
+            {
+                map.entry(c).or_insert(o.id);
+            }
+        }
+    }
+    map
 }
 
-/// The [`holder`]s of `id`, innermost first (at most one per object: a
-/// cyclic field 6 ends).
-fn holders(objs: &LayoutObjects, id: u32) -> Vec<u32> {
-    std::iter::successors(holder(objs, id), |&p| holder(objs, p))
-        .take(objs.objects.len())
-        .collect()
+/// What holds `id` by [`holder_map`], innermost first (at most one per
+/// object: a cyclic field 6 ends).
+fn holders(map: &BTreeMap<u32, u32>, id: u32) -> Vec<u32> {
+    let up = |id: &u32| map.get(id).copied();
+    std::iter::successors(up(&id), up).take(map.len()).collect()
 }
 
-/// The top left of `id` on the layout, offset by each of its [`holders`].
-fn place_of(objs: &LayoutObjects, id: u32) -> Option<(f64, f64)> {
-    let corner = |id| objs.get(id)?.bounds.map(|b| (b.top, b.left));
-    let own = corner(id)?;
-    holders(objs, id).into_iter().try_fold(own, |at, p| {
-        let c = corner(p)?;
-        Some((at.0 + c.0, at.1 + c.1))
-    })
+/// The top left on the layout of each of `ids`, offset by each of its
+/// [`holders`].
+fn places(objs: &LayoutObjects, ids: &[u32]) -> BTreeMap<u32, (f64, f64)> {
+    let map = holder_map(objs);
+    let corners = objs.objects.iter();
+    let corners: BTreeMap<u32, (f64, f64)> = corners
+        .filter_map(|o| Some((o.id, o.bounds.map(|b| (b.top, b.left))?)))
+        .collect();
+    let place = |&id: &u32| {
+        let own = *corners.get(&id)?;
+        let up = holders(&map, id).into_iter();
+        let at = up.map(|p| corners.get(&p)).try_fold(own, |at, c| {
+            let c = c?;
+            Some((at.0 + c.0, at.1 + c.1))
+        })?;
+        Some((id, at))
+    };
+    ids.iter().filter_map(place).collect()
 }
 
 /// v1.10 §2.10: (re)writes the `0A` entry of each of `ids` at its absolute
@@ -3722,13 +3741,11 @@ fn merged_tab_order(objs: &LayoutObjects) -> Vec<u32> {
     let (mut order, mut free): (Vec<u32>, Vec<u32>) =
         objs.tab_order.iter().partition(|&&i| rank(i).is_some());
     order.sort_by_key(|&i| rank(i));
-    let at: BTreeMap<u32, (f64, f64)> = free
-        .iter()
-        .map(|&i| (i, place_of(objs, i).unwrap_or_default()))
-        .collect();
+    let at = places(objs, &free);
+    let at = |i: &u32| at.get(i).copied().unwrap_or_default();
     free.sort_by(|a, b| {
-        at.get(a)
-            .partial_cmp(&at.get(b))
+        at(a)
+            .partial_cmp(&at(b))
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     order.append(&mut free);
@@ -4067,11 +4084,12 @@ fn reparent_in(
 ) -> Result<(), ScriptError> {
     let mut objs = objects_of(m, e)?;
     objs.get(id).ok_or(TableError::NotFound(id))?;
-    let old = holder(&objs, id);
+    let old = holder_map(&objs).get(&id).copied();
     if old == parent && (parent.is_some() || objs.stacking.contains(&id)) {
         return bounds_in(m, e, id, bounds);
     }
-    let was = place_of(&objs, id);
+    let place = |objs: &LayoutObjects| places(objs, &[id]).get(&id).copied();
+    let was = place(&objs);
     let portal = parent
         .and_then(|p| objs.get(p))
         .is_some_and(|p| p.kind == OBJ_PORTAL);
@@ -4130,7 +4148,7 @@ fn reparent_in(
     respatial(m, e, &moved)?;
     // The same place, but for the arithmetic of relative bounds.
     let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
-    let still = matches!((was, place_of(&objs, id)), (Some(a), Some(b)) if near(a, b));
+    let still = matches!((was, place(&objs)), (Some(a), Some(b)) if near(a, b));
     if still {
         return Ok(());
     }

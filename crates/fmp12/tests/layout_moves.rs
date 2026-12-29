@@ -264,6 +264,34 @@ fn panels_keep_their_order_and_front_tab() {
     assert_eq!(d.o(1).active_child, Some(4));
 }
 
+/// BaseCraft 0.1.3 and before listed a tab control's panels last to first,
+/// their places (14.2) right: read in the order they are drawn in, and put
+/// right when the tabs change.
+#[test]
+fn tabs_listed_backwards_are_read_by_their_place() {
+    let mut d = Doc::new();
+    let panel = |id: u64, x: u32| LayoutObject {
+        parent: Some(1),
+        tab: Some((x, 60)),
+        text: Some(format!("t{id}")),
+        ..object(id, kind::TAB_PANEL, at(0.0, 0.0, 90.0, 300.0))
+    };
+    let tabs = object(1, kind::TAB_CONTROL, at(20.0, 0.0, 110.0, 300.0));
+    d.l().objects = vec![tabs, panel(4, 120), panel(3, 60), panel(2, 0)];
+    assert_eq!(kids(&d.save(), 1), [4, 3, 2]);
+    let of = |d: &mut Doc| -> Vec<u64> {
+        (d.l().objects.iter())
+            .filter(|o| o.parent.is_some())
+            .map(|o| o.id)
+            .collect()
+    };
+    assert_eq!(of(&mut d), [2, 3, 4]);
+    let new = panel(5, 180);
+    d.l().objects.push(new);
+    assert_eq!(kids(&d.save(), 1), [2, 3, 4, 5]);
+    assert_eq!(of(&mut d), [2, 3, 4, 5]);
+}
+
 /// Findings 381, 384, 413: repetitions shown, the field index, and a
 /// centred object (no anchor), all new objects beside a prototype that
 /// differs.
@@ -374,10 +402,25 @@ fn an_underivable_executable_form_is_never_the_source() {
     d.l().objects.retain(|o| o.id != 1);
     let objs = d.save();
     assert_eq!(objs.get(9).unwrap().hide, Some(calc));
+    // Deleted, saved, then back (undo): the file no longer has the form.
+    let undo = d.l().objects.clone();
+    d.l().objects.retain(|o| o.id != 9);
+    d.save();
+    d.l().objects = undo;
+    let id = d.l().objects.iter().find(|o| o.hide.is_some()).unwrap().id;
+    let objs = d.save();
+    let back = objs.objects.iter().find_map(|o| o.hide.clone()).unwrap();
+    assert_eq!(back.exec, exec, "object {id}");
+    // Copied into another file, as a tooltip.
+    let mut other = fields();
+    other.o(1).tooltip = Some(source.clone());
+    other.save();
+    assert_eq!(other.o(1).tooltip.as_ref(), Some(&source));
+    let id = d.l().objects.iter().find(|o| o.hide.is_some()).unwrap().id;
     // Another, unknown to the file.
     let mut other = source;
     other[7] = 2;
-    d.o(9).hide = Some(other);
+    d.o(id).hide = Some(other);
     assert!(save_layouts(&d.file, &d.ls).is_err());
 }
 

@@ -1247,8 +1247,9 @@ struct Extra {
     /// Style runs of a text object: `.[1].[255]` key → bytes.
     runs: BTreeMap<u32, Vec<(u32, Vec<u8>)>>,
     /// Tooltip (`.[3]`), accessibility title and help (`.[4]`, `.[5]`),
-    /// placeholder (`.[6]`) and entry calculation (`.[146]`) token streams: (object, sub-node) → key 5.
-    calcs: BTreeMap<(u32, u32), Vec<u8>>,
+    /// placeholder (`.[6]`) and entry calculation (`.[146]`) token streams:
+    /// (object, sub-node, key 5 or 6).
+    calcs: BTreeMap<(u32, u32, u32), Vec<u8>>,
     /// Button step parameters: `[4].[5].[L].[5].[obj].[17]`.
     actions: BTreeMap<u32, crate::scripts::RawParams>,
     /// LAY-14 §2.5: key `16` (hex), the guides.
@@ -1287,18 +1288,18 @@ fn extras(file: &File) -> Result<BTreeMap<u32, Extra>, Error> {
                         .texts
                         .insert(*obj, crate::text(data));
                 }
-                [4, 5, l, 5, obj, sub @ (3..=6 | 146)] if *key == 5 => {
+                [4, 5, l, 5, obj, sub @ (3..=6 | 146)] if matches!(key, 5 | 6) => {
                     raw.entry(*l)
                         .or_default()
                         .calcs
-                        .entry((*obj, *sub))
+                        .entry((*obj, *sub, *key))
                         .or_default()
                         .extend_from_slice(data);
                 }
                 // Long: cut, key 0 its length (STO-03b §2.7).
-                [4, 5, l, 5, obj, sub @ (3..=6 | 146), 5] if *key >= 1 => {
+                [4, 5, l, 5, obj, sub @ (3..=6 | 146), form @ (5 | 6)] if *key >= 1 => {
                     let calcs = &mut raw.entry(*l).or_default().calcs;
-                    let v = calcs.entry((*obj, *sub)).or_default();
+                    let v = calcs.entry((*obj, *sub, *form)).or_default();
                     v.extend_from_slice(data);
                 }
                 [4, 5, l, 5, obj, 1, 255] if matches!(key, 1 | 2) => {
@@ -1352,8 +1353,17 @@ fn part_of(id: u32, p: &fmstore::layouts::Part) -> Part {
 fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
     let id = o.id;
     let r = &o.record;
-    let calc = |sub: u32| x.and_then(|x| x.calcs.get(&(id, sub))).cloned();
-    let src = |c: &Option<fmstore::scripts::Calc>| c.as_ref().map(|c| c.source.clone());
+    let calc = |sub: u32| {
+        let form = |key| x?.calcs.get(&(id, sub, key));
+        let source = form(5)?;
+        crate::save::keep_exec(source, form(6).map_or(&[], |v| v));
+        Some(source.clone())
+    };
+    let source = |c: &fmstore::scripts::Calc| {
+        crate::save::keep_exec(&c.source, &c.exec);
+        c.source.clone()
+    };
+    let src = |c: &Option<fmstore::scripts::Calc>| c.as_ref().map(source);
     let f8 = sub(o, 8);
     let external = sub(o, 11).map(|x| (x.uint(1).unwrap_or(0), x.uint(3).unwrap_or(0)));
     let portal = r.block(15).map(|p| {
@@ -1457,7 +1467,7 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
         placeholder: calc(6),
         entry_calc: calc(146),
         hide: src(&o.hide),
-        text_calcs: o.text_calcs.iter().map(|c| c.source.clone()).collect(),
+        text_calcs: o.text_calcs.iter().map(source).collect(),
         format: o.format.as_deref().and_then(crate::formats::Format::parse),
         conditions: o
             .conditions
@@ -1503,6 +1513,14 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
     let cat = fmstore::layouts::read_layout_catalog(file.bytes())
         .map_err(|e| Error::Layout(format!("layouts: {e:?}")))?;
     let mut extra = extras(file)?;
+    for c in cat
+        .triggers
+        .values()
+        .flatten()
+        .filter_map(|t| t.param.as_ref())
+    {
+        crate::save::keep_exec(&c.source, &c.exec);
+    }
     let (mut triggers, mut object_triggers) = crate::triggers::split(cat.triggers);
     let mut out: Vec<Layout> = Vec::new();
     for (id, e) in &cat.entries {
@@ -1571,7 +1589,9 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
         objects.retain(|o| !gone.contains(&o.id));
         // A container's list (field 6) is its contents back to front, as
         // the stacking order is: siblings go front first. Panels and
-        // segments ([`in_order`]) are first to last in both.
+        // segments ([`in_order`]) are first to last in both. Tabs go by
+        // their place (14.2), the same order but in the files of BaseCraft
+        // 0.1.3 and before, which listed them last to first.
         if !stacking.is_empty() {
             let at: BTreeMap<u64, i64> = objs
                 .iter()
@@ -1587,7 +1607,11 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
                         .map(|(c, i)| (c, if in_order(o.kind) { i } else { -i }))
                 })
                 .collect();
-            objects.sort_by_key(|o| at.get(&o.id).copied().unwrap_or(0));
+            objects.sort_by_key(|o| {
+                let tab = o.tab.filter(|_| o.kind == kind::TAB_PANEL);
+                let i = at.get(&o.id).copied().unwrap_or(0);
+                (tab.map_or(i, |t| i64::from(t.0)), i)
+            });
         }
         let objects = front_to_back(objects, &stacking);
         let held = |k: u32| -> Vec<u8> {
@@ -1758,6 +1782,15 @@ fn set_repeated(m: &mut MsgBuf, field: u32, values: &[u64]) {
     }
 }
 
+/// The ids a record's field 6 lists.
+fn listed(m: &MsgBuf) -> Vec<u64> {
+    let ids = m.0.iter().filter_map(|f| match f {
+        (6, Field::Varint(c)) => Some(*c),
+        _ => None,
+    });
+    ids.collect()
+}
+
 /// Tab control field 13.5 (the front panel, XML `default`): `front` when it
 /// is one of `panels`, else kept when it still is, else the first. Returns
 /// whether it changed.
@@ -1829,11 +1862,7 @@ pub fn patch_object(
     }
     if new.kind == kind::TAB_CONTROL && (children.is_some() || new.active_child != old.active_child)
     {
-        let panels = m.0.iter().filter_map(|f| match f {
-            (6, Field::Varint(c)) => Some(*c),
-            _ => None,
-        });
-        let panels: Vec<u64> = panels.collect();
+        let panels = listed(&m);
         changed |= set_front_panel(&mut m, &panels, new.active_child);
     }
     if new.tab != old.tab
@@ -2227,7 +2256,7 @@ pub fn new_object(proto: Option<&[u8]>, o: &LayoutObject, children: &[u64]) -> V
 /// changed ([`patch_object`]), in their stored order; the stacking order
 /// (field 1) in `new`'s list order ([`front_to_back`]); the other fields
 /// as they are. Unchanged objects keep their bytes, so
-/// `encode_objects(b, l, l) == b`.
+/// `encode_objects(b, l, l) == b` (but for tabs listed backwards).
 pub fn encode_objects(blob: &[u8], old: &Layout, new: &Layout) -> Vec<u8> {
     let top = MsgBuf::parse(blob).unwrap_or_default();
     let raws: BTreeMap<u64, &[u8]> = top
@@ -2293,7 +2322,13 @@ pub fn encode_objects(blob: &[u8], old: &Layout, new: &Layout) -> Vec<u8> {
                     continue;
                 };
                 let kids = children(new, o);
-                let changed = (kids != children(old, prev)).then_some(kids.as_slice());
+                // Tabs: against the record's own list, which 0.1.3 and
+                // before wrote backwards ([`layouts`]).
+                let was = match o.kind {
+                    kind::TAB_CONTROL => listed(&MsgBuf::parse(raw).unwrap_or_default()),
+                    _ => children(old, prev),
+                };
+                let changed = (kids != was).then_some(kids.as_slice());
                 out.0
                     .push((2, Field::Bytes(patch_object(raw, prev, o, changed))));
             }

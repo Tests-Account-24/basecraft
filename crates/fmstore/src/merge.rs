@@ -490,6 +490,10 @@ mod tests {
             assert!(has_stored_placeholder(t), "{t}");
         }
         assert!(!has_stored_placeholder("N=<<v>> {{PageNumber}} {{}}"));
+        // As typed in Layout mode, before the names are resolved.
+        for t in ["<<Name>>", "{{NuméroPage}}"] {
+            assert_eq!(crate::layouts::text_flags_for(t), 8, "{t}");
+        }
         // v1.11 §2.1.3: every symbol, in the interface's language.
         let typed = |t: &str| to_stored_with(t, |_, _| None);
         let shown = |t: &str| to_display_with(t, |_| None);
