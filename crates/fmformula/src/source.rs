@@ -290,8 +290,8 @@ fn raw(src: &str, dec: char) -> Result<Vec<Raw>, Error> {
                 })
             }
             _ => {
-                // Words separated by blanks join, except keywords and words
-                // starting with a digit or `$` (CAL-01 §2.1).
+                // Words separated by blanks join, except keywords
+                // (CAL-01 §2.1).
                 i = word_end(i);
                 if !is_keyword(&text(start, i)) {
                     loop {
@@ -299,10 +299,7 @@ fn raw(src: &str, dec: char) -> Result<Vec<Raw>, Error> {
                         while matches!(at(j), Some(' ' | '\t')) {
                             j += 1;
                         }
-                        let joins = j > i
-                            && at(j)
-                                .is_some_and(|c| name_char(c) && !c.is_ascii_digit() && c != '$');
-                        if !joins {
+                        if j == i || !at(j).is_some_and(name_char) {
                             break;
                         }
                         let k = word_end(j);

@@ -72,7 +72,12 @@ impl Value {
             Value::Text(t) => cal02::Value::Text(t.clone()),
             Value::Styled(r) => cal02::Value::Text(style::plain(r)),
             Value::Invalid { .. } => cal02::Value::Text("?".into()),
-            Value::Container { name, .. } => cal02::Value::Text(name.clone()),
+            // Its name as text, 0 as a number (CAL-02 §2.10, CT02).
+            Value::Container { name, .. } if !name.is_empty() => cal02::Value::Container {
+                name: name.clone(),
+                data: Vec::new(),
+            },
+            Value::Container { .. } => cal02::Value::Text(String::new()),
             Value::Number(n) => cal02::Value::Number(n.clone()),
             Value::Typed { number, .. } => cal02::Value::Number(Some(number.clone())),
             Value::Temporal(v) => {
@@ -93,7 +98,8 @@ impl Value {
             Value::Text(t) => cal15::Value::Text(t.clone()),
             Value::Styled(r) => cal15::Value::Text(style::plain(r)),
             Value::Invalid { .. } => cal15::Value::Text("?".into()),
-            Value::Container { name, .. } => cal15::Value::Text(name.clone()),
+            // A date is empty (CAL-02 §2.10, CT08).
+            Value::Container { .. } => cal15::Value::empty(),
             Value::Number(None) => cal15::Value::empty(),
             Value::Number(Some(n)) | Value::Typed { number: n, .. } => {
                 cal15::Value::Number(n02_to_15(n))
@@ -975,7 +981,10 @@ impl<'c> Eval<'c> {
                 Ok(Value::Text(match (f, names, table) {
                     ("GetFieldName", Some((o, fd, _)), _) => format!("{o}::{fd}"),
                     ("GetFieldName", None, Some(t)) => format!("{t}::{name}"),
-                    ("GetFieldName", None, None) => name,
+                    ("GetFieldName", None, None) => match self.ctx.context_occurrence() {
+                        Some(o) => format!("{o}::{name}"),
+                        None => name,
+                    },
                     (_, Some((.., base)), _) => base,
                     _ => String::new(),
                 }))

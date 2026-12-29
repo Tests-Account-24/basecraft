@@ -16,7 +16,29 @@
 //! month names from the file locale (§2.2), so they come from the
 //! [`LocaleElements`] the evaluator is given, not from the application.
 
-use std::sync::{LazyLock, RwLock};
+use std::sync::{LazyLock, OnceLock, RwLock};
+use std::time::Duration;
+
+static CLOCK: OnceLock<fn() -> Duration> = OnceLock::new();
+
+/// The clock [`unix_now`] reads instead of std's, which panics on
+/// wasm32-unknown-unknown: the web build's application passes the
+/// browser's (calc's) before anything else. The first call wins.
+pub fn set_clock(now: fn() -> Duration) {
+    let _ = CLOCK.set(now);
+}
+
+/// The time since 1970-01-01 00:00 UTC, for the crates that have no clock
+/// of their own on the web; zero there without [`set_clock`].
+pub fn unix_now() -> Duration {
+    match CLOCK.get() {
+        Some(now) => now(),
+        None if cfg!(target_arch = "wasm32") => Duration::ZERO,
+        None => std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default(),
+    }
+}
 
 /// Date order (`Date.DateOrderID` / `Date.DateOrderName`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

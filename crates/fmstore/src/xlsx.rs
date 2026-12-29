@@ -57,7 +57,7 @@ use fmlocale::LocaleElements;
 use crate::fields::DataType;
 use crate::record::read_record;
 use crate::records::{RecordError, record_path};
-use crate::relations::{Typed, typed};
+use crate::relations::{Typed, typed_in};
 use crate::textio::{ExportOptions, calc_locale, export_fields, xml_escape};
 
 // ---------------------------------------------------------------- CRC, DEFLATE, ZIP
@@ -304,7 +304,7 @@ fn cell(raw: &str, ty: DataType, loc: &'static LocaleElements) -> Option<Cell> {
         month_first: false,
     };
     let epoch = excel_epoch();
-    Some(match (ty, typed(raw, ty, &l)) {
+    Some(match (ty, typed_in(raw, ty, loc)) {
         (DataType::Number, _) => Cell::Num(
             cal02::text_to_number(raw, &l)
                 .ok()
@@ -436,9 +436,7 @@ impl Default for XlsxMeta {
 
 /// The system clock in UTC: CAL-15 day serial, seconds in the day.
 pub fn utc_now() -> (i64, u32) {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let secs = fmlocale::unix_now().as_secs();
     (
         cal15::cal::serial(1970, 1, 1) + i64::try_from(secs / 86_400).unwrap_or(0),
         (secs % 86_400) as u32,
@@ -1236,6 +1234,28 @@ mod tests {
         assert_eq!(day_fraction(30_600_000_000), ".3541666666666674784824");
         // Empty input: final fixed block, end of block only.
         assert_eq!(deflate(b""), vec![0x03, 0x00]);
+    }
+
+    /// Dates of any order and timestamps with any AM/PM texts are Excel
+    /// dates: those the file writes.
+    #[test]
+    fn dates_of_every_file_are_numbers() {
+        let mut au = fmlocale::en_us().clone();
+        au.date_order = fmlocale::DateOrder::Dmy;
+        let au: &'static LocaleElements = Box::leak(Box::new(au));
+        let num = |raw: &str, ty, loc| match cell(raw, ty, loc) {
+            Some(Cell::Num(n)) => n,
+            Some(Cell::Text(t)) => format!("text {t}"),
+            None => String::new(),
+        };
+        let us = fmlocale::en_us();
+        assert_eq!(
+            num("2019-01-02", DataType::Date, fmlocale::iso()),
+            num("1/2/2019", DataType::Date, us)
+        );
+        let at = num("12/25/2013 11:09 PM", DataType::Timestamp, us);
+        assert!(at.starts_with("41633."), "{at}");
+        assert_eq!(num("25/12/2013 11:09 PM", DataType::Timestamp, au), at);
     }
 
     /// Excel writes a double with 17 significant digits in `<v>`: 0.1 is

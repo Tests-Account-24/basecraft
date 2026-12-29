@@ -580,3 +580,16 @@ fn line_break_in_text_literal() -> R {
     assert_eq!(eval(&e), "a b");
     Ok(())
 }
+
+/// A field whose name has a word starting with a digit (« fT 2 ») is
+/// stored, shown and stored again (CAL-01 §2.1, NS06).
+#[test]
+fn a_name_with_a_number_is_a_field() -> R {
+    let mut n = names();
+    n.fields.push((n.context, 77, "fT 2".into()));
+    let src = "fT 2 & \"x\"";
+    let toks = lex_source(src, loc(), &n)?;
+    assert_eq!(source_text(&toks, loc(), &n)?, src);
+    compile(src, loc(), &n)?;
+    Ok(())
+}

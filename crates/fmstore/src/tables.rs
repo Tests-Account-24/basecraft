@@ -506,14 +506,7 @@ pub(crate) fn new_uid() -> Vec<u8> {
     use std::hash::{BuildHasher, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
-    // std's clock panics on wasm32-unknown-unknown: the counter only there.
-    let t = if cfg!(target_arch = "wasm32") {
-        0
-    } else {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    };
+    let t = fmlocale::unix_now().as_nanos();
     let mut out = Vec::with_capacity(16);
     for _ in 0..2 {
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();

@@ -240,9 +240,7 @@ pub const UNIX_EPOCH_US: i128 = 719_162 * 86_400 * 1_000_000;
 
 /// The system clock, offset 0 (🔸 no time zone without a crate).
 pub fn system_clock() -> Clock {
-    let us = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_micros() as i128);
+    let us = fmlocale::unix_now().as_micros() as i128;
     Clock {
         utc_us: UNIX_EPOCH_US + us,
         offset_secs: 0,
@@ -790,9 +788,7 @@ pub fn formula_condition(
 
 /// The current year (UTC, 🔸 365.2425-day years), for two-digit years.
 fn current_year() -> i32 {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let secs = fmlocale::unix_now().as_secs();
     1970 + i32::try_from(secs / 31_556_952).unwrap_or(0)
 }
 

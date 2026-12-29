@@ -816,9 +816,7 @@ impl Engine {
                         return crate::datafiles::write_result(w, &out);
                     }
                 }
-                let ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as i64);
+                let ms = calc::functions::unix_now().as_millis() as i64;
                 let off = (calc::functions::utc_offset_secs() / 60) as i16;
                 let at = fmstore::recover::LogTime::from_unix_millis(ms, off);
                 let old = host.file_read(&log).ok();

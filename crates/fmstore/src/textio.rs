@@ -80,7 +80,7 @@ use crate::occurrences::SourcePath;
 use crate::record::read_record;
 use crate::records::{RecordError, record_path};
 use crate::records::{mod_count, record_ids};
-use crate::relations::{Typed, typed};
+use crate::relations::{Typed, typed_in};
 use crate::scripts::{
     Calc, EXPORT_RECORDS, IMPORT_RECORDS, NEWLINE_OR_FOLDERS, NO_DIALOG, Part,
     SAVE_RECORDS_AS_EXCEL, Step, length_prefixed,
@@ -850,7 +850,7 @@ pub fn display(text: &str, ty: DataType, loc: &'static LocaleElements) -> String
     const DAY: i128 = 86_400_000_000;
     let date = |serial: i64| cal15::text::format_date(serial, None, loc);
     let time = |us: i128| cal15::text::format_time(us, false, loc);
-    match (ty, typed(text, ty, &calc_locale(loc))) {
+    match (ty, typed_in(text, ty, loc)) {
         (DataType::Date, Some(Typed::Int(s))) => i64::try_from(s).map_or(text.into(), date),
         (DataType::Time, Some(Typed::Int(us))) => time(us),
         (DataType::Timestamp, Some(Typed::Int(us))) => {

@@ -114,7 +114,6 @@ fn cal01_vectors() {
 /// word, a word of a name may start with a digit or `$`; the same for a
 /// field's name (« Adresse 2 »). NS01 is the same form with a letter.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn a_later_word_of_a_name_may_start_with_a_digit_or_a_dollar() {
     let (loc, mut ctx) = file(true);
     let field = |f: &str, v: &str| {

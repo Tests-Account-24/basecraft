@@ -846,7 +846,7 @@ impl Export<'_> {
             title: x.title.clone(),
             subject: x.subject.clone(),
             author: x.author.clone(),
-            utc: now_utc(),
+            utc: fmstore::xlsx::utc_now(),
         };
         let loc = crate::format::elements(&self.db.locale);
         fmstore::xlsx::xlsx_file(&fields, &rows, loc, &meta)
@@ -856,19 +856,6 @@ impl Export<'_> {
 /// The first of a field's values: an Excel cell holds one.
 fn first(values: Vec<String>) -> String {
     values.into_iter().next().unwrap_or_default()
-}
-
-/// The export time for the `.xlsx` parts: the system clock in UTC.
-#[cfg(not(target_arch = "wasm32"))]
-fn now_utc() -> (i64, u32) {
-    fmstore::xlsx::utc_now()
-}
-
-/// No system clock in the web build: 1980-01-01, the first ZIP date.
-// ponytail: a fixed date; read the browser's clock if dates matter there.
-#[cfg(target_arch = "wasm32")]
-fn now_utc() -> (i64, u32) {
-    (cal15::cal::serial(1980, 1, 1), 0)
 }
 
 /// fmstore's type of a field type (another type as text).

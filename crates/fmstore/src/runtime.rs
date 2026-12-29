@@ -936,9 +936,7 @@ pub struct Now {
 /// The system clock in UTC, `dd/mm/yyyy` and `hh:mm:ss` (🔸 the time zone
 /// and the locale's formats are not applied).
 pub fn system_clock() -> Now {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+    let secs = fmlocale::unix_now().as_secs();
     let today = cal15::cal::serial(1970, 1, 1) + i64::try_from(secs / 86_400).unwrap_or(0);
     let (y, m, d) = cal15::cal::ymd(today);
     let s = secs % 86_400;

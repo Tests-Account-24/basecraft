@@ -860,7 +860,6 @@ fn renaming_a_field_keeps_the_stored_results_of_calculations_naming_it() {
 /// `GetFieldName ( field )` gives `occurrence::field` (CAL-21 §2.2), for
 /// a field of the calculation's own occurrence written without it too.
 #[test]
-#[ignore = "defect found 2026-12-29"]
 fn get_field_name_of_an_unqualified_field_names_its_occurrence() {
     let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Notes").unwrap()).unwrap();
     let mut db = Database::load(&file).unwrap();

@@ -243,10 +243,6 @@ pub fn cal_ctx(loc: Locale) -> cal15::Ctx<Locale> {
 }
 
 pub(crate) fn current_year() -> i32 {
-    // The wasm32-unknown-unknown target has no clock.
-    if cfg!(target_arch = "wasm32") {
-        return 2026;
-    }
     match crate::functions::builtin_get("CurrentDate") {
         Some(Value::Date(d)) => civil(d).0 as i32,
         _ => 2026,
@@ -308,7 +304,8 @@ pub fn to_cal(v: &Value) -> cal15::Value {
             hour_only: false,
         },
         Value::Timestamp(t) => C::Timestamp(micros(t), None),
-        Value::Container(_) => C::Text(v.to_text()),
+        // Neither a date nor an error (CAL-02 §2.10, CT08).
+        Value::Container(_) => C::empty(),
         // The shown form carries what cal15 keeps: a date's separator and
         // a time's 12-hour form.
         Value::Shown { value, text } => match to_cal(value) {

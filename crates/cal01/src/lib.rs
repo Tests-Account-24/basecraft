@@ -195,6 +195,11 @@ pub trait Context {
     }
     /// For cal15's two-digit years.
     fn current_year(&self) -> i32;
+    /// The name of the context table occurrence, what a field written
+    /// without one is a field of (`GetFieldName`, CAL-21 §2.2).
+    fn context_occurrence(&self) -> Option<String> {
+        None
+    }
     /// 64 uniform random bits, for `Random` (CAL-12 §2.7) and `Get ( UUID )`
     /// (REC-06 §2.4).
     fn random(&mut self) -> u64 {
@@ -377,9 +382,7 @@ fn splitmix(state: &mut u64) -> u64 {
 pub fn system_random() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let t = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as u64);
+    let t = fmlocale::unix_now().as_nanos() as u64;
     let mut s = t ^ splitmix(&mut COUNTER.fetch_add(1, Ordering::Relaxed));
     splitmix(&mut s)
 }

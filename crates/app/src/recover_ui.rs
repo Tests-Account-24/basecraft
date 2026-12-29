@@ -284,9 +284,7 @@ fn file_name(p: &Path) -> String {
 
 /// Now, on the computer's clock.
 pub(crate) fn now() -> recover::LogTime {
-    let ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
+    let ms = calc::functions::unix_now().as_millis() as i64;
     let off = calc::functions::utc_offset_secs() / 60;
     recover::LogTime::from_unix_millis(ms, off as i16)
 }

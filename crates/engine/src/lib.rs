@@ -2647,10 +2647,10 @@ impl Database {
             if !self.can_see(t.id, r, *field) || !self.can_see(t.id, r, *second) {
                 continue;
             }
-            let v = self.value(t.id, r, *field).to_text();
+            let text = |f| stored_text(&self.value(t.id, r, f), &self.locale);
+            let v = text(*field);
             if !v.is_empty() {
-                out.entry(v)
-                    .or_insert_with(|| self.value(t.id, r, *second).to_text());
+                out.entry(v).or_insert_with(|| text(*second));
             }
         }
         Some(out)
@@ -3654,7 +3654,9 @@ impl Database {
 
     fn auto_value(&self, table: u32, record: usize, f: &Field, creating: bool) -> Option<String> {
         use fmp12::schema::AutoStamp::*;
-        if self.auto_off.contains(&f.id) {
+        // 🔸 A global field takes none: its value is the table's, not the
+        // record's (REC-02 §2.2).
+        if self.auto_off.contains(&f.id) || f.def.global() {
             return None;
         }
         let now = |what: &str| {
@@ -3681,7 +3683,7 @@ impl Database {
             return None;
         }
         // « Data »: a value given as is, unless a serial number is there.
-        let on = f.def.auto_constant() && !f.def.global() && !f.def.auto_data.is_empty();
+        let on = f.def.auto_constant() && !f.def.auto_data.is_empty();
         (on && self.value(table, record, f.id).is_empty()).then(|| f.def.auto_data.clone())
     }
 
@@ -3873,7 +3875,11 @@ impl Database {
                 continue;
             }
             let v = f.def.validation();
-            let raw = t.records.get(record).and_then(|r| r.values.get(&f.id));
+            // (A global field's value is the table's.)
+            let raw = match f.def.global() {
+                true => t.globals.get(&f.id),
+                false => t.records.get(record).and_then(|r| r.values.get(&f.id)),
+            };
             let text = raw.map_or("", |s| s.as_str());
             if let Some(rule) = self.failed_rule(t, f, record, text, entry, known) {
                 out.push(Invalid {
@@ -3938,6 +3944,8 @@ impl Database {
                         _ => calc::value::parse_time(text).is_some_and(|s| time_of_day(&s)),
                     }
             }
+            // No other record has a global field's value.
+            Rule::Unique | Rule::Existing if f.def.global() => false,
             Rule::Unique => v.unique && elsewhere(),
             Rule::Existing => v.existing && !elsewhere(),
             Rule::ValueList => f.def.validation_value_list().is_some_and(|vl| {
@@ -4771,6 +4779,7 @@ fn to_us(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> String {
             true => t.to_string(),
             false => t.replacen(ts, ":", 2),
         };
+        let t = t.replace(el.decimal_sep, ".");
         let t = t.trim();
         for (suffix, us) in [(&loc.am, "AM"), (&loc.pm, "PM")] {
             let s = suffix.trim();
@@ -5612,7 +5621,7 @@ impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
         let v = self.db.value(t.id, r, field);
         match self.plain {
             true => v.plain().to_text(),
-            false => v.to_text(),
+            false => stored_text(&v, &self.db.locale),
         }
     }
 
@@ -5628,12 +5637,12 @@ impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
         }
     }
 
-    /// Numbers as `Value::to_text` writes them (the running locale's
-    /// decimal), dates month first (`M/D/YYYY`).
-    fn locale(&self) -> calc::num::NumLocale {
-        calc::num::NumLocale {
-            month_first: true,
-            ..calc::value::cal02_locale(calc::value::current_locale())
+    /// The file's formats, those of what a pick stores (SCH-06 §2.3);
+    /// `plain`, en-US ([`Database::value_list_typed`]).
+    fn locale(&self) -> calc::Locale {
+        match self.plain {
+            true => fmlocale::en_us(),
+            false => format::elements(&self.db.locale),
         }
     }
 }

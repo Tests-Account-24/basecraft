@@ -761,9 +761,7 @@ pub(crate) enum Typed<'a> {
 
 /// The current calendar year, for two-digit years in dates (CAL-15).
 fn current_year() -> i32 {
-    let days = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() / 86_400);
+    let days = fmlocale::unix_now().as_secs() / 86_400;
     let serial = cal15::cal::serial(1970, 1, 1) + i64::try_from(days).unwrap_or(0);
     i32::try_from(cal15::cal::ymd(serial).0).unwrap_or(2026)
 }
@@ -772,16 +770,33 @@ fn current_year() -> i32 {
 /// Timestamp by CAL-15 (🔸 Time and Timestamp follow the Date rule, not
 /// observed), the others as text. `None` when it does not convert.
 pub(crate) fn typed<'a>(s: &'a str, ty: DataType, l: &Locale) -> Option<Typed<'a>> {
+    if ty == DataType::Number {
+        return Some(Typed::Num(text_to_number(s, l).ok().flatten()?));
+    }
+    let el = match l.month_first {
+        true => fmlocale::en_us(),
+        false => fmlocale::fr_fr(),
+    };
+    typed_in(s, ty, el)
+}
+
+/// [`typed`] in the file's own formats: its date order, separators and
+/// AM/PM texts (`2019-01-02`, `25/12/2013 11:09 PM`).
+pub(crate) fn typed_in<'a>(
+    s: &'a str,
+    ty: DataType,
+    el: &'static fmlocale::LocaleElements,
+) -> Option<Typed<'a>> {
     let ctx = cal15::Ctx {
-        locale: if l.month_first {
-            cal15::Locale::EnUs
-        } else {
-            cal15::Locale::FrFr
-        },
+        locale: el,
         current_year: current_year(),
     };
     Some(match ty {
-        DataType::Number => Typed::Num(text_to_number(s, l).ok().flatten()?),
+        DataType::Number => Typed::Num(
+            text_to_number(s, &crate::textio::calc_locale(el))
+                .ok()
+                .flatten()?,
+        ),
         DataType::Date => Typed::Int(cal15::text::parse_date(s, &ctx)?.0.into()),
         DataType::Time => Typed::Int(cal15::text::parse_time(s, &ctx)?.0),
         DataType::Timestamp => Typed::Int(cal15::text::parse_timestamp(s, &ctx)?),
