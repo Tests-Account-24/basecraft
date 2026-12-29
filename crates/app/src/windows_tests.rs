@@ -535,3 +535,338 @@ fn export_field_contents_text() {
     assert_eq!(bytes, script::io::utf16_text("é\rb"));
     assert_eq!(bytes[..4], [0xFF, 0xFE, 0xE9, 0]);
 }
+
+/// A script shows an open file and closes it at once: it is not opened
+/// again at the end of the frame.
+#[test]
+fn shown_then_closed_stays_closed() {
+    let (first, path) = on_disk("sc1");
+    let (second, path2) = on_disk("sc2");
+    let mut h = harness_for(first);
+    h.state_mut().others.push(second);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    // From the second file, then from the first.
+    for (from, p) in [(1, &path), (0, &path2)] {
+        let show = script::UiRequest::ShowFile { path: p.clone() };
+        let app = h.state_mut();
+        let app = match from {
+            1 => &mut app.others[0],
+            _ => app,
+        };
+        app.ui_request(&ctx, &show);
+        app.other_files_changed(&[], std::slice::from_ref(p));
+        h.run_steps(4);
+        assert!(h.state().others.is_empty(), "{from}");
+        if from == 1 {
+            assert!(h.state().is_file(&path2));
+            let mut a = App::default();
+            a.load_path(&path);
+            // The first file again, `sc2` the other one.
+            let app = h.state_mut();
+            let b = std::mem::replace(app, a);
+            app.others.push(b);
+            h.run_steps(3);
+        }
+    }
+    assert!(h.state().is_file(&path));
+    drop(h);
+    for p in [path, path2] {
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+}
+
+/// Open File on a file whose login is asked already: nothing more is asked,
+/// and nothing is tried again each frame.
+#[test]
+fn a_file_waiting_for_its_login_is_not_opened_again() {
+    let (first, path) = on_disk("lg1");
+    let (second, path2) = on_disk("lg2");
+    let mut a = App::default();
+    let file = second.doc.as_ref().unwrap().file.clone();
+    a.security.login = Some(crate::security_ui::Login {
+        name: "lg2".into(),
+        file,
+        path: Some(path2.clone()),
+        account: String::new(),
+        password: String::new(),
+        attempts: 0,
+        guest: false,
+        change: None,
+        error: None,
+        source: None,
+        full: false,
+    });
+    let mut h = harness_for(first);
+    h.state_mut().others.push(a);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    let show = script::UiRequest::ShowFile {
+        path: path2.clone(),
+    };
+    h.state_mut().ui_request(&ctx, &show);
+    h.run_steps(3);
+    assert_eq!(h.state().others.len(), 1);
+    assert!(ASKED.with_borrow(|x| x.shown.is_empty()));
+    drop(h);
+    for p in [path, path2] {
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+}
+
+/// The first file closed by another one's script: the file that takes its
+/// place reads what is typed in its own formats.
+#[test]
+fn the_next_file_keeps_its_formats() {
+    let (first, path) = on_disk("fm1");
+    let (mut second, path2) = on_disk("fm2");
+    let mine = crate::Formats::now();
+    let its = crate::Formats(!mine.0, mine.1);
+    second.formats = Some(its);
+    let mut h = harness_for(first);
+    h.state_mut().others.push(second);
+    h.run_steps(3);
+    h.state_mut().others[0].other_files_changed(&[], std::slice::from_ref(&path));
+    h.run_steps(3);
+    assert!(h.state().is_file(&path2));
+    let now = crate::Formats::now().0;
+    mine.set();
+    assert_eq!(now, its.0);
+    drop(h);
+    for p in [path, path2] {
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+}
+
+/// OnWindowClose's script brings another window forward: OnLastWindowClose
+/// still runs, once, last. A Save that is cancelled ends the try: the next
+/// one runs them again.
+#[test]
+fn close_triggers_and_window_changes() {
+    let mut app = shop_app();
+    script(&mut app, 91, "log", "$$log & \"w\"", None);
+    script(&mut app, 92, "log", "$$log & \"L\"", None);
+    let mut select = Step::new(id::SELECT_WINDOW);
+    let first = app.front_name();
+    let name = calc(&app, &format!("\"{first}\"")).0;
+    select.raw_params.kv.insert((vec![128, 5], 5), name);
+    let e = app.engine.as_mut().unwrap();
+    let s = e.scripts.iter_mut().find(|s| s.id == 91).unwrap();
+    s.steps.insert(0, select);
+    app.doc.as_mut().unwrap().triggers.file = vec![
+        trigger(event::WINDOW_CLOSE, 91),
+        trigger(event::LAST_WINDOW_CLOSE, 92),
+    ];
+    app.new_window();
+    app.new_window();
+    app.dirty = true;
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    for log in ["wwwL", "wwwLwwwL"] {
+        assert!(!h.state_mut().quit());
+        assert_eq!(global(&h, "$$log"), log);
+        h.run_steps(2);
+        assert!(h.state().ask_close);
+        h.get_by_label(tr("Save")).click();
+        h.run_steps(3);
+        assert!(!h.state().ask_close && h.state().doc.is_some());
+        assert_eq!(h.state().window_names().len(), 3);
+    }
+}
+
+/// OnLastWindowClose's script runs Close File itself: it runs once per try,
+/// the question comes once and Cancel ends it.
+#[test]
+fn a_close_trigger_that_closes_the_file() {
+    for step in [
+        fmstore::scripts::CLOSE_FILE,
+        fmstore::scripts::EXIT_APPLICATION,
+    ] {
+        for quits in [false, true] {
+            let mut app = shop_app();
+            script(&mut app, 92, "n", "$$n + 1", None);
+            let e = app.engine.as_mut().unwrap();
+            let s = e.scripts.iter_mut().find(|s| s.id == 92).unwrap();
+            s.steps.push(Step::new(step));
+            app.doc.as_mut().unwrap().triggers.file = vec![trigger(event::LAST_WINDOW_CLOSE, 92)];
+            app.dirty = true;
+            let mut h = harness_for(app);
+            h.run_steps(3);
+            match quits {
+                true => drop(h.state_mut().quit()),
+                false => h.state_mut().close_window(),
+            }
+            h.run_steps(12);
+            if step == fmstore::scripts::EXIT_APPLICATION {
+                // What the application's frame does.
+                h.state_mut().quit();
+                h.run_steps(2);
+            }
+            let n = global(&h, "$$n");
+            assert!(["1", "2"].contains(&&*n), "{step} {quits}: {n}");
+            assert!(h.state().ask_close, "{step} {quits}");
+            h.get_by_label(tr("Cancel")).click();
+            h.run_steps(12);
+            assert!(!h.state().ask_close, "{step} {quits}");
+            assert_eq!(global(&h, "$$n"), n);
+        }
+    }
+}
+
+/// Don't Save before quitting, with an OnRecordRevert script that asks: the
+/// application waits for its answer, whatever it is, then goes on.
+#[test]
+fn an_action_waits_for_the_revert_trigger() {
+    for answer in ["Yes", "No"] {
+        let mut app = shop_app();
+        asker(&mut app, 90, "r");
+        let l = app.doc.as_ref().unwrap().layouts[app.layout].id;
+        let d = app.doc.as_mut().unwrap();
+        let t = trigger(event::RECORD_REVERT, 90);
+        d.triggers.layouts.entry(l).or_default().push(t);
+        let l = app.layout;
+        app.doc.as_mut().unwrap().layouts[l].options |= fmp12::layouts::setup::NO_AUTO_SAVE;
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        crate::ui_tests::retype(&mut h, 2, "S");
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        assert!(h.state().editing.is_some());
+        assert!(!h.state_mut().quit());
+        h.run_steps(2);
+        h.get_by_label(tr("Don't Save")).click();
+        h.run_steps(3);
+        assert!(h.state().active.is_some());
+        assert!(!h.state().leaving.quit, "waits");
+        h.get_by_label(answer).click();
+        h.run_steps(3);
+        assert!(h.state().active.is_none() && h.state().leaving.quit);
+        assert_eq!(global(&h, "$$r"), "1");
+    }
+}
+
+/// Select Window shows a window Adjust Window hid.
+#[test]
+fn a_script_selects_a_hidden_window() {
+    let mut app = shop_app();
+    app.new_window();
+    let name = app.front_name();
+    let first = app.engine.as_ref().unwrap().windows[0].name.clone();
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let mut hide = Step::new(31);
+    hide.arg = fmstore::scripts::ADJUST_HIDE;
+    let select = |h: &H, n: Option<&str>| {
+        let mut s = Step::new(id::SELECT_WINDOW);
+        if let Some(n) = n {
+            let c = calc(h.state(), &format!("\"{n}\"")).0;
+            s.raw_params.kv.insert((vec![128, 5], 5), c);
+        }
+        s
+    };
+    let steps = vec![
+        hide.clone(),
+        select(&h, Some(&first)),
+        select(&h, Some(&name)),
+    ];
+    run(&mut h, steps);
+    assert_eq!(h.state().front_name(), name);
+    assert!(h.state().hidden_windows().is_empty());
+    let steps = vec![hide, select(&h, None)];
+    run(&mut h, steps);
+    assert!(h.state().hidden_windows().is_empty());
+}
+
+/// Annuler in a failed find's alert stops the script, with no other
+/// message.
+#[test]
+fn cancel_in_a_step_alert() {
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    let mut find = Step::new(fmstore::scripts::PERFORM_QUICK_FIND);
+    let c = calc(h.state(), "\"zzqqzz\"").0;
+    find.raw_params.kv.insert((vec![128, 5], 5), c);
+    let steps = vec![find, set(h.state(), "$$after", "1")];
+    run(&mut h, steps);
+    assert!(h.state().active.is_some());
+    let label = match crate::i18n::french() {
+        true => "Annuler",
+        false => "Cancel",
+    };
+    h.get_all_by_label(label).last().unwrap().click();
+    h.run_steps(3);
+    let a = h.state();
+    assert!(a.active.is_none() && a.messages.is_empty());
+    assert_eq!(a.error, None);
+    assert_eq!(global(&h, "$$after"), "");
+}
+
+/// Any order of new, closed, hidden, shown, renamed and selected windows,
+/// by the user or by scripts: each window keeps its own state.
+#[test]
+fn windows_at_random() {
+    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+    let mut next = move |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    for _ in 0..12 {
+        let mut h = harness_for(shop_app());
+        h.run_steps(2);
+        let mut mark = 0;
+        let mut marks = BTreeMap::new();
+        for _ in 0..25 {
+            let ids = h.state().window_ids();
+            let some = ids[next(ids.len())];
+            let what = next(9);
+            match what {
+                0 | 1 if ids.len() < 6 => h.state_mut().new_window(),
+                2 if ids.len() > 1 => {
+                    h.state_mut().close_id(some);
+                }
+                3 => h.state_mut().select_id(some),
+                4 => h.state_mut().hide_front(),
+                5 => {
+                    let hidden = h.state().hidden_windows();
+                    if let Some(n) = hidden.first() {
+                        h.state_mut().show_window(n);
+                    }
+                }
+                6 => h.state_mut().win.name = "Same".into(),
+                7 if h.state().designer.is_none() => h.state_mut().enter_layout(),
+                8 if ids.len() > 1 => {
+                    let close = Step::new(id::CLOSE_WINDOW);
+                    run(&mut h, vec![close]);
+                }
+                _ => {}
+            }
+            let was: Vec<u32> = ids;
+            let ids = h.state().window_ids();
+            // Its page is marked once, as it opens.
+            let front = h.state().win.id;
+            marks.retain(|id, _| was.contains(id) && ids.contains(id));
+            if !marks.contains_key(&front) {
+                mark += 1;
+                h.state_mut().tabs.insert(9999, mark);
+                marks.insert(front, mark);
+            }
+            h.run_steps(2);
+            assert_eq!(
+                ids.iter().collect::<BTreeSet<_>>().len(),
+                ids.len(),
+                "{what}"
+            );
+            let app = h.state();
+            for id in app.window_ids() {
+                let tabs = match id == app.win.id {
+                    true => Some(&app.tabs),
+                    false => app.wins.extras.get(&id).map(|x| &x.tabs),
+                };
+                let mine = tabs.and_then(|t| t.get(&9999));
+                assert_eq!(mine, marks.get(&id), "window {id} after {what}");
+            }
+        }
+    }
+}

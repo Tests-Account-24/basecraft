@@ -162,6 +162,8 @@ impl App {
     /// The script the event of trigger `key` waited for ended: `ok`, what
     /// was held back is done again, without running the trigger again.
     pub(crate) fn pre_done(&mut self, key: Fired, ok: bool) {
+        // Its False is ignored: the record is reverted already.
+        let ok = ok || key.0 == event::RECORD_REVERT;
         let again = self.leaving.again.take();
         let refused = self.leaving.refused.take();
         let clicked = std::mem::take(&mut self.leaving.clicked);

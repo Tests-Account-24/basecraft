@@ -119,6 +119,8 @@ pub(crate) struct PdfAsk {
     open: bool,
     /// The step waits for the answer.
     step: bool,
+    /// Its script runs with full access ([`App::is_elevated`]).
+    elevated: bool,
 }
 
 impl PrintChoice {
@@ -377,7 +379,9 @@ impl App {
                 }
                 if self.steps_ui.pdf.is_none() && self.steps_ui.pdf_done.is_none() {
                     self.steps_ui.print_dialog = Some(c);
+                    let elevated = self.is_elevated();
                     self.steps_ui.pdf = Some(PdfAsk {
+                        elevated,
                         path: path.clone(),
                         append: *append,
                         step: true,
@@ -1028,7 +1032,7 @@ impl App {
         let c = self.steps_ui.print_dialog.take().filter(|_| ok);
         let pdf = self.steps_ui.pdf.take();
         let done = match (&c, &pdf) {
-            (Some(c), Some(p)) => self.save_pdf_asked(ctx, p, c),
+            (Some(c), Some(p)) => self.elevated(p.elevated, |a| a.save_pdf_asked(ctx, p, c)),
             (Some(c), None) => {
                 self.print_as(ctx, true, c);
                 Answer::Continue

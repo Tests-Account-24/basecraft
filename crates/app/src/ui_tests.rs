@@ -6254,6 +6254,24 @@ fn a_layout_without_access_shows_nothing() {
     let real = a.elevated(true, |a| a.pdf_bytes_as(None, &c)).unwrap();
     assert!(letter_b(&real), "Bob");
     assert!(a.no_access() && a.pdf_bytes_as(None, &c).is_none());
+    // Its own dialog, answered later, keeps that access.
+    let ctx = h.ctx.clone();
+    let r = script::UiRequest::SavePdf {
+        path: None,
+        dialog: true,
+        append: false,
+        source: 0,
+        pages: None,
+    };
+    let path = std::env::temp_dir().join(format!("bc-access-{}.pdf", std::process::id()));
+    crate::launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(path.clone()));
+    h.state_mut().elevated(true, |a| a.ui_request(&ctx, &r));
+    h.run_steps(2);
+    h.get_all_by_label("OK").last().unwrap().click();
+    h.run_steps(1);
+    let b = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(letter_b(&b), "Bob");
     h.run_steps(2);
     let after = drawn(&h);
     assert!(!after.iter().any(|x| x.contains("Ada")), "{after:?}");

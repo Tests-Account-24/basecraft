@@ -166,6 +166,8 @@ impl App {
             }
         }
         for p in closed {
+            // Shown earlier in the script: not opened again after this.
+            ASKED.with_borrow_mut(|x| x.shown.retain(|q| !fmstore::session::same_file(q, p)));
             if self.is_file(p) {
                 continue;
             }
@@ -233,7 +235,8 @@ impl App {
         }
         for p in &x.closed {
             if self.is_file(p) {
-                self.close_as_asked();
+                // The formats now are its own; the next file sets its.
+                self.close_all();
             } else if let Some(a) = self.others.iter_mut().find(|a| a.is_file(p)) {
                 a.close_as_asked();
             }
@@ -241,8 +244,10 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         for p in &x.shown {
-            let first = self.is_file(p);
-            let other = self.others.iter().position(|a| a.is_file(p));
+            // Its login may still be asked.
+            let its = |a: &App| a.own_paths().any(|q| fmstore::session::same_file(&q, p));
+            let first = its(self);
+            let other = self.others.iter().position(its);
             if !first && other.is_none() {
                 // Closed since.
                 PATHS.with_borrow_mut(|all| all.retain(|q| !fmstore::session::same_file(q, p)));
@@ -1542,6 +1547,7 @@ impl App {
             if self.dirty {
                 // The file dialog was cancelled or the write failed.
                 self.quit_after = false;
+                forget_closing();
                 return;
             }
         }
@@ -1644,11 +1650,15 @@ impl App {
         if self.wins.let_go.0 != round {
             self.wins.let_go = (round, BTreeSet::new());
         }
-        for id in self.window_ids().into_iter().rev() {
-            if self.wins.let_go.1.contains(&id) {
+        let mut ids = self.window_ids();
+        ids.retain(|id| !self.wins.let_go.1.contains(id));
+        while let Some(id) = ids.pop() {
+            // A script may close windows, or bring another one forward.
+            if self.by_id(id).is_none() {
                 continue;
             }
-            if !self.window_triggers(id, id == self.win.id) {
+            let last = !ids.iter().any(|x| self.by_id(*x).is_some());
+            if !self.window_triggers(id, last) {
                 if !self.pre_runs() {
                     forget_closing();
                 }
@@ -1669,6 +1679,12 @@ impl App {
         if !self.settled_for(Closing::File) {
             return;
         }
+        // As in `quit_file`: before the triggers.
+        if self.workspace.dirty {
+            self.workspace.open = true;
+            self.workspace.ask_close = true;
+            return;
+        }
         let ok = self.commit_windows();
         if !self.or_later(ok, Self::close_all) || !self.lets_go(Self::close_all) {
             return;
@@ -1677,9 +1693,6 @@ impl App {
         let ok = self.commit_windows();
         if !self.or_later(ok, Self::close_all) {
             return;
-        }
-        if let Some(e) = self.engine.as_mut() {
-            e.windows.clear();
         }
         self.close_file();
     }

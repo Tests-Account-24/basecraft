@@ -227,6 +227,13 @@ impl App {
         for _ in 0..self.trigger_queue.len() {
             self.run_triggers();
         }
+        if self.leaving.again.is_some()
+            && let Some(a) = self.active.as_mut()
+        {
+            // The script asks something: the action waits for its end.
+            a.pre.get_or_insert((event::RECORD_REVERT, None));
+            return;
+        }
         self.go_on(self.editing.is_none());
     }
 

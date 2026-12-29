@@ -624,6 +624,8 @@ impl Engine {
                     }
                     self.select_window(host, &name)?;
                 }
+                // Hidden by Adjust Window, it shows again.
+                host.window().hidden = false;
                 Ok(Flow::Next)
             })(),
             CLOSE_WINDOW => (|| {
