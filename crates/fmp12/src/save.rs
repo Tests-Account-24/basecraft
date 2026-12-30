@@ -591,7 +591,7 @@ fn save_edits(
             !counter
         });
         // Change counter and last record id.
-        let counter = table_counter(file, t)?.wrapping_add(1);
+        let counter = crate::graph::next_counter(file.bytes(), t, table_counter(file, t)?);
         entries.push(kv(
             [3, 16, 5]
                 .iter()
@@ -775,10 +775,8 @@ fn save_in_place(
             Some(v) if v.len() == 4 => u32::from_be_bytes([v[0], v[1], v[2], v[3]]),
             _ => 0,
         };
-        put(
-            &kv(cp, 251, counter.wrapping_add(1).to_be_bytes().to_vec()),
-            &mut ch,
-        )?;
+        let counter = crate::graph::next_counter(b, t, counter);
+        put(&kv(cp, 251, counter.to_be_bytes().to_vec()), &mut ch)?;
         let last = lookup(b, std::slice::from_ref(&tp), &[0]).ok()?;
         let last = last.and_then(|v| read_counter(&v)).unwrap_or(0);
         let last = last.max(e.after.last().copied().unwrap_or(0));
@@ -2235,6 +2233,44 @@ mod tests {
             let b = [b as u8];
             assert_eq!(items.get(&at(&[&b])), Some(&encode_text("new")));
             assert_eq!(items.get(&at(&[&b, &[0]])), None, "{in_place}");
+        }
+    }
+
+    /// FileMaker's lists of the records last found (FORMAT.md §13) can be
+    /// ahead of their table: a save, in place or not, passes them all.
+    #[test]
+    fn a_save_passes_the_record_lists() {
+        use crate::graph::record_list;
+        use crate::schema_edit::{Editor, FieldSpec};
+        use fmstore::tree::ItemKey;
+        let new = crate::schema_edit::new_file("T").unwrap();
+        let mut ed = Editor::open(&File::from_bytes(new).unwrap()).unwrap();
+        let t = ed.table_id("T").unwrap();
+        let spec = FieldSpec::new("A", schema::DataType::Text);
+        let a = ed.add_field(t, &spec).unwrap();
+        let other = ed.add_occurrence(t, "Other").unwrap();
+        let mut f = ed.finish().unwrap();
+        let now = table_counter(&File::from_bytes(f.clone()).unwrap(), t).unwrap();
+        let mut put = BTreeMap::new();
+        for (to, ahead) in [(129, 1), (other, 4)] {
+            let at = |k: &[&[u8]]| {
+                let list = [vec![0xD0, 0, (to - 128) as u8], vec![7], vec![1]].into_iter();
+                ItemKey::value(list.chain(k.iter().map(|k| k.to_vec())).collect())
+            };
+            put.insert(at(&[&[5], &[0]]), Some(vec![0x40, 0, 0, 0]));
+            let counter = u32::to_be_bytes(now + ahead).to_vec();
+            put.insert(at(&[&[254], &path_elem(t)]), Some(counter));
+        }
+        fmstore::update::commit(&mut f, &put, Default::default()).unwrap();
+        let f = File::from_bytes(f).unwrap();
+        let old = |f: &File| [129, other].map(|to| record_list(f, to, t).unwrap().old);
+        assert_eq!(old(&f), [false, false]);
+        for in_place in [true, false] {
+            let data = [(t, [(1, [(a, "1".into())].into())].into())].into();
+            let out = save_records_in(&f, &data, &BTreeMap::new(), in_place).unwrap();
+            let out = File::from_bytes(out).unwrap();
+            assert_eq!(table_counter(&out, t).unwrap(), now + 5, "{in_place}");
+            assert_eq!(old(&out), [true, true], "{in_place}");
         }
     }
 

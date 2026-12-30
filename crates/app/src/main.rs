@@ -66,6 +66,8 @@ mod journey3_tests;
 mod journey_tests;
 #[cfg(test)]
 mod large_tests;
+#[cfg(test)]
+mod last_found_tests;
 mod launch;
 #[cfg(test)]
 mod lay02_tests;
@@ -959,6 +961,7 @@ impl App {
                 calc::functions::set_cache_number(self.cache_number);
                 // APP-15 v1.2 §2.6.1: the Browse ruler survives a restart.
                 self.app15.ruler = prefs::get().flag(prefs::BROWSE_RULER);
+                self.restore_lists();
                 // The first window opens on File Options' "Switch to
                 // layout" (else the first layout): its layout triggers,
                 // then the file's OnFirstWindowOpen.

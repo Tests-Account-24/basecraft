@@ -1,7 +1,10 @@
 //! Relationship graph: table occurrences (`[3].[17]`) and relationships (`[3].[251]`).
 
+use std::collections::BTreeSet;
+
 use fmstore::relations::SortEntry;
 
+use crate::save::path_elem;
 use crate::scripts::{FieldRef, SortOrder};
 use crate::{Error, File, path_int, store_id};
 
@@ -310,7 +313,7 @@ pub fn parse_predicate(b: &[u8]) -> Option<Predicate> {
 
 /// Field reference `len 01 path-int`.
 pub(crate) fn fref(f: u32) -> Vec<u8> {
-    let e = crate::save::path_elem(f);
+    let e = path_elem(f);
     let mut v = vec![1 + e.len() as u8, 1];
     v.extend(e);
     v
@@ -417,6 +420,81 @@ pub fn table_occurrences(file: &File) -> Result<Vec<TableOccurrence>, Error> {
             to
         })
         .collect())
+}
+
+/// What a table occurrence last showed in FileMaker (`[TO].[7].[1]`,
+/// FORMAT.md §13). BaseCraft never writes it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordList {
+    /// Ids of the found records; none when every record showed.
+    pub found: BTreeSet<u32>,
+    /// The table changed since: its change counter is ahead of the list's
+    /// ([`next_counter`]).
+    pub old: bool,
+    /// Id of the current record.
+    pub current: Option<u32>,
+    /// Also when a value of the sort changed since ("Semi-sorted").
+    pub sorted: bool,
+    /// The last sort order: it stays once the records are unsorted.
+    pub sort: Vec<SortKey>,
+    /// The Sort Records dialog's « Keep records in sorted order ».
+    pub keep: bool,
+    /// Its « … sort blank records last ».
+    pub blank_last: bool,
+}
+
+/// The node of occurrence `to`'s record list: its `D0 hi lo`, as in a
+/// reference to it, 7, 1.
+fn list_node(to: u32) -> [Vec<u8>; 3] {
+    [&len_to(to)[2..], &[7], &[1]].map(<[u8]>::to_vec)
+}
+
+fn counter(file: &[u8], path: &[Vec<u8>], key: &[u8]) -> Option<u32> {
+    let v = fmstore::tree::lookup(file, path, key).ok()??;
+    Some(u32::from_be_bytes(v.try_into().ok()?))
+}
+
+/// The change counter `table` had when occurrence `to`'s list was written.
+fn list_counter(file: &[u8], to: u32, table: u32) -> Option<u32> {
+    let path = [&list_node(to)[..], &[vec![254]]].concat();
+    counter(file, &path, &path_elem(table))
+}
+
+/// The change counter of `table` once its records change, `now` until then:
+/// ahead of its record lists', which are old from now on. (FileMaker Pro 26
+/// leaves them equal to the table's, Pro 17 left one a step ahead.)
+pub(crate) fn next_counter(file: &[u8], table: u32, now: u32) -> u32 {
+    let all = fmstore::occurrences::read_occurrences(file).unwrap_or_default();
+    let of = all.values().filter(|o| {
+        let d = o.def.as_ref().filter(|d| d.source == 0);
+        d.is_some_and(|d| store_id(d.table) == table)
+    });
+    of.filter_map(|o| list_counter(file, store_id(o.id), table))
+        .fold(now, u32::max)
+        .wrapping_add(1)
+}
+
+/// The record list of occurrence `to` of `table`; `None` when it is damaged
+/// or not as described.
+pub fn record_list(file: &File, to: u32, table: u32) -> Option<RecordList> {
+    let node = list_node(to);
+    let get = |key: u8| fmstore::tree::lookup(file.bytes(), &node, &[key]).ok();
+    let t = [vec![3], vec![16], vec![5], path_elem(table)];
+    let now = counter(file.bytes(), &t, &[251]);
+    let ids = [&node[..], &[vec![5]]].concat();
+    let ids = crate::save::read_record_set(file.bytes(), &ids).ok()??;
+    // The dialog's two check boxes stand above the order's count.
+    let mut sort = get(10)?.unwrap_or_else(|| vec![0; 4]);
+    let boxes = std::mem::take(sort.get_mut(1)?);
+    Some(RecordList {
+        found: fmstore::postings::set_ids(&ids),
+        old: now > list_counter(file.bytes(), to, table),
+        current: get(3)?.and_then(|v| fmstore::tables::parse_id_value(&v)),
+        sorted: get(2)?.is_some_and(|v| matches!(v.last(), Some(1 | 2))),
+        sort: parse_sort(&sort)?.0,
+        keep: boxes & 1 == 0,
+        blank_last: boxes & 2 != 0,
+    })
 }
 
 /// Fills an occurrence from its key 2: `02 01 00 | len, 02, path-int base

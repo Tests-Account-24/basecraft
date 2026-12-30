@@ -135,6 +135,15 @@ pub struct Kept {
     pub(crate) keep: bool,
 }
 
+/// The fields and directions of `keys`: a value list's order is ascending.
+fn orders(keys: &[Key]) -> Vec<(u32, engine::Order)> {
+    let by = |o: &SortOrder| match o {
+        SortOrder::Descending => engine::Order::Descending,
+        _ => engine::Order::Ascending,
+    };
+    keys.iter().map(|(f, o)| (*f, by(o))).collect()
+}
+
 pub struct SortDialog {
     pub order: Vec<Key>,
     /// Field picked in the left list, key picked in the right one.
@@ -1033,17 +1042,66 @@ impl App {
         self.sorted.insert(o, !keys.is_empty());
         self.stale_sorts.remove(&o);
         self.current.insert(o, at.unwrap_or(0));
-        let last = keys
-            .iter()
-            .map(|(f, o)| {
-                let o = match o {
-                    SortOrder::Descending => engine::Order::Descending,
-                    _ => engine::Order::Ascending,
+        self.last_sort.insert(o, orders(keys));
+    }
+
+    /// Shows each occurrence of the file just opened as FileMaker left it
+    /// (FORMAT.md §13): the records found, still sorted, on the same current
+    /// one. Every record when none was found, or once the table changed:
+    /// BaseCraft does not write the list, and would open on it for ever.
+    pub(crate) fn restore_lists(&mut self) {
+        let Some(d) = &self.doc else { return };
+        for oc in &d.db.occurrences {
+            let (o, to) = (crate::Occ(oc.id), oc.id);
+            // None for another file's table, not open yet.
+            let Some(t) = d.db.table_of(to) else { continue };
+            let ids: Vec<u32> = t.records.iter().map(|r| r.id).collect();
+            let Some(mut l) = fmp12::graph::record_list(&d.file, to, t.id) else {
+                continue;
+            };
+            let mut found: Vec<usize> = (0..ids.len()).collect();
+            if !l.old && ids.iter().any(|id| l.found.contains(id)) {
+                found.retain(|r| l.found.contains(&ids[*r]));
+            }
+            // A field deleted since sorts nothing (FileMaker keeps the old
+            // order until the next sort).
+            l.sort.retain(|k| {
+                let t = d.db.table_of(k.to);
+                t.is_some_and(|t| t.field(k.field).is_some())
+            });
+            let sorted = l.sorted && !l.sort.is_empty();
+            if sorted {
+                engine::sort_stored(&d.db, to, &mut found, &l.sort, l.blank_last);
+            }
+            // The first one when the current record was deleted since.
+            let at = found.iter().position(|r| Some(ids[*r]) == l.current);
+            let at = at.unwrap_or(0);
+            let field = |k: &SortKey| match k.to == to {
+                true => k.field,
+                false => engine::related_key(k.to, k.field),
+            };
+            let keys: Vec<Key> = l.sort.iter().map(|k| (field(k), k.order)).collect();
+            if sorted {
+                self.last_sort.insert(o, orders(&keys));
+            }
+            // No entry is every record, unsorted, the first one current.
+            if sorted || at > 0 || found.len() < ids.len() {
+                self.found.insert(o, found);
+                self.current.insert(o, at);
+                self.sorted.insert(o, sorted);
+            }
+            if !keys.is_empty() {
+                // An order by a summary field or in a language is not kept:
+                // the dialog's keys do not hold them.
+                let plain = |k: &SortKey| k.summary.is_none() && k.language == 0;
+                let kept = Kept {
+                    keys,
+                    blank_last: l.blank_last,
+                    keep: l.keep && l.sort.iter().all(plain),
                 };
-                (*f, o)
-            })
-            .collect();
-        self.last_sort.insert(o, last);
+                self.kept_sorts.insert(o, kept);
+            }
+        }
     }
 
     /// The Sort dialog (« Tri »), drawn as FileMaker's WPF dialog as
