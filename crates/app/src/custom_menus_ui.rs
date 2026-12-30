@@ -1400,7 +1400,7 @@ for a custom menu, or create an empty menu.",
 }
 
 /// Rows of 20 px in `r`, scrolled: `row` draws the `i`-th in its place.
-fn scroll_rows(
+pub(crate) fn scroll_rows(
     ui: &mut egui::Ui,
     salt: &str,
     r: egui::Rect,
@@ -1424,7 +1424,7 @@ fn scroll_rows(
 
 /// The ⬍ handle of row `i` of `n` (20 px each from `top`): when it is
 /// dropped on another row, `i` and that row's place.
-fn drag_handle(
+pub(crate) fn drag_handle(
     ui: &egui::Ui,
     r: egui::Rect,
     i: usize,
@@ -1442,7 +1442,7 @@ fn drag_handle(
 }
 
 /// Ctrl+↑ / Ctrl+↓ on row `sel` of `n`: its place and the new one.
-fn moved_by_key(
+pub(crate) fn moved_by_key(
     ui: &egui::Ui,
     front: bool,
     sel: Option<usize>,
@@ -2072,12 +2072,12 @@ fn pick_menu_dialog(
 
 /// OK (the default) and *Annuler* from `(x, y)`, 75 × 22 px, 81 px
 /// apart: `Some(true)` for OK.
-fn ok_cancel(ui: &egui::Ui, o: egui::Pos2, x: f32, y: f32) -> Option<bool> {
+pub(crate) fn ok_cancel(ui: &egui::Ui, o: egui::Pos2, x: f32, y: f32) -> Option<bool> {
     pick_cancel(ui, o, [x, y], "OK", true, true)
 }
 
 /// `ok` (enabled if `on`, the default if `default`) and *Annuler*.
-fn pick_cancel(
+pub(crate) fn pick_cancel(
     ui: &egui::Ui,
     o: egui::Pos2,
     [x, y]: [f32; 2],
@@ -2105,7 +2105,7 @@ fn calc(source: Vec<u8>) -> fmstore::scripts::Calc {
     fmstore::scripts::Calc { source, exec }
 }
 
-fn fill_selected(ui: &egui::Ui, r: egui::Rect) {
+pub(crate) fn fill_selected(ui: &egui::Ui, r: egui::Rect) {
     ui.painter().rect_filled(r, 0.0, rgb(0xDFF5FF));
     ui.painter()
         .rect_stroke(r, 0.0, Stroke::new(1.0, rgb(0x98DDFB)), Inside);

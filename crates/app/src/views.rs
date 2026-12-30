@@ -16,6 +16,7 @@ use fmp12::theme::{self, Length, ObjectStyle, PropsExt, Rgba, Unit, Value, prop}
 use crate::chrome::{self, rgb};
 use crate::look::Look;
 use crate::menus::context;
+use crate::modify_table::Modify;
 use crate::{App, Doc, DrawCtx, Mode, container, controls, i18n, tr};
 
 pub fn tv(key: &'static str) -> &'static str {
@@ -33,6 +34,9 @@ pub fn tv(key: &'static str) -> &'static str {
         "Table header" => "En-tête du tableau",
         "Create Field" => "Créer une rubrique",
         "Row margin" => "Marge gauche des rangées",
+        "Modify Table View" => "Modifier la vue Tableau",
+        "Add Fields" | "Add fields" => "Ajouter des rubriques",
+        "Remove fields" => "Supprimer des rubriques",
         "New Record" => "Nouvel enregistrement",
         k => tr(k),
     }
@@ -45,8 +49,10 @@ pub struct State {
     widths: BTreeMap<(u32, u32), f32>,
     hidden: BTreeSet<(u32, u32)>,
     pub(crate) added: BTreeMap<u32, Vec<u32>>,
-    /// The columns shown, once one was moved.
+    /// The columns, once one was moved.
     order: BTreeMap<u32, Vec<u32>>,
+    /// *Modify Table View*, while it is open.
+    pub(crate) modify: Option<Modify>,
     totals: BTreeSet<(u32, u32)>,
     /// Column the found set is sorted by from its header, and the order.
     sorted_by: Option<(u32, Order)>,
@@ -104,6 +110,16 @@ fn table_fields(d: &Doc, layout: &Layout) -> Vec<(u32, u32)> {
         .collect()
 }
 
+/// Puts what `order` names in `all` in that order, in the places it has
+/// there; the rest stays where it is.
+fn reorder<T: Clone, K: PartialEq>(all: &mut [T], order: &[K], name: impl Fn(&T) -> K) {
+    let place = |x: &T| order.iter().position(|k| *k == name(x));
+    let mut named: Vec<T> = all.iter().filter(|x| place(x).is_some()).cloned().collect();
+    named.sort_by_key(place);
+    let places = all.iter_mut().filter(|x| place(x).is_some());
+    places.zip(named).for_each(|(x, new)| *x = new);
+}
+
 /// The heights of the header row and of a row of `layout`'s table.
 fn heights(layout: &Layout) -> (f32, f32) {
     let kept = layout.table.heights;
@@ -149,7 +165,11 @@ fn shows(d: &Doc, field: (u32, u32)) -> impl Fn(&LayoutObject) -> bool {
 
 /// The object of `field` on `layout` its column looks and works like: of a
 /// field there twice, the one in front (FileMaker Pro 26).
-fn front<'a>(d: &Doc, layout: &'a Layout, field: (u32, u32)) -> Option<&'a LayoutObject> {
+pub(crate) fn front<'a>(
+    d: &Doc,
+    layout: &'a Layout,
+    field: (u32, u32),
+) -> Option<&'a LayoutObject> {
     let shows = shows(d, field);
     layout.objects.iter().find(|o| shows(o))
 }
@@ -252,27 +272,41 @@ fn ink(hex: u32) -> Value {
 }
 
 impl App {
-    /// The table view's columns: the layout's fields of its table, in the
-    /// file's order, the others left to right, then the fields added,
-    /// without the hidden ones, here or in the file.
+    /// The table view's columns: those of [`Self::table_rows`] that show.
     pub fn table_columns(&self, t: u32, layout: &Layout) -> Vec<u32> {
+        let rows = self.table_rows(t, layout).into_iter();
+        rows.filter(|r| r.1).map(|r| r.0).collect()
+    }
+
+    /// The fields of table `t` with a column on `layout`, and whether it
+    /// shows, here and in the file: the layout's, in the file's order, the
+    /// others left to right, then the fields added. While *Modify Table
+    /// View* is open, those it lists.
+    pub(crate) fn table_rows(&self, t: u32, layout: &Layout) -> Vec<(u32, bool)> {
+        if let Some(m) = self.views.modify.as_ref().filter(|m| m.layout == layout.id) {
+            return m.rows.clone();
+        }
         let Some(d) = self.doc.as_ref() else {
             return Vec::new();
         };
         let added = self.views.added.get(&layout.id);
         let added = added.map_or(&[][..], Vec::as_slice);
         let own = |to| d.db.table_of(to).is_some_and(|x| x.id == t);
-        let hidden = |f: &(u32, u32)| column(layout, *f).is_some_and(|c| c.hidden);
-        let mut v = table_fields(d, layout);
-        v.retain(|f| own(f.0) && (added.contains(&f.1) || !hidden(f)));
-        let mut v: Vec<u32> = v.into_iter().map(|f| f.1).collect();
-        v.extend(added);
-        let mut seen = BTreeSet::new();
-        v.retain(|f| seen.insert(*f) && !self.views.hidden.contains(&(layout.id, *f)));
-        if let Some(order) = self.views.order.get(&layout.id) {
-            v.sort_by_key(|f| order.iter().position(|x| x == f).unwrap_or(order.len()));
+        let hidden = |f| column(layout, f).is_some_and(|c| c.hidden);
+        let here = |f| !self.views.hidden.contains(&(layout.id, f));
+        let mut rows: Vec<(u32, bool)> = Vec::new();
+        let fields = table_fields(d, layout).into_iter().filter(|f| own(f.0));
+        let fields = fields.map(|f| (f.1, !hidden(f)));
+        for (f, shows) in fields.chain(added.iter().map(|f| (*f, true))) {
+            match rows.iter_mut().find(|r| r.0 == f) {
+                Some(r) => r.1 |= shows && here(f),
+                None => rows.push((f, shows && here(f))),
+            }
         }
-        v
+        if let Some(order) = self.views.order.get(&layout.id) {
+            reorder(&mut rows, order, |r| r.0);
+        }
+        rows
     }
 
     /// Whether the file keeps a column of `field` (occurrence, field) in the
@@ -334,8 +368,9 @@ impl App {
         let at = (lid, field.1);
         let kept = self.keep_column(lid, field, |columns, i| columns[i].hidden = !show);
         let added = self.views.added.entry(lid).or_default();
-        added.retain(|f| *f != field.1);
-        if show && !kept {
+        if kept {
+            added.retain(|f| *f != field.1);
+        } else if !added.contains(&field.1) {
             added.push(field.1);
         }
         if show || kept {
@@ -364,6 +399,39 @@ impl App {
             .as_ref()
             .and_then(|d| d.layouts.iter().find(|l| l.id == lid));
         if layout.is_some_and(|l| self.table_columns(t, l) != order) {
+            self.views.order.insert(lid, order);
+        }
+    }
+
+    /// *Modify Table View*'s OK: the columns of table `t` on layout `lid`
+    /// go in the order of `rows` and show as it says. An added field that is
+    /// not in it any more goes: the file hides its column, if it has one.
+    pub(crate) fn set_columns(&mut self, t: u32, lid: u32, rows: &[(u32, bool)]) {
+        let layout = |a: &Self| {
+            let d = a.doc.as_ref()?;
+            d.layouts.iter().find(|l| l.id == lid).cloned()
+        };
+        let Some(l) = layout(self) else { return };
+        let to = (l.table_occurrence & 0xFFF) as u32;
+        let was = self.table_rows(t, &l);
+        for r in rows.iter().filter(|r| !was.contains(r)) {
+            self.show_column(lid, (to, r.0), r.1);
+        }
+        for r in was.iter().filter(|w| rows.iter().all(|r| r.0 != w.0)) {
+            self.show_column(lid, (to, r.0), false);
+            let added = self.views.added.entry(lid).or_default();
+            added.retain(|f| *f != r.0);
+        }
+        let order: Vec<_> = rows.iter().map(|r| (to, r.0)).collect();
+        for f in &order {
+            let sort = |all: &mut Vec<Column>, _| reorder(all, &order, |c| c.field);
+            if self.keep_column(lid, *f, sort) {
+                break;
+            }
+        }
+        self.views.order.remove(&lid);
+        if layout(self).is_some_and(|l| self.table_rows(t, &l) != rows) {
+            let order = order.into_iter().map(|f| f.1).collect();
             self.views.order.insert(lid, order);
         }
     }

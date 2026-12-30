@@ -1155,7 +1155,8 @@ fn tabled() -> (Vec<u8>, Ids, u32) {
 
 /// The columns on screen, from left to right, and their widths.
 fn columns(h: &Harness<'_, App>) -> Vec<(&'static str, f32)> {
-    let rect = |n| Some((n, h.query_by_label(n)?.rect()));
+    let heading = |n| h.query_by_role_and_label(Role::ColumnHeader, n);
+    let rect = |n| Some((n, heading(n)?.rect()));
     let mut all: Vec<_> = ["Name", "Amount", "Sum"]
         .into_iter()
         .filter_map(rect)
@@ -1257,6 +1258,146 @@ fn layout_mode_keeps_table_views_columns() {
     assert!(columns(&h) == now && own_order(&h, l));
 }
 
+/// Clicks the `name` of kind `role`. (*Add Fields* is as big as the window
+/// under it: a button there covers the other's.)
+fn press(h: &mut Harness<'_, App>, role: Role, name: &str) {
+    let at = h.query_all_by_role_and_label(role, name).next();
+    let at = at.unwrap().rect().center();
+    crate::design_kittests::click_at(h, at);
+    h.run_steps(2);
+}
+
+/// Clicks the button `name`.
+fn button(h: &mut Harness<'_, App>, name: &str) {
+    press(h, Role::Button, name);
+}
+
+/// The fields *Modify Table View* lists, from top to bottom: whether each
+/// is ticked and has a lock, and its check box's middle.
+fn listed(h: &Harness<'_, App>) -> Vec<(String, bool, bool, egui::Pos2)> {
+    let locks: Vec<f32> = h
+        .query_all_by_label("🔒")
+        .map(|n| n.rect().center().y)
+        .collect();
+    let row = |n: egui_kittest::Node<'_>| {
+        let node = n.accesskit_node();
+        let on = node.toggled() == Some(egui::accesskit::Toggled::True);
+        let at = n.rect().center();
+        (
+            node.label().unwrap_or_default(),
+            on,
+            locks.contains(&at.y),
+            at,
+        )
+    };
+    let mut all: Vec<_> = h.query_all_by_role(Role::CheckBox).map(row).collect();
+    all.sort_by(|a, b| a.3.y.total_cmp(&b.3.y));
+    all
+}
+
+/// [`listed`]: the names, « - » before a hidden one, « + » after one that
+/// is not on the form.
+fn list(h: &Harness<'_, App>) -> Vec<String> {
+    let name = |(n, on, lock, _)| {
+        let (hidden, added) = (if on { "" } else { "-" }, if lock { "" } else { "+" });
+        format!("{hidden}{n}{added}")
+    };
+    listed(h).into_iter().map(name).collect()
+}
+
+/// Ticks or unticks field `name` in *Modify Table View*.
+fn tick(h: &mut Harness<'_, App>, name: &str) {
+    press(h, Role::CheckBox, name);
+}
+
+/// Drags field `name`'s handle in *Modify Table View* to `onto`'s row.
+fn drag_row(h: &mut Harness<'_, App>, name: &str, onto: &str) {
+    let handle = |n: &str| {
+        let row = listed(h).into_iter().find(|r| r.0 == n).unwrap();
+        row.3 + egui::vec2(18.0, 0.0)
+    };
+    let (from, to) = (handle(name), handle(onto));
+    crate::design_kittests::drag_with(h, from, to, egui::Modifiers::NONE);
+}
+
+/// The toolbar's *Modify...* lists the table's fields. The columns follow
+/// what is unticked and moved there; Cancel puts them back, OK keeps them,
+/// in the file too, the hidden one in its place.
+#[test]
+fn modify_table_view_hides_and_moves_columns() {
+    let (bytes, _, l) = tabled();
+    let mut h = opened_on(bytes, l);
+    let was = columns(&h);
+    let (name, amount, sum) = (was[0], was[1], was[2]);
+    for end in ["Cancel", "OK"] {
+        button(&mut h, "Modify...");
+        assert_eq!(list(&h), ["Name", "Amount", "Sum"]);
+        tick(&mut h, "Amount");
+        assert_eq!(columns(&h), [name, sum]);
+        drag_row(&mut h, "Sum", "Name");
+        assert_eq!(columns(&h), [sum, name]);
+        assert_eq!(list(&h), ["Sum", "Name", "-Amount"]);
+        assert!(!h.state().dirty, "changed before {end}");
+        button(&mut h, end);
+        if end == "Cancel" {
+            assert_eq!(columns(&h), was);
+            assert!(!h.state().dirty);
+        }
+    }
+    assert_eq!(columns(&h), [sum, name]);
+    assert!(own_order(&h, l));
+    let mut h = opened_on(saved(&h), l);
+    assert_eq!(columns(&h), [sum, name]);
+    button(&mut h, "Modify...");
+    assert_eq!(list(&h), ["Sum", "Name", "-Amount"]);
+    // OK alone changes nothing.
+    button(&mut h, "OK");
+    assert!(!h.state().dirty);
+    button(&mut h, "Modify...");
+    drag_row(&mut h, "Amount", "Name");
+    tick(&mut h, "Amount");
+    button(&mut h, "OK");
+    let now = [sum, amount, name];
+    assert_eq!(columns(&h), now);
+    assert_eq!(columns(&opened_on(saved(&h), l)), now);
+}
+
+/// *Add Fields* gives a field that is not on the form a column, until the
+/// file closes. The bin takes it away again, but none of the form's.
+#[test]
+fn modify_table_view_adds_and_removes_fields() {
+    let (bytes, _, l) = on_a_form(|i| vec![i.name, i.amount]);
+    let mut h = opened_on(bytes, l);
+    let on = |h: &Harness<'_, App>, name: &str| {
+        let node = h.get_by_role_and_label(Role::Button, name);
+        !node.accesskit_node().is_disabled()
+    };
+    let select = |h: &mut Harness<'_, App>, name: &str| press(h, Role::Label, name);
+    button(&mut h, "Modify...");
+    assert_eq!(list(&h), ["Name", "Amount"]);
+    select(&mut h, "Name");
+    assert!(!on(&h, "Remove fields"));
+    button(&mut h, "Add fields");
+    select(&mut h, "Sum");
+    button(&mut h, "OK");
+    assert_eq!(list(&h), ["Name", "Amount", "Sum+"]);
+    assert!(on(&h, "Remove fields"));
+    drag_row(&mut h, "Sum", "Amount");
+    tick(&mut h, "Name");
+    button(&mut h, "OK");
+    let names = |h: &Harness<'_, App>| columns(h).iter().map(|c| c.0).collect::<Vec<_>>();
+    assert_eq!(names(&h), ["Sum", "Amount"]);
+    assert!(!h.state().dirty);
+    button(&mut h, "Modify...");
+    assert_eq!(list(&h), ["-Name", "Sum+", "Amount"]);
+    select(&mut h, "Sum");
+    button(&mut h, "Remove fields");
+    assert_eq!(names(&h), ["Amount"]);
+    button(&mut h, "OK");
+    button(&mut h, "Modify...");
+    assert_eq!(list(&h), ["-Name", "Amount"]);
+}
+
 /// Where the file cannot keep them, the columns are as the user puts them
 /// until it closes, and nothing in the file changes: a layout without a
 /// table, a table of a form BaseCraft does not know, a read-only file, an
@@ -1284,6 +1425,12 @@ fn columns_the_file_does_not_keep() {
         let width = |n| widths.iter().find(|c| c.0 == n).unwrap().1;
         let now = [("Sum", width("Sum")), ("Name", width("Name") + 40.0)];
         assert_eq!(change_columns(&mut h), now, "case {n}");
+        button(&mut h, "Modify...");
+        tick(&mut h, "Sum");
+        tick(&mut h, "Amount");
+        button(&mut h, "OK");
+        let now = [now[1], ("Amount", width("Amount"))];
+        assert_eq!(columns(&h), now, "case {n}");
         assert!(!h.state().dirty && saved(&h) == was, "case {n}");
     }
 }
