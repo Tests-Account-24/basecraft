@@ -3767,6 +3767,41 @@ fn pop_up_menus_in_table_view() {
     assert_eq!(cell_entered(&h), (0, "Id".into()));
 }
 
+/// In Table view the arrows of lists and menus show only in the current
+/// record's row, once one of its fields is entered (FileMaker Pro 26). A
+/// list's opens it from any row.
+#[test]
+fn arrows_show_in_the_row_being_edited() {
+    // How far down each arrow is drawn.
+    let arrows = |h: &Harness<'_, App>| {
+        let line = egui::Stroke::new(1.5, egui::Color32::from_gray(100));
+        let shapes = h.output().shapes.iter();
+        let lines = shapes.filter_map(|c| match &c.shape {
+            egui::Shape::LineSegment { points, stroke } if *stroke == line => Some(points[0].y),
+            _ => None,
+        });
+        // (Two lines each.)
+        lines.step_by(2).collect::<Vec<f32>>()
+    };
+    for (display, role) in [(1, Role::TextInput), (2, Role::ComboBox)] {
+        let mut h = as_table(liste(display, ff::ARROW, "Six"));
+        assert_eq!(arrows(&h), [0.0; 0], "{display}");
+        // Another field of the second row, then the first row's own.
+        for (entered, clicked, row) in [(Role::TextInput, "B2", "V1"), (role, "Six", "Six")] {
+            click_cell(&mut h, entered, clicked);
+            let cells = h.query_all_by_role(role);
+            let mut cells = cells.filter(|n| n.accesskit_node().value().as_deref() == Some(row));
+            let cell = cells.next().unwrap().rect();
+            let at = arrows(&h);
+            assert_eq!(at.len(), 1, "{display} {clicked}");
+            assert!(cell.y_range().contains(at[0]), "{display} {clicked}");
+        }
+    }
+    let mut h = as_table(liste(1, ff::ARROW, "Six"));
+    arrow(&mut h);
+    assert_eq!(at_hand(&h), "Six");
+}
+
 /// In Table view too, a list showing only its second field names the value
 /// in a cell not entered, on paper as well; a pick stores the first one's.
 #[test]
