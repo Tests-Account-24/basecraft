@@ -3422,8 +3422,7 @@ impl App {
                 ds.apply(d);
                 self.dirty = true;
             }
-            // "Save changes?" first; Don't Save drops the edits.
-            Act::RevertLayout => ds.ask = Some(Then::Switch(self.layout)),
+            Act::RevertLayout => ds.ask = Some(Then::Revert),
             Act::Group => ds.group(),
             Act::Ungroup => ds.ungroup(),
             Act::AddToGroup => ds.add_to_group(),
