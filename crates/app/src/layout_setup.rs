@@ -418,7 +418,12 @@ impl Setup {
         ui.horizontal(|ui| {
             flag(ui, &mut l.options, F1_COLUMNS, false, "Print in");
             let on = l.options & F1_COLUMNS != 0;
-            ui.add_enabled(on, egui::DragValue::new(&mut l.columns).range(1..=99));
+            ui.add_enabled(
+                on,
+                egui::DragValue::new(&mut l.columns)
+                    .range(1..=99)
+                    .clamp_existing_to_range(false),
+            );
             ui.label(t("columns"));
         });
         let on = l.options & F1_COLUMNS != 0;
@@ -455,6 +460,7 @@ impl Setup {
                         ui.add(
                             egui::DragValue::new(&mut l.margins[i])
                                 .range(0.0..=1000.0)
+                                .clamp_existing_to_range(false)
                                 .suffix(" pt"),
                         );
                     }

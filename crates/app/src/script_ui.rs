@@ -482,8 +482,8 @@ impl App {
         Some(Answer::Continue)
     }
 
-    /// New / Open / Close File once the script has ended (they replace
-    /// the open file).
+    /// New / Open / Close File once the script has ended. A new file opens
+    /// beside this one, as one opened from the menus does.
     pub fn script_ui_frame(&mut self, ctx: &egui::Context) {
         if self.active.is_some() {
             return;
@@ -497,7 +497,7 @@ impl App {
                 };
             }
             Some(After::New) => match crate::prefs::new_file("Table 1") {
-                Ok(b) => self.open("Untitled".into(), b),
+                Ok(b) => self.open_more("Untitled".into(), b),
                 Err(e) => self.error = Some(e),
             },
             None => {}

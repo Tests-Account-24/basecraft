@@ -1294,9 +1294,9 @@ such a file (`<<TO::Field>>` there) and FileMaker's display.
   | 70–149 | custom date texts: before the first element, between, after (5 × 16 bytes) |
   | 150–151 | time options: `0x1` hours, `0x2` minutes, `0x4` seconds, `0x8` the system's format (shown as entered; FileMaker's default `0x8F`), `0x80` formatted. Custom times are 12-hour with the AM/PM texts; minutes without hours count from midnight; seconds take the number format's fixed decimals |
   | 152, 153, 154 | time numeral style; hour style and minutes/seconds style: 0 none, 1 leading zero, 2 leading space |
-  | 156–157 | time separator |
+  | 156–157 | time separator (BaseCraft up to 0.1.4 wrote `:` one byte early, `00 3A` at 155–156 followed by `00` or `3A`: read as `:`) |
   | 158–173, 174–189, 190–205 | AM, PM and 24-hour suffix texts |
-  | 210–211 | container (graphic) format (🔍 values 0–7, FileMaker's default 5; scaling not decoded) |
+  | 210–211 | container (graphic) format, bits: `0x1` reduce, `0x2` enlarge, `0x4` keep the proportions, `0x8` / `0x20` left / right (neither: centred), `0x10` / `0x80` top / bottom (neither: centred); FileMaker's default 5 |
 
   Timestamps take the date format only with a custom time format.
 

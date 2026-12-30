@@ -775,3 +775,29 @@ fn go_to_portal_row_exit_with_no_row_and_backwards() {
         assert_eq!(o.result.to_text(), want, "record {record}");
     }
 }
+
+/// REL-D2 R13, R14: a record a script makes through a filtered portal is
+/// in its rows, last, until it is committed.
+#[test]
+fn a_filtered_portal_lists_the_record_being_made() {
+    use fmp12::layouts::portal_flags;
+    let (mut h, mut e, title, [sto, _], _) = host();
+    let layout = h.win.layout;
+    let filter = calc(&h, "Tasks::Title <> \"new\"").0;
+    let l = h.db.layouts.iter_mut().find(|l| l.id == layout).unwrap();
+    l.objects[0].portal_flags |= portal_flags::FILTER;
+    l.objects[0].portal_filter = Some(filter);
+    let portal = l.objects[0].clone();
+    let rows = |h: &TestHost| Engine::rows_of(&h.db, &h.win, sto, Some(0), &portal).rows;
+    let before = rows(&h);
+    assert_eq!(before.len(), 3);
+    e.run_step(&mut h, &to_field(title));
+    e.run_step(&mut h, &go_row(2));
+    let set = set_to(title[0], title[1], "\"new\"");
+    assert_eq!(e.run_step(&mut h, &set).last_error, 0);
+    let now = rows(&h);
+    assert_eq!(now.len(), before.len() + 1);
+    assert!(now.starts_with(&before));
+    assert_eq!(e.run_step(&mut h, &plain(id::COMMIT)).last_error, 0);
+    assert_eq!(rows(&h), before);
+}

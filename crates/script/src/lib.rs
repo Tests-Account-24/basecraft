@@ -2093,6 +2093,14 @@ impl Engine {
         old.map(|o| (o.0, o.1))
     }
 
+    /// The related records the scripts made and left open: table, id.
+    pub fn related_made<'a>(&'a self, db: &'a Database) -> impl Iterator<Item = (u32, u32)> + 'a {
+        let known = &db.windows.made;
+        let open = self.open.iter().filter(|o| o.2.is_none());
+        open.filter_map(|o| Some((o.0, db.table(o.0)?.records.get(o.1)?.id)))
+            .filter(|x| known.contains(x))
+    }
+
     /// Takes the app's open record ([`HostInfo::record_open`]) as the one
     /// the run has open, or drops the one taken earlier once the app has
     /// closed it.
@@ -3649,6 +3657,8 @@ impl Engine {
         }
         self.settle_removed(me);
         self.close_open(me);
+        // The application's own were committed with them.
+        host.db().windows.made = self.related_made(host.db()).collect();
         self.edits.clear();
         Ok(())
     }
@@ -3683,7 +3693,9 @@ impl Engine {
         db.visit(table, r);
         self.last_visited = Some((table, r));
         let id = db.table(table).and_then(|t| t.records.get(r));
-        self.touched(me, id.map(|x| (table, x.id)), old.is_none());
+        let made = id.map(|x| (table, x.id));
+        self.touched(me, made, old.is_none());
+        db.windows.made.retain(|m| Some(*m) != made);
     }
 
     /// The validation a commit makes of the `open` records: the first
@@ -5076,6 +5088,7 @@ impl Engine {
         if let (Some(p), Some(id)) = (row.filter(|p| p.to == f.to && p.record == 0), id) {
             p.record = id;
         }
+        host.db().windows.made.extend(id.map(|id| (table, id)));
         Ok(r)
     }
 

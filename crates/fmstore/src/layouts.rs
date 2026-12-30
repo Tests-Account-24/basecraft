@@ -2326,9 +2326,16 @@ pub fn decode_format(v: &[u8]) -> Option<cal01::display::FieldFormat> {
             pm: text(174, 16),
             hour_lead: lead(153),
             minsec_lead: lead(154),
-            separator: ch(155),
+            separator: if early_separator(v) { ':' } else { ch(156) },
         },
     })
+}
+
+/// Whether key `0D` value `v` holds the time separator `:` one byte early,
+/// as BaseCraft wrote it up to 0.1.4: `00 3A` at 155–156, over the `3A`
+/// FileMaker had put at 157 or a zero.
+fn early_separator(v: &[u8]) -> bool {
+    matches!(v.get(155..158), Some([0, 0x3A, 0 | 0x3A]))
 }
 
 /// LAY-03 v1.2 §2.8: the key `0D` value of `f`. `base` (the value as
@@ -2340,7 +2347,7 @@ pub fn decode_format(v: &[u8]) -> Option<cal01::display::FieldFormat> {
 pub fn encode_format(f: &cal01::display::FieldFormat, base: Option<&[u8]>) -> Vec<u8> {
     let old = base.and_then(decode_format);
     let mut b = match (base, &old) {
-        (Some(b), Some(o)) if o == f => return b.to_vec(),
+        (Some(b), Some(o)) if o == f && !early_separator(b) => return b.to_vec(),
         (Some(b), Some(_)) => b.to_vec(),
         _ => {
             let mut b = vec![0; FORMAT_LEN];
@@ -2399,7 +2406,7 @@ pub fn encode_format(f: &cal01::display::FieldFormat, base: Option<&[u8]>) -> Ve
     }
     b[153] = lead(t.hour_lead);
     b[154] = lead(t.minsec_lead);
-    put_ch(&mut b, 155, t.separator);
+    put_ch(&mut b, 156, t.separator);
     put_text(&mut b, 158, 16, &t.am);
     put_text(&mut b, 174, 16, &t.pm);
     b

@@ -6502,3 +6502,5 @@ fn accents_and_a_paste_left_by_the_toolbar() {
         assert_eq!(h.state_mut().current_record(), Some(1));
     }
 }
+
+mod u03;

@@ -147,7 +147,8 @@ fn panels(l: &Layout, tc: u64) -> Vec<u64> {
 
 /// Not drawn in Browse mode: inside a closed popover, on a slide panel
 /// behind the front one, a panel itself, or hidden by its "hide object
-/// when" calculation (or an enclosing object's).
+/// when" calculation (or an enclosing object's), unless it `stays` for the
+/// field being edited in it (LAY-D7 R19).
 pub fn skipped(
     doc: &Doc,
     l: &Layout,
@@ -155,6 +156,7 @@ pub fn skipped(
     st: &State,
     chosen: &BTreeMap<u64, u64>,
     c: print::objects::Context,
+    stays: impl Fn(&LayoutObject) -> bool,
 ) -> bool {
     if o.kind == kind::SLIDE_PANEL {
         return true;
@@ -164,7 +166,7 @@ pub fn skipped(
     }
     let mut cur = Some(o);
     while let Some(x) = cur {
-        if print::objects::hidden(&doc.db, x, c) {
+        if print::objects::hidden(&doc.db, x, c) && !stays(x) {
             return true;
         }
         if x.kind == kind::SLIDE_PANEL

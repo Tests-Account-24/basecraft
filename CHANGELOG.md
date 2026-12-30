@@ -43,6 +43,13 @@ All notable changes to BaseCraft are listed here. The format follows
 - Record sets are cut where FileMaker cuts them; with some record numbers, FileMaker could miss records
   or find too few.
 - Changing one option of a field no longer changes its other formulas and references.
+- A new portal row stays visible until it is committed, even if the portal's filter excludes it.
+- A field hidden by what is typed in it stays visible until you leave it.
+- OnTimer scripts wait while a layout is changed in Layout mode; they saved unfinished changes.
+- The New File script step no longer replaces the open file.
+- Two windows no longer overwrite each other's changes to the same layout.
+- Changing one data format of several fields at once keeps their other settings.
+- The time separator of a field is stored where FileMaker reads it.
 - The lists of the fields that depend on a field are written where FileMaker reads them. For a field made
   with 0.1.4 or earlier, they are put right when its options are changed.
 - References to fields and value lists numbered 128 or more, in relationships, lookups, summaries and

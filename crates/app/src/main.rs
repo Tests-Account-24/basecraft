@@ -1675,6 +1675,7 @@ impl App {
     ) -> Option<R> {
         let mode = self.mode();
         let window = self.whole_window()?;
+        self.publish_made();
         let other_windows = self.other_windows();
         let open_files = self.busy_paths();
         let open_paths = self.open_paths();
@@ -3004,6 +3005,10 @@ impl App {
             .map(|e| e.session.globals.clone())
             .unwrap_or_default();
         let sort = self.current_sort().to_vec();
+        self.publish_made();
+        // (Not the front window's, while one behind is drawn.)
+        let edited = (edited_object(ui.ctx()).or_else(|| self.typed_in(ui.ctx())))
+            .filter(|_| !self.edits.behind);
         let Some(doc) = self.doc.as_mut() else { return };
         // Layout calculations (hide, labels, portal filters) see `$$`.
         doc.db.windows.globals = globals.clone();
@@ -3484,6 +3489,15 @@ impl App {
             let by = layout.parts[i].break_field?.1;
             sort_fields.iter().position(|f| *f == by)
         };
+        // The field being edited, which stays shown until it is left.
+        let held = edited.filter(|_| browse).map(|f| {
+            let o = by_id.get(&f.0).map(|&i| &layout.objects[i]);
+            let chain = o.into_iter().chain(o.map(&ancestors).unwrap_or_default());
+            Held {
+                row: f.1,
+                chain: chain.map(|x| (x.id, x.kind)).collect(),
+            }
+        });
         let mut queue: std::collections::VecDeque<(usize, Option<PortalRow>)> =
             order.iter().map(|&i| (i, None)).collect();
         while let Some((i, prow)) = queue.pop_front() {
@@ -3632,7 +3646,11 @@ impl App {
                     false => oc,
                 };
                 let skip = if browse {
-                    objects::skipped(doc, &layout, o, &self.objs, &self.tabs, oc)
+                    let row = row_key(lrec, layout_to, (ct, cto, prow.map_or(rec, |w| w.rec)));
+                    let stays = |x: &fmp12::layouts::LayoutObject| {
+                        held.as_ref().is_some_and(|h| h.holds(x, lrec, row))
+                    };
+                    objects::skipped(doc, &layout, o, &self.objs, &self.tabs, oc, stays)
                 } else {
                     o.kind == fmp12::layouts::kind::SLIDE_PANEL
                         || objects::popover_of(&layout, o)
@@ -5179,24 +5197,29 @@ fn portal_rows(
         .as_ref()
         .filter(|_| o.portal_flags & portal_flags::FILTER != 0)
         .map(|f| doc.db.calc_source(f, to));
-    // A plain portal's rows are the cached related set.
-    if filter.is_none() && o.portal_sort.is_empty() {
-        return if to == from {
+    let all = || {
+        if to == from {
             found.to_vec()
         } else {
             doc.related(from, record, to)
-        };
-    }
-    let own: &[usize] = if to == from { found } else { &[] };
+        }
+    };
     let make = || {
-        let mut v = if to == from {
-            found.to_vec()
-        } else {
-            doc.related(from, record, to)
-        };
+        let mut v = all();
         doc.db.filter_portal(o, to, (from, Some(record)), &mut v);
         v
     };
+    // A row not committed yet has its own place until it is.
+    if let Some(t) = doc.db.table_of(to)
+        && doc.db.any_uncommitted(t.id)
+    {
+        return make();
+    }
+    // A plain portal's rows are the cached related set.
+    if filter.is_none() && o.portal_sort.is_empty() {
+        return all();
+    }
+    let own: &[usize] = if to == from { found } else { &[] };
     if filter.iter().flatten().all(|src| steady(&doc.db, src)) {
         doc.portal(o, (from, record, to), own, make)
     } else {
@@ -5398,6 +5421,8 @@ fn new_portal_row(
         .set_char_range(Some(egui::text::CCursorRange::one(end)));
     st.store(ui.ctx(), to_id);
     ui.memory_mut(|m| m.request_focus(to_id));
+    // Before it is drawn: its first character may hide it.
+    note_focus(ui.ctx(), to_id, c, (rep as u32).max(1), row);
     // What was typed (or pasted) is in the system's form: read when left.
     if !picked && completed.is_none() && system_type(&doc.db, t, field).is_some() {
         let form = to_id.with("system_form");
@@ -5632,12 +5657,35 @@ fn focus_wanted(ctx: &egui::Context, c: &DrawCtx, o: &fmp12::layouts::LayoutObje
 /// edit, the field with its occurrence and repetition, the object's name;
 /// the object and its row's record.
 #[derive(Clone)]
-struct FocusedField(
-    egui::Id,
-    fmp12::scripts::FieldRef,
-    String,
-    (u64, Option<usize>),
-);
+struct FocusedField(egui::Id, fmp12::scripts::FieldRef, String, (u64, RowKey));
+
+/// The object being edited in a layout, in its row, with the objects it is
+/// in, nearest first: (id, kind).
+struct Held {
+    row: RowKey,
+    chain: Vec<(u64, u64)>,
+}
+
+impl Held {
+    /// Whether `x`, drawn in `row` on the layout's record `outer`, is the
+    /// object or holds it. A portal and what it is in are drawn once for all
+    /// its rows.
+    fn holds(&self, x: &fmp12::layouts::LayoutObject, outer: Option<usize>, row: RowKey) -> bool {
+        let Some(i) = self.chain.iter().position(|c| c.0 == x.id) else {
+            return false;
+        };
+        match self.chain.iter().position(|c| c.1 == 9) {
+            Some(portal) if i >= portal => self.row.0.is_none() || self.row.0 == outer,
+            _ => self.row == row,
+        }
+    }
+}
+
+/// The object with the keyboard, and its row.
+fn edited_object(ctx: &egui::Context) -> Option<(u64, RowKey)> {
+    let f: FocusedField = ctx.data(|d| d.get_temp(focused_key()))?;
+    ctx.memory(|m| m.has_focus(f.0)).then_some(f.3)
+}
 
 fn focused_key() -> egui::Id {
     egui::Id::NULL.with("bc_focused_field")
@@ -5657,17 +5705,20 @@ fn focused_rep(ctx: &egui::Context, o: u64) -> u32 {
 }
 
 fn focused_row(ctx: &egui::Context) -> Option<usize> {
-    ctx.data(|d| d.get_temp::<FocusedField>(focused_key()))?.3.1
+    ctx.data(|d| d.get_temp::<FocusedField>(focused_key()))?
+        .3
+        .1
+        .1
 }
 
 /// Remembers field object `o` (repetition `rep`) as the one being edited,
-/// in the row on record `row`.
+/// in row `row`.
 fn note_focus(
     ctx: &egui::Context,
     id: egui::Id,
     o: &fmp12::layouts::LayoutObject,
     rep: u32,
-    row: Option<usize>,
+    row: RowKey,
 ) {
     let Some((to, field, _)) = o.field else {
         return;
@@ -5684,6 +5735,12 @@ fn note_focus(
 /// The object of editor `edit`, the one being edited, and its row's record;
 /// none in Table view.
 pub(crate) fn object_of(ctx: &egui::Context, edit: egui::Id) -> Option<(u64, Option<usize>)> {
+    let f: FocusedField = ctx.data(|d| d.get_temp(focused_key()))?;
+    (f.0 == edit).then_some((f.3.0, f.3.1.1))
+}
+
+/// [`object_of`] with its whole row.
+fn object_row(ctx: &egui::Context, edit: egui::Id) -> Option<(u64, RowKey)> {
     let f: FocusedField = ctx.data(|d| d.get_temp(focused_key()))?;
     (f.0 == edit).then_some(f.3)
 }
@@ -5988,7 +6045,7 @@ fn draw_field(
                             find: Some(field),
                         },
                     );
-                    note_focus(ui.ctx(), id, o, rep, None);
+                    note_focus(ui.ctx(), id, o, rep, (None, None));
                 }
             }
         }
@@ -6018,7 +6075,7 @@ fn draw_field(
                 events.push((o.id, event::OBJECT_ENTER));
             }
             if e.has_focus() {
-                note_focus(ui.ctx(), id, o, rep, c.at.2);
+                note_focus(ui.ctx(), id, o, rep, c.row());
             }
             if e.lost_focus() {
                 let x = egui::Id::NULL.with(("bc_exit", o.id));
@@ -6054,7 +6111,7 @@ fn draw_field(
                         events.push((o.id, ev));
                     });
                     if ui.memory(|m| m.has_focus(id)) {
-                        note_focus(ui.ctx(), id, o, rep, c.at.2);
+                        note_focus(ui.ctx(), id, o, rep, c.row());
                     }
                 }
                 container::draw(ui, painter, lk, r, &v, target, folder)
@@ -6252,7 +6309,7 @@ fn draw_field(
                                 events.push((o.id, event::OBJECT_ENTER));
                             }
                             if r.has_focus() {
-                                note_focus(ui.ctx(), edit_id, o, rep, c.at.2);
+                                note_focus(ui.ctx(), edit_id, o, rep, c.row());
                                 painter.rect_stroke(
                                     r.rect,
                                     lk.radius,
@@ -6510,7 +6567,7 @@ fn draw_field(
                                     find: None,
                                 },
                             );
-                            note_focus(ui.ctx(), edit_id, o, rep, c.at.2);
+                            note_focus(ui.ctx(), edit_id, o, rep, c.row());
                             // APP-11: the field's own style, the runs' context.
                             textstyle::remember(ui.ctx(), edit_id, lk);
                         }
@@ -7133,6 +7190,7 @@ impl App {
                 });
             }
         }
+        self.share_layouts();
         self.layout_dialogs(&ctx);
         objects::url_confirmation(&ctx, &mut self.objs);
         self.records_dialogs(&ctx);

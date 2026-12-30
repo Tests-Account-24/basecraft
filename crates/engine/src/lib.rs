@@ -562,6 +562,9 @@ pub struct Windows {
     pub portal_row: Option<(u32, usize)>,
     /// The portal row being drawn, for its objects' fields and calculations.
     pub drawn: DrawnRow,
+    /// The related records made and not committed yet, as (table, record
+    /// id): see [`Database::is_uncommitted`].
+    pub made: Vec<(u32, u32)>,
 }
 
 /// A row of a portal on occurrence `to`, on `record` ([`CREATION_ROW`]: the
@@ -4658,10 +4661,31 @@ impl Database {
         Some(v.unwrap_or_else(Value::empty))
     }
 
+    /// Whether record `r` of `table` was made through a relationship and is
+    /// not committed yet.
+    pub fn is_uncommitted(&self, table: u32, r: usize) -> bool {
+        if fmp12::graph::external_source(table).is_some() {
+            return self.is_new_foreign(table, r);
+        }
+        let mut made = self.windows.made.iter().filter(|m| m.0 == table);
+        let id = || Some(self.table(table)?.records.get(r)?.id);
+        made.any(|m| Some(m.1) == id())
+    }
+
+    /// Whether `table` may have such records.
+    pub fn any_uncommitted(&self, table: u32) -> bool {
+        match fmp12::graph::external_source(table) {
+            Some(_) => self.foreign_pending(),
+            None => self.windows.made.iter().any(|m| m.0 == table),
+        }
+    }
+
     /// Keeps the related records `rows` a portal shows, in its order: its
     /// filter when it is on, its sort. In the filter, a field of the
     /// layout's occurrence is that of its record `layout`, not of the first
-    /// record the row is related to.
+    /// record the row is related to. Until they are committed, the records
+    /// just made are shown whatever the filter says, last and as they were
+    /// made (REL-D2 R13).
     pub fn filter_portal(
         &self,
         o: &fmp12::layouts::LayoutObject,
@@ -4672,6 +4696,10 @@ impl Database {
         let Some(t) = self.table_of(to).map(|t| t.id) else {
             return;
         };
+        let mut made = Vec::new();
+        if self.any_uncommitted(t) {
+            (made, *rows) = rows.iter().partition(|&&r| self.is_uncommitted(t, r));
+        }
         if o.portal_flags & fmp12::layouts::portal_flags::FILTER != 0
             && let Some(f) = &o.portal_filter
         {
@@ -4694,6 +4722,8 @@ impl Database {
         if !o.portal_sort.is_empty() {
             sort_stored(self, to, rows, &o.portal_sort, false);
         }
+        made.sort_unstable();
+        rows.append(&mut made);
     }
 
     /// Whether a relationship path leads from occurrence `from` to `to`.
