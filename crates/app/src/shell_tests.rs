@@ -409,7 +409,7 @@ fn layout_mode_has_its_menus_shortcuts() {
     let at = h.state().layout;
     let boxes = h.get_all_by_role(egui::accesskit::Role::TextInput);
     let on = |b: &egui_kittest::Node<'_>| !b.accesskit_node().is_disabled();
-    boxes.filter(on).last().unwrap().focus();
+    boxes.filter(on).next_back().unwrap().focus();
     h.run_steps(2);
     assert!(h.ctx.memory(|m| m.focused()).is_some());
     for k in [Key::ArrowUp, Key::ArrowDown] {
