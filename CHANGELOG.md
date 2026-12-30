@@ -6,6 +6,8 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-30
+
 ### Fixed
 
 - **Saving a record you had edited could rewrite the result of its stored number, date and time
@@ -1048,7 +1050,8 @@ issue #1, among others:
   macOS and the web.
 - The builds are not code-signed.
 
-[Unreleased]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.3...main
+[Unreleased]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.4...main
+[0.1.4]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.0...v0.1.1
