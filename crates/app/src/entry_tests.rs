@@ -20,7 +20,7 @@ use crate::ui_tests::harness_for;
 /// `n` bills named B1…Bn (Ville Vn…V1), the first with `lines` lines
 /// L1… of quantity 1…; the Bills layout with its fields (objects 100 to
 /// 102) over a portal (110) of `rows` rows on Item and Qty (111, 112).
-fn bills(n: usize, lines: usize, rows: u32) -> App {
+pub(crate) fn bills(n: usize, lines: usize, rows: u32) -> App {
     let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Bills").unwrap()).unwrap();
     let mut db = Database::load(&file).unwrap();
     let b = db.tables[0].id;
@@ -140,7 +140,7 @@ fn no_portal(mut app: App) -> App {
     app
 }
 
-fn run(app: App) -> Harness<'static, App> {
+pub(crate) fn run(app: App) -> Harness<'static, App> {
     prefs::set(prefs::Prefs {
         french: Some(false),
         ..Default::default()
@@ -198,7 +198,7 @@ fn enter(h: &mut Harness<'_, App>, id: u64, row: usize) {
 }
 
 /// Values of `field` in `table`, in creation order, as stored.
-fn values(h: &Harness<'_, App>, table: &str, field: &str) -> Vec<String> {
+pub(crate) fn values(h: &Harness<'_, App>, table: &str, field: &str) -> Vec<String> {
     let db = &h.state().doc.as_ref().unwrap().db;
     let t = db.tables.iter().find(|t| t.name == table).unwrap();
     let f = t.field_by_name(field).unwrap().id;

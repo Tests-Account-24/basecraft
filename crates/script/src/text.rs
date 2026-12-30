@@ -115,10 +115,15 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
         StepParams::Switch(b) => args.push(on(*b).into()),
         StepParams::Condition(x) => args.push(c(x)),
         StepParams::PerformScript { script, parameter } => {
-            args.push(format!(
-                "\u{201C}{}\u{201D}",
-                script.map_or_else(|| "<unknown>".into(), |i| n.script(i))
-            ));
+            let name = match (script, s.script_source()) {
+                // 🔸 Not the script of this file with that number.
+                (Some(i), Some(src)) if fr => {
+                    format!("<script {i} de la source de données {src}>")
+                }
+                (Some(i), Some(src)) => format!("<script {i} of data source {src}>"),
+                (i, _) => i.map_or_else(|| "<unknown>".into(), |i| n.script(i)),
+            };
+            args.push(format!("\u{201C}{name}\u{201D}"));
             if parameter.is_some() {
                 args.push(format!("{}{}", w("Parameter: "), c(parameter)));
             }
@@ -286,11 +291,13 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
                 args.push(n.field_ref(&f));
             }
             if s.id == id::REPLACE_FIELD_CONTENTS {
-                args.push(match s.raw_params.byte(1) {
-                    Some(3) => c(&s.raw_params.calc(0)),
-                    Some(2) => w("Serial numbers").into(),
-                    _ => w("Current contents").into(),
-                });
+                // Nothing for a step that does not say (406 when it runs).
+                match s.raw_params.byte(1) {
+                    Some(3) => args.push(c(&s.raw_params.calc(0))),
+                    Some(2) => args.push(w("Serial numbers").into()),
+                    Some(1) => args.push(w("Current contents").into()),
+                    _ => {}
+                }
                 if s.raw_params.byte(6) == Some(0) {
                     args.push(w("Skip auto-enter options").into());
                 }

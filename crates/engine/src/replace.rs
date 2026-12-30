@@ -9,7 +9,7 @@
 
 use std::ops::Range;
 
-use fmp12::schema::FieldKind;
+use fmp12::schema::{DataType, FieldKind};
 
 use crate::{Database, FoundSet};
 
@@ -99,8 +99,39 @@ impl FindReplace {
     }
 }
 
-/// The fields of `fields` Find/Replace can change: normal (not calculated
-/// or summary) fields of `table`.
+/// Whether `field` of `table` has a text to search: not a container, whose
+/// stored text names its file.
+fn has_text(db: &Database, table: u32, field: u32) -> bool {
+    let f = db.table(table).and_then(|t| t.field(field));
+    f.is_some_and(|f| f.data_type != DataType::Container)
+}
+
+/// Whether serial numbers can go in `field` of `table`: a text or number
+/// field (REC-D4 R13; 406 otherwise).
+pub fn takes_serials(db: &Database, table: u32, field: u32) -> bool {
+    let f = db.table(table).and_then(|t| t.field(field));
+    f.is_some_and(|f| matches!(f.data_type, DataType::Text | DataType::Number))
+}
+
+/// How many fields of `records` Replace All leaves with a match because
+/// they are set to prohibit their modification (APP-D2 R13).
+pub fn prohibited_hits(
+    db: &Database,
+    table: u32,
+    records: &[usize],
+    fields: &[u32],
+    fr: &FindReplace,
+) -> usize {
+    let mut fields = fields.to_vec();
+    fields.retain(|f| db.entry_prohibited(table, *f));
+    let hits = hits(db, table, records, &fields, fr);
+    let mut at: Vec<(usize, u32)> = hits.iter().map(|h| (h.pos, h.field)).collect();
+    at.dedup();
+    at.len()
+}
+
+/// The fields of `fields` Find/Replace can search and replace in: normal
+/// (not calculated or summary) fields of `table` that have a text.
 fn searchable(db: &Database, table: u32, fields: &[u32]) -> Vec<u32> {
     let Some(t) = db.table(table) else {
         return Vec::new();
@@ -109,6 +140,7 @@ fn searchable(db: &Database, table: u32, fields: &[u32]) -> Vec<u32> {
         .iter()
         .copied()
         .filter(|f| t.field(*f).is_some_and(|f| f.kind == FieldKind::Normal))
+        .filter(|f| has_text(db, table, *f))
         .collect()
 }
 
@@ -203,7 +235,9 @@ pub fn find_next_any(
     after: Option<&Hit>,
     dir: Direction,
 ) -> Option<Hit> {
-    let all = hits_by(db, table, records, fields, fr, true);
+    let mut texts = fields.to_vec();
+    texts.retain(|f| has_text(db, table, *f));
+    let all = hits_by(db, table, records, &texts, fr, true);
     next_of(all, fields, after, dir)
 }
 
@@ -230,7 +264,8 @@ fn next_of(all: Vec<Hit>, fields: &[u32], after: Option<&Hit>, dir: Direction) -
 }
 
 /// Replace: replaces the text of one match (if it still matches) and
-/// returns whether it did.
+/// returns whether it did. Not in a container, nor in a field set to
+/// prohibit its modification (201, APP-D2 R28).
 pub fn replace_hit(
     db: &mut Database,
     table: u32,
@@ -241,7 +276,11 @@ pub fn replace_hit(
     let Some(&r) = records.get(hit.pos) else {
         return false;
     };
-    if db.foreign(table).is_some() {
+    if db.foreign(table).is_some() || !has_text(db, table, hit.field) {
+        return false;
+    }
+    if db.entry_prohibited(table, hit.field) {
+        db.access.denied = Some(crate::FIELD_DENIED);
         return false;
     }
     if db.refuse_edit(table, r, &[hit.field]) {
@@ -300,7 +339,9 @@ fn restyle(
     t.set_styled(record, key, Some(s));
 }
 
-/// Replace All over `records`: returns the number of replacements.
+/// Replace All over `records`: returns the number of replacements. The
+/// fields set to prohibit their modification are left alone
+/// ([`prohibited_hits`]).
 pub fn replace_all(
     db: &mut Database,
     table: u32,
@@ -311,7 +352,8 @@ pub fn replace_all(
     if db.foreign(table).is_some() {
         return 0;
     }
-    let fields = searchable(db, table, fields);
+    let mut fields = searchable(db, table, fields);
+    fields.retain(|f| !db.entry_prohibited(table, *f));
     let mut n = 0;
     for &r in records {
         let mut changes: Vec<(u32, String)> = Vec::new();
@@ -491,9 +533,12 @@ fn replace_seen(
     if f.kind != FieldKind::Normal {
         return Err(format!("{:?} is not a field you can replace", f.name));
     }
+    if matches!(with, ReplaceWith::Serial { .. }) && !takes_serials(db, table, f.id) {
+        return Err(format!("{:?} cannot take serial numbers", f.name));
+    }
     let foreign = db.foreign(table).is_some();
     // ponytail: the text of a file is no file: containers one by one there.
-    let file = f.data_type == fmp12::schema::DataType::Container;
+    let file = f.data_type == DataType::Container;
     if foreign && (file || db.origin_of(table).is_none()) {
         db.access.denied = Some(crate::FIELD_DENIED);
         return Err(crate::DENIED_MESSAGE.into());

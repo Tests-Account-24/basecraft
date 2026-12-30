@@ -1441,7 +1441,8 @@ fn script_steps_write_the_fields_type() {
     // The text given stays, for the other records too.
     assert_eq!(e.run_step(&mut h, &set(c("\"001,50\""))).last_error, 0);
     assert_eq!(raw(&h, 0), "001,50");
-    let same = raw_step(id::REPLACE_FIELD_CONTENTS, ito, cid, &[], 0);
+    let mut same = raw_step(id::REPLACE_FIELD_CONTENTS, ito, cid, &[], 0);
+    set_byte(&mut same, 1, 1);
     assert_eq!(e.run_step(&mut h, &same).last_error, 0);
     assert_eq!(raw(&h, 1), "001,50");
     let mut replace = raw_step(id::REPLACE_FIELD_CONTENTS, ito, cid, &[date], 0);
@@ -1695,6 +1696,7 @@ mod privileges;
 mod rec07;
 mod steps;
 mod triggers;
+mod u02;
 
 /// SCR-13 v1.1 §2.3 (V06–V08): Insert Text without « select » writes at
 /// the active field's selection; into a field that is not active it goes

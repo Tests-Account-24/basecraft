@@ -737,6 +737,9 @@ pub struct Step {
     pub parts: BTreeMap<u16, Part>,
     /// `05/<number>/0A` (SCR-15 §2.2): a stored sort order.
     pub sort: Option<Vec<SortEntry>>,
+    /// The options of that sort order, kept as read (FND-D2 R1): `0001`
+    /// the order is not kept, `0002` blanks go last.
+    pub sort_options: u16,
     /// `05/<number>/06` (SCR-15 §2.3): stored find requests, in order.
     pub requests: Option<Vec<StoredRequest>>,
     /// `05/<number>/20` (SCH-05 v1.1 §2.3): Open File / Close File's data
@@ -836,6 +839,7 @@ fn step_of_record(r: &[u8; STEP_LEN], number: u16) -> Result<Step, ScriptError> 
         uid: None,
         parts: BTreeMap::new(),
         sort: None,
+        sort_options: 0,
         requests: None,
         source: None,
         raw: BTreeMap::new(),
@@ -2219,16 +2223,22 @@ fn parts_of(m: &Items, e: &[Key]) -> BTreeMap<u32, BTreeMap<u16, Part>> {
     out
 }
 
-/// `0A`: a 4-byte count, then that many SCH-04 §2.3 sort entries.
+/// `0A`: 2 bytes of options ([`sort_options`]) and a 2-byte count
+/// (FND-D2 R1), then that many SCH-04 §2.3 sort entries.
 pub(crate) fn sort_of(v: &[u8]) -> Option<Vec<SortEntry>> {
-    let (n, mut r) = v.split_first_chunk::<4>()?;
+    let (&[_, _, a, b], mut r) = v.split_first_chunk::<4>()?;
     let mut out = vec![];
-    for _ in 0..u32::from_be_bytes(*n) {
+    for _ in 0..u16::from_be_bytes([a, b]) {
         let (e, rest) = SortEntry::take(r)?;
         out.push(e);
         r = rest;
     }
     r.is_empty().then_some(out)
+}
+
+/// The options of a stored sort order `0A` ([`Step::sort_options`]).
+fn sort_options(v: &[u8]) -> u16 {
+    v.first_chunk().map_or(0, |b| u16::from_be_bytes(*b))
 }
 
 /// A criterion key: `00`, the occurrence and the field as [`id_value`]s.
@@ -2276,10 +2286,8 @@ fn requests_of(m: &Items, sp: &[Key]) -> Option<Vec<StoredRequest>> {
 fn write_stored(m: &mut Items, sp: &[Key], s: &Step) -> Result<(), ScriptError> {
     let bad = ScriptError::Malformed("stored sort or request");
     if let Some(order) = &s.sort {
-        let mut v = u32::try_from(order.len())
-            .map_err(|_| bad.clone())?
-            .to_be_bytes()
-            .to_vec();
+        let n = u16::try_from(order.len()).map_err(|_| bad.clone())?;
+        let mut v = [s.sort_options.to_be_bytes(), n.to_be_bytes()].concat();
         for e in order {
             e.encode(&mut v).ok_or(bad.clone())?;
         }
@@ -2331,12 +2339,16 @@ fn scripts_of(m: &Items) -> Result<BTreeMap<u32, ScriptEntry>, ScriptError> {
             let sk = key_number(u32::from(s.number)).ok_or(TableError::NoId)?;
             let sp = join(&at, &[&[CALCS], &sk]);
             s.uid = get(m, join(&sp, &[&[UID]])).cloned();
-            s.sort = get(m, join(&sp, &[&[SORT]])).and_then(|v| sort_of(v));
+            let sort = get(m, join(&sp, &[&[SORT]]));
+            s.sort = sort.and_then(|v| sort_of(v));
+            s.sort_options = sort.map_or(0, |v| sort_options(v));
             s.requests = requests_of(m, &sp);
             s.source = get(m, join(&sp, &[&[SOURCE_REF]])).and_then(|v| parse_id_value(v));
             s.raw = RAW_KEYS
                 .iter()
                 .filter_map(|&k| Some((k, read_cut(m, &join(&sp, &[&[k]])).ok()??)))
+                // A sort order that does not read is kept as it is.
+                .chain(sort.filter(|_| s.sort.is_none()).map(|v| (SORT, v.clone())))
                 .collect();
         }
         let s = ScriptEntry {
@@ -2516,7 +2528,7 @@ fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptErr
             let v = id_value(src).ok_or(TableError::NoId)?;
             m.insert(ItemKey::value(join(&sp, &[&[SOURCE_REF]])), v);
         }
-        for (k, v) in &s.raw {
+        for (k, v) in (s.raw.iter()).filter(|(k, _)| **k != SORT || s.sort.is_none()) {
             write_cut(m, &join(&sp, &[&[*k]]), v)?;
         }
         for (n, p) in &s.parts {

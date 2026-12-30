@@ -268,6 +268,12 @@ impl Engine {
         let dialog = o & bit::NO_DIALOG == 0;
         let r: Result<Flow, u32> = match s.id {
             // Control.
+            // 🔸 As Perform Script: a script of another file is not run, and
+            // no timer is left.
+            INSTALL_ON_TIMER if s.script_source().is_some() => {
+                self.timer = None;
+                Err(error::SCRIPT_MISSING)
+            }
             INSTALL_ON_TIMER => (|| {
                 let interval = match p.calc(1) {
                     Some(c) => self.eval(host, frame, &c)?.to_text().trim().parse().ok(),
@@ -390,11 +396,20 @@ impl Engine {
                 let f = s
                     .inline_field()
                     .or(host.window().field)
-                    .ok_or(error::FIELD_MISSING)?;
-                crate::may_enter(host, f)?;
+                    .ok_or(error::UNAVAILABLE)?;
+                crate::may_insert(host, f)?;
                 let db = host.db();
                 let t = db.table_of(f.to).ok_or(error::FIELD_MISSING)?;
-                t.field(f.field).ok_or(error::FIELD_MISSING)?;
+                let fd = t.field(f.field).ok_or(error::FIELD_MISSING)?;
+                // A field without an index of its own (SCR-D2 §2.4): 3.
+                let calc = fd.kind == fmp12::schema::FieldKind::Calculated;
+                if fd.data_type == fmp12::schema::DataType::Container
+                    || fd.kind == fmp12::schema::FieldKind::Summary
+                    || fd.def.global()
+                    || calc && !fd.def.stored()
+                {
+                    return Err(error::UNAVAILABLE);
+                }
                 let values = db.index_values(t.id, f.field);
                 Ok(Flow::Suspend(
                     Suspend::Ui(UiRequest::Index { values }),
@@ -485,13 +500,9 @@ impl Engine {
                     .len();
                 let all: Vec<usize> = (0..n).collect();
                 let db = host.db();
-                let own = db.foreign(table).is_none();
-                if own
-                    && !all
-                        .iter()
-                        .all(|&r| db.can(engine::Action::Delete, table, Some(r)))
-                {
-                    return Err(engine::PRIVILEGES); // FileMaker 26
+                // Full access, whatever the records' own rights (SCR-D2 R1).
+                if db.foreign(table).is_none() && !db.full_access() {
+                    return Err(engine::PRIVILEGES);
                 }
                 if dialog {
                     return Ok(confirm_delete(
@@ -858,13 +869,22 @@ impl Engine {
                 let save = |path| UiRequest::SavePdf {
                     path,
                     dialog,
-                    // ponytail: the stored bit of « Append to existing PDF »
-                    // is not decoded (FORMAT.md); read it here once known.
+                    // ponytail: « Append to existing PDF » is not done: below.
                     append: false,
                     source: s.arg,
                     first_page,
                     pages,
                 };
+                // 🔸 Flag `0100` is that option (XML-D1 R26, not seen in a
+                // file yet; nor is this error): the pages of a file that is
+                // there are not replaced.
+                if !dialog
+                    && o & 0x100 != 0
+                    && let Some(path) = self.paths(frame, s).first()
+                    && host.file_stat(path)?.is_some()
+                {
+                    return Err(error::UNAVAILABLE);
+                }
                 match dialog {
                     true => ui(save(None)),
                     false => self.output(host, frame, s, save),
@@ -1676,6 +1696,14 @@ impl Engine {
         if op != Edit::Copy {
             crate::may_enter(host, f)?;
         }
+        // 🔸 Only the text of a container, its file's name, can be copied yet
+        // (SCR-D6 R16): Cut would lose the file, and so would pasting the
+        // name of one over another. ponytail: carry the file as well.
+        let container = host.window().mode != Mode::Find && crate::is_container(host, f);
+        let copied = matches!(op, Edit::Paste(t) if self.container_copied.as_deref() == Some(t));
+        if container && (op == Edit::Cut || copied) {
+            return Err(error::UNAVAILABLE);
+        }
         let stored = self
             .shown_field_value(host, f)
             .ok_or(error::RECORD_MISSING)?;
@@ -1687,10 +1715,12 @@ impl Engine {
             let (at, n) = w.selection;
             (at as u32 + 1, n as u32)
         });
-        let all = s.options & bit::SELECT != 0;
-        let sel = editsteps::target(all, active, len);
+        // A container is one content: pasted over, never joined to a text.
+        let all = s.options & bit::SELECT != 0 || container && matches!(op, Edit::Paste(_));
+        let sel = editsteps::target(all, active.filter(|_| !container), len);
         let e = editsteps::edit(&v, sel, op);
         if let Some(c) = e.copied {
+            self.container_copied = (container && !c.is_empty()).then(|| c.clone());
             self.clipboard = Some(c.clone());
             host.set_clipboard(c);
         }
@@ -1704,7 +1734,8 @@ impl Engine {
         let Some(text) = e.text else {
             // v1.2 F05, v1.3 F11: Clear of an empty selection marks the
             // record modified, whether the field was active or not.
-            if op == Edit::Clear {
+            // 🔸 A container keeps its file.
+            if op == Edit::Clear && !container {
                 let v = Value::text(stored);
                 self.edit_field(host, f, v, fmstore::undo::Action::Clear, None)?;
             }

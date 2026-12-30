@@ -666,11 +666,19 @@ impl App {
         self.any_elsewhere(t, &[r])
     }
 
+    /// Those of `records` of table `t` open in another window.
+    pub(crate) fn held_elsewhere(&self, t: u32, records: &[usize]) -> Vec<usize> {
+        let taken = self.taken();
+        if taken.is_empty() {
+            return Vec::new();
+        }
+        let open = |r: &usize| record_of(self, t, *r).is_some_and(|x| taken.contains(&(t, x.id)));
+        records.iter().copied().filter(open).collect()
+    }
+
     /// [`Self::open_elsewhere`] for one of `records`.
     pub(crate) fn any_elsewhere(&mut self, t: u32, records: &[usize]) -> bool {
-        let taken = self.taken();
-        let open = |r: &usize| record_of(self, t, *r).is_some_and(|x| taken.contains(&(t, x.id)));
-        let hit = !taken.is_empty() && records.iter().any(open);
+        let hit = !self.held_elsewhere(t, records).is_empty();
         if hit {
             self.messages.push((String::new(), tr(ELSEWHERE).into()));
         }

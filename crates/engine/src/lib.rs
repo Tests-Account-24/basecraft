@@ -884,7 +884,7 @@ impl CustomFunctions {
     }
 }
 
-pub use external::{ExternalFiles, Further, Origin, Reached, TABLES_MISSING};
+pub use external::{ExternalFiles, Further, NO_CRITERION, Origin, Reached, TABLES_MISSING};
 
 pub use access::{
     ADMIN_ACCOUNT, Action, DENIED_MESSAGE, FIELD_DENIED, NO_ACCESS_TEXT, NO_ACCOUNT, PRIVILEGES,
@@ -1989,6 +1989,19 @@ impl Database {
                 };
                 if !old.get(&r.id).is_some_and(|(o, _)| typed(o)) {
                     for c in &calcs {
+                        // One the file stores but this model does not (it
+                        // reads a related field through Lookup, or in a
+                        // custom function): the file's result stays, which
+                        // evaluated now may be another (SCH-D4 R5, SCH-D7
+                        // R13).
+                        if let Some((o, _)) = old.get(&r.id)
+                            && !self.is_stored(t.id, c.id)
+                        {
+                            values.retain(|k, _| split_rep_key(*k).0 != c.id);
+                            let own = o.iter().filter(|(k, _)| split_rep_key(**k).0 == c.id);
+                            values.extend(own.map(|(k, v)| (*k, v.clone())));
+                            continue;
+                        }
                         // Results the record keeps are read at once: the
                         // check hashes the whole record, too much for each
                         // of 32 000 repetitions.
@@ -3876,7 +3889,7 @@ impl Database {
         let mut out: Vec<usize> = records.iter().copied().filter(|&r| may(table, r)).collect();
         // Another file has its own account.
         let full = self.full_access();
-        if full && self.alone() {
+        if self.deletes_freely() {
             return out;
         }
         let asked: BTreeSet<usize> = out.iter().copied().collect();
@@ -3936,7 +3949,7 @@ impl Database {
         cascade: bool,
     ) -> Vec<(u32, usize, u32)> {
         let may;
-        let records = if cascade && !(self.full_access() && self.alone()) {
+        let records = if cascade && !self.deletes_freely() {
             may = self.deletable(table, records);
             if may.len() < records.len() {
                 self.access.denied = Some(self.delete_error(table, records));
@@ -4822,7 +4835,8 @@ impl Database {
         let (Some(ta), Some(tb)) = (self.table_of(a), self.table_of(b)) else {
             return Vec::new();
         };
-        if !self.follows(rel) {
+        // Without a criterion no record is related, rather than all.
+        if rel.predicates.is_empty() || !self.follows(rel) {
             return Vec::new();
         }
         let forward = rel.left == a;
@@ -5704,6 +5718,9 @@ impl RecordContext<'_, '_> {
             Some(to) => (self.db).active_record(self.to, self.record, to.id, &records),
             None => records.first().copied(),
         };
+        // A global field's value is its table's, related record or not
+        // (CAL-D4 R12, CAL-D10 R5).
+        let pick = pick.or_else(|| f.def.global().then_some(0));
         let Some(r) = pick.as_ref() else {
             return Ok(Value::empty());
         };

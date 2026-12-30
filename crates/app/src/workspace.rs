@@ -2516,6 +2516,10 @@ impl StepEditor {
             self.open_options(st);
         }
         let mut calcs = Vec::new();
+        // A script of another file shows no name; picking one of this file
+        // makes the step run that one.
+        let elsewhere = st.script_source().is_some();
+        let mut own = false;
         match &mut st.params {
             StepParams::Comment(t) => {
                 ui.add(
@@ -2591,13 +2595,14 @@ impl StepEditor {
                 ui.horizontal(|ui| {
                     ui.label(tr("Script:"));
                     let cur = script
+                        .filter(|_| !elsewhere)
                         .and_then(|s| scripts.iter().find(|x| x.0 == s))
                         .map_or("?", |x| x.1.as_str());
                     egui::ComboBox::from_id_salt("ps_script")
                         .selected_text(cur)
                         .show_ui(ui, |ui| {
                             for (sid, n) in scripts {
-                                ui.selectable_value(script, Some(*sid), n);
+                                own |= ui.selectable_value(script, Some(*sid), n).clicked();
                             }
                         });
                 });
@@ -2798,6 +2803,9 @@ impl StepEditor {
                 ui.label(RichText::new(tr("This step has no options")).color(Color32::GRAY));
             }
             StepParams::Other => {}
+        }
+        if own {
+            st.use_own_script();
         }
         calcs
     }
@@ -4054,19 +4062,25 @@ fn raw_edit(
     }
     if sh.script {
         let mut script = st.inline_id();
+        let elsewhere = st.script_source().is_some();
+        let mut own = false;
         ui.horizontal(|ui| {
             ui.label(tr("Script:"));
             let cur = script
+                .filter(|_| !elsewhere)
                 .and_then(|s| scripts.iter().find(|x| x.0 == s))
                 .map_or("?", |x| x.1.as_str());
             egui::ComboBox::from_id_salt("raw_script")
                 .selected_text(cur)
                 .show_ui(ui, |ui| {
                     for (sid, n) in scripts {
-                        ui.selectable_value(&mut script, Some(*sid), n);
+                        own |= (ui.selectable_value(&mut script, Some(*sid), n)).clicked();
                     }
                 });
         });
+        if own {
+            st.use_own_script();
+        }
         if script != st.inline_id() {
             let parameter = None;
             let params = StepParams::PerformScript { script, parameter };
