@@ -8568,12 +8568,14 @@ pub(crate) mod tests {
         let f = read_print_flags(d.file.bytes(), l.id).unwrap().unwrap();
         assert!(f.columns && f.vertical && f.fixed_margins);
         assert_eq!(l.column_width, 189.0);
-        let look = print::look::resolve(None, &fmp12::theme::ObjectStyle::parse(&t.style_raw));
+        let theme = fmp12::theme::of_layout(&d.db.themes, &l).expect("a theme");
+        let style = fmp12::theme::ObjectStyle::parse(&t.style_raw);
+        let look = print::look::resolve(Some(&theme), &style);
         assert_eq!(look.valign, 1, "centred down the label");
         // Its labels print side by side; its rows in Table view do not.
         let columns = |l: &Layout| {
             let paper = crate::preview::pdf_paper(Default::default(), l);
-            let pages = print::paginate(&d.db, l, &[0; 20], &[], &paper);
+            let pages = print::paginate(&d.db, l, &[0; 200], &[], &paper);
             let bands = pages.iter().flat_map(|p| &p.bands);
             bands.map(|b| b.column).max()
         };

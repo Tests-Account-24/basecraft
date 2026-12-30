@@ -3349,6 +3349,7 @@ fn a_blank_record_shows_no_global_nor_calculation() {
 #[test]
 fn blank_boxes_are_plain() {
     let mut db = db(&PEOPLE[..1]);
+    db.themes = vec![fmp12::theme::Theme::default()];
     let mut o = obj(1, 0.0, 0.0, Some(NAME), None);
     let pt = fmp12::theme::Length {
         value: 6.0,
@@ -3502,6 +3503,7 @@ fn avery_5160_labels() {
         fmp12::theme::prop::VERTICAL_ALIGN,
         centre.as_ref(),
     );
+    db.themes = vec![fmp12::theme::Theme::default()];
     let l = &mut db.layouts[0];
     let parts = plan.parts.iter();
     l.parts = parts
