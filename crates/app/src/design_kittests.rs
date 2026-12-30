@@ -894,6 +894,45 @@ fn new_layout_gets_basecraft_theme() {
     assert_eq!(d.layouts[i].theme, ours[0]);
 }
 
+/// A new part has its theme's color at once, the one it has when the saved
+/// file is opened again.
+#[test]
+fn a_new_part_has_its_themes_color() {
+    let header = fmp12::layouts::part::HEADER;
+    // The fill as wide as the layout and as high as the header, at its place.
+    let fill = |h: &Harness<'_, App>| {
+        let ds = designer(h);
+        let l = &ds.layout;
+        let p = l.parts.iter().find(|p| p.kind == header).unwrap();
+        let at = ds.canvas_origin + egui::vec2(0.0, p.top as f32);
+        let r = egui::Rect::from_min_size(at, egui::vec2(l.width as f32, p.height as f32));
+        let near = |a: egui::Pos2, b: egui::Pos2| a.distance(b) < 0.5;
+        h.output().shapes.iter().rev().find_map(|c| match &c.shape {
+            egui::Shape::Rect(s) if near(s.rect.min, r.min) && near(s.rect.max, r.max) => {
+                Some(s.fill)
+            }
+            _ => None,
+        })
+    };
+    // A new file: its theme colors the parts.
+    let open = |bytes| {
+        let mut app = App::default();
+        app.open("New".into(), bytes);
+        layout_mode_in(harness_for(app))
+    };
+    let mut h = open(crate::launch::blank_file("New").unwrap());
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    assert!(ds.layout.parts.iter().all(|p| p.kind != header));
+    ds.add_part(header, None);
+    h.run_steps(2);
+    let new = fill(&h);
+    assert!(new.is_some(), "no color of its own");
+
+    save_layout(&mut h);
+    let out = crate::saved_bytes(h.state().doc.as_ref().unwrap(), None).unwrap();
+    assert_eq!(fill(&open(out)), new);
+}
+
 /// LAY-04: Browse mode draws a field of a new layout (BaseCraft's theme)
 /// with the theme's white fill and 1 pt grey border
 /// (`fmstore::themes::neutral_styles`), not the defaults (neither).
