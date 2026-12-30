@@ -428,6 +428,36 @@ fn keys(en: &str) -> String {
         .join("+")
 }
 
+/// The shortcut `shown` as the system's own menus write it: on a Mac in
+/// symbols, with Command, last, where the others have Ctrl.
+pub(crate) fn shown_keys(ctx: &egui::Context, shown: &str) -> String {
+    const SYMBOLS: [(&str, &str); 6] = [
+        ("Up", "↑"),
+        ("Down", "↓"),
+        ("Left", "←"),
+        ("Right", "→"),
+        ("Del", "⌫"),
+        ("Enter", "↩"),
+    ];
+    if !ctx.os().is_mac() {
+        return shown.to_string();
+    }
+    let mut held: Vec<&str> = shown.split('+').collect();
+    let key = held.pop().unwrap_or_default();
+    let symbol = SYMBOLS.iter().find(|s| key == keys(s.0));
+    let key = symbol.map_or(key, |s| s.1);
+    // [`crate::toolbar::step_key`]: Control itself with these two.
+    let ctrl = match key {
+        "↑" | "↓" if held == ["Ctrl"] => "⌃",
+        _ => "⌘",
+    };
+    let on = |k: &str, symbol: &'static str| match held.contains(&keys(k).as_str()) {
+        true => symbol,
+        false => "",
+    };
+    [on("Alt", "⌥"), on("Shift", "⇧"), on("Ctrl", ctrl), key].concat()
+}
+
 fn item(label: String, k: &str, on: bool, act: Act) -> Node {
     Node::Item(Item {
         label,
@@ -526,7 +556,7 @@ fn draw_in(
                 *any = true;
                 let mut b = egui::Button::new(i.label.as_str()).selected(i.checked);
                 if !i.keys.is_empty() {
-                    b = b.shortcut_text(i.keys.as_str());
+                    b = b.shortcut_text(shown_keys(ui.ctx(), &i.keys));
                 }
                 if ui.add_enabled(i.on, b).clicked() {
                     *act = Some(i.act.clone());
