@@ -782,7 +782,8 @@ impl App {
         }
     }
 
-    /// File › Open, File › Open Recent, the command line and dropped files.
+    /// File › Open, File › Open Recent, the command line, dropped files and
+    /// those the Finder sends.
     #[cfg(not(target_arch = "wasm32"))]
     fn open_path(&mut self, p: &std::path::Path) {
         // APP-15 §2.3.3: a Snapshot Link opens its file.
@@ -6921,6 +6922,10 @@ impl eframe::App for App {
     /// Quitting: everything is written first, or asked about. Not in
     /// [`Self::ui`], which does not run while the window is minimized.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        #[cfg(target_os = "macos")]
+        for p in mac::files() {
+            self.open_path(&p);
+        }
         let window = ctx.input(|i| i.viewport().clone());
         if !window.close_requested() || self.quit() {
             return;
