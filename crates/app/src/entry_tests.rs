@@ -3677,6 +3677,41 @@ fn drop_down_lists_in_portals() {
     assert_eq!(h.state().m8.focus, Some(112));
 }
 
+/// Nothing typed in a container's cell of Table view takes the place of
+/// its file, which the cell names.
+#[test]
+fn a_container_in_table_view_keeps_its_file() {
+    let mut app = no_portal(bills(2, 0, 1));
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+    let photo = FieldSpec::new("Photo", DataType::Container);
+    let photo = d.db.add_field(&mut d.file, b, &photo).unwrap();
+    let png = include_bytes!("../../../assets/icon/basecraft-16.png");
+    d.db.insert_file(b, 0, photo, 1, "p.png", png.to_vec());
+    let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 100);
+    o.unwrap().field.as_mut().unwrap().1 = u64::from(photo);
+    let mut h = run(app);
+    h.state_mut().set_view(View::Table);
+    h.run_steps(4);
+    let column = h.get_by_label("Photo").rect();
+    let holds = |h: &Harness<'_, App>, role: Role, v: &str| {
+        let mut all = h.query_all_by_role(role);
+        let n = all.find(|n| n.accesskit_node().value().as_deref() == Some(v));
+        n.map(|n| n.rect().center())
+    };
+    let row = holds(&h, Role::TextInput, "V2").unwrap();
+    press(&mut h, egui::pos2(column.center().x, row.y));
+    typed(&mut h, "x");
+    key(&mut h, Key::Tab);
+    let held = h.state().doc.as_ref().unwrap().db.value(b, 0, photo);
+    let calc::Value::Container(c) = held else {
+        panic!("the file is gone: {held:?}")
+    };
+    assert_eq!((c.name.as_str(), c.data.len()), ("p.png", png.len()));
+    assert!(holds(&h, Role::Cell, "p.png").is_some());
+}
+
 /// A field that shows a formatted value (Qty), or its list's second one
 /// (Id), is left as another: its triggers run each time, and Tab goes on
 /// from it when it is entered again.
