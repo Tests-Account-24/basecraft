@@ -19,13 +19,26 @@ pub enum Action {
     Export,
 }
 
-fn active_id() -> egui::Id {
-    egui::Id::NULL.with("basecraft-active-container")
+/// Of the window being drawn.
+fn active_id(ctx: &egui::Context) -> egui::Id {
+    let id = egui::Id::NULL.with("basecraft-active-container");
+    id.with(ctx.data(|d| d.get_temp::<egui::Id>(id)))
 }
 
-/// The container field last clicked (Insert › Picture or File… fills it).
+/// The container field last clicked in the window being drawn, in its
+/// current record or one of its portal rows (Insert › Picture or File…
+/// fills it).
 pub fn active(ctx: &egui::Context) -> Option<Target> {
-    ctx.data(|d| d.get_temp(active_id()))
+    let id = active_id(ctx);
+    ctx.data(|d| d.get_temp(id))
+}
+
+fn activate(ctx: &egui::Context, target: Target) {
+    let id = active_id(ctx);
+    ctx.data_mut(|d| {
+        d.insert_temp(id, target);
+        d.insert_temp(id.with("clicked"), true);
+    });
 }
 
 fn shown_id(ctx: &egui::Context) -> egui::Id {
@@ -80,10 +93,10 @@ pub fn enter(ui: &egui::Ui, target: Target, mut event: impl FnMut(u16)) {
     let was = ui.data(|d| d.get_temp::<u64>(inside));
     let was = was.is_some_and(|p| p + 2 >= pass);
     if ui.memory(|m| m.has_focus(id)) {
-        ui.data_mut(|d| {
-            d.insert_temp(active_id(), target);
-            d.insert_temp(inside, pass);
-        });
+        if !was {
+            activate(ui.ctx(), target);
+        }
+        ui.data_mut(|d| d.insert_temp(inside, pass));
         let back = ui.data_mut(|d| d.remove_temp::<bool>(id.with("refocus")));
         if !was && back.is_none() {
             event(fmp12::triggers::event::OBJECT_ENTER);
@@ -96,7 +109,42 @@ pub fn enter(ui: &egui::Ui, target: Target, mut event: impl FnMut(u16)) {
 
 /// Tab leaves the container: no longer the one Insert fills.
 pub fn leave(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.remove_temp::<Target>(active_id()));
+    let id = active_id(ctx);
+    ctx.data_mut(|d| d.remove_temp::<Target>(id));
+}
+
+/// Draws `window`, in Browse mode on layout and record `now`. Once another
+/// record is current, its own container is the active one, as in FileMaker
+/// 26, where the field stays active. One in a portal row no longer is, nor
+/// is any in another layout or mode, until it is clicked.
+pub fn follow(ctx: &egui::Context, window: egui::Id, now: Option<(usize, (u32, usize))>) {
+    let id = egui::Id::NULL.with("basecraft-active-container");
+    ctx.data_mut(|d| d.insert_temp(id, window));
+    let id = active_id(ctx);
+    let (was, clicked) = ctx.data_mut(|d| {
+        let was = d.get_temp::<Option<(usize, (u32, usize))>>(id.with("place"));
+        d.insert_temp(id.with("place"), now);
+        let clicked = d.remove_temp::<bool>(id.with("clicked"));
+        (was.flatten(), clicked.is_some())
+    });
+    if was == now {
+        return;
+    }
+    let Some((t, r, field, rep)) = active(ctx) else {
+        return;
+    };
+    match (was, now) {
+        // Clicked just now, which made its row's record current, or in the
+        // record that is current now.
+        (Some((l, _)), Some((layout, record))) if l == layout && (clicked || record == (t, r)) => {}
+        // Active in the record left.
+        (Some((l, left)), Some((layout, (table, new))))
+            if l == layout && left == (t, r) && table == t =>
+        {
+            ctx.data_mut(|d| d.insert_temp(id, (t, new, field, rep)));
+        }
+        _ => leave(ctx),
+    }
 }
 
 /// The picture a container stored by reference shows
@@ -157,7 +205,7 @@ pub fn draw(
         s.1.push((visible, target));
     });
     if resp.clicked() || resp.secondary_clicked() {
-        ui.ctx().data_mut(|d| d.insert_temp(active_id(), target));
+        activate(ui.ctx(), target);
         resp.request_focus();
     }
     content(painter, lk, r, v, folder);
@@ -434,5 +482,29 @@ mod tests {
         pass(egui::ViewportId::ROOT, None);
         pass(other, Some((7, 3, 8, 1)));
         assert_eq!(at(&ctx, r.center()), None);
+    }
+
+    /// Each window has its own active container, in its own current record.
+    #[test]
+    fn each_window_has_its_active_container() {
+        let ctx = egui::Context::default();
+        let [one, two] = [1, 2].map(|w| egui::Id::NULL.with(w));
+        let at = |w, r| {
+            follow(&ctx, w, Some((0, (129, r))));
+            active(&ctx)
+        };
+        at(one, 4);
+        activate(&ctx, (129, 4, 3, 1));
+        assert_eq!(at(two, 4), None);
+        assert_eq!(at(one, 4), Some((129, 4, 3, 1)));
+        assert_eq!(at(one, 5), Some((129, 5, 3, 1)));
+        assert_eq!(at(one, 6), Some((129, 6, 3, 1)));
+        // One in a portal row: the click that activates it can make the
+        // row's record current as well.
+        activate(&ctx, (130, 9, 3, 1));
+        assert_eq!(at(one, 7), Some((130, 9, 3, 1)));
+        assert_eq!(at(two, 7), None);
+        assert_eq!(at(one, 7), Some((130, 9, 3, 1)));
+        assert_eq!(at(one, 8), None);
     }
 }

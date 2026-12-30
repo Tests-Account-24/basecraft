@@ -5285,7 +5285,7 @@ fn new_portal_row(
         if auto && e.changed() {
             completed = controls::completion(ui, id, &items, &s, String::clone);
         }
-        let field = (id, display::text_box(lk, c.kind, r), c.field_flags);
+        let field = (id, display::text_box(lk, c.kind, r), c.field_flags, true);
         let keys = (&keys[..], file_language(doc));
         match controls::drop_list(ui, &e, field, (&items, ""), keys, &more) {
             Some(controls::Pick::Ask(a)) => ask(ui.ctx(), id, a, ""),
@@ -5365,7 +5365,7 @@ fn drop_items(
 fn after_drop_down(
     ui: &mut egui::Ui,
     r: &egui::Response,
-    at: (egui::Id, Rect, u64),
+    at: (egui::Id, Rect, u64, bool),
     (list, auto): (&memo::Items, bool),
     keys: (&[egui::Event], calc::collate::Language),
     more: &[controls::Ask],
@@ -5818,7 +5818,7 @@ fn draw_field(
                         s.clone_from(&done.0);
                         controls::completed(ui.ctx(), id, typed, done);
                     }
-                    let at = (id, inner, o.field_flags);
+                    let at = (id, inner, o.field_flags, true);
                     let keys = (&keys[..], file_language(doc));
                     match controls::drop_list(ui, &e, at, (list, s.as_str()), keys, more) {
                         Some(controls::Pick::Ask(a)) => ask(ui.ctx(), id, a, s),
@@ -6311,7 +6311,7 @@ fn draw_field(
                             let (other, picked) = after_drop_down(
                                 ui,
                                 &r,
-                                (edit_id, inner, o.field_flags),
+                                (edit_id, inner, o.field_flags, true),
                                 (list, auto),
                                 (&keys[..], lang),
                                 &more,
@@ -7299,6 +7299,10 @@ impl App {
         // A modal dialog or alert open: the keys are its own.
         let modal = ctx.memory(|m| m.top_modal_layer().is_some());
         let keys = keys && !busy && !modal;
+        let window = egui::Id::NULL.with(("bc_window", self.wins.file, self.front_name()));
+        let browse = self.mode() == Mode::Browse;
+        let record = self.layout_record().filter(|_| browse);
+        container::follow(&ctx, window, record.map(|r| (self.layout, r)));
         self.end_field_first(&ctx, keys);
         // Manage Database takes the keys (its type shortcuts) while open.
         // So does « Définir un Raccourci » (SCH-08 v1.6 §2.10).

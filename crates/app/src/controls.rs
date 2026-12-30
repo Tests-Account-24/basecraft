@@ -341,10 +341,10 @@ pub(crate) fn drop_keys(ui: &egui::Ui, edit: egui::Id) -> Vec<egui::Event> {
 /// After the editor `edit` of a drop-down list (its answer `r`, in `field`,
 /// field flags `flags`): its list below, then the items `more` (LAY-15
 /// §2.2). With « Include arrow to show and hide list » the arrow opens and
-/// closes it; without, entering the field or a click in it. `list` is read
-/// only while it is open. The field keeps the keyboard and its text:
-/// `keys` ([`drop_keys`]) are the list's. What was picked, the list closed;
-/// the caller leaves the field ([`leave`]).
+/// closes it, `drawn` or not; without, entering the field or a click in it.
+/// `list` is read only while it is open. The field keeps the keyboard and its
+/// text: `keys` ([`drop_keys`]) are the list's. What was picked, the list
+/// closed; the caller leaves the field ([`leave`]).
 // 🔸 Clicks in the entered field were not observed: without the arrow they
 // open and close the list, with it they close it.
 // 🔸 Return with nothing at hand only closes the list, and so does Tab in a
@@ -352,7 +352,7 @@ pub(crate) fn drop_keys(ui: &egui::Ui, edit: egui::Id) -> Vec<egui::Event> {
 pub(crate) fn drop_list(
     ui: &mut egui::Ui,
     r: &egui::Response,
-    (edit, field, flags): (egui::Id, Rect, u64),
+    (edit, field, flags, drawn): (egui::Id, Rect, u64, bool),
     (list, s): (&crate::memo::Items, &str),
     (keys, lang): (&[egui::Event], Language),
     more: &[Ask],
@@ -371,7 +371,7 @@ pub(crate) fn drop_list(
     let select = || crate::select_all_text(&ctx, edit, s.chars().count());
     let (pressed, released) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_released()));
     let was = get("drop_in") == Some(true);
-    let icon = (flags & ff::ARROW != 0).then(|| arrow_icon(ui.painter(), field));
+    let icon = (flags & ff::ARROW != 0).then(|| arrow_icon(ui.painter(), field, drawn));
     let on_icon = icon.is_some_and(|b| ctx.pointer_latest_pos().is_some_and(|p| b.contains(p)));
     // A press in the list or on the arrow leaves the field no more than its
     // keys do.
@@ -495,12 +495,14 @@ pub(crate) fn drop_list(
 }
 
 /// The arrow of « Include arrow to show and hide list », at the right of
-/// field `r`; its place.
-pub(crate) fn arrow_icon(painter: &egui::Painter, r: Rect) -> Rect {
+/// field `r`, where it is `drawn`; its place.
+pub(crate) fn arrow_icon(painter: &egui::Painter, r: Rect, drawn: bool) -> Rect {
     let b = Rect::from_center_size(r.right_center() - Vec2::new(8.0, 0.0), Vec2::new(8.0, 4.0));
-    let s = egui::Stroke::new(1.5, egui::Color32::from_gray(100));
-    painter.line_segment([b.left_top(), b.center_bottom()], s);
-    painter.line_segment([b.center_bottom(), b.right_top()], s);
+    if drawn {
+        let s = egui::Stroke::new(1.5, egui::Color32::from_gray(100));
+        painter.line_segment([b.left_top(), b.center_bottom()], s);
+        painter.line_segment([b.center_bottom(), b.right_top()], s);
+    }
     b.expand(5.0)
 }
 
@@ -637,9 +639,7 @@ pub(crate) fn pop_up(
         lk.font(),
         v.text_color(),
     );
-    if arrow {
-        arrow_icon(&p, r);
-    }
+    arrow_icon(&p, r, arrow);
     resp.widget_info(|| {
         let mut info = egui::WidgetInfo::new(egui::Role::ComboBox);
         info.enabled = ui.is_enabled();

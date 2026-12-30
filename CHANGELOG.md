@@ -8,6 +8,24 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Ungrouping objects, or dragging one out of a portal, panel or group and then deleting that container,
+  no longer makes the save fail or deletes the objects taken out.
+- Objects dragged into or out of portals, tab and slide panels and popovers are saved in the right
+  container. Grouping keeps the tab order, and moving a portal updates it.
+- The default front tab, the order of the panels, the number of repetitions shown and centred objects
+  are saved.
+- Long formulas on layout objects are saved and read whole, and button labels and tab names of 128
+  characters or more are stored correctly.
+- A layout formula that BaseCraft cannot compile is no longer written wrongly: the file's own form is
+  kept, or the save is refused with a message.
+- Pasted into another file, a formula using a plug-in function that has to be renumbered becomes a
+  comment, and the paste message says so.
+- Every `{{symbol}}` on a layout is recognised, in the interface's language.
+- Adding a container keeps the index entry of an external file that could not be read.
+- Insert › Picture or File and Export Field Contents act on the container of the current record, not of
+  the one you had left. Thank you to [@rhaksw](https://github.com/rhaksw) (#24).
+- In Table View, drop-down lists and pop-up menus show their arrow only in the row being edited. Thank
+  you to [@rhaksw](https://github.com/rhaksw) (#25).
 - List View and Table View bring the current record back into sight when a window that showed no row
   shows some again. Thank you to [@rhaksw](https://github.com/rhaksw) (#22).
 - Layout mode: a click on a tab brings its panel to the front, and so do the arrows of Slide Control
