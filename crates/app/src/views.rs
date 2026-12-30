@@ -82,6 +82,16 @@ fn column_object(layout: &Layout, f: Option<u32>) -> Option<usize> {
     first(f).or_else(|| first(None))
 }
 
+/// Whether `layout` conceals field `f` of occurrence `to`: its column then
+/// shows bullets too.
+fn concealed(d: &Doc, layout: &Layout, (to, f): (u32, u32)) -> bool {
+    // (Two tables' fields can have the same id.)
+    let table = |to: u32| d.db.table_of(to).map(|x| x.id);
+    let of = |x: (u64, u64, u64)| (table((x.0 & 0xFFF) as u32), x.1 as u32);
+    let own = |o: &&LayoutObject| o.field.is_some_and(|x| of(x) == (table(to), f));
+    (layout.objects.iter().filter(own)).any(crate::controls::concealed)
+}
+
 /// The portals' fields of other tables than `t`: (occurrence, field,
 /// title), and the widths of their columns.
 fn related_columns(d: &Doc, t: u32, layout: &Layout) -> (Vec<(u32, u32, String)>, Vec<f32>) {
@@ -264,16 +274,13 @@ impl App {
                 ..Default::default()
             };
             cell(0, &[centre, room(0), room(2)], title);
-            // (Two tables' fields can have the same id.)
-            let table = |to: u32| d.db.table_of(to).map(|x| x.id);
-            let concealed = layout.objects.iter().any(|o| {
-                let of = |x: (u64, u64, u64)| (table((x.0 & 0xFFF) as u32), x.1 as u32);
-                o.field.is_some_and(|x| of(x) == (table(to), f)) && crate::controls::concealed(o)
-            });
             let value = LayoutObject {
                 kind: kind::FIELD,
                 field: Some((0x104000 | u64::from(to), u64::from(f), 1)),
-                field_flags: if concealed { field_flags::CONCEALED } else { 0 },
+                field_flags: match concealed(d, layout, (to, f)) {
+                    true => field_flags::CONCEALED,
+                    false => 0,
+                },
                 format: Some(fmp12::formats::Format::new_default()),
                 ..Default::default()
             };
@@ -357,6 +364,9 @@ impl App {
         };
         let layout_to = (layout.table_occurrence & 0xFFF) as u32;
         let (related, rel_widths) = related_columns(d, t, layout);
+        let hides = |to: u32, f: u32| concealed(d, layout, (to, f));
+        let hidden: Vec<bool> = cols.iter().map(|f| hides(layout_to, *f)).collect();
+        let rel_hidden: Vec<bool> = related.iter().map(|r| hides(r.0, r.1)).collect();
         let num = |f: &u32| names.get(f).is_some_and(|n| n.2);
         let widths: Vec<f32> = (cols.iter())
             .map(|f| self.views.width(lid, *f, num(f)))
@@ -635,7 +645,10 @@ impl App {
                     } else {
                         d.db.value_in(t, rec, f, 1, Some(fs))
                     };
-                    let v = d.db.plain_text(&v);
+                    let mut v = d.db.plain_text(&v);
+                    if hidden[k] {
+                        v = print::objects::bullets(&v);
+                    }
                     let r = cell_text(ui, cell, &v, &name, f);
                     // APP-10 C15, as in the other views: a calculation has
                     // the field's menu, a summary none.
@@ -693,6 +706,7 @@ impl App {
                     cell,
                     egui::TextEdit::singleline(buf)
                         .id(edit_id)
+                        .password(hidden[k])
                         .frame(egui::Frame::NONE)
                         .margin(egui::Margin::symmetric(2, 0))
                         .align(egui::Align2::LEFT_CENTER)
@@ -767,7 +781,10 @@ impl App {
                     .first()
                     .and_then(|r| {
                         let v = d.db.shown_value(d.db.table_of(*to)?.id, *r, *f, 1, None);
-                        let text = |v| d.db.plain_text(&v);
+                        let text = |v| match (rel_hidden[k], d.db.plain_text(&v)) {
+                            (true, s) => print::objects::bullets(&s),
+                            (false, s) => s,
+                        };
                         Some(v.map_or(tr(engine::NO_ACCESS_TEXT).into(), text))
                     })
                     .unwrap_or_default();
