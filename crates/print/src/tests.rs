@@ -1133,6 +1133,95 @@ fn chart_limits_are_evaluated() {
     assert_eq!(limits(11, true, ["10", "200"]), [Some(10.0), Some(200.0)]);
 }
 
+/// CAL-02 §2.4 and CHT-02 §2.7: a chart draws its values, not the digits of
+/// their text: decimal commas, times and dates in a French file, over the
+/// found set, over delimited data, and for the axis' limits.
+#[test]
+fn chart_values_are_not_their_digits() {
+    use fmp12::schema::{DataType, DateOrder};
+    use fmstore::charts::{
+        ChartKind, ChartTheme, Settings, Source, X_DATA, Y_DATA, bubble_radius, bubble_x,
+    };
+    struct People;
+    impl fmp12::calc::Resolve for People {
+        fn occurrences(&self) -> Vec<(u32, String)> {
+            vec![(T, "People".into())]
+        }
+        fn fields(&self, _: u32) -> Vec<(u32, String)> {
+            let f = [(NAME, "Name"), (CITY, "City"), (AMOUNT, "Amount")];
+            f.map(|(id, n)| (id, n.into())).to_vec()
+        }
+    }
+    let mut db = db(&[
+        ("0:59:00", "31/12/2026", "3,5"),
+        ("1:00:00", "01/01/2027", "12,75"),
+    ]);
+    db.locale.language = 24;
+    db.locale.decimal = ',';
+    db.locale.date_order = DateOrder::Dmy;
+    for (id, kind) in [(NAME, DataType::Time), (CITY, DataType::Date)] {
+        let f = db.tables[0].fields.iter_mut().find(|f| f.id == id);
+        f.unwrap().data_type = kind;
+    }
+    let data = |kind, source, calcs: &[(u16, &str)]| {
+        let mut s = Settings::default_block(&ChartTheme::basecraft_default());
+        s.set_kind(kind).unwrap();
+        s.set_source(source).unwrap();
+        s.set_y_minimum(true).unwrap();
+        s.set_y_maximum(true).unwrap();
+        let b = fmstore::layouts::Bounds {
+            top: 0.0,
+            left: 0.0,
+            bottom: 200.0,
+            right: 400.0,
+        };
+        let mut c = fmstore::charts::Chart::new(b, s).unwrap();
+        for (sub, v) in calcs {
+            let k = fmp12::calc::compile(v, T, &People).unwrap();
+            let (source, exec) = (k.tokens, k.compiled);
+            c.set_calc(*sub, Some(fmstore::scripts::Calc { source, exec }));
+        }
+        chart::data(&db, &c, T, &[0, 1], Some(0))
+    };
+    let y = |source, calc| {
+        let d = data(ChartKind::Column, source, &[(Y_DATA, calc)]);
+        d.series[0].1.clone()
+    };
+    assert_eq!(y(Source::FoundSet, "People::Amount"), [3.5, 12.75]);
+    assert_eq!(y(Source::FoundSet, "People::Amount / 5"), [0.7, 2.55]);
+    assert_eq!(y(Source::FoundSet, "People::Name"), [3540.0, 3600.0]);
+    let days = y(Source::FoundSet, "People::City");
+    assert_eq!(days[1] - days[0], 1.0);
+    assert_eq!(
+        y(Source::CurrentRecord, "List ( 3.5 ; 12.75 )"),
+        [3.5, 12.75]
+    );
+    assert_eq!(
+        y(Source::CurrentRecord, "\"3,5¶abc¶,25\""),
+        [3.5, 0.0, 0.25]
+    );
+    assert_eq!(y(Source::CurrentRecord, "People::Name"), [3540.0]);
+
+    let d = data(
+        ChartKind::Bubble,
+        Source::FoundSet,
+        &[
+            (X_DATA, "People::Amount"),
+            (Y_DATA, "1"),
+            (bubble_x(1, 1), "People::Name"),
+            (bubble_radius(1, 1), "People::Amount"),
+            // One series: the Y axis' minimum and maximum.
+            (0x0E, "0.5"),
+            (0x0F, "Time ( 8 ; 0 ; 0 )"),
+        ],
+    );
+    assert_eq!((d.x, d.categories.len()), (vec![3.5, 12.75], 2));
+    assert_eq!(d.categories[0], "3,5");
+    assert_eq!(d.bubbles[0].x, [3540.0, 3600.0]);
+    assert_eq!(d.bubbles[0].radius, [3.5, 12.75]);
+    assert_eq!(d.y_limits, [Some(0.5), Some(28800.0)]);
+}
+
 /// CHT-02 §2.2, byte 161: a chart's X labels at 45° in the PDF, turned about
 /// their start; its Y title a quarter turn.
 #[test]
@@ -2730,7 +2819,7 @@ fn part_borders_print() {
     assert_eq!(lines, [(36.0 + 60.0 - 1.0, 498.0, 2.0, [1.0, 0.0, 0.0])]);
 }
 
-/// A concealed field prints bullets, in the body and in a portal's rows.
+/// A concealed field prints eight bullets, in the body and in a portal's rows.
 #[test]
 fn concealed_fields_print_bullets() {
     let mut db = db(&PEOPLE[..1]);
@@ -2745,7 +2834,8 @@ fn concealed_fields_print_bullets() {
     body_only(&mut db, 60.0, vec![o, portal, row]);
     let (_, v) = print_records(&db, &[0]);
     assert!(!v.contains("Ada"));
-    assert_eq!(v.matches("(\u{2022}\u{2022}\u{2022}) Tj").count(), 2);
+    let dots = format!("({}) Tj", "\u{2022}".repeat(8));
+    assert_eq!(v.matches(&dots).count(), 2);
 }
 
 /// What a hidden object holds does not print either: a portal's rows, a

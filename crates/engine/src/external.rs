@@ -1464,6 +1464,7 @@ impl Database {
             own.records = std::mem::take(&mut t.records);
             own.containers = std::mem::take(&mut t.containers);
             own.next_record_id = own.next_record_id.max(t.next_record_id);
+            own.missing_containers = std::mem::take(&mut t.missing_containers);
             for f in t.fields {
                 if let Some(o) = own.fields.iter_mut().find(|o| o.id == f.id) {
                     o.def.serial_next = f.def.serial_next;

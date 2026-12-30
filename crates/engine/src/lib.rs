@@ -118,6 +118,9 @@ pub struct Table {
     pub records: Tracked<Vec<Record>>,
     /// Container data by store id (FORMAT.md §13, "Containers").
     pub containers: BTreeMap<u32, Stored>,
+    /// Store ids the file's values name and its store lacks (BaseCraft
+    /// 0.1.2 dropped some): no new file takes one, it would show there.
+    missing_containers: BTreeSet<u32>,
     /// Values of the global fields, by value key (`rep_key`): one per
     /// table, whatever the record (FORMAT.md §13, "Global fields").
     pub globals: Tracked<BTreeMap<u32, String>>,
@@ -399,6 +402,7 @@ impl Table {
             fields,
             records: Tracked::default(),
             containers: BTreeMap::new(),
+            missing_containers: BTreeSet::new(),
             globals: Tracked::default(),
             held_globals: Tracked::default(),
             global_styles: BTreeMap::new(),
@@ -1093,7 +1097,7 @@ impl Database {
                 })
                 .collect();
             let skip = kept.contains(&t.id);
-            let records: Vec<Record> = if skip {
+            let mut records: Vec<Record> = if skip {
                 Vec::new()
             } else {
                 fmp12::schema::records_counted(file, t)?
@@ -1110,7 +1114,15 @@ impl Database {
                     .collect()
             };
             let last = fmp12::save::last_record_id(file, t.id)?;
-            let globals = read_globals(file.bytes(), t.id)?;
+            let mut globals = read_globals(file.bytes(), t.id)?;
+            let containers = if skip {
+                BTreeMap::new()
+            } else {
+                fmp12::containers::read(file, t.id)?
+            };
+            let texts = records.iter_mut().map(|r| &mut r.values);
+            let texts = texts.chain([&mut globals.0]);
+            let missing_containers = container_texts(t, &containers, texts);
             tables.push(Table {
                 id: t.id,
                 name: t.name.clone(),
@@ -1118,11 +1130,8 @@ impl Database {
                 next_record_id: records.iter().map(|r| r.id).fold(last, u32::max),
                 fields,
                 records: records.into(),
-                containers: if skip {
-                    BTreeMap::new()
-                } else {
-                    fmp12::containers::read(file, t.id)?
-                },
+                containers,
+                missing_containers,
                 globals: globals.0.into(),
                 held_globals: Tracked::default(),
                 global_styles: globals.1,
@@ -1369,6 +1378,7 @@ impl Database {
                 }
             }
             t.containers = std::mem::take(&mut old.containers);
+            t.missing_containers = std::mem::take(&mut old.missing_containers);
             // Global values typed since the last save stay (REC-02 §2.3),
             // for the fields still global.
             let globals = std::mem::take(&mut old.globals);
@@ -2419,20 +2429,11 @@ impl Database {
                     None => {
                         // ponytail: a store id freed by FileMaker above the
                         // highest one kept may be handed out again.
-                        // Never one a global value still names: BaseCraft
-                        // 0.1.2 dropped the files of global containers and
-                        // kept the values.
-                        let named = t.globals.values().filter_map(|v| {
-                            match fmstore::containers::Value::parse(v) {
-                                // (A damaged one may say any number.)
-                                Some(fmstore::containers::Value::Entry(id)) if id < 1 << 20 => {
-                                    Some(id)
-                                }
-                                _ => None,
-                            }
-                        });
-                        let last = t.containers.keys().copied().chain(named).max();
-                        let id = last.map_or(1, |m| m + 1);
+                        let last = t.containers.keys().next_back();
+                        let mut id = last.map_or(1, |m| m + 1);
+                        while t.missing_containers.contains(&id) {
+                            id += 1;
+                        }
                         t.containers.insert(id, s);
                         id
                     }
@@ -4987,20 +4988,53 @@ pub fn repetitions(f: &Field) -> u32 {
     (f.def.max_repetitions() as u32).max(1)
 }
 
+/// Reads the container texts of table `t`: one naming an entry of `store`
+/// only as BaseCraft wrote ids up to 0.1.2 (`80` = 128) takes the form of
+/// today, and is written so with its record; the ids the others name are
+/// returned.
+fn container_texts<'a>(
+    t: &fmp12::schema::Table,
+    store: &BTreeMap<u32, Stored>,
+    values: impl Iterator<Item = &'a mut BTreeMap<u32, String>>,
+) -> BTreeSet<u32> {
+    let container = |f: &fmp12::schema::Field| f.data_type() == DataType::Container;
+    let fields: BTreeSet<u32> = (t.fields.iter())
+        .filter_map(|(id, f)| container(f).then_some(*id))
+        .collect();
+    let mut missing = BTreeSet::new();
+    if fields.is_empty() {
+        return missing;
+    }
+    for (k, v) in values.flatten() {
+        if !fields.contains(&split_rep_key(*k).0) {
+            continue;
+        }
+        let ids = fmstore::containers::entry_ids(v);
+        match ids.iter().find(|id| store.contains_key(id)) {
+            Some(id) if ids.len() == 1 => {
+                let text = fmstore::containers::Value::Entry(*id).text();
+                if *v != text {
+                    *v = text;
+                }
+            }
+            Some(_) => {}
+            None => missing.extend(ids),
+        }
+    }
+    missing
+}
+
 /// A container field's stored text as a value (REC-08 §2.2): the file it
 /// refers to in the table's store, or the path of a file stored by
 /// reference.
 // ponytail: referenced files are not read here (no bytes or MD5): their
 // readers do (`script::files::reference_files`).
 fn container_value(t: &Table, raw: &str) -> Value {
-    use fmstore::containers::Value as Rec;
     if raw.is_empty() {
         return Value::empty();
     }
-    let entry = match Rec::parse(raw) {
-        Some(Rec::Entry(id)) => t.containers.get(&id),
-        _ => None,
-    };
+    let ids = fmstore::containers::entry_ids(raw);
+    let entry = ids.iter().find_map(|id| t.containers.get(id));
     let c = match entry {
         Some(s) => calc::value::Container {
             name: s.name.clone(),

@@ -11,9 +11,11 @@
 //! not give their exact geometry: 🔸 marks BaseCraft's plainest reading
 //! (docs/GAPS.md, B13).
 
+use calc::Value;
+use calc::value::LocaleScope;
 use engine::Database;
 use fmstore::charts::{
-    Background, Chart, ChartKind as Kind, Gradient, LegendFrame, LegendPosition, SUB_0004,
+    Background, Chart, ChartKind as Kind, Datum, Gradient, LegendFrame, LegendPosition, SUB_0004,
     Settings, Source, TITLE, TextRole, X_TITLE, Y_TITLE, series_name, series_related,
 };
 use fmstore::scripts::{Calc, SortEntry};
@@ -57,6 +59,8 @@ pub struct Data {
     pub y_title: String,
     /// X values as text (one per point).
     pub categories: Vec<String>,
+    /// The X values as numbers, for the types with a numeric X axis.
+    pub x: Vec<f64>,
     /// (name, values) per Y series.
     pub series: Vec<(String, Vec<f64>)>,
     /// *Bulles*: each series' own data.
@@ -78,13 +82,35 @@ pub struct Bubbles {
 /// Larger magnitudes are drawn as this, so that sums and spans stay finite.
 const BIGGEST: f64 = 1e150;
 
-fn number(s: &str) -> f64 {
-    numeric(s).unwrap_or(0.0)
+/// The number to draw for `v`: a date's day number, a time's seconds; a
+/// text is read in the file's locale (CAL-02 §2.4: `1,5` in French).
+fn numeric(v: &Value, loc: calc::Locale) -> Option<f64> {
+    let _scope = LocaleScope::enter(loc);
+    let f = v.to_num()?.to_f64();
+    f.is_finite().then(|| f.clamp(-BIGGEST, BIGGEST))
 }
 
-fn numeric(s: &str) -> Option<f64> {
-    let f = calc::Value::text(s).to_num()?.to_f64();
-    f.is_finite().then(|| f.clamp(-BIGGEST, BIGGEST))
+/// An evaluated value, not yet text or number.
+struct Cell(Value);
+
+impl Default for Cell {
+    fn default() -> Self {
+        Cell(Value::empty())
+    }
+}
+
+impl Datum for Cell {
+    fn lines(self) -> Vec<Self> {
+        let s = self.0.to_text();
+        match s.contains(['\r', '\n']) {
+            true => {
+                let lines = Datum::lines(s).into_iter();
+                lines.map(|s| Cell(Value::text(s))).collect()
+            }
+            false if s.is_empty() => vec![],
+            false => vec![self],
+        }
+    }
 }
 
 /// The chart's type (Column when unreadable).
@@ -115,13 +141,14 @@ type Row = (u32, u32, usize);
 /// size before CHT-01 v1.1.
 pub fn data(db: &Database, c: &Chart, to: u32, found: &[usize], record: Option<usize>) -> Data {
     let table = db.table_of(to).map_or(0, |t| t.id);
-    let text = |k: &Calc| db.eval_tokens(&k.source, table, to, record).to_text();
-    let one = |sub: u16| c.calc(sub).map(text).unwrap_or_default();
+    let loc = engine::format::elements(&db.locale);
+    let value = |k: &Calc| db.eval_tokens(&k.source, table, to, record);
+    let one = |sub: u16| c.calc(sub).map(|k| value(k).to_text()).unwrap_or_default();
     let mut d = Data {
         title: one(TITLE),
         x_title: one(X_TITLE),
         y_title: one(Y_TITLE),
-        y_limits: c.y_limits().map(|k| numeric(&text(k?))),
+        y_limits: c.y_limits().map(|k| numeric(&value(k?), loc)),
         ..Data::default()
     };
     let source = c.settings.as_ref().and_then(Settings::source);
@@ -135,7 +162,7 @@ pub fn data(db: &Database, c: &Chart, to: u32, found: &[usize], record: Option<u
             Some(0),
         ),
     };
-    let eval = |k: &Calc, r: &Row| db.eval_tokens(&k.source, r.0, r.1, Some(r.2)).to_text();
+    let eval = |k: &Calc, r: &Row| Cell(db.eval_tokens(&k.source, r.0, r.1, Some(r.2)));
     // The block stores an occurrence reference (`0x104000 | id`).
     let related = |occ: u32, r: &Row| {
         let occ = occ & 0xFFF;
@@ -153,35 +180,42 @@ pub fn data(db: &Database, c: &Chart, to: u32, found: &[usize], record: Option<u
     let Ok(s) = series_related(c, &rows, current, related, cmp, eval) else {
         return d;
     };
+    let numbers = |v: &[Cell]| -> Vec<f64> {
+        let n = v.iter().map(|v| numeric(&v.0, loc).unwrap_or(0.0));
+        n.collect()
+    };
+    let texts = |v: &[Cell]| -> Vec<String> { v.iter().map(|v| v.0.to_text()).collect() };
     if kind(c) == Kind::Bubble {
-        let numbers = |v: &[String]| v.iter().map(|s| number(s)).collect::<Vec<_>>();
         let old: Vec<f64> = match (c.calc(SUB_0004), source) {
-            (Some(k), Some(Source::FoundSet)) => rows.iter().map(|r| number(&eval(k, r))).collect(),
+            (Some(k), Some(Source::FoundSet)) => {
+                numbers(&rows.iter().map(|r| eval(k, r)).collect::<Vec<_>>())
+            }
             (Some(k), _) => rows
                 .first()
-                .map(|r| eval(k, r).split(['\r', '\n']).map(number).collect())
+                .map(|r| numbers(&eval(k, r).lines()))
                 .unwrap_or_default(),
             _ => vec![],
         };
-        let own = |y: &fmstore::charts::YSeries| Bubbles {
+        let own = |y: &fmstore::charts::YSeries<Cell>| Bubbles {
             x: numbers(&y.x),
             radius: match y.radius.is_empty() {
                 true => old.clone(),
                 false => numbers(&y.radius),
             },
-            labels: y.labels.clone(),
+            labels: texts(&y.labels),
         };
         d.bubbles = s.ys.iter().map(own).collect();
     }
     let n = s.ys.iter().map(|y| y.values.len()).max().unwrap_or(0);
-    d.categories = s.categories;
+    d.categories = texts(&s.categories);
+    d.x = numbers(&s.categories);
     d.categories
         .resize(n.max(d.categories.len()), String::new());
     d.series =
         s.ys.into_iter()
             .map(|y| {
-                let v = y.values.iter().map(|v| number(v)).collect();
-                (y.name.unwrap_or_default(), v)
+                let name = y.name.unwrap_or_default();
+                (name.0.to_text(), numbers(&y.values))
             })
             .collect();
     d
@@ -200,6 +234,7 @@ pub fn sample(db: &Database, c: &Chart, to: u32) -> Data {
         _ => ["A", "B", "C", "D", "E"],
     };
     d.categories = names.map(String::from).to_vec();
+    d.x = vec![1.0, 2.0, 3.0, 4.0, 5.0];
     d.series = (1..=c.series_count())
         .map(|k| {
             let name = c
@@ -211,7 +246,7 @@ pub fn sample(db: &Database, c: &Chart, to: u32) -> Data {
         })
         .collect();
     let b = Bubbles {
-        x: vec![1.0, 2.0, 3.0, 4.0, 5.0],
+        x: d.x.clone(),
         radius: vec![2.0, 4.0, 1.0, 3.0, 5.0],
         labels: vec![],
     };
@@ -865,13 +900,12 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
         lo = lo.min(neg);
     }
     let numeric_x = matches!(k, Kind::Scatter | Kind::Bubble);
-    let shared: Vec<f64> = d.categories.iter().map(|s| number(s)).collect();
     let xs = |si: usize| {
         d.bubbles
             .get(si)
             .map(|b| &b.x)
             .filter(|v| k == Kind::Bubble && !v.is_empty())
-            .unwrap_or(&shared)
+            .unwrap_or(&d.x)
     };
     let xl = Text::of(st, TextRole::XLabels, LABEL_SIZE);
     let yl = Text::of(st, TextRole::YLabels, LABEL_SIZE);
@@ -1681,7 +1715,6 @@ mod tests {
             let s = at([Some(a), Some(b)], &v, Kind::Line);
             assert!(s.len() < 60, "{}", s.len());
         }
-        assert_eq!((numeric(""), numeric("abc")), (None, None));
     }
 
     /// CHT-02 v1.6 C67: labels from the minimum, by the step; the maximum
@@ -1879,8 +1912,6 @@ mod tests {
         assert_eq!(fit("aaaaa", 10.0, 22.0), "aa…");
         assert_eq!(fit("é\naaaa", 10.0, 19.0), "é …");
         assert_eq!(fit("aaaaa", 10.0, 12.0), "");
-        assert_eq!(number("abc"), 0.0);
-        assert_eq!(number(""), 0.0);
         // Labels that would overlap are left out.
         let s = shapes(&chart(|_| {}), &values(&many), AT);
         let cats = texts(&s).iter().filter(|t| t.0.starts_with("Cat")).count();

@@ -2027,6 +2027,10 @@ pub struct PrintOptions<'a> {
     pub references: Option<&'a References>,
     /// The program's own words (`<No Access>`) in its language.
     pub tr: fn(&'static str) -> &'static str,
+    /// Table view's columns and rows, printed in place of the file's own
+    /// layout, whose access to records still applies. A cell shows its value
+    /// as on screen: on one line, cut at its right edge, in one style.
+    pub table: Option<&'a Layout>,
 }
 
 impl Default for PrintOptions<'_> {
@@ -2037,6 +2041,7 @@ impl Default for PrintOptions<'_> {
             pages: None,
             references: None,
             tr: |s| s,
+            table: None,
         }
     }
 }
@@ -2073,11 +2078,8 @@ fn drawn(
     paper: &Paper,
     print: &PrintOptions,
 ) -> Result<(Out, fp::PdfOptions, usize), String> {
-    let layout = db
-        .layouts
-        .iter()
-        .find(|l| l.id == layout_id)
-        .ok_or_else(|| format!("no layout {layout_id}"))?;
+    let own = db.layouts.iter().find(|l| l.id == layout_id);
+    let layout = (print.table.or(own)).ok_or_else(|| format!("no layout {layout_id}"))?;
     // A layout that gives no access to records prints none of their values.
     let through;
     let db = if db.layout_records(layout_id) == fmp12::security::NO_ACCESS {
@@ -2427,7 +2429,11 @@ fn draw(
     // One slid left is as narrow as its value on one line (PRN-01 §2.5).
     let own = &o.bounds;
     let slid = r.2 + r.3 + 1e-6 < own.right - own.left + own.bottom - own.top;
-    let wrap = if slid { Wrap::No } else { Wrap::Field };
+    let wrap = if slid || ctx.print.table.is_some() {
+        Wrap::No
+    } else {
+        Wrap::Field
+    };
     let value = match ctx.object(o, record, group, body) {
         Some(Err(no)) => {
             paint_box(out, lk, r);
@@ -2573,7 +2579,7 @@ fn field_words<'a>(
     };
     let own = Cow::Borrowed(lk);
     if let Some(v) = value.filter(|v| !v.is_empty() && objects::concealed(o)) {
-        return words(own, objects::bullets(&ctx.text(v)));
+        return words(own, objects::bullets(&ctx.text(v)).into());
     }
     let stored = ctx.field_stored(o.field, record);
     // SCH-06 §2.3.1: a pop-up menu or drop-down list showing only its
@@ -2608,6 +2614,9 @@ fn field_words<'a>(
         let at = ctx.at(record);
         let s = ctx.db.eval_tokens(ph, at.table, at.to, record).to_text();
         return words(coloured([0xCC; 3]), s);
+    }
+    if ctx.print.table.is_some() {
+        return words(own, text.replace(['\r', '\n'], " "));
     }
     // APP-11: a styled value prints with its runs (shown as stored).
     let styled = ctx.field_styled(o.field, record).filter(|s| s.text == text);
