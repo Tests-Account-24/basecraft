@@ -1814,8 +1814,19 @@ impl Designer {
                 .iter()
                 .find(|o| o.id == id)
                 .and_then(|o| o.text.clone());
+            // The text tool's new text: made and typed in one step; with
+            // nothing typed there is no object, as after *Insertion ›
+            // Texte* (G16; 🔸 not observed after the tool).
+            let started = new && cur.as_deref() == Some("");
+            if started && t.is_empty() {
+                self.layout.objects.retain(|o| o.id != id);
+                self.sel.remove(&id);
+                return;
+            }
             if cur.as_deref() != Some(t.as_str()) {
-                self.checkpoint();
+                if !started {
+                    self.checkpoint();
+                }
                 if let Some(o) = self.layout.objects.iter_mut().find(|o| o.id == id) {
                     // LAY-09 v1.11 §2.1.4: one layout calculation per
                     // `<<ƒ:…>>` left in the text (A8 with one).
@@ -2528,7 +2539,9 @@ impl Designer {
         match tool {
             Tool::Text => {
                 self.checkpoint();
-                let text = tr("Text").to_string();
+                // Claris help, « Adding text »: an insertion point, and
+                // the text is what is typed there.
+                let text = String::new();
                 // LAY-09 v1.9 §2.5 (P13–P14): a click stores 7.1 = 0 (one
                 // line, growing across), a dragged box 02 (wraps in it).
                 let id = self.add(LayoutObject {
@@ -3910,11 +3923,15 @@ impl Designer {
             let id = *id;
             let lay = &self.layout;
             if let Some(o) = lay.objects.iter().find(|o| o.id == id) {
-                let r = to_screen(rect_of(&lay.absolute(o)));
-                let edit = ui.put(
-                    r.expand(2.0),
-                    egui::TextEdit::multiline(buf).desired_rows(1),
-                );
+                let mut r = to_screen(rect_of(&lay.absolute(o))).expand(2.0);
+                if self.grow == Some(id) {
+                    // One line growing across: the box's font is not the
+                    // text's, and it must hold the next letter too.
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let line = painter.layout_no_wrap(buf.clone(), font, Color32::BLACK);
+                    r.max.x = r.max.x.max(r.min.x + line.size().x + 24.0);
+                }
+                let edit = ui.put(r, egui::TextEdit::multiline(buf).desired_rows(1));
                 if !edit.has_focus() && !edit.lost_focus() {
                     edit.request_focus();
                 }
@@ -8212,9 +8229,9 @@ pub(crate) mod tests {
             egui::pos2(450.0, (y + 60.0) as f32),
             egui::pos2(650.0, (y + 84.0) as f32),
         );
+        ds.text_edit.as_mut().unwrap().1 = "Hello from BaseCraft".into();
         ds.end_text_edit();
         let t = *ds.sel.iter().next().unwrap();
-        ds.object_mut(t).unwrap().text = Some("Hello from BaseCraft".into());
         ds.set_prop(&[t], "u", prop::UNDERLINE, Some(theme::Value::Enum(1)));
         if let Some(o) = ds.object_mut(t) {
             o.options |= anchor::RIGHT;
@@ -8333,9 +8350,8 @@ pub(crate) mod tests {
             egui::pos2(20.0, (y + 50.0) as f32),
             egui::pos2(300.0, (y + 70.0) as f32),
         );
+        ds.text_edit.as_mut().unwrap().1 = "Hello from BaseCraft".into();
         ds.end_text_edit();
-        let id = *ds.sel.iter().next().unwrap();
-        ds.object_mut(id).unwrap().text = Some("Hello from BaseCraft".into());
         let lid = ds.layout.id;
         ds.set_button(
             b(y + 90.0, 20.0, y + 120.0, 160.0),
