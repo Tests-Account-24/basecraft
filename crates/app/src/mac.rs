@@ -7,17 +7,23 @@
 //! nothing. The missing methods are added to that delegate's class, just
 //! before the app has launched: a file that starts BaseCraft comes before
 //! its first window.
+//!
+//! And the menus, in the Mac's menu bar ([`menus`]).
+
+use crate::menus::{Act, Menu, Node};
 
 use block2::RcBlock;
 use eframe::egui::{self, ViewportCommand, ViewportId};
 use objc2::ffi::class_addMethod;
-use objc2::runtime::{AnyObject, Imp, Sel};
-use objc2::{MainThreadMarker, sel};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Imp, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationTerminateReply as Reply,
-    NSApplicationWillFinishLaunchingNotification,
+    NSApplicationWillFinishLaunchingNotification, NSControlStateValueOn, NSEvent,
+    NSEventModifierFlags as Held, NSMenu, NSMenuDelegate, NSMenuItem,
 };
-use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSURL};
+use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSString, NSURL};
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::ptr::NonNull;
@@ -31,6 +37,13 @@ struct Known {
     ctx: Option<egui::Context>,
     /// Something is not saved yet.
     unsaved: bool,
+    /// The window in front and its menus, as of its last frame.
+    front: Option<ViewportId>,
+    bar: Vec<Menu>,
+    /// What the items of each menu do, since it was last opened.
+    acts: Vec<Vec<Act>>,
+    /// The item picked since that window's last frame.
+    picked: Option<Act>,
 }
 
 thread_local! {
@@ -50,6 +63,252 @@ pub(crate) fn unsaved(yes: bool) {
 /// The files macOS asked to open since the last call.
 pub(crate) fn files() -> Vec<PathBuf> {
     KNOWN.with_borrow_mut(|k| std::mem::take(&mut k.files))
+}
+
+/// Whether the menus are in the Mac's menu bar: in the app, but not in its
+/// tests, which look at the window.
+pub(crate) fn has_menus() -> bool {
+    KNOWN.with_borrow(|k| k.ctx.is_some())
+}
+
+/// Shows `bar`, the menus of `ctx`'s window, in the menu bar if that window
+/// is in front. What was picked there since its last frame.
+///
+/// AppKit asks for a menu's items when it opens ([`BarMenu`]), so only a
+/// change of the titles is told here.
+pub(crate) fn menus(ctx: &egui::Context, bar: Vec<Menu>) -> Option<Act> {
+    let here = ctx.viewport_id();
+    let focused = ctx.input(|i| i.viewport().focused) == Some(true);
+    let (titles, picked) = KNOWN.with_borrow_mut(|k| {
+        // Another file's or a tool's window: this one's menus stay.
+        if (focused || k.front.is_none()) && k.front.replace(here) != Some(here) {
+            k.picked = None;
+        }
+        if k.front != Some(here) {
+            return None;
+        }
+        let of = |bar: &[Menu]| bar.iter().map(|m| m.label.clone()).collect::<Vec<_>>();
+        let (old, new) = (of(&k.bar), of(&bar));
+        k.bar = bar;
+        Some(((old != new).then_some(new), k.picked.take()))
+    })?;
+    if let (Some(t), Some(mtm)) = (titles, MainThreadMarker::new()) {
+        set_titles(&t, mtm);
+    }
+    picked
+}
+
+/// The menus of the menu bar, for the tests: AppKit makes a menu's items on
+/// the main thread alone.
+#[cfg(test)]
+pub(crate) fn see_menus<R>(see: impl FnOnce(&[Menu]) -> R) -> R {
+    KNOWN.with_borrow(|k| see(&k.bar))
+}
+
+/// As if the item that does `act` were picked in the menu bar.
+#[cfg(test)]
+pub(crate) fn pick(act: Act) {
+    KNOWN.with_borrow_mut(|k| k.picked = Some(act));
+}
+
+/// Has the menu bar show menus of these titles, after winit's one of the app.
+fn set_titles(titles: &[String], mtm: MainThreadMarker) {
+    let Some(bar) = NSApplication::sharedApplication(mtm).mainMenu() else {
+        return;
+    };
+    while bar.numberOfItems() > 1 {
+        bar.removeItemAtIndex(bar.numberOfItems() - 1);
+    }
+    for t in titles {
+        let item = NSMenuItem::new(mtm);
+        item.setTitle(&NSString::from_str(t));
+        item.setSubmenu(Some(&BarMenu::new(t, mtm)));
+        bar.addItem(&item);
+    }
+}
+
+/// An item's tag: its menu's place in the bar times this, and its own place
+/// among that menu's items.
+const TAG: usize = 1 << 16;
+
+define_class!(
+    /// One of the menus in the menu bar: its own delegate, and its items'
+    /// target.
+    // SAFETY: NSMenu may be subclassed. This class starts as one and does not
+    // implement `Drop`.
+    #[unsafe(super(NSMenu))]
+    #[thread_kind = MainThreadOnly]
+    struct BarMenu;
+
+    // SAFETY: NSMenu does what the protocol asks.
+    unsafe impl NSObjectProtocol for BarMenu {}
+
+    // SAFETY: the method has the protocol's name and types.
+    unsafe impl NSMenuDelegate for BarMenu {
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn needs_update(&self, _: &NSMenu) {
+            self.fill();
+        }
+    }
+
+    // SAFETY: the first method is NSMenu's of that name, with its types. The
+    // second takes its sender, as an item's action does.
+    impl BarMenu {
+        /// It shows the shortcuts and takes none: the keys go to the window,
+        /// which knows them all, and what has the keyboard there. Its items
+        /// would take them once it was opened, on or off as they were then.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn takes_key(&self, _: &NSEvent) -> bool {
+            false
+        }
+
+        #[unsafe(method(pick:))]
+        fn pick(&self, item: &NSMenuItem) {
+            KNOWN.with_borrow_mut(|k| {
+                let tag = usize::try_from(item.tag()).unwrap_or(usize::MAX);
+                let acts = k.acts.get(tag / TAG);
+                k.picked = acts.and_then(|a| a.get(tag % TAG)).cloned();
+                if let (Some(ctx), Some(window)) = (&k.ctx, k.front) {
+                    ctx.request_repaint();
+                    // It may be in the Dock, where nothing would happen.
+                    ctx.send_viewport_cmd_to(window, ViewportCommand::Minimized(false));
+                }
+            });
+        }
+    }
+);
+
+impl BarMenu {
+    fn new(title: &str, mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        let title = NSString::from_str(title);
+        // SAFETY: it is NSMenu's initializer, and takes a title.
+        let this: Retained<Self> = unsafe { msg_send![super(this), initWithTitle: &*title] };
+        this.setAutoenablesItems(false);
+        this.setDelegate(Some(ProtocolObject::from_ref(&*this)));
+        this
+    }
+
+    /// Its items, as of the last frame.
+    fn fill(&self) {
+        let bar = NSApplication::sharedApplication(self.mtm()).mainMenu();
+        let place = bar.map_or(-1, |b| b.indexOfItemWithSubmenu(Some(self)));
+        // The first menu is the app's own.
+        let Ok(n) = usize::try_from(place - 1) else {
+            return;
+        };
+        let of_menu = |k: &mut Known| Some(std::mem::take(&mut k.bar.get_mut(n)?.items));
+        let Some(nodes) = KNOWN.with_borrow_mut(of_menu) else {
+            return;
+        };
+        let mut acts = Vec::new();
+        self.removeAllItems();
+        self.add(self, &nodes, n * TAG, &mut acts, (&mut false, &mut false));
+        KNOWN.with_borrow_mut(|k| {
+            k.bar[n].items = nodes;
+            k.acts.resize_with(k.acts.len().max(n + 1), Vec::new);
+            k.acts[n] = acts;
+        });
+    }
+
+    /// Adds `nodes` to `menu`, with separators where [`crate::menus`] draws
+    /// them: `gap`, one is due; `any`, an item is before it.
+    fn add(
+        &self,
+        menu: &NSMenu,
+        nodes: &[Node],
+        tag: usize,
+        acts: &mut Vec<Act>,
+        (gap, any): (&mut bool, &mut bool),
+    ) {
+        for n in nodes {
+            let item = match n {
+                Node::Sep => {
+                    *gap = *any;
+                    continue;
+                }
+                Node::Dyn(v) => {
+                    self.add(menu, v, tag, acts, (&mut *gap, &mut *any));
+                    continue;
+                }
+                // The text colours' swatches: *Other Color…* is under them.
+                Node::Item(i) if i.label.is_empty() => continue,
+                // The app's own menu has *Quit*.
+                Node::Item(i) if matches!(i.act, Act::Exit) => continue,
+                Node::Item(i) => {
+                    let item = self.item(&i.label, i.on);
+                    let (key, held) = key_equivalent(&i.keys);
+                    item.setKeyEquivalent(&NSString::from_str(&key));
+                    item.setKeyEquivalentModifierMask(held);
+                    if i.checked {
+                        item.setState(NSControlStateValueOn);
+                    }
+                    item.setTag(isize::try_from(tag + acts.len()).unwrap_or(-1));
+                    // SAFETY: `pick:` is this class's, and takes the item.
+                    unsafe {
+                        item.setTarget(Some(self));
+                        item.setAction(Some(sel!(pick:)));
+                    }
+                    acts.push(i.act.clone());
+                    item
+                }
+                Node::Sub { label, on, items } => {
+                    let item = self.item(label, *on);
+                    let sub = NSMenu::initWithTitle(self.mtm().alloc(), &NSString::from_str(label));
+                    sub.setAutoenablesItems(false);
+                    self.add(&sub, items, tag, acts, (&mut false, &mut false));
+                    item.setSubmenu(Some(&sub));
+                    item
+                }
+            };
+            if std::mem::take(gap) {
+                menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+            }
+            *any = true;
+            menu.addItem(&item);
+        }
+    }
+
+    /// An item, off while a dialog of the Mac's own is open, for a file or a
+    /// folder: the app would only do it after that one.
+    fn item(&self, label: &str, on: bool) -> Retained<NSMenuItem> {
+        let dialog = NSApplication::sharedApplication(self.mtm()).modalWindow();
+        let item = NSMenuItem::new(self.mtm());
+        item.setTitle(&NSString::from_str(label));
+        item.setEnabled(on && dialog.is_none());
+        item
+    }
+}
+
+/// A menu's shortcut in AppKit's terms: the key's character, and what is
+/// held with it.
+fn key_equivalent(keys: &str) -> (String, Held) {
+    let shown = crate::menus::mac_keys(keys);
+    let mut key = shown.as_str();
+    let mut held = Held::empty();
+    for (symbol, m) in [
+        ("⌥", Held::Option),
+        ("⇧", Held::Shift),
+        ("⌃", Held::Control),
+        ("⌘", Held::Command),
+    ] {
+        if let Some(rest) = key.strip_prefix(symbol) {
+            key = rest;
+            held |= m;
+        }
+    }
+    let function = key.strip_prefix('F').and_then(|n| n.parse::<u32>().ok());
+    // NSUpArrowFunctionKey and the ones after it.
+    let c = match key {
+        "↑" => Some('\u{F700}'),
+        "↓" => Some('\u{F701}'),
+        "←" => Some('\u{F702}'),
+        "→" => Some('\u{F703}'),
+        "⌫" => Some('\u{8}'),
+        "↩" => Some('\r'),
+        _ => function.and_then(|n| char::from_u32(0xF703 + n)),
+    };
+    (c.map_or(key.to_lowercase(), String::from), held)
 }
 
 /// Has the delegate answer, from the app's launch on.
@@ -149,6 +408,58 @@ mod tests {
             asked.viewport_commands[&ViewportId::ROOT],
             [ViewportCommand::Focus, ViewportCommand::Close]
         );
+    }
+
+    /// The menu bar has the menus of the window in front, which gets what is
+    /// picked there, once. A tool's window has none and leaves them.
+    #[test]
+    fn the_window_in_front_has_the_menu_bar() {
+        let ctx = egui::Context::default();
+        let [first, other] = ["first", "other"].map(ViewportId::from_hash_of);
+        let frame = |id: ViewportId, focused: bool, label: &str| {
+            let mut input = egui::RawInput {
+                viewport_id: id,
+                ..Default::default()
+            };
+            input.viewports.entry(id).or_default().focused = Some(focused);
+            ctx.begin_pass(input);
+            let label = label.to_string();
+            let items = Vec::new();
+            let picked = menus(&ctx, vec![Menu { label, items }]);
+            ctx.end_pass().drop_without_applying_deltas();
+            picked.is_some()
+        };
+        let shown = || KNOWN.with_borrow(|k| k.bar[0].label.clone());
+        let pick = || KNOWN.with_borrow_mut(|k| k.picked = Some(Act::None));
+        // No window is in front yet: the first one drawn.
+        assert!(!frame(first, false, "Records"));
+        assert!(!frame(other, false, "Layouts"));
+        assert_eq!(shown(), "Records");
+        pick();
+        assert!(!frame(other, false, "Layouts"));
+        assert!(frame(first, false, "Requests"));
+        assert!(!frame(first, false, "Requests"));
+        assert_eq!(shown(), "Requests");
+        // The other comes in front: what was picked before is not for it.
+        pick();
+        assert!(!frame(other, true, "Layouts"));
+        assert!(!frame(first, false, "Records"));
+        assert_eq!(shown(), "Layouts");
+    }
+
+    #[test]
+    fn shortcuts_as_the_menu_bar_takes_them() {
+        for (keys, key, held) in [
+            ("Ctrl+N", "n", Held::Command),
+            ("Ctrl+Shift+F", "f", Held::Command | Held::Shift),
+            ("Ctrl+Alt+Left", "\u{F702}", Held::Command | Held::Option),
+            ("Ctrl+Down", "\u{F701}", Held::Control),
+            ("Shift+F5", "\u{F708}", Held::Shift),
+            ("Ctrl+=", "=", Held::Command),
+            ("", "", Held::empty()),
+        ] {
+            assert_eq!(key_equivalent(keys), (key.to_string(), held), "{keys}");
+        }
     }
 
     /// Files wait for the app's next frame, given once.

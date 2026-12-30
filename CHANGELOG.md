@@ -8,6 +8,8 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Added
 
+- On a Mac, the menus are in the menu bar at the top of the screen, custom menu sets too. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#47).
 - On a Mac, the Finder opens `.fmp12` files in BaseCraft, with Open With or a drop on its icon in the Dock.
   Thank you to [@rhaksw](https://github.com/rhaksw) (#41).
 
