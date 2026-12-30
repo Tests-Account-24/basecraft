@@ -727,13 +727,14 @@ impl App {
 
     /// Files dropped onto a container field in Browse mode go into it
     /// (Insert › Picture / File…'s `insert_file`, the first file only);
-    /// the others are returned, to be opened. The pointer is not known
-    /// while the system drags (the window gets no moves): the drop waits
-    /// for it, a second at most, then opens.
+    /// the others are returned, to be opened. The window does not know the
+    /// pointer while the system drags (it gets no moves): `pointer` may.
+    /// Otherwise the drop waits for it, a second at most, then opens.
     fn drop_on_container(
         &mut self,
         ctx: &egui::Context,
         new: Vec<egui::DroppedFileHandle>,
+        pointer: impl FnOnce() -> Option<egui::Pos2>,
     ) -> Vec<egui::DroppedFileHandle> {
         type Pending = (Vec<egui::DroppedFileHandle>, f64);
         let id = egui::Id::NULL.with("basecraft-pending-drops");
@@ -745,7 +746,7 @@ impl App {
         if files.is_empty() || self.mode() != Mode::Browse || !prefs::get().drag_drop {
             return files;
         }
-        let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+        let Some(pos) = ctx.input(|i| i.pointer.hover_pos()).or_else(pointer) else {
             if now - since < 1.0 {
                 ctx.data_mut(|d| d.insert_temp::<Pending>(id, (files, since)));
                 ctx.request_repaint();
@@ -7545,7 +7546,12 @@ impl App {
         // Drag and drop (Preferences › Allow drag and drop): read
         // synchronously on desktop, asynchronously in the browser.
         let drops = ctx.input(|i| i.raw.dropped_files.clone());
-        let drops = self.drop_on_container(&ctx, drops);
+        // The Finder stays in front on a Mac: no move would follow.
+        #[cfg(target_os = "macos")]
+        let pointer = || mac::pointer(&ctx);
+        #[cfg(not(target_os = "macos"))]
+        let pointer = || None;
+        let drops = self.drop_on_container(&ctx, drops, pointer);
         for f in drops.into_iter().filter(|_| prefs::get().drag_drop) {
             let name = f
                 .path()
