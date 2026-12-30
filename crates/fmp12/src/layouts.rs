@@ -754,6 +754,28 @@ pub struct Layout {
     pub triggers: Vec<crate::triggers::Trigger>,
     /// LAY-14 §2.5: the guides, key `16` (hex) of the entry.
     pub guides: Vec<Guide>,
+    pub table: Table,
+}
+
+/// Table View as the file keeps it (`[L].[13]`): empty when it keeps none.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Table {
+    /// Left to right, the hidden ones too.
+    pub columns: Vec<Column>,
+    /// Of the column headings and of a row.
+    pub heights: Option<(f64, f64)>,
+}
+
+/// A column of a [`Table`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Column {
+    /// Its occurrence and field.
+    pub field: (u32, u32),
+    pub width: f64,
+    /// Hidden in « Modify Table View ».
+    pub hidden: bool,
+    /// Added there: its field is not on the form.
+    pub added: bool,
 }
 
 /// LAY-14 §2.5: a guide, `at` points from the layout's top-left corner;
@@ -1561,6 +1583,32 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
     }
 }
 
+/// [`Layout::table`], without the sizes no table has.
+fn table_of(t: &fmstore::layouts::TableView) -> Table {
+    let size = |x: f64| (1.0..=10_000.0).contains(&x).then_some(x);
+    let column = |o: &fmstore::layouts::Object| {
+        let (f, b) = (o.field?.field, o.bounds?);
+        let column = Column {
+            field: (f.occurrence & 0xFFF, f.field),
+            width: size(b.right - b.left).filter(|_| f.field != 0)?,
+            hidden: o.flags & fmstore::layouts::HIDDEN_COLUMN != 0,
+            added: o.flags & fmstore::layouts::ADDED_COLUMN != 0,
+        };
+        Some((b.left, column))
+    };
+    let mut columns: Vec<_> = t.objects.objects.iter().filter_map(column).collect();
+    // (A hidden one starts where the next one does.)
+    columns.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.hidden.cmp(&a.1.hidden)));
+    let high = |kind| {
+        let part = t.parts.iter().find(|p| p.kind() == Some(kind))?;
+        size(part.height()?)
+    };
+    Table {
+        columns: columns.into_iter().map(|c| c.1).collect(),
+        heights: high(part::HEADER).zip(high(part::BODY)),
+    }
+}
+
 /// The layouts, folders and separators in the catalog's display order
 /// (LAY-01 §2.1 `04/01/03`); entries missing from it follow by id. Read
 /// by `fmstore::layouts::read_layout_catalog`, plus [`Extra`].
@@ -1688,6 +1736,7 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
             columns: header.uint(11).unwrap_or(2),
             margins: [1, 2, 3, 4].map(|f| margins.f64(f).unwrap_or(36.0)),
             triggers: triggers.remove(&id).unwrap_or_default(),
+            table: cat.tables.get(&id).map(table_of).unwrap_or_default(),
         });
     }
     let rank: BTreeMap<u32, usize> = cat

@@ -214,6 +214,13 @@ const OBJECT_NAME: u8 = 0x10;
 const SPATIAL: u8 = 0x0A;
 /// LAY-02 v1.9 §2.1: the object-name index.
 const NAME_INDEX: u8 = 0x08;
+/// [`TableView`].
+const TABLE: u8 = 0x0D;
+/// A column of a [`TableView`] that does not show (field 3): it keeps its
+/// bounds, and the next one starts where it does.
+pub const HIDDEN_COLUMN: u64 = 0x1000;
+/// A column of a [`TableView`] whose field is not on the form (field 3).
+pub const ADDED_COLUMN: u64 = 0x2000;
 
 /// Part types (LAY-01 §2.3, field 1).
 pub const PART_TITLE_HEADER: u64 = 0;
@@ -997,6 +1004,16 @@ pub fn read_layouts(file: &[u8]) -> Result<BTreeMap<u32, LayoutEntry>, ScriptErr
     layouts_of(&crate::tables::items_under(file, &base())?)
 }
 
+/// `0D`: a layout's Table View, a layout of its own. Its header is the
+/// column headings, its body a row; each column is a field object as wide as
+/// the column ([`HIDDEN_COLUMN`], [`ADDED_COLUMN`]). The object without a
+/// field is the column that adds one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableView {
+    pub parts: Vec<Part>,
+    pub objects: LayoutObjects,
+}
+
 /// The whole catalog `04` from one reading: its header, every entry, each
 /// entry's objects (LAY-02; empty for an entry without `07`) and the
 /// layout and object triggers (SCR-04).
@@ -1005,6 +1022,7 @@ pub struct LayoutCatalog {
     pub header: LayoutHeader,
     pub entries: BTreeMap<u32, LayoutEntry>,
     pub objects: BTreeMap<u32, LayoutObjects>,
+    pub tables: BTreeMap<u32, TableView>,
     pub triggers: crate::triggers::Triggers,
 }
 
@@ -1017,10 +1035,18 @@ pub fn read_layout_catalog(file: &[u8]) -> Result<LayoutCatalog, ScriptError> {
         .keys()
         .map(|&id| Ok((id, objects_of(&m, &entry_path(id)?)?)))
         .collect::<Result<_, ScriptError>>()?;
+    // A damaged one does not stop the file.
+    let table = |id: u32| {
+        let at = join(&entry_path(id).ok()?, &[&[TABLE]]);
+        let (parts, objects) = (parts_of(&m, &at).ok()??, objects_of(&m, &at).ok()?);
+        Some((id, TableView { parts, objects }))
+    };
+    let tables = entries.keys().filter_map(|&id| table(id)).collect();
     Ok(LayoutCatalog {
         header: header_of(&m),
         entries,
         objects,
+        tables,
         triggers: crate::triggers::triggers_in(&m),
     })
 }
