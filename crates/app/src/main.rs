@@ -66,6 +66,8 @@ mod journey3_tests;
 mod journey_tests;
 #[cfg(test)]
 mod large_tests;
+#[cfg(test)]
+mod last_found_tests;
 mod launch;
 #[cfg(test)]
 mod lay02_tests;
@@ -77,6 +79,9 @@ mod leaving;
 mod look;
 #[cfg(test)]
 mod m4_tests;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod mac;
 mod manage_db;
 mod manage_layouts;
 mod manage_themes;
@@ -988,6 +993,7 @@ impl App {
                 calc::functions::set_cache_number(self.cache_number);
                 // APP-15 v1.2 §2.6.1: the Browse ruler survives a restart.
                 self.app15.ruler = prefs::get().flag(prefs::BROWSE_RULER);
+                self.restore_lists();
                 // The first window opens on File Options' "Switch to
                 // layout" (else the first layout): its layout triggers,
                 // then the file's OnFirstWindowOpen.
@@ -2562,6 +2568,10 @@ impl App {
         if let Some(id) = l.map(|l| l.id) {
             self.show_layout_id(id);
         }
+        if let Some(o) = self.window_occ() {
+            // With its current record, which what comes next may read first.
+            self.found(o);
+        }
     }
 
     /// Record `r` of table `t` was just made on occurrence `o`, whose found
@@ -2584,8 +2594,10 @@ impl App {
         }
     }
 
-    /// Occurrence `o`'s found set: every record until something changes it.
+    /// Occurrence `o`'s found set: what FileMaker left it on, else every
+    /// record until something changes it.
     fn found(&mut self, o: Occ) -> &mut Vec<usize> {
+        self.take_left(o);
         let n = self
             .doc
             .as_ref()
@@ -2607,6 +2619,8 @@ impl App {
 
     fn current_record(&mut self) -> Option<usize> {
         let o = self.occ()?;
+        // First: it may come with its current record.
+        self.found(o);
         let pos = *self.current.get(&o).unwrap_or(&0);
         self.found(o).get(pos).copied()
     }
@@ -7001,6 +7015,8 @@ impl eframe::App for App {
         }
         #[cfg(target_arch = "wasm32")]
         web_unsaved_warning(std::iter::once(&*self).chain(&self.others).any(|a| a.dirty));
+        #[cfg(target_os = "macos")]
+        mac::unsaved(!std::iter::once(&*self).chain(&self.others).all(App::saved));
         // Web viewers live in the main window, the first file's.
         webview::sync(ui.ctx(), frame);
         self.web_calls(ui.ctx().embed_viewports());
@@ -7689,6 +7705,8 @@ fn creator(app: App) -> eframe::AppCreator<'static> {
         prefs::visuals(&cc.egui_ctx);
         fonts::install_ui_font(&cc.egui_ctx);
         fonts::install(&cc.egui_ctx);
+        #[cfg(target_os = "macos")]
+        mac::started(&cc.egui_ctx);
         Ok(Box::new(app))
     })
 }
@@ -7721,6 +7739,8 @@ fn main() -> eframe::Result {
     if let Some(icon) = icon() {
         viewport = viewport.with_icon(icon);
     }
+    #[cfg(target_os = "macos")]
+    mac::listen();
     let ran = eframe::run_native(
         "BaseCraft",
         eframe::NativeOptions {

@@ -254,7 +254,7 @@ Every catalog follows the same pattern:
 | `[T].[8]` | values of the table's global fields, keyed like a record's (§13) | ✅ |
 | `[T].[5].[R].[F]` | long value of field F: key 0 = sizes, keys 1…n = chunks (§13) | ✅ |
 | `[T].[13]` | set of record ids (§13) | ✅ |
-| `[TO].[7]` | per-table-occurrence record list cache (`D0 hi lo` element, §13) | 🔍 |
+| `[TO].[7]` | per-table-occurrence record list (`D0 hi lo` element): the records last found, their sort order, the current one (§13) | ✅ read |
 | `[node].[16]` | long name split over keys 1…n when it does not fit inline | ✅ |
 
 ## 5. Field definitions ✅
@@ -2124,12 +2124,40 @@ nothing in the file tells the formats of those values: it is read as en-US.
 * `[T].[13]` = the set of live record ids, in the **id-set** form below.
 * `[3].[16].[5].[T]` key 251 (u32) grows when the table's records change,
   about once per transaction or session (1→2→3→4, then +39 for 38 new
-  records). BaseCraft adds 1 per save.
-* `[TO].[7]` (TO element `D0 hi lo`): key 0 `01 02`; `.[1]` key 3 = last
-  record id again, an empty node `.[1].[80 0B 80 02 + u32 counter 251]`,
-  key FF empty; `.[2]` key 3 `01 00`. FileMaker refreshes it itself: a file
-  whose cache is stale opens with the right records and FileMaker rewrites
-  it on the next change. BaseCraft leaves it alone.
+  records). BaseCraft adds 1 per save, more where a list below is ahead.
+* `[TO].[7]` (TO element `D0 hi lo`): what the occurrence last showed. Key 0
+  `01 02`; in `.[1]`:
+  * `.[5]` = the ids of the records found, in the **id-set** form below; no
+    key when every record showed;
+  * key 2 = 1 when they were sorted, 2 when a value of the sort changed
+    since ("Semi-sorted"), 0 or absent when not;
+  * key 3 = the id of the current record, written as in `[T]` key 0
+    (`01 00` or `FF`: none);
+  * key 10 = the last sort order, a u32 count then entries as in the Sort
+    Records step; it stays once the records are unsorted. The count's second
+    byte holds the dialog's check boxes: `01` "Keep records in sorted order"
+    off, `02` "sort blank records last" on;
+  * `.[8]` = the order of the sorted records 🔍;
+  * key 255, empty, when every record showed; no id and no key 255: none did;
+  * `.[254]` key T (u32) = the table's change counter (key 251 above) when
+    the list was written. The two are equal in thirteen files saved by
+    FileMaker Pro 26, also after a record was added, changed or deleted; in
+    one of FileMaker Pro 17 the list's is one ahead.
+
+  `.[2]` (key 3 `01 00`) looks like the same for Find mode's requests 🔍.
+
+  Seen in FileMaker Pro 26.0.1 on a Mac: it opens a file on this list, an old
+  one too (a record another program added since is hidden until Show All
+  Records). It rewrites the list only when something else in the file changed.
+
+  BaseCraft opens a file on the list as well (`fmp12::graph::record_lists`,
+  sorting again by key 10 once a window shows the occurrence), but does not
+  write it, except that an occurrence given another table loses it. So it
+  shows only the records found while the table is as FileMaker left it, and
+  every record once the table's change counter is ahead of the list's. As a
+  list can be ahead, a save by BaseCraft raises the table's counter past
+  those of all its lists. The sort order and the current record hide nothing,
+  and are followed either way.
 
 **Id sets** (REC-01 v1.2 §2.3, REC-03a §2.2; also the postings of an
 index): any number of entries, in key order, never overlapping. Each is

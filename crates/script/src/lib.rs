@@ -61,7 +61,7 @@ use engine::replace::{
     Direction, FindReplace, Hit, ReplaceWith, find_next, replace_field_contents,
 };
 use engine::{Database, Request};
-use fmp12::graph::SortKey;
+use fmp12::graph::{RecordList, SortKey};
 use fmp12::scripts::{
     Calc, FieldRef, LayoutDest, RecordDest, Script, Step, StepParams, Target, id,
 };
@@ -197,6 +197,10 @@ pub struct Window {
     /// says one per layout and only saw layouts of different occurrences:
     /// layouts of one occurrence share theirs.
     pub saved: BTreeMap<u32, Arc<FoundState>>,
+    /// What FileMaker left the other occurrences on (FORMAT.md §13), until
+    /// the window shows them ([`FoundState::left`]). A copy of the window
+    /// shares it.
+    pub left_on: Arc<BTreeMap<u32, Arc<RecordList>>>,
 }
 
 /// A found set kept in [`Window::saved`]: its table, records, current
@@ -214,6 +218,58 @@ pub struct FoundState {
     pub sort: Vec<u32>,
     /// [`Window::sorted_now`].
     pub sorted_now: bool,
+}
+
+impl FoundState {
+    /// What FileMaker left occurrence `to` on: the records found, still
+    /// sorted, on the same current one. Every record when none of them is
+    /// there, or once the table changed: BaseCraft does not write the list,
+    /// and would open on it for ever.
+    pub fn left(db: &Database, to: u32, l: &RecordList) -> Option<FoundState> {
+        let t = db.table_of(to).filter(|t| t.id == l.table)?;
+        let id = |r: usize| t.records[r].id;
+        let mut found: Vec<usize> = (0..t.records.len()).collect();
+        let ids = fmstore::postings::set_ids(&l.found);
+        if !l.old && found.iter().any(|r| ids.contains(&id(*r))) {
+            found.retain(|r| ids.contains(&id(*r)));
+        }
+        let keys = keys_left(db, &l.sort);
+        let sorted = l.sorted && !keys.is_empty();
+        if sorted {
+            engine::sort_stored(db, to, &mut found, &keys, l.blank_last);
+        }
+        // The first one when the current record was deleted since.
+        let at = found.iter().position(|r| Some(id(*r)) == l.current);
+        let fields = keys.iter().map(|k| list_key(to, k));
+        Some(FoundState {
+            table: t.id,
+            current: at.unwrap_or(0),
+            found: found.into(),
+            sorted,
+            sort_kept: sorted && l.keep,
+            sort: fields.filter(|_| sorted).collect(),
+            ..Default::default()
+        })
+    }
+}
+
+/// The keys of a stored sort order whose field was not deleted since: that
+/// one sorts nothing (FileMaker keeps the old order until the next sort).
+pub fn keys_left(db: &Database, keys: &[SortKey]) -> Vec<SortKey> {
+    let there = |k: &&SortKey| {
+        db.table_of(k.to)
+            .is_some_and(|t| t.field(k.field).is_some())
+    };
+    keys.iter().filter(there).cloned().collect()
+}
+
+/// The field of a stored sort key of occurrence `to`, in [`Window::sort`]:
+/// a related one with its occurrence.
+pub fn list_key(to: u32, k: &SortKey) -> u32 {
+    match k.to == to {
+        true => k.field,
+        false => engine::related_key(k.to, k.field),
+    }
 }
 
 /// Records of a found set's table moved: `f` gives each index its new
@@ -305,6 +361,14 @@ impl Window {
             sort: self.sort.clone(),
             sorted_now: self.sorted_now,
         }
+    }
+
+    /// What FileMaker left occurrence `to` on, the first time the window
+    /// shows it.
+    pub fn take_left(&mut self, to: u32) -> Option<Arc<RecordList>> {
+        // Looked at first: the copies of the window share the map.
+        self.left_on.get(&to)?;
+        Arc::make_mut(&mut self.left_on).remove(&to)
     }
 
     /// From a layout on occurrence and table `old` to one on `to`, whose
@@ -498,6 +562,7 @@ impl Default for Window {
             style: 0,
             parent: None,
             saved: BTreeMap::new(),
+            left_on: Default::default(),
         }
     }
 }
@@ -4547,7 +4612,13 @@ impl Engine {
         if old.map(|o| o.0) == Some(to) {
             return Ok(());
         }
-        w.change_occurrence(old, new);
+        if let Some(l) = w.take_left(to)
+            && !w.saved.contains_key(&to)
+            && let Some(s) = FoundState::left(host.db(), to, &l)
+        {
+            host.window().saved.insert(to, Arc::new(s));
+        }
+        host.window().change_occurrence(old, new);
         Ok(())
     }
 

@@ -5569,11 +5569,13 @@ impl App {
             .into());
         }
         let table = |d: &crate::Doc, o: crate::Occ| d.db.table_of(o.0).map(|t| t.id);
-        let was: Vec<_> = self.found.keys().map(|o| (*o, table(d, *o))).collect();
+        // The last sort is known of those not shown yet too.
+        let known = self.found.keys().chain(self.kept_sorts.keys());
+        let was: Vec<_> = known.map(|o| (*o, table(d, *o))).collect();
         d.db.reload_schema(&mut d.file, new.bytes().to_vec())
             .map_err(|e| e.to_string())?;
         crate::design::reload_layouts(d);
-        // An occurrence now on another table loses its found set.
+        // An occurrence now on another table loses its found set and sort.
         for (o, _) in was.into_iter().filter(|(o, t)| table(d, *o) != *t) {
             self.found.remove(&o);
             self.current.remove(&o);

@@ -56,6 +56,10 @@ All notable changes to BaseCraft are listed here. The format follows
 - **Closing BaseCraft while its window is minimized lost the text being typed in a record and the unsaved
   layout changes.** It now saves or asks, as the close box does. Thank you to
   [@rhaksw](https://github.com/rhaksw) (#26).
+- A file opens on the records that were last found, still sorted and on the same current record, as in
+  FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#35).
+- **On a Mac, Command-Q and the other ways of quitting lost what was not saved.** They now save or ask
+  first. Thank you to [@rhaksw](https://github.com/rhaksw) (#34).
 - Table View shows the columns in the order and widths kept in the file, with its row and heading
   heights, on screen and on paper. Thank you to [@rhaksw](https://github.com/rhaksw) (#36).
 - On a Mac, the menus show the Mac's own keys, and Control or Command with the up and down arrows work as
