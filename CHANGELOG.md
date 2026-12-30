@@ -8,6 +8,10 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- A field defined in Manage Database goes on the current layout with its label, as the two layout
+  settings say. Thank you to [@rhaksw](https://github.com/rhaksw) (#15).
+- In List View, the header and the footer stay in the window while the records scroll. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#17).
 - Charts: in a file with a decimal comma, 3,5 was drawn as 35, and times and dates were drawn from the
   digits of their text. Charts now draw the values themselves (seconds for a time, days for a date),
   including the X values, radii and Y axis limits of Bubble and Scatter charts.
