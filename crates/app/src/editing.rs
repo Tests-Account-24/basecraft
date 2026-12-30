@@ -679,7 +679,7 @@ impl App {
     /// shortcut.
     pub(crate) fn end_field_first(&mut self, ctx: &egui::Context, keys: bool) {
         use egui::{Event, Key, Modifiers as M};
-        const LEAVE: [Key; 13] = [
+        const LEAVE: [Key; 14] = [
             Key::N,
             Key::D,
             Key::T,
@@ -691,6 +691,7 @@ impl App {
             Key::S,
             Key::W,
             Key::Q,
+            Key::P,
             Key::ArrowUp,
             Key::ArrowDown,
         ];
