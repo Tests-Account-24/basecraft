@@ -7283,6 +7283,10 @@ impl App {
         // A modal dialog or alert open: the keys are its own.
         let modal = ctx.memory(|m| m.top_modal_layer().is_some());
         let keys = keys && !busy && !modal;
+        let window = egui::Id::NULL.with(("bc_window", self.wins.file, self.front_name()));
+        let browse = self.mode() == Mode::Browse;
+        let record = self.layout_record().filter(|_| browse);
+        container::follow(&ctx, window, record.map(|r| (self.layout, r)));
         self.end_field_first(&ctx, keys);
         // Manage Database takes the keys (its type shortcuts) while open.
         // So does « Définir un Raccourci » (SCH-08 v1.6 §2.10).
