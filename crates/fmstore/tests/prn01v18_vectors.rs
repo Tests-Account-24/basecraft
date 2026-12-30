@@ -29,6 +29,7 @@ fn report(parts: &[ReportPart], n: u64, height: f64, lines: &[(f64, f64)]) -> Ve
         width: 842.0,
         height,
         margin: 0.0,
+        ..PageSetup::default()
     };
     let found = FoundSet::new((1..=n).collect());
     paginate_lines(parts, &mt, &found, &setup, &|p| match p {

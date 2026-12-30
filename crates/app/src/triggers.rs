@@ -57,6 +57,14 @@ impl App {
         d.triggers.file(ev).cloned()
     }
 
+    /// Closing the file runs a script.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn closing_runs(&self) -> bool {
+        self.layout_trigger(event::LAYOUT_EXIT).is_some()
+            || self.file_trigger(event::WINDOW_CLOSE).is_some()
+            || self.file_trigger(event::LAST_WINDOW_CLOSE).is_some()
+    }
+
     /// Queues the file's trigger for `ev`.
     pub(crate) fn fire_file(&mut self, ev: u16) {
         if let Some(t) = self.file_trigger(ev) {

@@ -142,7 +142,8 @@ impl View {
                 records: &self.found,
                 sort: &self.sort,
             });
-            db.value_in(t, r, f, rep, found)
+            let v = db.shown_value(t, r, f, rep, found);
+            v.unwrap_or_else(calc::Value::empty)
         });
         let real = value.filter(|v| match v {
             calc::Value::Container(_) => !v.is_empty(),
@@ -162,7 +163,7 @@ impl View {
             (s, None)
         });
         if crate::controls::concealed(o) {
-            return Some(Sample::Text("\u{2022}".repeat(s.chars().count()), color));
+            return Some(Sample::Text(crate::controls::bullets(&s).into(), color));
         }
         Some(Sample::Text(s, color))
     }
@@ -449,7 +450,7 @@ mod tests {
             "Ada",
             "M",
             "?",
-            "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}",
+            "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}",
         ] {
             assert!(shows(&h, s), "{s}: {:?}", texts(&h));
         }

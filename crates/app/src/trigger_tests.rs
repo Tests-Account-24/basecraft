@@ -169,6 +169,49 @@ fn object_keystroke_filters() {
     assert!(!after.contains('x') && after.contains('a') && after.contains('b'));
 }
 
+/// SCR-04 §2.2, G03: back in Browse mode from Find or Layout mode by hand,
+/// OnModeEnter then OnRecordLoad; not for a layout left to close the file.
+#[test]
+fn back_in_browse_mode_loads_the_record() {
+    let mut app = shop_app();
+    script(&mut app, 90, "log", "$$log & \"M\"", None);
+    script(&mut app, 91, "log", "$$log & \"R\"", None);
+    let l = app.doc.as_ref().unwrap().layouts[app.layout].id;
+    let both = vec![
+        trigger(event::MODE_ENTER, 90),
+        trigger(event::RECORD_LOAD, 91),
+    ];
+    app.doc.as_mut().unwrap().triggers.layouts.insert(l, both);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let mut was = global(&h, "$$log");
+    let mut now = |h: &mut Harness<'static, App>, more: &str| {
+        h.run_steps(4);
+        was += more;
+        assert_eq!(global(h, "$$log"), was);
+    };
+    h.state_mut().start_find();
+    now(&mut h, "M");
+    h.state_mut().browse_mode();
+    now(&mut h, "MR");
+    h.state_mut().start_find();
+    now(&mut h, "M");
+    h.state_mut().cancel_find();
+    now(&mut h, "MR");
+    h.state_mut().enter_layout();
+    now(&mut h, "");
+    h.state_mut().browse_mode();
+    now(&mut h, "MR");
+    h.state_mut().enter_layout();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.insert_new_text("x".into(), 0);
+    assert!(!h.state_mut().quit());
+    now(&mut h, "");
+    h.get_by_label(tr("No")).click();
+    now(&mut h, "");
+    assert_eq!(h.state().mode(), Mode::Browse);
+}
+
 /// OnModeExit returning False keeps Browse mode (Ctrl+F does nothing).
 #[test]
 fn mode_exit_cancels() {
@@ -569,19 +612,18 @@ fn web_calls_run_in_their_window() {
     h.get_by_label(tr("New Window")).click();
     h.run_steps(4);
     let a = h.state_mut();
-    let names = a.window_names();
+    // Both have one name.
+    let name = "Same".to_string();
+    a.win.name.clone_from(&name);
+    let first = a.engine.as_ref().unwrap().windows[0].id;
+    a.engine.as_mut().unwrap().windows[0].name.clone_from(&name);
+    let second = a.win.id;
+    a.select_id(first);
     let root = egui::ViewportId::ROOT;
-    let first = a.window_at(root, root, false).unwrap();
-    let second = names.into_iter().find(|n| *n != first).unwrap();
-    let id = a.engine.as_ref().unwrap().windows[0].id;
-    let id = if second == a.front_name() {
-        a.win.id
-    } else {
-        id
-    };
-    let vp = egui::ViewportId::from_hash_of(("bc_window", a.wins.file, id));
-    assert_eq!(a.window_at(root, root, true), Some(a.front_name()));
-    assert_eq!(a.window_at(vp, root, false), Some(second.clone()));
+    let vp = egui::ViewportId::from_hash_of(("bc_window", a.wins.file, second));
+    assert_eq!(a.window_at(root, root, false), Some(first));
+    assert_eq!(a.window_at(root, root, true), Some(first));
+    assert_eq!(a.window_at(vp, root, false), Some(second));
     assert_eq!(
         a.window_at(egui::ViewportId::from_hash_of("x"), root, false),
         None
@@ -589,8 +631,8 @@ fn web_calls_run_in_their_window() {
     crate::webview::put_back((vp, "Trigger 90".into(), String::new()));
     a.web_calls(false);
     h.run_steps(4);
-    assert_eq!(h.state().front_name(), second);
-    assert_eq!(global(&h, "$$mark"), second);
+    assert_eq!(h.state().win.id, second);
+    assert_eq!(global(&h, "$$mark"), name);
 }
 
 /// APP-02 through the file: key `02 18` written by `fmstore::file_options`

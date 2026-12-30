@@ -49,6 +49,12 @@
 //!   placed past the limit (🔸 a part taller than the whole printable
 //!   area, header included, likewise).
 //!
+//! **Columns** (LAY-11 §2.2, §4: « Imprimer sur n colonne(s) »,
+//! [`PageSetup::columns`]): the bodies fill cells side by side, down each
+//! column first or across ([`PlacedPart::column`]); a body goes whole into
+//! a cell. 🔸 The other parts keep the page's width: one starts below the
+//! lowest cell, and the bodies after it start new columns below it.
+//!
 //! [`report_parts`] maps a layout's parts (LAY-01 v1.4 §2.6) by type.
 //! Navigation parts map to [`PartKind::Other`] and are skipped.
 //!
@@ -144,6 +150,13 @@ pub struct PageSetup {
     pub width: f64,
     pub height: f64,
     pub margin: f64,
+    /// LAY-11 §2.4: the columns the bodies print in (0 and 1: one).
+    pub columns: usize,
+    /// *Sens vertical*: down a column first, else across.
+    pub down: bool,
+    /// The printable area when `margin` does not say it: what the PDF's
+    /// pages are clipped to (PRN-02 §2.3).
+    pub printable: Option<Bounds>,
 }
 
 impl Default for PageSetup {
@@ -153,6 +166,9 @@ impl Default for PageSetup {
             width: 595.0,
             height: 842.0,
             margin: 12.0,
+            columns: 1,
+            down: false,
+            printable: None,
         }
     }
 }
@@ -201,6 +217,8 @@ pub struct PlacedPart {
     /// page's limit for a piece whose cut was raised to a line's top
     /// (v1.7 PR14), so that lines above the cut are drawn whole.
     pub clip: f64,
+    /// The column of a body ([`PageSetup::columns`]), from 0.
+    pub column: usize,
 }
 
 impl PlacedPart {
@@ -293,6 +311,17 @@ struct Sub<'a> {
 const MAX_CUTS: usize = 2_000;
 const MAX_ALL_CUTS: usize = 1 << 20;
 
+/// The columns being filled on the last page.
+#[derive(Clone, Copy)]
+struct Cells {
+    top: f64,
+    /// Where the next body goes: its column and its top.
+    column: usize,
+    y: f64,
+    /// The end of the lowest body.
+    bottom: f64,
+}
+
 /// The pages being filled.
 struct Pages<'a> {
     parts: &'a [ReportPart],
@@ -306,6 +335,8 @@ struct Pages<'a> {
     cuts: usize,
     /// Pages holding a part that restarts the numbering.
     restart: Vec<bool>,
+    /// `None`: no body in columns since the last part across the page.
+    cells: Option<Cells>,
     /// The text lines of a placed part ([`paginate_lines`]).
     lines: &'a dyn Fn(&Placed) -> Vec<(f64, f64)>,
 }
@@ -316,51 +347,139 @@ impl Pages<'_> {
     }
 
     /// The header of page `n`: page 1 has the title header when there is one.
-    fn header(&self, n: usize) -> Option<(Placed, f64)> {
-        match self.part(&PartKind::TitleHeader).filter(|_| n == 1) {
-            Some(i) => Some((Placed::TitleHeader, self.parts[i].height)),
-            None => Some((
-                Placed::Header,
-                self.parts[self.part(&PartKind::Header)?].height,
-            )),
-        }
+    fn header(&self, n: usize) -> Option<(Placed, &ReportPart)> {
+        let (placed, i) = match self.part(&PartKind::TitleHeader).filter(|_| n == 1) {
+            Some(i) => (Placed::TitleHeader, i),
+            None => (Placed::Header, self.part(&PartKind::Header)?),
+        };
+        Some((placed, &self.parts[i]))
     }
 
     /// The footer of page `n`, likewise.
-    fn footer(&self, n: usize) -> Option<(Placed, f64)> {
-        match self.part(&PartKind::TitleFooter).filter(|_| n == 1) {
-            Some(i) => Some((Placed::TitleFooter, self.parts[i].height)),
-            None => Some((
-                Placed::Footer,
-                self.parts[self.part(&PartKind::Footer)?].height,
-            )),
-        }
+    fn footer(&self, n: usize) -> Option<(Placed, &ReportPart)> {
+        let (placed, i) = match self.part(&PartKind::TitleFooter).filter(|_| n == 1) {
+            Some(i) => (Placed::TitleFooter, i),
+            None => (Placed::Footer, self.part(&PartKind::Footer)?),
+        };
+        Some((placed, &self.parts[i]))
     }
 
     /// Where records stop on page `n`: above its footer.
     fn limit(&self, n: usize) -> f64 {
-        self.setup.bottom() - self.footer(n).map_or(0.0, |f| f.1)
+        self.setup.bottom() - self.footer(n).map_or(0.0, |f| f.1.height)
     }
 
     fn new_page(&mut self) {
         let number = self.pages.len() + 1;
-        let parts = self
-            .header(number)
-            .map(|(placed, height)| PlacedPart {
+        let header = self.header(number);
+        let restart = header.as_ref().is_some_and(|h| h.1.restarts_page_numbers());
+        let parts = header
+            .map(|(placed, p)| PlacedPart {
                 placed,
                 y: self.setup.top(),
-                height,
+                height: p.height,
                 from: 0.0,
-                clip: height,
+                clip: p.height,
+                column: 0,
             })
             .into_iter()
             .collect();
+        self.cells = None;
         self.pages.push(Page {
             number,
             printed: number,
             parts,
         });
-        self.restart.push(false);
+        self.restart.push(restart);
+    }
+
+    /// Where the next part goes on the last page: below the last one, or
+    /// the lowest of the columns.
+    fn next_y(&self) -> f64 {
+        let last = self.pages.last().and_then(|p| p.parts.last());
+        let below = last.map_or(self.setup.top(), |p| p.y + p.height);
+        self.cells.map_or(below, |c| c.bottom)
+    }
+
+    /// Whether the last page holds no part but its header.
+    fn alone(&self) -> bool {
+        self.pages.last().is_some_and(|page| {
+            let header = |x: &PlacedPart| matches!(x.placed, Placed::Header | Placed::TitleHeader);
+            page.parts.iter().all(header)
+        })
+    }
+
+    /// Places a body, part `i`, in the next cell of the columns.
+    fn place_in_columns(&mut self, placed: Placed, i: usize) {
+        let h = self.parts[i].height;
+        if std::mem::take(&mut self.pending) && !self.alone() {
+            self.new_page();
+        }
+        let cells = loop {
+            let y = self.next_y();
+            let mut c = self.cells.unwrap_or(Cells {
+                top: y,
+                column: 0,
+                y,
+                bottom: y,
+            });
+            let limit = self.limit(self.pages.len());
+            if c.y + h > limit
+                && self.setup.down
+                && c.y > c.top
+                && c.column + 1 < self.setup.columns
+            {
+                (c.column, c.y) = (c.column + 1, c.top);
+            }
+            if c.y + h <= limit {
+                break c;
+            }
+            if self.alone() {
+                // 🔸 Too tall for any page: cut across pages, in one column.
+                return self.place(placed, i, false);
+            }
+            self.new_page();
+        };
+        if let Some(page) = self.pages.last_mut() {
+            page.parts.push(PlacedPart {
+                placed,
+                y: cells.y,
+                height: h,
+                from: 0.0,
+                clip: h,
+                column: cells.column,
+            });
+        }
+        let mut next = Cells {
+            bottom: cells.bottom.max(cells.y + h),
+            ..cells
+        };
+        if self.setup.down {
+            next.y += h;
+        } else {
+            next.column += 1;
+            if next.column >= self.setup.columns {
+                (next.column, next.y) = (0, cells.y + h);
+            }
+        }
+        self.cells = Some(next);
+        self.occurred(i);
+    }
+
+    /// Counts an occurrence of part `i`, placed on the last page.
+    fn occurred(&mut self, i: usize) {
+        let p = &self.parts[i];
+        self.count[i] += 1;
+        if p.break_after()
+            .is_some_and(|n| self.count[i].is_multiple_of(n))
+        {
+            self.pending = true;
+        }
+        if p.restarts_page_numbers()
+            && let Some(r) = self.restart.last_mut()
+        {
+            *r = true;
+        }
     }
 
     /// Places an occurrence of part `i`; `brk` starts a new page unless
@@ -375,16 +494,14 @@ impl Pages<'_> {
             let Some(page) = self.pages.last() else {
                 return;
             };
-            let alone = page
-                .parts
-                .iter()
-                .all(|x| matches!(x.placed, Placed::Header | Placed::TitleHeader));
+            let alone = self.alone();
             if std::mem::take(&mut brk) && !alone {
                 self.new_page();
                 continue;
             }
             let rest = p.height - from;
-            let room = self.limit(page.number) - next_y(page, self.setup);
+            let y = self.next_y();
+            let room = self.limit(page.number) - y;
             // v1.8 PR18: a part that does not fit on a page holding only
             // its header is cut anyway, option 64 or not. A header that
             // leaves no room at all lets the part overflow instead of
@@ -408,44 +525,48 @@ impl Pages<'_> {
             let Some(page) = self.pages.last_mut() else {
                 return;
             };
-            let y = next_y(page, self.setup);
             page.parts.push(PlacedPart {
                 placed: placed.clone(),
                 y,
                 height,
                 from,
                 clip: if height < rest { room } else { height },
+                column: 0,
             });
+            self.cells = None;
             from += height;
-            if from >= p.height || p.discards_remainder() || endless {
+            if from >= p.height || endless {
+                break;
+            }
+            if p.discards_remainder() {
+                // PR09: the page is full, even where the cut was raised
+                // above its limit.
+                self.pending = true;
                 break;
             }
             self.new_page();
         }
-        self.count[i] += 1;
-        if p.break_after()
-            .is_some_and(|n| self.count[i].is_multiple_of(n))
-        {
-            self.pending = true;
-        }
-        if p.restarts_page_numbers()
-            && let Some(r) = self.restart.last_mut()
-        {
-            *r = true;
-        }
+        self.occurred(i);
     }
 
     /// The footers, and the printed numbers.
     fn finish(mut self) -> Vec<Page> {
-        let footers: Vec<_> = self.pages.iter().map(|p| self.footer(p.number)).collect();
-        for (p, f) in self.pages.iter_mut().zip(footers) {
-            if let Some((placed, height)) = f {
+        let footers: Vec<_> = self
+            .pages
+            .iter()
+            .map(|p| self.footer(p.number))
+            .map(|f| f.map(|(placed, p)| (placed, p.height, p.restarts_page_numbers())))
+            .collect();
+        for ((p, f), restart) in self.pages.iter_mut().zip(footers).zip(&mut self.restart) {
+            if let Some((placed, height, again)) = f {
+                *restart |= again;
                 p.parts.push(PlacedPart {
                     placed,
                     y: self.setup.bottom() - height,
                     height,
                     from: 0.0,
                     clip: height,
+                    column: 0,
                 });
             }
         }
@@ -514,6 +635,7 @@ pub fn paginate_lines<T: Table + ?Sized>(
         pending: false,
         cuts: 0,
         restart: Vec::new(),
+        cells: None,
         lines,
     };
     pages.new_page();
@@ -546,7 +668,11 @@ pub fn paginate_lines<T: Table + ?Sized>(
     for (i, &r) in records.iter().enumerate() {
         place_subs(i, r, true, &mut pages);
         if let Some(b) = body {
-            pages.place(Placed::Body(r), b, false);
+            if setup.columns > 1 {
+                pages.place_in_columns(Placed::Body(r), b);
+            } else {
+                pages.place(Placed::Body(r), b, false);
+            }
         }
         place_subs(i, r, false, &mut pages);
     }
@@ -554,11 +680,6 @@ pub fn paginate_lines<T: Table + ?Sized>(
         pages.place(Placed::GrandSummary, i, false);
     }
     pages.finish()
-}
-
-/// Where the next part goes: below the last one.
-fn next_y(page: &Page, setup: &PageSetup) -> f64 {
-    page.parts.last().map_or(setup.top(), |p| p.y + p.height)
 }
 
 /// Text widths for sliding: fonts are out of scope, so the caller

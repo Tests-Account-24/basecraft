@@ -530,7 +530,7 @@ fn replace_and_relookup_are_listed_as_filemaker() {
 fn replace_writes_the_repetition_it_names() {
     let mut k = keep();
     k.put(0, k.prix, 2, "7,5");
-    let s = replace(&k, k.prix, 2, 0, &[], SILENT);
+    let s = replace(&k, k.prix, 2, 1, &[], SILENT);
     go(&mut k.h, vec![s]);
     let reps = |k: &Keep| -> Vec<String> {
         (0..3)
@@ -563,7 +563,7 @@ fn replace_gives_every_record_the_file() {
     (0..3).for_each(|r| k.put(r, k.nom, 1, ""));
     k.h.db
         .insert_file(k.t, 0, k.nom, 2, "a.txt", b"first".to_vec());
-    let s = replace(&k, k.nom, 2, 0, &[], SILENT);
+    let s = replace(&k, k.nom, 2, 1, &[], SILENT);
     go(&mut k.h, vec![s]);
     match k.h.db.value_rep(k.t, 2, k.nom, 2) {
         Value::Container(c) => assert_eq!((c.name, c.data), ("a.txt".into(), b"first".to_vec())),

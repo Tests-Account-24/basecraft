@@ -1941,24 +1941,40 @@ fn rewrite_series(
     update_chart(file, layout, object, &calcs, s, who, storage)
 }
 
+/// What a chart's calculation gives: its text, or a caller's own type
+/// keeping the value too (a time's seconds are not in its digits).
+pub trait Datum: Default {
+    /// Delimited data: one per line, none when empty.
+    fn lines(self) -> Vec<Self>;
+}
+
+impl Datum for String {
+    fn lines(self) -> Vec<Self> {
+        match self.is_empty() {
+            true => vec![],
+            false => self.split(['\r', '\n']).map(str::to_owned).collect(),
+        }
+    }
+}
+
 /// One Y series of [`Series`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct YSeries {
-    pub name: Option<String>,
-    pub values: Vec<String>,
+pub struct YSeries<T = String> {
+    pub name: Option<T>,
+    pub values: Vec<T>,
     /// *Bulles* (v1.1 §2.4): the series' own X data, radius and labels;
     /// empty for the other types and without a calculation.
-    pub x: Vec<String>,
-    pub radius: Vec<String>,
-    pub labels: Vec<String>,
+    pub x: Vec<T>,
+    pub radius: Vec<T>,
+    pub labels: Vec<T>,
 }
 
 /// The data a chart shows (§2.1): one category per column, and one value
 /// per column for each Y series.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Series {
-    pub categories: Vec<String>,
-    pub ys: Vec<YSeries>,
+pub struct Series<T = String> {
+    pub categories: Vec<T>,
+    pub ys: Vec<YSeries<T>>,
 }
 
 /// The series of `chart` over `records` (the found set, in order) with
@@ -1990,30 +2006,23 @@ pub fn series<R>(
 /// One category per related record, as the found set; no table chosen or
 /// no current record gives no category; names are evaluated on the
 /// current record.
-pub fn series_related<R>(
+pub fn series_related<R, T: Datum>(
     chart: &Chart,
     records: &[R],
     current: Option<usize>,
     mut related: impl FnMut(u32, &R) -> Option<Vec<R>>,
     mut cmp: impl FnMut(&SortEntry, &R, &R) -> Ordering,
-    mut eval: impl FnMut(&Calc, &R) -> String,
-) -> Result<Series, ChartError> {
+    mut eval: impl FnMut(&Calc, &R) -> T,
+) -> Result<Series<T>, ChartError> {
     let source = chart
         .settings
         .as_ref()
         .and_then(Settings::source)
         .ok_or(ChartError::ShortSettings)?;
     let cur = current.and_then(|i| records.get(i));
-    let mut ev = |sub: u16, r: Option<&R>| match (chart.calc(sub), r) {
+    let mut ev = |c: Option<&Calc>, r: Option<&R>| match (c, r) {
         (Some(c), Some(r)) => eval(c, r),
-        _ => String::new(),
-    };
-    let n = chart.series_count();
-    let split = |s: String| -> Vec<String> {
-        match s.is_empty() {
-            true => vec![],
-            false => s.split(['\r', '\n']).map(str::to_owned).collect(),
-        }
+        _ => T::default(),
     };
     let rel: Vec<R>;
     let each: Option<Vec<&R>> = match source {
@@ -2041,29 +2050,34 @@ pub fn series_related<R>(
         }
         s => return Err(ChartError::UnsupportedSource(s)),
     };
-    let column = |sub: u16, ev: &mut dyn FnMut(u16, Option<&R>) -> String| match &each {
-        Some(rs) => rs.iter().map(|r| ev(sub, Some(r))).collect(),
-        None => split(ev(sub, cur)),
+    let mut column = |c: Option<&Calc>| match &each {
+        Some(rs) => rs.iter().map(|r| ev(c, Some(r))).collect(),
+        None => ev(c, cur).lines(),
     };
     let bubble = chart.settings.as_ref().and_then(Settings::kind) == Some(ChartKind::Bubble);
-    let own = |sub: u16, ev: &mut dyn FnMut(u16, Option<&R>) -> String| match bubble
-        && chart.calc(sub).is_some()
-    {
-        true => column(sub, ev),
-        false => vec![],
-    };
-    let categories = column(X_DATA, &mut ev);
-    let ys = (1..=n)
-        .map(|k| YSeries {
-            name: cur
-                .filter(|_| chart.calc(series_name(k)).is_some())
-                .map(|r| ev(series_name(k), Some(r))),
-            values: column(y_data(k), &mut ev),
-            x: own(bubble_x(n, k), &mut ev),
-            radius: own(bubble_radius(n, k), &mut ev),
-            labels: own(bubble_labels(n, k), &mut ev),
+    let categories = column(chart.calc(X_DATA));
+    // Placed by the block's own list counts, which can differ (CHT-02 §2.8).
+    let list = chart.series_list();
+    let mut ys: Vec<YSeries<T>> = list
+        .iter()
+        .map(|s| {
+            let values = column(s.data.as_ref());
+            let mut own = |c: &Option<Calc>| match c.as_ref().filter(|_| bubble) {
+                None => vec![],
+                c => column(c),
+            };
+            YSeries {
+                name: None,
+                values,
+                x: own(&s.x),
+                radius: own(&s.radius),
+                labels: own(&s.labels),
+            }
         })
         .collect();
+    for (y, s) in ys.iter_mut().zip(&list) {
+        y.name = cur.zip(s.name.as_ref()).map(|(r, c)| ev(Some(c), Some(r)));
+    }
     Ok(Series { categories, ys })
 }
 

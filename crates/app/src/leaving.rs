@@ -223,11 +223,14 @@ impl App {
     /// The record is reverted, OnRecordRevert runs on it, then the action
     /// kept is done, unless the script opened a record.
     fn revert_and_go_on(&mut self) {
+        // Behind a paused script, the trigger waits for its end.
+        let free = self.active.is_none();
         self.revert_record();
         for _ in 0..self.trigger_queue.len() {
             self.run_triggers();
         }
-        if self.leaving.again.is_some()
+        if free
+            && self.leaving.again.is_some()
             && let Some(a) = self.active.as_mut()
         {
             // The script asks something: the action waits for its end.
@@ -679,11 +682,19 @@ impl App {
         self.any_elsewhere(t, &[r])
     }
 
+    /// Those of `records` of table `t` open in another window.
+    pub(crate) fn held_elsewhere(&self, t: u32, records: &[usize]) -> Vec<usize> {
+        let taken = self.taken();
+        if taken.is_empty() {
+            return Vec::new();
+        }
+        let open = |r: &usize| record_of(self, t, *r).is_some_and(|x| taken.contains(&(t, x.id)));
+        records.iter().copied().filter(open).collect()
+    }
+
     /// [`Self::open_elsewhere`] for one of `records`.
     pub(crate) fn any_elsewhere(&mut self, t: u32, records: &[usize]) -> bool {
-        let taken = self.taken();
-        let open = |r: &usize| record_of(self, t, *r).is_some_and(|x| taken.contains(&(t, x.id)));
-        let hit = !taken.is_empty() && records.iter().any(open);
+        let hit = !self.held_elsewhere(t, records).is_empty();
         if hit {
             self.messages.push((String::new(), tr(ELSEWHERE).into()));
         }

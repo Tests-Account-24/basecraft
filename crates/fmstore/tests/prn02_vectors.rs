@@ -960,6 +960,7 @@ fn prn01_v16_cut() {
         from,
         height,
         clip: height,
+        column: 0,
     };
     let header = PlacedPart {
         placed: Placed::Header,
@@ -967,6 +968,7 @@ fn prn01_v16_cut() {
         from: 0.0,
         height: 110.0,
         clip: 110.0,
+        column: 0,
     };
     let page = |number, body| Page {
         number,
@@ -1045,6 +1047,7 @@ fn prn01_v16_cut() {
                 wrap: true,
             })],
             cut: None,
+            starts: at >= 0.0,
         }],
     };
     let bytes = ok(write_pdf(
@@ -1106,6 +1109,7 @@ fn prn01_v17_line_across_the_cut() {
         width: 595.0,
         height: 170.0,
         margin: 0.0,
+        ..PageSetup::default()
     };
     let pages = paginate_lines(&parts, &mt, &FoundSet::new(vec![1]), &setup, &|_| {
         lines.clone()
@@ -1140,6 +1144,7 @@ fn prn01_v17_line_across_the_cut() {
                     },
                     shapes: vec![text(10.0 - x.from, &l), text(16.0 - x.from, &g)],
                     cut: (x.clip > x.height).then_some(x.y + x.height),
+                    starts: x.from == 0.0,
                 })
                 .collect(),
         })

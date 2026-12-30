@@ -34,6 +34,7 @@ fn pieces(lines: &[(f64, f64)]) -> Vec<PlacedPart> {
         width: 595.0,
         height: 205.0,
         margin: 0.0,
+        ..PageSetup::default()
     };
     let pages = paginate_lines(&parts, &mt, &FoundSet::new(vec![1]), &setup, &|p| {
         if *p == Placed::Body(1) {

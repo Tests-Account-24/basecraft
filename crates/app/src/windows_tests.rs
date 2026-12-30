@@ -581,9 +581,9 @@ fn shown_then_closed_stays_closed() {
 #[test]
 fn a_file_waiting_for_its_login_is_not_opened_again() {
     let (first, path) = on_disk("lg1");
-    let (second, path2) = on_disk("lg2");
+    let (mut second, path2) = on_disk("lg2");
     let mut a = App::default();
-    let file = second.doc.as_ref().unwrap().file.clone();
+    let file = second.doc.take().unwrap().file;
     a.security.login = Some(crate::security_ui::Login {
         name: "lg2".into(),
         file,
@@ -646,7 +646,7 @@ fn close_triggers_and_window_changes() {
     let mut app = shop_app();
     script(&mut app, 91, "log", "$$log & \"w\"", None);
     script(&mut app, 92, "log", "$$log & \"L\"", None);
-    let mut select = Step::new(id::SELECT_WINDOW);
+    let mut select = Step::new(fmstore::scripts::SELECT_WINDOW);
     let first = app.front_name();
     let name = calc(&app, &format!("\"{first}\"")).0;
     select.raw_params.kv.insert((vec![128, 5], 5), name);
@@ -757,7 +757,7 @@ fn a_script_selects_a_hidden_window() {
     let mut hide = Step::new(31);
     hide.arg = fmstore::scripts::ADJUST_HIDE;
     let select = |h: &H, n: Option<&str>| {
-        let mut s = Step::new(id::SELECT_WINDOW);
+        let mut s = Step::new(fmstore::scripts::SELECT_WINDOW);
         if let Some(n) = n {
             let c = calc(h.state(), &format!("\"{n}\"")).0;
             s.raw_params.kv.insert((vec![128, 5], 5), c);
@@ -783,7 +783,7 @@ fn a_script_selects_a_hidden_window() {
 fn cancel_in_a_step_alert() {
     let mut h = harness_for(shop_app());
     h.run_steps(3);
-    let mut find = Step::new(fmstore::scripts::PERFORM_QUICK_FIND);
+    let mut find = Step::new(crate::script_ui::PERFORM_QUICK_FIND);
     let c = calc(h.state(), "\"zzqqzz\"").0;
     find.raw_params.kv.insert((vec![128, 5], 5), c);
     let steps = vec![find, set(h.state(), "$$after", "1")];
@@ -827,7 +827,7 @@ fn windows_at_random() {
                     h.state_mut().close_id(some);
                 }
                 3 => h.state_mut().select_id(some),
-                4 => h.state_mut().hide_front(),
+                4 => h.state_mut().hide_window(),
                 5 => {
                     let hidden = h.state().hidden_windows();
                     if let Some(n) = hidden.first() {
@@ -847,11 +847,11 @@ fn windows_at_random() {
             // Its page is marked once, as it opens.
             let front = h.state().win.id;
             marks.retain(|id, _| was.contains(id) && ids.contains(id));
-            if !marks.contains_key(&front) {
+            marks.entry(front).or_insert_with(|| {
                 mark += 1;
                 h.state_mut().tabs.insert(9999, mark);
-                marks.insert(front, mark);
-            }
+                mark
+            });
             h.run_steps(2);
             assert_eq!(
                 ids.iter().collect::<BTreeSet<_>>().len(),
@@ -869,4 +869,157 @@ fn windows_at_random() {
             }
         }
     }
+}
+
+/// The first object of the Shop file's Invoices layout, in the file at
+/// `path`: its left edge.
+fn left_at(path: &std::path::Path) -> f64 {
+    let file = fmp12::File::from_bytes(std::fs::read(path).unwrap()).unwrap();
+    let db = engine::Database::load(&file).unwrap();
+    let l = db.layouts.iter().find(|l| l.name == "Invoices").unwrap();
+    l.objects[0].bounds.left
+}
+
+/// Issue 57, FileMaker Pro 26.0.1: in Layout mode move an object, Window ›
+/// New Window, then the close box of the first window, now behind. The
+/// question about the layout comes; Cancel keeps all, Save writes it.
+#[test]
+fn the_close_box_of_a_window_behind_asks_about_its_layout() {
+    use egui::ViewportEvent;
+    // As an OS window of its own, and as the application's first one,
+    // whose close box quits.
+    for first_os_window in [false, true] {
+        let (mut app, path) = on_disk(&format!("behind{first_os_window}"));
+        let was = left_at(&path);
+        let d = app.doc.as_ref().unwrap();
+        app.layout = d.layouts.iter().position(|l| l.name == "Invoices").unwrap();
+        app.enter_layout();
+        let ds = app.designer.as_mut().unwrap();
+        ds.select([ds.layout.objects[0].id]);
+        ds.nudge(5.0, 0.0);
+        let first = app.win.id;
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        h.get_by_label(tr("Window")).click();
+        h.run_steps(2);
+        h.get_by_label(tr("New Window")).click();
+        h.run_steps(4);
+        assert_eq!(h.state().window_names().len(), 2);
+        assert_ne!(h.state().win.id, first, "behind");
+        for answer in ["Cancel", "Save"] {
+            if first_os_window {
+                let root = h.input_mut().viewports.entry(ViewportId::ROOT);
+                root.or_default().events.push(ViewportEvent::Close);
+            } else {
+                h.state_mut().wins.close = Some(first);
+            }
+            h.run_steps(3);
+            h.get_by_label(crate::i18n::save_layout_question());
+            assert_eq!(h.state().win.id, first, "in front, to be seen");
+            assert_eq!(left_at(&path), was);
+            h.get_by_label(tr(answer)).click();
+            h.run_steps(4);
+            if answer == "Cancel" {
+                assert_eq!(h.state().window_names().len(), 2);
+                assert!(h.state().designer.as_ref().unwrap().changed());
+                // The other window in front again.
+                let other = h.state().engine.as_ref().unwrap().windows[0].id;
+                h.state_mut().select_id(other);
+                h.run_steps(2);
+            }
+        }
+        assert_eq!(left_at(&path), was + 5.0);
+        if !first_os_window {
+            assert_eq!(h.state().window_ids().len(), 1);
+            assert_ne!(h.state().win.id, first);
+            assert_eq!(h.state().mode(), Mode::Layout, "the other one stays");
+        }
+        drop(h);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
+
+/// Two windows of one name on one layout: a change in the front one is
+/// refused while the one behind has unsaved changes, which stay.
+#[test]
+fn windows_of_one_name_share_no_layout_change() {
+    let mut app = shop_app();
+    app.enter_layout();
+    let nudge = |a: &mut App| {
+        let ds = a.designer.as_mut().unwrap();
+        ds.select([ds.layout.objects[0].id]);
+        ds.nudge(5.0, 0.0);
+    };
+    nudge(&mut app);
+    let first = app.win.id;
+    app.new_window();
+    app.engine.as_mut().unwrap().windows[0].name = "Same".into();
+    app.win.name = "Same".into();
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    nudge(h.state_mut());
+    h.run_steps(2);
+    let a = h.state();
+    assert_eq!(a.messages.len(), 1);
+    assert!(!a.designer.as_ref().unwrap().changed());
+    let behind = a.wins.extras[&first].designer.as_ref().unwrap();
+    assert!(behind.changed());
+}
+
+/// What the user typed during a pause is written when the script then
+/// closes the last window.
+#[test]
+fn typed_during_a_pause_then_closed() {
+    let (app, path) = on_disk("paused");
+    let mut h = harness_for(app);
+    let d = h.state().doc.as_ref().unwrap();
+    let l = d.layouts.iter().position(|l| l.name == "Invoices").unwrap();
+    h.state_mut().layout = l;
+    h.run_steps(3);
+    let mut pause = Step::new(id::PAUSE_RESUME);
+    pause.params = StepParams::Pause(None);
+    run(&mut h, vec![pause, Step::new(id::CLOSE_WINDOW)]);
+    assert!(h.state().active.is_some());
+    crate::ui_tests::retype(&mut h, 2, "XS");
+    h.run_steps(2);
+    h.state_mut().answer(script::Answer::Continue, 0.0);
+    h.run_steps(4);
+    assert!(h.state().doc.is_none());
+    assert_eq!(size_at(&path), "XS");
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+/// Don't Save while a script is paused: the action goes on at once, not
+/// after that script.
+#[test]
+fn a_revert_does_not_wait_for_a_paused_script() {
+    let mut app = shop_app();
+    let l = app.layout;
+    app.doc.as_mut().unwrap().layouts[l].options |= fmp12::layouts::setup::NO_AUTO_SAVE;
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let mut pause = Step::new(id::PAUSE_RESUME);
+    pause.params = StepParams::Pause(None);
+    run(&mut h, vec![pause]);
+    crate::ui_tests::retype(&mut h, 2, "S");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert!(h.state().editing.is_some());
+    assert!(!h.state_mut().quit());
+    h.run_steps(2);
+    h.get_by_label(tr("Don't Save")).click();
+    h.run_steps(1);
+    let a = h.state();
+    assert!(a.active.as_ref().is_some_and(|x| x.pre.is_none()));
+    assert!(a.editing.is_none() && a.leaving.again.is_none());
+}
+
+/// A Mac's Quit does not end at once a file whose closing runs a script.
+#[test]
+fn a_close_trigger_is_not_saved_yet() {
+    let mut app = shop_app();
+    app.dirty = false;
+    assert!(app.saved());
+    app.doc.as_mut().unwrap().triggers.file = vec![trigger(event::LAST_WINDOW_CLOSE, 92)];
+    assert!(!app.saved());
 }

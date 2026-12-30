@@ -252,7 +252,7 @@ pub(crate) fn step_alerts(s: &fmp12::scripts::Step, code: u32) -> Vec<script::Di
 
 const CONSTRAIN_FOUND_SET: u16 = 126;
 const EXTEND_FOUND_SET: u16 = 127;
-const PERFORM_QUICK_FIND: u16 = 150;
+pub(crate) const PERFORM_QUICK_FIND: u16 = 150;
 
 /// SCR-05 v1.1 §2.1: the alerts of a step's error with error capture
 /// off. 503 (and the codes the spec has not shown) give none.
@@ -503,7 +503,7 @@ impl App {
             }
             // Done when the window is next drawn (`App::window_ui`).
             UiRequest::Scroll(op) => {
-                self.wins.scroll.push((self.front_name(), *op));
+                self.wins.scroll.push((self.win.id, *op));
                 ctx.request_repaint();
                 Some(Answer::Continue)
             }
@@ -605,8 +605,8 @@ impl App {
         }
     }
 
-    /// New / Open / Close File once the script has ended (they replace
-    /// the open file).
+    /// New / Open / Close File once the script has ended. A new file opens
+    /// beside this one, as one opened from the menus does.
     pub fn script_ui_frame(&mut self, ctx: &egui::Context) {
         self.measure_windows(ctx);
         if self.active.is_some() {
@@ -621,7 +621,7 @@ impl App {
             Some(After::Close) => self.close_all(),
             Some(After::Quit) => self.leaving.quit = true,
             Some(After::New) => match crate::prefs::new_file("Table 1") {
-                Ok(b) => self.open("Untitled".into(), b),
+                Ok(b) => self.open_more("Untitled".into(), b),
                 Err(e) => self.error = Some(e),
             },
             None => {}
@@ -781,14 +781,17 @@ impl App {
         };
         let d = self.doc.as_ref()?;
         let references = crate::container::references(d);
+        let l = d.layouts.get(self.layout)?;
+        let table = (self.view == crate::View::Table).then(|| self.table_on_paper(t, l));
         let opts = print::PrintOptions {
             first_page: c.first_page.trim().parse().unwrap_or(1),
             appearance,
+            blank: c.records == PrintRecords::Blank,
             pages: c.pages,
             references: Some(&references),
             tr,
+            table: table.as_ref(),
         };
-        let l = d.layouts.get(self.layout)?;
         let blank;
         let db = if c.records == PrintRecords::Blank {
             // A copy with one empty record (no auto-enter): the file's
@@ -1046,8 +1049,8 @@ impl App {
 
     /// File › Print Setup…: opens the dialog on the file's setup.
     pub(crate) fn open_page_setup(&mut self) {
-        self.steps_ui.page_setup =
-            Some(self.doc.as_ref().map(|d| d.page_setup).unwrap_or_default());
+        let file = self.doc.as_ref().map(|d| d.page_setup);
+        self.steps_ui.page_setup = Some(file.unwrap_or_else(print::PageSetup::usual));
     }
 
     /// The file's paper and orientation, written into it when they change

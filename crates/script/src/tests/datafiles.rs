@@ -1074,6 +1074,14 @@ fn insert_by_reference() {
         context: 0,
         def,
     });
+    // SCR-13 v1.2 V13: the field must be on the layout.
+    h.h.db.layouts[0]
+        .objects
+        .push(fmp12::layouts::LayoutObject {
+            kind: 1,
+            field: Some((u64::from(T), u64::from(C), 1)),
+            ..Default::default()
+        });
     let src_name = format!("basecraft-df-src-{}", std::process::id());
     let src = h
         .disk

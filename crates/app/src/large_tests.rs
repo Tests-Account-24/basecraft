@@ -124,6 +124,20 @@ fn drawn(h: &Harness<'_, App>) -> Vec<(String, egui::Pos2)> {
     texts.collect()
 }
 
+/// The texts to be seen: not an editor's while it is not entered.
+fn seen(h: &Harness<'_, App>) -> Vec<(String, egui::Pos2)> {
+    let clear = |t: &egui::Galley| {
+        let mut parts = t.job.sections.iter();
+        parts.all(|s| s.format.color == Color32::TRANSPARENT)
+    };
+    let shapes = h.output().shapes.iter();
+    let texts = shapes.filter_map(|c| match &c.shape {
+        egui::Shape::Text(t) if !clear(&t.galley) => Some((t.galley.text().to_string(), t.pos)),
+        _ => None,
+    });
+    texts.collect()
+}
+
 /// The `Name`s drawn.
 fn names(h: &Harness<'_, App>) -> Vec<String> {
     let texts = drawn(h).into_iter().map(|t| t.0);
@@ -166,6 +180,54 @@ fn a_merged_summary_in_preview_is_its_groups() {
     }
     let want = ["T 120", "T 300", "T 60"].map(String::from);
     assert_eq!(seen, want.into());
+}
+
+/// In List view too, a summary in a sub-summary part shows its group's
+/// value, as a field and merged in text; a running one, the value at the
+/// group's last record. In the body they show the found set's.
+#[test]
+fn a_summary_in_a_list_views_sub_summary_is_its_groups() {
+    let (mut app, i, group, _) = grouped(300, 0);
+    let d = app.doc.as_mut().unwrap();
+    let mut run = FieldSpec::summary("Run", SummaryOp::Total, i.amount);
+    if let fmp12::schema_edit::FieldType::Summary { running, .. } = &mut run.field_type {
+        *running = true;
+    }
+    d.db.add_field(&mut d.file, i.big.0, &run).unwrap();
+    // Two groups, r0 and r1 then r120, each sorted by name.
+    app.found.insert(app.on(i.big.0), vec![0, 1, 120]);
+    let sort = [group, i.name].map(|f| (f, Order::Ascending));
+    app.last_sort.insert(app.on(i.big.0), sort.to_vec());
+    let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+    let sub = |top, by| Part {
+        kind: part::LEADING_SUB_SUMMARY,
+        top,
+        height: 24.0,
+        break_field: Some((i.big.1, by)),
+        ..Default::default()
+    };
+    l.parts[0].top = 48.0;
+    l.parts.splice(0..0, [sub(0.0, group), sub(24.0, i.name)]);
+    for (top, text) in [(2.0, "G"), (26.0, "N"), (50.0, "B")] {
+        let o = place(&mut app, (i.big.1, i.total), 10.0);
+        (o.bounds.top, o.bounds.bottom) = (top, top + 20.0);
+        let o = place(&mut app, (i.big.1, i.total), 130.0);
+        (o.kind, o.field) = (fmp12::layouts::kind::TEXT, None);
+        o.text = Some(format!("{text} <<Sum>> <<Run>>"));
+        (o.bounds.top, o.bounds.bottom) = (top, top + 20.0);
+    }
+    let mut h = shown_as(app, View::List);
+    for mode in [Mode::Browse, Mode::Preview] {
+        h.state_mut().mode = Some(mode);
+        h.run_steps(3);
+        // Below the toolbars, row by row: the field, then the text.
+        let mut seen = drawn(&h);
+        seen.retain(|t| t.1.y > 100.0);
+        seen.sort_by(|a, b| (a.1.y, a.1.x).partial_cmp(&(b.1.y, b.1.x)).unwrap());
+        let seen: Vec<_> = seen.iter().map(|t| t.0.as_str()).collect();
+        let want = "2 G 2 2 1 N 1 1 3 B 3 1 1 N 1 2 3 B 3 2 1 G 1 3 1 N 1 3 3 B 3 3";
+        assert_eq!(seen.join(" "), want, "{mode:?}");
+    }
 }
 
 /// Summaries in Preview, merged in text or in a field object, are not for
@@ -248,6 +310,163 @@ fn list_and_table_views_draw_the_rows_in_sight() {
         let v = v.to_text();
         assert!(v.contains('x') && v.contains('y') && v.len() == 4, "{v}");
     }
+}
+
+/// In List view the header and the footer stay at the window's top and
+/// bottom while the records scroll between them: no row is drawn over
+/// them, and a click there is not on the row beneath. The title header and
+/// footer do not show. In Form view they all scroll with the layout.
+#[test]
+fn a_lists_header_and_footer_stay() {
+    for (view, body) in [(View::List, 24.0), (View::Form, 3000.0)] {
+        let (mut app, i) = big(200, 0);
+        let part = |kind, top, height| Part {
+            kind,
+            top,
+            height,
+            ..Default::default()
+        };
+        let foot = 50.0 + body;
+        app.doc.as_mut().unwrap().layouts[app.layout].parts = vec![
+            part(part::TITLE_HEADER, 0.0, 20.0),
+            part(part::HEADER, 20.0, 30.0),
+            part(part::BODY, 50.0, body),
+            part(part::FOOTER, foot, 26.0),
+            part(part::TITLE_FOOTER, foot + 26.0, 40.0),
+        ];
+        for (top, text) in [
+            (52.0, None),
+            (0.0, Some("First")),
+            (24.0, Some("Head")),
+            (foot + 3.0, Some("Foot")),
+            (foot + 40.0, Some("Last")),
+        ] {
+            let o = place(&mut app, (i.big.1, i.name), 10.0);
+            (o.bounds.top, o.bounds.bottom) = (top, top + 20.0);
+            if text.is_some() {
+                (o.kind, o.field) = (fmp12::layouts::kind::TEXT, None);
+                o.text = text.map(String::from);
+            }
+        }
+        let mut h = shown_as(app, view);
+        h.run_steps(3);
+        let y = |h: &Harness<'_, App>, s: &str| {
+            let at = drawn(h).into_iter().find(|t| t.0 == s);
+            at.map(|t| t.1.y)
+        };
+        let origin = egui::Id::NULL.with("bc_browse_origin");
+        let top: egui::Pos2 = h.ctx.data(|d| d.get_temp(origin)).unwrap();
+        // The header's.
+        let top = top + egui::vec2(0.0, 20.0);
+        let (head, foot) = (y(&h, "Head"), y(&h, "Foot"));
+        assert_eq!(y(&h, "First").is_some(), view == View::Form);
+        // Two rows and some: the third is cut by the header.
+        crate::entry_tests::wheel(&mut h, top + egui::vec2(40.0, 200.0), -55.0);
+        if view == View::Form {
+            assert_eq!(y(&h, "Head"), head.map(|y| y - 55.0));
+            continue;
+        }
+        let ends = (head, foot);
+        assert_eq!((y(&h, "Head"), y(&h, "Foot")), ends);
+        // At the window's top, not under the title header's place.
+        let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Head" => Some(t.pos.y - c.clip_rect.top()),
+            _ => None,
+        };
+        let under = h.output().shapes.iter().find_map(text).unwrap();
+        assert!((0.0..20.0).contains(&under), "{under}");
+        // Nor egui's fade at the edge of a scrolled page.
+        let header = egui::Rect::from_min_size(top, egui::vec2(300.0, 30.0));
+        let fades = |c: &egui::epaint::ClippedShape| {
+            matches!(c.shape, egui::Shape::Mesh(_))
+                && c.shape.visual_bounding_rect().intersects(header)
+        };
+        assert!(!h.output().shapes.iter().any(fades));
+        // The footer's top: `Foot` is 3 points under it, `Head` 4 under the
+        // header's.
+        let foot = foot.unwrap() - head.unwrap() + top.y + 1.0;
+        let rows: Vec<_> = (h.output().shapes.iter())
+            .filter(
+                |c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text().starts_with('r')),
+            )
+            .map(|c| c.clip_rect.intersect(c.shape.visual_bounding_rect()))
+            .filter(|r| r.is_positive())
+            .collect();
+        assert!(rows.len() > 10, "{rows:?}");
+        let between = |r: &egui::Rect| r.top() > top.y + 29.9 && r.bottom() < foot + 0.1;
+        assert!(rows.iter().all(between), "{rows:?}");
+        // Under the header is the third record's row.
+        let record = |h: &Harness<'_, App>| *h.state().current.values().next().unwrap();
+        crate::journey_tests::press(&mut h, top + egui::vec2(300.0, 20.0));
+        h.run_steps(2);
+        assert_eq!(record(&h), 0);
+        crate::journey_tests::press(&mut h, top + egui::vec2(300.0, 60.0));
+        h.run_steps(2);
+        assert_eq!(record(&h), 3);
+        // After the last record comes the footer, and no title footer.
+        crate::entry_tests::wheel(&mut h, top + egui::vec2(40.0, 200.0), -99999.0);
+        assert_eq!((y(&h, "Head"), y(&h, "Foot")), ends);
+        assert_eq!(y(&h, "Last"), None);
+        let last = |c: &egui::epaint::ClippedShape| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "r199" => Some(t.pos.y),
+            _ => None,
+        };
+        let last = h.output().shapes.iter().find_map(last).unwrap();
+        assert!((0.0..24.0).contains(&(foot - last)), "{last}");
+    }
+}
+
+/// New Record in Table view: the new row comes into sight, and typing goes
+/// into its first column that takes text, whatever the tab order, past
+/// checkboxes and radio buttons.
+#[test]
+fn a_new_record_in_a_table_is_typed_in() {
+    for (display, x) in [(0, 220.0), (3, 55.0), (4, 55.0)] {
+        let (mut app, i) = big(200, 0);
+        place(&mut app, (i.big.1, i.total), 0.0);
+        place(&mut app, (i.big.1, i.name), 110.0);
+        let o = place(&mut app, (i.big.1, i.amount), x);
+        (o.display, o.value_list) = (display, Some(i.list));
+        let l = app.layout;
+        let l = &mut app.doc.as_mut().unwrap().layouts[l];
+        l.tab_order = l.objects.iter().rev().map(|o| o.id).collect();
+        let mut h = shown_as(app, View::Table);
+        h.run_steps(4);
+        for (n, new) in ["Ada", "Eli"].into_iter().enumerate() {
+            h.state_mut().new_record();
+            h.run_steps(4);
+            h.event(egui::Event::Text(new.into()));
+            h.run_steps(2);
+            let db = &h.state().doc.as_ref().unwrap().db;
+            assert_eq!(db.field_text(i.big.0, 200 + n, i.name, 1), new);
+            assert!(drawn(&h).iter().any(|t| t.0 == new));
+        }
+    }
+}
+
+/// With a picture in the first column, New Record enters its cell, and Tab
+/// goes on to the next.
+#[test]
+fn a_new_record_in_a_table_enters_a_picture() {
+    let (mut app, i) = big(3, 0);
+    let d = app.doc.as_mut().unwrap();
+    let photo = FieldSpec::new("Photo", DataType::Container);
+    let photo = d.db.add_field(&mut d.file, i.big.0, &photo).unwrap();
+    place(&mut app, (i.big.1, i.name), 110.0);
+    place(&mut app, (i.big.1, photo), 0.0);
+    let mut h = shown_as(app, View::Table);
+    h.run_steps(4);
+    h.state_mut().new_record();
+    h.run_steps(4);
+    let cell = Some((i.big.0, 3, photo, 1));
+    assert_eq!(crate::container::active(&h.ctx), cell);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(crate::container::active(&h.ctx), None);
+    h.event(egui::Event::Text("Ada".into()));
+    h.run_steps(2);
+    let db = &h.state().doc.as_ref().unwrap().db;
+    assert_eq!(db.field_text(i.big.0, 3, i.name, 1), "Ada");
 }
 
 /// FND-06 §2.3: a summary field shows its value over the found set and
@@ -357,6 +576,837 @@ fn a_kept_portal_follows_the_variables() {
     }
 }
 
+/// Table view on paper, in Preview and in the PDF: the columns' titles on
+/// every page and a row per record, the columns in their places on screen
+/// (one hidden, one widened, a portal's field of another table last).
+#[test]
+fn table_view_prints_its_table() {
+    let (mut app, i) = big(50, 1);
+    for (f, x) in [(i.name, 0.0), (i.amount, 110.0), (i.total, 220.0)] {
+        place(&mut app, (i.big.1, f), x);
+    }
+    place(&mut app, (i.small.1, i.owner), 330.0);
+    let mut h = shown_as(app, View::Table);
+    h.set_size(egui::vec2(1000.0, 1000.0));
+    h.run_steps(2);
+    h.get_by_label("Sum").click_secondary();
+    h.run_steps(2);
+    h.get_by_label(views::tv("Hide Field")).click();
+    h.run_steps(2);
+    let edge = h.get_by_label("Name").rect().right_center();
+    for (dx, pressed) in [(0.0, Some(true)), (40.0, None), (40.0, Some(false))] {
+        let pos = edge + egui::vec2(dx, 0.0);
+        h.event(egui::Event::PointerMoved(pos));
+        if let Some(pressed) = pressed {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.run_steps(1);
+    }
+    // The first row's values, from the first one's left.
+    let row = |h: &Harness<'_, App>| -> Vec<(String, f32)> {
+        let texts = drawn(h);
+        let first = texts.iter().find(|t| t.0 == "r0").unwrap().1;
+        let same = |t: &&(String, egui::Pos2)| (t.1.y - first.y).abs() < 3.0;
+        let from = |t: &(String, egui::Pos2)| (t.0.clone(), t.1.x - first.x);
+        texts.iter().filter(same).map(from).collect()
+    };
+    let screen = row(&h);
+    assert_eq!(screen.len(), 3, "{screen:?}");
+    assert!((screen[1].1 - 160.0).abs() < 3.0, "{screen:?}");
+
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    assert_eq!(h.state().pages, 2);
+    let paper = row(&h);
+    let near = |(a, b): (&(String, f32), &(String, f32))| a.0 == b.0 && (a.1 - b.1).abs() < 4.0;
+    assert_eq!(paper.len(), 3, "{paper:?}");
+    assert!(
+        paper.iter().zip(&screen).all(near),
+        "{paper:?} for {screen:?}"
+    );
+    let mut rows = Vec::new();
+    for page in 0..2 {
+        h.state_mut().page = page;
+        h.run_steps(3);
+        let titles = drawn(&h).into_iter().map(|t| t.0);
+        let titles = titles.filter(|t| ["Name", "Amount", "Sum", "::Owner"].contains(&&**t));
+        let titles: Vec<String> = titles.collect();
+        assert_eq!(titles, ["Name", "Amount", "::Owner"], "page {page}");
+        rows.extend(names(&h));
+    }
+    rows.dedup(); // r0 is its Owner too.
+    assert_eq!(rows, (0..50).map(|n| format!("r{n}")).collect::<Vec<_>>());
+
+    let pdf = h.state_mut().pdf_bytes_as(None, &Default::default());
+    let text = fmstore::pdf::text::text(&pdf.unwrap());
+    let titles = "Name Amount ::Owner";
+    let (titles, rows): (Vec<&str>, Vec<&str>) = text.split('\r').partition(|l| *l == titles);
+    assert_eq!(titles.len(), 2, "{text:?}");
+    let want = (0..50).map(|n| format!("r{n} 1{}", if n == 0 { " r0" } else { "" }));
+    assert_eq!(rows, want.collect::<Vec<_>>());
+}
+
+/// A printed cell holds one line, cut at its right edge as on screen: a
+/// number too long for it does not look like a shorter one.
+#[test]
+fn a_printed_cell_holds_one_line() {
+    let (mut app, i) = big(1, 0);
+    place(&mut app, (i.big.1, i.name), 0.0);
+    place(&mut app, (i.big.1, i.amount), 110.0);
+    let long = "12345678901234567890";
+    let values = [(i.name, "two\rlines".into()), (i.amount, long.into())];
+    let db = &mut app.doc.as_mut().unwrap().db;
+    db.set_values(i.big.0, 0, &values);
+    app.mode = Some(Mode::Preview);
+    let mut h = shown_as(app, View::Table);
+    h.run_steps(3);
+    let texts: Vec<String> = drawn(&h).into_iter().map(|t| t.0).collect();
+    let cells = ["two lines", long].map(|c| texts.iter().any(|t| t == c));
+    assert_eq!(cells, [true; 2], "{texts:?}");
+    let pdf = h.state_mut().pdf_bytes_as(None, &Default::default());
+    let text = fmstore::pdf::text::text(&pdf.unwrap());
+    assert_eq!(text, format!("Name Amount\rtwo lines {long}"));
+}
+
+/// A concealed field's column prints as bullets, a portal's field's too;
+/// one of the same id in another table does not.
+#[test]
+fn a_printed_table_conceals() {
+    use fmp12::layouts::field_flags::CONCEALED;
+    let (mut app, i) = big(1, 1);
+    assert_eq!(i.name, i.owner);
+    place(&mut app, (i.big.1, i.name), 0.0);
+    place(&mut app, (i.big.1, i.amount), 110.0).field_flags = CONCEALED;
+    place(&mut app, (i.small.1, i.owner), 220.0).field_flags = CONCEALED;
+    app.mode = Some(Mode::Preview);
+    let mut h = shown_as(app, View::Table);
+    h.run_steps(3);
+    let texts: Vec<String> = drawn(&h).into_iter().map(|t| t.0).collect();
+    let at = texts.iter().position(|t| t == "::Owner").unwrap();
+    let dots = "\u{2022}".repeat(8);
+    assert_eq!(texts[at + 1..], ["r0", &dots, &dots]);
+    let pdf = h.state_mut().pdf_bytes_as(None, &Default::default());
+    let text = fmstore::pdf::text::text(&pdf.unwrap());
+    assert_eq!(text, format!("Name Amount ::Owner\rr0 {dots} {dots}"));
+}
+
+/// A concealed field's column shows bullets on the screen: a cell typed in,
+/// a summary and a portal's fields, but not `<No Access>`; a field of the
+/// same id in another table shows its text. Screen readers are told no more.
+#[test]
+fn a_tables_cells_conceal() {
+    use fmp12::layouts::field_flags::CONCEALED;
+    use fmp12::security::{NO_ACCESS, RecordAccess, TableAccess};
+    let (mut app, i) = big(1, 1);
+    assert_eq!(i.name, i.owner);
+    let d = app.doc.as_mut().unwrap();
+    let pay = FieldSpec::new("Pay", DataType::Text);
+    let pay = (d.db.add_field(&mut d.file, i.small.0, &pay)).unwrap();
+    d.db.set_values(i.big.0, 0, &[(i.amount, "4217".into())]);
+    d.db.set_values(i.small.0, 0, &[(pay, "42 a day".into())]);
+    place(&mut app, (i.big.1, i.name), 0.0);
+    let hidden = [
+        (i.big.1, i.amount),
+        (i.big.1, i.total),
+        (i.small.1, i.owner),
+        (i.small.1, pay),
+    ];
+    for (n, f) in hidden.into_iter().enumerate() {
+        place(&mut app, f, 110.0 * (n + 1) as f64).field_flags = CONCEALED;
+    }
+    let mut h = shown_as(app, View::Table);
+    h.run_steps(3);
+    let row = |h: &Harness<'_, App>| -> Vec<String> {
+        let texts = seen(h).into_iter().map(|t| t.0);
+        let row = texts.skip_while(|t| t != "::Pay").skip(1);
+        row.filter(|t| t != "+").collect()
+    };
+    let told = |h: &Harness<'_, App>| {
+        let all = h.root().children_recursive();
+        let mut all = all.filter_map(|n| n.accesskit_node().value());
+        all.any(|v| v.contains("42"))
+    };
+    let dots = |n| "\u{2022}".repeat(n);
+    assert_eq!(row(&h), ["r0", &dots(8), &dots(8), &dots(8), &dots(8)]);
+    assert!(!told(&h));
+
+    h.get_by_role(Role::PasswordInput).focus();
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("42".into()));
+    h.run_steps(3);
+    assert_eq!(row(&h)[1], dots(2));
+    assert!(!told(&h));
+    let db = &h.state().doc.as_ref().unwrap().db;
+    assert_eq!(db.field_text(i.big.0, 0, i.amount, 1), "42");
+
+    crate::ui_tests::restrict(h.state_mut(), |s| {
+        let mut a = TableAccess {
+            access: RecordAccess::ALL,
+            ..Default::default()
+        };
+        a.fields.insert(pay, NO_ACCESS);
+        s.tables.insert(i.small.0, a);
+    });
+    h.run_steps(3);
+    assert_eq!(row(&h)[3..], [dots(8), tr(engine::NO_ACCESS_TEXT).into()]);
+}
+
+/// A field on the layout twice, once concealed: its column shows what the
+/// object in front shows (FileMaker Pro 26), bullets or the text, on the
+/// screen and on paper. Screen readers are told no more than that.
+#[test]
+fn a_table_follows_the_object_in_front() {
+    use fmp12::layouts::field_flags::CONCEALED;
+    let dots = "\u{2022}".repeat(8);
+    // An edit box, a drop-down list, a pop-up menu, checkboxes, radio buttons
+    // and a calendar.
+    let styles = [0, 1, 2, 3, 4, 6].into_iter();
+    for (display, hidden) in styles.flat_map(|d| [(d, true), (d, false)]) {
+        let (mut app, i) = big(1, 0);
+        // From the front to the back.
+        for concealed in [hidden, !hidden] {
+            let o = place(&mut app, (i.big.1, i.name), 0.0);
+            match concealed {
+                true => o.field_flags = CONCEALED,
+                false => (o.display, o.value_list) = (display, Some(i.list)),
+            }
+        }
+        let mut h = shown_as(app, View::Table);
+        for mode in [Mode::Browse, Mode::Preview] {
+            h.state_mut().mode = Some(mode);
+            h.run_steps(3);
+            let shown: Vec<String> = seen(&h).into_iter().map(|t| t.0).collect();
+            let case = format!("{display} {hidden} {mode:?}: {shown:?}");
+            assert_eq!(shown.contains(&dots), hidden, "{case}");
+            assert_eq!(shown.contains(&"r0".into()), !hidden, "{case}");
+            let mut told = h.root().children_recursive();
+            let told = told.any(|n| n.accesskit_node().value().as_deref() == Some("r0"));
+            assert!(!(told && hidden), "{case}");
+        }
+    }
+}
+
+/// A concealed field shows eight bullets however long its text is, and none
+/// when it is empty; while it is typed in, one for each character.
+#[test]
+fn a_concealed_field_does_not_tell_its_length() {
+    use fmp12::layouts::field_flags::CONCEALED;
+    // How many bullets each field shows, from the left, and the first's place.
+    let dots = |h: &Harness<'_, App>| {
+        let mut dots = seen(h);
+        dots.retain(|t| !t.0.is_empty() && t.0.chars().all(|c| c == '\u{2022}'));
+        dots.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        let counts: Vec<_> = dots.iter().map(|t| t.0.chars().count()).collect();
+        (counts, dots[0].1)
+    };
+    for view in [View::Form, View::List, View::Table] {
+        let (mut app, i) = big(1, 0);
+        let d = app.doc.as_mut().unwrap();
+        let [long, empty] = ["Long", "Empty"].map(|n| {
+            let f = FieldSpec::new(n, DataType::Text);
+            (d.db.add_field(&mut d.file, i.big.0, &f)).unwrap()
+        });
+        d.db.set_values(i.big.0, 0, &[(long, "twelve signs".into())]);
+        let fields = [i.amount, long, empty, i.total];
+        for (n, f) in fields.into_iter().enumerate() {
+            place(&mut app, (i.big.1, f), 110.0 * n as f64).field_flags = CONCEALED;
+        }
+        let mut h = shown_as(app, view);
+        h.run_steps(3);
+        let (shown, at) = dots(&h);
+        assert_eq!(shown, [8, 8, 8], "{view:?}");
+        // A click on the last bullet, past the end of the text.
+        crate::design_kittests::click_at(&mut h, at + egui::vec2(40.0, 6.0));
+        h.event(egui::Event::Text("7".into()));
+        h.run_steps(3);
+        assert_eq!(dots(&h).0, [2, 8, 8], "{view:?}, typed in");
+        let db = &h.state().doc.as_ref().unwrap().db;
+        assert_eq!(db.field_text(i.big.0, 0, i.amount, 1), "17", "{view:?}");
+        h.state_mut().mode = Some(Mode::Preview);
+        h.run_steps(3);
+        assert_eq!(dots(&h).0, [8, 8, 8], "{view:?}, in Preview");
+    }
+}
+
+/// The names of the rows, and a table's heading, that are drawn whole.
+fn whole(h: &Harness<'_, App>) -> Vec<String> {
+    let ours = |t: &str| t.starts_with('r') || t == "Name";
+    let texts = h.output().shapes.iter().filter_map(|c| match &c.shape {
+        egui::Shape::Text(t) if ours(t.galley.text()) => {
+            let r = c.shape.visual_bounding_rect();
+            let all = c.clip_rect.expand(0.5).contains_rect(r);
+            all.then(|| t.galley.text().to_string())
+        }
+        _ => None,
+    });
+    texts.collect()
+}
+
+/// List and Table view bring the record made current into sight, whole,
+/// between the header and the footer that stay over a list's rows, at any
+/// zoom. They stay where the user scrolls, on a click in a row partly in
+/// sight, and where a script's Scroll Window puts them.
+#[test]
+fn the_current_record_comes_into_sight() {
+    for (view, zoom) in [View::List, View::Table]
+        .into_iter()
+        .flat_map(|v| [(v, 100), (v, 150)])
+    {
+        let (mut app, i) = big(200, 0);
+        place(&mut app, (i.big.1, i.name), 0.0);
+        if view == View::List {
+            let l = app.layout;
+            let l = &mut app.doc.as_mut().unwrap().layouts[l];
+            for (kind, height) in [(part::HEADER, 30.0), (part::TOP_NAVIGATION, 40.0)] {
+                for p in &mut l.parts {
+                    p.top += height;
+                }
+                for o in &mut l.objects {
+                    (o.bounds.top, o.bounds.bottom) =
+                        (o.bounds.top + height, o.bounds.bottom + height);
+                }
+                let part = Part {
+                    kind,
+                    height,
+                    ..Default::default()
+                };
+                l.parts.insert(0, part);
+            }
+            let end = l.parts.last().map(|p| p.top + p.height);
+            l.parts.push(Part {
+                kind: part::FOOTER,
+                top: end.unwrap(),
+                height: 26.0,
+                ..Default::default()
+            });
+        }
+        app.win.zoom = zoom;
+        let mut h = shown_as(app, view);
+        h.run_steps(4);
+        let has = |h: &Harness<'_, App>, n: usize| whole(h).contains(&format!("r{n}"));
+        let case = format!("{view:?} {zoom} %");
+        assert!(has(&h, 0) && !has(&h, 150), "{case}: {:?}", whole(&h));
+        for to in [150, 149, 199, 3, 0] {
+            h.state_mut().go_to(to);
+            h.run_steps(4);
+            assert!(has(&h, to), "{case}, record {to}: {:?}", whole(&h));
+            // The headings stay.
+            let heading = whole(&h).contains(&"Name".to_string());
+            assert_eq!(heading, view == View::Table, "{case}: {:?}", whole(&h));
+        }
+        // A click in the margin of a row that the window's bottom cuts, or
+        // the footer.
+        h.state_mut().go_to(100);
+        h.run_steps(4);
+        if zoom == 100 {
+            let table = view == View::Table;
+            let margin = [tr("Left margin"), views::tv("Row margin")][usize::from(table)];
+            let margin = h.get_by_label(margin).rect();
+            let low = egui::pos2(margin.center().x, margin.bottom() - 2.0);
+            crate::entry_tests::wheel(&mut h, low, -5.0);
+            let before = drawn(&h);
+            crate::design_kittests::click_at(&mut h, low);
+            h.run_steps(4);
+            let current = *h.state().current.values().next().unwrap();
+            assert_eq!(current, 101, "{case}");
+            let at = |all: &[(String, egui::Pos2)]| all.iter().find(|t| t.0 == "r100").unwrap().1;
+            assert_eq!(at(&drawn(&h)), at(&before), "{case}");
+        }
+        crate::entry_tests::wheel(&mut h, egui::pos2(300.0, 400.0), 900.0);
+        assert!(!has(&h, 100) && !has(&h, 101), "{case}: {:?}", whole(&h));
+
+        // A script goes to a record, then to the top.
+        h.state_mut().go_to(150);
+        let front = h.state().win.id;
+        let home = (front, fmstore::scripts::SCROLL_HOME);
+        h.state_mut().wins.scroll.push(home);
+        h.run_steps(4);
+        assert!(has(&h, 0) && !has(&h, 150), "{case}: {:?}", whole(&h));
+    }
+}
+
+/// Back from Form view, another mode or another layout, List and Table
+/// view have the current record in sight, even one the user had scrolled
+/// away from (FileMaker 26).
+#[test]
+fn the_current_record_comes_back_into_sight() {
+    let mut lost = Vec::new();
+    for (view, again) in [(View::List, "View as List"), (View::Table, "View as Table")] {
+        let away = [
+            "View as Form",
+            "Find Mode",
+            "Layout Mode",
+            "Preview Mode",
+            "",
+        ];
+        for (to, scrolled) in away.iter().flat_map(|to| [(*to, false), (*to, true)]) {
+            let (mut app, i) = big(200, 0);
+            place(&mut app, (i.big.1, i.name), 0.0);
+            let home = app.layout;
+            let layouts = &mut app.doc.as_mut().unwrap().layouts;
+            let mut other = layouts[home].clone();
+            other.id += 1000;
+            layouts.push(other);
+            let last = layouts.len() - 1;
+            let mut h = shown_as(app, view);
+            h.run_steps(4);
+            h.state_mut().go_to(150);
+            h.run_steps(4);
+            for _ in 0..if scrolled { 6 } else { 0 } {
+                crate::entry_tests::wheel(&mut h, egui::pos2(300.0, 400.0), 900.0);
+            }
+            let has = |h: &Harness<'_, App>| whole(h).iter().any(|t| t == "r150");
+            assert_eq!(has(&h), !scrolled, "{view:?}: {:?}", whole(&h));
+            if to.is_empty() {
+                h.state_mut().go_to_layout(last);
+                h.run_steps(4);
+                h.state_mut().go_to_layout(home);
+            } else {
+                crate::entry_tests::menu(&mut h, tr("View"), tr(to));
+                let back = [again, "Browse Mode"][usize::from(to != "View as Form")];
+                crate::entry_tests::menu(&mut h, tr("View"), tr(back));
+            }
+            h.run_steps(4);
+            assert_eq!((h.state().view, h.state().mode()), (view, Mode::Browse));
+            if !has(&h) {
+                lost.push(format!(
+                    "{view:?}, {to:?}, scrolled away before: {scrolled}"
+                ));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// `bytes` whose layout `l` of occurrence `to` keeps a table for Table view
+/// as FileMaker does, as a layout of its own in the layout's node `13`: the
+/// heights of its headings and of a row, a field, a width and its own flags
+/// per column, and after them the « + », without a field.
+fn with_table(
+    mut bytes: Vec<u8>,
+    (l, to): (u32, u32),
+    (head, row): (f64, f64),
+    columns: &[(u32, f64, u64)],
+) -> Vec<u8> {
+    use fmstore::layouts::{self as fl, NewKind, PART_BODY, PART_HEADER, Place};
+    let who = fmstore::tables::Author {
+        user: "User",
+        account: "Admin",
+    };
+    let (s, to) = (Default::default(), 0x104000 | to);
+    let own = fl::create_layout(&mut bytes, "T", to, NewKind::Form, false, None, who, s).unwrap();
+    let parts = [(PART_HEADER, 0.0, head), (PART_BODY, head, row)];
+    let parts = parts.map(|(kind, top, height)| fl::Part::new(kind, top, height));
+    fl::set_parts(&mut bytes, own, &parts, who, s).unwrap();
+    let mut left = 0.0;
+    for &(f, width, flags) in columns.iter().chain(&[(0, 16.0, 0)]) {
+        let b = fl::Bounds {
+            top: head,
+            left,
+            bottom: head + row,
+            right: left + width,
+        };
+        let field = fmstore::scripts::FieldRef {
+            occurrence: if f == 0 { 0 } else { to },
+            field: f,
+        };
+        let mut column = fl::field_record(b, field, 0, None);
+        column.set(3, fl::Value::Int(fl::OBJ_FLAGS | flags));
+        fl::add_object(&mut bytes, own, column, Place::Auto, who, s).unwrap();
+        // The next one starts where a hidden one does.
+        left += if flags & fl::HIDDEN_COLUMN == 0 {
+            width
+        } else {
+            0.0
+        };
+    }
+    let node = |id| vec![vec![4], vec![5], fmstore::tables::key_number(id).unwrap()];
+    let (own, under) = (node(own), [node(l), vec![vec![13]]].concat());
+    let items = fmstore::tree::scan_items(&bytes).unwrap();
+    let moved = items.into_iter().filter_map(|(mut k, v)| {
+        let table = k.full.strip_prefix(&own[..])?;
+        // Without what only a layout has: its settings, its theme...
+        let list = table.first().map_or(1, |k| k[0]);
+        let kept = [1, 3, 5, 7, 10, 21].contains(&list);
+        k.full = kept.then(|| [&under[..], table].concat())?;
+        Some((k, Some(v)))
+    });
+    // FileMaker's have an empty list of names too.
+    let names = fmstore::tree::ItemKey::marker([&under[..], &[vec![8]]].concat());
+    let moved = moved.chain([(names, Some(vec![]))]);
+    fmstore::update::commit(&mut bytes, &moved.collect(), s).unwrap();
+    bytes
+}
+
+/// A file with two records and `fields` on its layout, and that layout.
+fn on_a_form(fields: impl Fn(Ids) -> Vec<u32>) -> (Vec<u8>, Ids, u32) {
+    let (mut app, i) = big(2, 0);
+    for (f, x) in fields(i).into_iter().zip([0.0, 110.0, 220.0]) {
+        place(&mut app, (i.big.1, f), x);
+    }
+    let (at, d) = (app.layout, app.doc.as_mut().unwrap());
+    d.db.set_values(i.big.0, 0, &[(i.amount, "42".into())]);
+    let l = d.layouts[at].clone();
+    let id = l.id;
+    *d.db.layouts.iter_mut().find(|x| x.id == id).unwrap() = l;
+    crate::design::write_layouts(d).unwrap();
+    (d.db.save(&d.file).unwrap(), i, id)
+}
+
+/// `bytes` opened, its layout `l` in Table view.
+fn opened_on(bytes: Vec<u8>, l: u32) -> Harness<'static, App> {
+    let mut app = App::default();
+    app.open("Big".into(), bytes);
+    let of = &app.doc.as_ref().unwrap().layouts;
+    app.layout = of.iter().position(|x| x.id == l).unwrap();
+    let mut h = shown_as(app, View::Table);
+    h.run_steps(2);
+    h
+}
+
+/// Table view's columns and rows have the order and the sizes the file
+/// keeps, on screen and on paper, without the columns it hides and with
+/// those only the table has. A file whose table is damaged still opens, with
+/// the form's order and the default sizes.
+#[test]
+fn table_view_has_the_files_sizes() {
+    use fmstore::layouts::{ADDED_COLUMN, HIDDEN_COLUMN};
+    let (bytes, i, l) = on_a_form(|i| vec![i.name, i.amount]);
+    let kept = |sum| {
+        let columns = [
+            (i.amount, 40.0, 0),
+            (i.total, 90.0, sum),
+            (i.name, 200.0, 0),
+        ];
+        with_table(bytes.clone(), (l, i.big.1), (30.0, 16.0), &columns)
+    };
+    let opened = |bytes| opened_on(bytes, l);
+    let title = |h: &Harness<'_, App>, n| h.get_by_label(n).rect();
+    // From the first row's Amount to its Name, and to the second row.
+    let steps = |h: &Harness<'_, App>| {
+        let texts = drawn(h);
+        let at = |v: &str| texts.iter().find(|t| t.0 == v).unwrap().1;
+        [at("r0").x - at("42").x, at("r1").y - at("r0").y].map(f32::round)
+    };
+    // Sum is not on the form (a column that does not say so is left over
+    // from when it was).
+    assert!(opened(kept(0)).query_by_label("Sum").is_none());
+    let h = opened(kept(ADDED_COLUMN));
+    assert_eq!(title(&h, "Sum").left(), title(&h, "Amount").right());
+    assert_eq!(title(&h, "Sum").right(), title(&h, "Name").left());
+    let kept = kept(ADDED_COLUMN | HIDDEN_COLUMN);
+    let mut h = opened(kept.clone());
+    let (amount, name) = (title(&h, "Amount"), title(&h, "Name"));
+    assert_eq!(amount.size(), egui::vec2(40.0, 30.0));
+    assert_eq!((name.left(), name.width()), (amount.right(), 200.0));
+    assert_eq!(steps(&h), [40.0, 16.0]);
+    // The hidden one, once added: in its place, with its width.
+    assert!(h.query_by_label("Sum").is_none());
+    h.state_mut().views.added.insert(l, vec![i.total]);
+    h.run_steps(2);
+    let sum = title(&h, "Sum");
+    assert_eq!(
+        (sum.left(), sum.right()),
+        (amount.right(), amount.right() + 90.0)
+    );
+    assert_eq!(title(&h, "Name").left(), sum.right());
+    h.state_mut().views.added.clear();
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    // On paper the first cell has a line on its left too.
+    assert_eq!(steps(&h), [40.0 - 1.0, 16.0]);
+    // A low row does not cut the letters.
+    let cut = h.output().shapes.iter().filter(|c| match &c.shape {
+        egui::Shape::Text(t) => t.pos.y + t.galley.size().y > c.clip_rect.bottom(),
+        _ => false,
+    });
+    assert_eq!(cut.count(), 0);
+
+    let h = opened(in_table(kept, l, &[7], vec![0xFF; 3]));
+    let (name, amount) = (title(&h, "Name"), title(&h, "Amount"));
+    assert_eq!(name.size(), egui::vec2(120.0, 25.0));
+    assert_eq!((amount.left(), amount.width()), (name.right(), 75.0));
+    assert_eq!(steps(&h), [-120.0, 22.0]);
+}
+
+/// `bytes` with `value` at `key` in the table kept for layout `l`.
+fn in_table(mut bytes: Vec<u8>, l: u32, key: &[u8], value: Vec<u8>) -> Vec<u8> {
+    let node = [vec![4], vec![5], fmstore::tables::key_number(l).unwrap()];
+    let key = key.iter().map(|k| vec![*k]);
+    let key = node.into_iter().chain([vec![13]]).chain(key).collect();
+    let key = fmstore::tree::ItemKey::value(key);
+    fmstore::update::put(&mut bytes, key, value, Default::default()).unwrap();
+    bytes
+}
+
+/// A form of Name, Amount and Sum, the file keeping a table of them.
+fn tabled() -> (Vec<u8>, Ids, u32) {
+    let (bytes, i, l) = on_a_form(|i| vec![i.name, i.amount, i.total]);
+    let columns = [(i.name, 100.0, 0), (i.amount, 60.0, 0), (i.total, 80.0, 0)];
+    let bytes = with_table(bytes, (l, i.big.1), (30.0, 16.0), &columns);
+    (bytes, i, l)
+}
+
+/// The columns on screen, from left to right, and their widths.
+fn columns(h: &Harness<'_, App>) -> Vec<(&'static str, f32)> {
+    let rect = |n| Some((n, h.query_by_label(n)?.rect()));
+    let mut all: Vec<_> = ["Name", "Amount", "Sum"]
+        .into_iter()
+        .filter_map(rect)
+        .collect();
+    all.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+    all.into_iter().map(|(n, r)| (n, r.width())).collect()
+}
+
+/// Makes Name 40 wider, puts Sum in front of it and hides Amount, as the
+/// mouse does; the columns then.
+fn change_columns(h: &mut Harness<'_, App>) -> Vec<(&'static str, f32)> {
+    use crate::design_kittests::drag_with;
+    let rect = |h: &Harness<'_, App>, n| h.get_by_label(n).rect();
+    let edge = rect(h, "Name").right_center();
+    let to = edge + egui::vec2(40.0, 0.0);
+    drag_with(h, edge, to, egui::Modifiers::NONE);
+    let (sum, name) = (rect(h, "Sum").center(), rect(h, "Name").left_center());
+    let to = name + egui::vec2(5.0, 0.0);
+    drag_with(h, sum, to, egui::Modifiers::NONE);
+    h.get_by_label("Amount").click_secondary();
+    h.run_steps(2);
+    h.get_by_label(views::tv("Hide Field")).click();
+    h.run_steps(2);
+    columns(h)
+}
+
+/// Whether layout `l` says that its table has an order of its own.
+fn own_order(h: &Harness<'_, App>, l: u32) -> bool {
+    let all = &h.state().doc.as_ref().unwrap().layouts;
+    let l = all.iter().find(|x| x.id == l).unwrap();
+    l.options & fmp12::layouts::setup::TABLE_ORDER != 0
+}
+
+/// The bytes Save writes.
+fn saved(h: &Harness<'_, App>) -> Vec<u8> {
+    crate::saved_bytes(h.state().doc.as_ref().unwrap(), None).unwrap()
+}
+
+/// A column widened, moved or hidden in Table view is so in the file, which
+/// opens with it; shown again, it is in its place, with its width.
+#[test]
+fn table_view_keeps_its_columns() {
+    let (bytes, _, l) = tabled();
+    let mut h = opened_on(bytes, l);
+    let was = [("Name", 100.0), ("Amount", 60.0), ("Sum", 80.0)];
+    assert_eq!(columns(&h), was);
+    // A press on an edge changes nothing.
+    let edge = h.get_by_label("Name").rect().right_center();
+    crate::design_kittests::click_at(&mut h, edge);
+    assert!(!h.state().dirty);
+    // Their order is marked as the table's own once one is moved.
+    let to = edge + egui::vec2(10.0, 0.0);
+    crate::design_kittests::drag_with(&mut h, edge, to, egui::Modifiers::NONE);
+    assert!(h.state().dirty && !own_order(&h, l));
+    let now = [("Sum", 80.0), ("Name", 150.0)];
+    assert_eq!(change_columns(&mut h), now);
+    let mut h = opened_on(saved(&h), l);
+    assert_eq!(columns(&h), now);
+    assert!(own_order(&h, l));
+    h.get_by_label("Name").click_secondary();
+    h.run_steps(2);
+    h.get_by_label(views::tv("Add Field")).click();
+    h.run_steps(2);
+    h.get_by_label("Amount").click();
+    h.run_steps(2);
+    let now = [("Sum", 80.0), ("Name", 150.0), ("Amount", 60.0)];
+    assert_eq!(columns(&h), now);
+    let h = opened_on(saved(&h), l);
+    assert_eq!(columns(&h), now);
+}
+
+/// Layout mode, with changes made before Table view's to undo, keeps the
+/// columns as Table view left them.
+#[test]
+fn layout_mode_keeps_table_views_columns() {
+    let (bytes, _, l) = tabled();
+    let mut h = opened_on(bytes, l);
+    let edit = |h: &mut Harness<'_, App>, change: fn(&mut design::Designer)| {
+        let a = h.state_mut();
+        a.enter_layout();
+        let (ds, d) = (a.designer.as_mut().unwrap(), a.doc.as_mut().unwrap());
+        change(ds);
+        ds.apply(d);
+        a.dirty = true;
+        a.finish_layout(design::Then::Exit);
+        h.run_steps(3);
+    };
+    edit(&mut h, |ds| ds.add_part(part::FOOTER, None));
+    let parts = |h: &Harness<'_, App>| {
+        h.state().doc.as_ref().unwrap().layouts[h.state().layout]
+            .parts
+            .len()
+    };
+    assert_eq!(parts(&h), 2);
+    let now = change_columns(&mut h);
+    edit(&mut h, |ds| ds.undo());
+    assert_eq!((parts(&h), columns(&h)), (1, now.clone()));
+    let h = opened_on(saved(&h), l);
+    assert!(columns(&h) == now && own_order(&h, l));
+}
+
+/// Where the file cannot keep them, the columns are as the user puts them
+/// until it closes, and nothing in the file changes: a layout without a
+/// table, a table of a form BaseCraft does not know, a read-only file, an
+/// account that may not change layouts.
+#[test]
+fn columns_the_file_does_not_keep() {
+    let (plain, ..) = on_a_form(|i| vec![i.name, i.amount, i.total]);
+    let (bytes, _, l) = tabled();
+    let unknown = in_table(bytes.clone(), l, &[9], vec![1]);
+    type Change = fn(&mut App);
+    let cases: [(Vec<u8>, Change); 4] = [
+        (plain, |_| {}),
+        (unknown, |_| {}),
+        (bytes.clone(), |a| {
+            a.doc.as_mut().unwrap().db.access.read_only = true
+        }),
+        (bytes, |a| crate::ui_tests::restrict(a, |_| {})),
+    ];
+    for (n, (bytes, change)) in cases.into_iter().enumerate() {
+        let mut h = opened_on(bytes, l);
+        change(h.state_mut());
+        h.run_steps(2);
+        let was = saved(&h);
+        let widths = columns(&h);
+        let width = |n| widths.iter().find(|c| c.0 == n).unwrap().1;
+        let now = [("Sum", width("Sum")), ("Name", width("Name") + 40.0)];
+        assert_eq!(change_columns(&mut h), now, "case {n}");
+        assert!(!h.state().dirty && saved(&h) == was, "case {n}");
+    }
+}
+
+/// The table in the file has the columns given, its lists in step with
+/// them as FileMaker writes them, and the rest as it was: with the columns
+/// it had, it is the same again. One BaseCraft does not know stays as it is.
+#[test]
+fn a_tables_columns_in_the_file() {
+    use fmstore::layouts as fl;
+    use fmstore::tree::{ItemKey, ItemKind};
+    let (bytes, i, l) = tabled();
+    let who = fmstore::tables::Author {
+        user: "User",
+        account: "Admin",
+    };
+    let set = |bytes: &[u8], columns: &[fl::TableColumn]| {
+        let mut out = bytes.to_vec();
+        fl::set_table_columns(&mut out, l, columns, who, Default::default()).unwrap();
+        out
+    };
+    let key = |n| fmstore::tables::key_number(n).unwrap();
+    let layout = [vec![4], vec![5], key(l)];
+    // The table's items, or the others but the layout's last change (`FC`,
+    // how often, `FC01` and `FC02`, by whom).
+    let items = |bytes: &[u8], table: bool| -> BTreeMap<ItemKey, Vec<u8>> {
+        let list = |k: &ItemKey| Some(k.full.strip_prefix(&layout[..])?.first()?[0]);
+        let all = fmstore::tree::scan_items(bytes).unwrap().into_iter();
+        let all = all.filter(|(k, _)| (list(k) == Some(13)) == table);
+        all.filter(|(k, _)| list(k) != Some(0xFC)).collect()
+    };
+    let was = fl::table_columns(&bytes, l).unwrap().unwrap();
+    let mut now = vec![was[2], was[0], was[1]];
+    now[1].width = 140.0;
+    now[2].hidden = true;
+    let changed = set(&bytes, &now);
+    assert_eq!(fl::table_columns(&changed, l).unwrap(), Some(now));
+    // Where each column starts: Sum, Name, then the « + », Amount being the
+    // third in the stacking order.
+    let table = items(&changed, true);
+    let list = |n: u8| {
+        let of = table.iter().filter(|(k, _)| k.kind == ItemKind::Value);
+        let of = of.filter(move |(k, _)| k.full[4] == [n]);
+        of.map(|(k, v)| (k.full[5..].to_vec(), v.clone()))
+    };
+    let starts: Vec<_> = list(10).map(|(k, _)| k[0].clone()).collect();
+    let start = |left: u16, n: u16| [30, left, n].map(u16::to_be_bytes).concat();
+    assert_eq!(starts, [start(0, 0), start(80, 1), start(220, 3)]);
+    let tabs: Vec<_> = list(21).map(|(_, v)| v).collect();
+    let spatial: Vec<_> = list(10).map(|(_, v)| v).collect();
+    assert_eq!((tabs.len(), &tabs), (3, &spatial));
+    let fields: Vec<_> = list(1).map(|(k, _)| k[1].clone()).collect();
+    assert_eq!(fields, [key(0), key(i.name), key(i.total)]);
+    assert!(items(&changed, false) == items(&bytes, false));
+    assert!(items(&set(&changed, &was), true) == items(&bytes, true));
+
+    for odd in [
+        in_table(bytes.clone(), l, &[7], vec![0xFF; 3]),
+        in_table(bytes, l, &[9], vec![1]),
+    ] {
+        assert_eq!(fl::table_columns(&odd, l).unwrap(), None);
+        let mut hide = was.clone();
+        hide[0].hidden = true;
+        assert!(set(&odd, &hide) == odd);
+    }
+}
+
+/// Table view's headings stay in place while the rows scroll under them:
+/// no row is drawn over a heading, and a click there is on the heading.
+#[test]
+fn a_tables_headings_stay() {
+    let (mut app, i) = big(200, 0);
+    place(&mut app, (i.big.1, i.name), 0.0);
+    place(&mut app, (i.big.1, i.amount), 110.0);
+    let mut h = shown_as(app, View::Table);
+    h.run_steps(3);
+    let title = |h: &Harness<'_, App>| h.get_by_label("Name").rect();
+    let at = title(&h);
+    // Two rows and a half: the third is cut by the headings.
+    crate::entry_tests::wheel(&mut h, at.center(), -55.0);
+    assert_eq!(title(&h), at);
+    let rows: Vec<_> = (h.output().shapes.iter())
+        .filter(|c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text().starts_with('r')))
+        .map(|c| c.clip_rect.intersect(c.shape.visual_bounding_rect()))
+        .collect();
+    assert!(!names(&h).contains(&"r1".into()), "{:?}", names(&h));
+    assert!(
+        rows.iter().all(|r| !r.intersects(at.shrink(1.0))),
+        "{rows:?}"
+    );
+
+    crate::design_kittests::click_at(&mut h, at.center());
+    h.run_steps(2);
+    let sorted = drawn(&h).into_iter().any(|t| t.0 == "Name \u{25B2}");
+    let record = *h.state().current.values().next().unwrap();
+    assert_eq!((sorted, record), (true, 0));
+}
+
+/// Enter Preview Mode counts the pages Preview shows: in Table view the
+/// table's, not the layout's.
+#[test]
+fn a_script_counts_a_tables_pages() {
+    use fmp12::scripts::{Step, StepParams, id};
+    let (mut app, i) = big(50, 0);
+    place(&mut app, (i.big.1, i.name), 10.0);
+    let at = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    d.layouts[at].parts[0].height = 300.0;
+    d.db.layouts.clone_from(&d.layouts);
+    let mut h = shown_as(app, View::Form);
+    for (view, pages) in [(View::Form, 25), (View::Table, 2)] {
+        h.state_mut().mode = Some(Mode::Browse);
+        h.state_mut().view = view;
+        h.run_steps(2);
+        let mut step = Step::new(id::ENTER_PREVIEW_MODE);
+        step.params = StepParams::Mode { pause: false };
+        h.state_mut().start_run(move |e, x| e.start_step(x, &step));
+        assert_eq!(h.state().pages, pages, "{view:?}, by the script");
+        h.run_steps(2);
+        assert_eq!(h.state().pages, pages, "{view:?}, by Preview");
+    }
+}
+
 /// Preview lays its pages out once.
 #[test]
 fn preview_lays_the_pages_out_once() {
@@ -385,6 +1435,11 @@ fn preview_lays_the_pages_out_once() {
     h.state_mut().found.insert(o, (0..100).collect());
     h.run_steps(2);
     assert!(h.state().pages < pages);
+    // Table view's rows too, once.
+    h.state_mut().found.insert(o, (0..4000).collect());
+    h.state_mut().view = View::Table;
+    let work = idle(&mut h);
+    assert!(h.state().pages > 100 && work < 200, "{work}");
 }
 
 /// Merge fields, conditional formats and GetSummary calculations on a
