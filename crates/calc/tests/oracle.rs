@@ -5,6 +5,17 @@
 //! Tasks starter template (en_US formats). Rows after the "# known
 //! differences" line are reported, not failed.
 
+/// What FileMaker Pro 26.0.1 gives on a Mac, where the last digit differs
+/// from its result on Windows. `calc` takes `Tan`, `Asin` and `Acos` from the
+/// system, and on a Mac they give these digits too.
+const ON_A_MAC: [(&str, &str); 5] = [
+    ("Tan ( 1 )", "1.5574077246549021"),
+    ("Acos ( 0.5 )", "1.0471975511965976"),
+    ("Asin ( 0.5 )", ".5235987755982988"),
+    ("Tan ( 0.7 )", ".8422883804630793"),
+    ("Tan ( Pi / 6 )", ".5773502691896256"),
+];
+
 fn unescape(s: &str) -> String {
     let mut out = String::new();
     let mut it = s.chars();
@@ -37,7 +48,12 @@ fn filemaker_oracle() {
         }
         let mut cols = line.split('\t');
         let src = cols.next().unwrap();
-        let want = unescape(cols.next().unwrap_or(""));
+        let mut want = unescape(cols.next().unwrap_or(""));
+        if cfg!(target_os = "macos")
+            && let Some((_, mac)) = ON_A_MAC.iter().find(|(s, _)| *s == src)
+        {
+            want = (*mac).to_string();
+        }
         let want_err = cols.next().unwrap_or("0");
         n += 1;
         let mut ctx = calc::MemoryContext::default();
