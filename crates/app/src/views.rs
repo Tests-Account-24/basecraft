@@ -577,6 +577,7 @@ impl App {
             ui.memory_mut(|m| m.move_focus(egui::FocusDirection::Next));
         }
         let mut clicked_row = None;
+        let mut pressed = false;
         let mut dirty = false;
         let row_w = MARGIN + total_w;
         let paint = |ui: &egui::Ui, cell: egui::Rect, v: &str, font: egui::FontId| {
@@ -637,6 +638,16 @@ impl App {
             rows.push(i);
             rows.sort_unstable();
         }
+        if let Some(&rec) = found.get(cur) {
+            let y = |row: usize| HEAD + ROW * row as f32;
+            let row = crate::windows::Row {
+                of: (self.layout, crate::View::Table, rec, cur),
+                // The headings come into sight with the first row.
+                y: [if cur == 0 { 0.0 } else { y(cur) }, y(cur + 1)],
+                covered: [0.0; 2],
+            };
+            row.drawn(ui.ctx());
+        }
         let mut next = 0;
         let gap = |ui: &mut egui::Ui, n: usize| {
             if n > 0 {
@@ -659,6 +670,7 @@ impl App {
             );
             if ui.input(|x| x.pointer.any_pressed()) && ui.rect_contains_pointer(row) {
                 clicked_row = Some(i);
+                pressed = true;
             }
             let mut x = row.left() + MARGIN;
             for (k, &f) in cols.iter().enumerate() {
@@ -1018,6 +1030,10 @@ impl App {
             self.dirty = true;
         }
         if let Some(i) = clicked_row.filter(|i| *i != cur) {
+            if pressed {
+                let of = (self.layout, crate::View::Table, found[i], i);
+                self.row_in_sight(ui.ctx(), of);
+            }
             self.go_to(i);
         }
         if let Some(a) = action {
