@@ -416,6 +416,59 @@ fn a_lists_header_and_footer_stay() {
     }
 }
 
+/// New Record in Table view: the new row comes into sight, and typing goes
+/// into its first column that takes text, whatever the tab order, past
+/// checkboxes and radio buttons.
+#[test]
+fn a_new_record_in_a_table_is_typed_in() {
+    for (display, x) in [(0, 220.0), (3, 55.0), (4, 55.0)] {
+        let (mut app, i) = big(200, 0);
+        place(&mut app, (i.big.1, i.total), 0.0);
+        place(&mut app, (i.big.1, i.name), 110.0);
+        let o = place(&mut app, (i.big.1, i.amount), x);
+        (o.display, o.value_list) = (display, Some(i.list));
+        let l = app.layout;
+        let l = &mut app.doc.as_mut().unwrap().layouts[l];
+        l.tab_order = l.objects.iter().rev().map(|o| o.id).collect();
+        let mut h = shown_as(app, View::Table);
+        h.run_steps(4);
+        for (n, new) in ["Ada", "Eli"].into_iter().enumerate() {
+            h.state_mut().new_record();
+            h.run_steps(4);
+            h.event(egui::Event::Text(new.into()));
+            h.run_steps(2);
+            let db = &h.state().doc.as_ref().unwrap().db;
+            assert_eq!(db.field_text(i.big.0, 200 + n, i.name, 1), new);
+            assert!(drawn(&h).iter().any(|t| t.0 == new));
+        }
+    }
+}
+
+/// With a picture in the first column, New Record enters its cell, and Tab
+/// goes on to the next.
+#[test]
+fn a_new_record_in_a_table_enters_a_picture() {
+    let (mut app, i) = big(3, 0);
+    let d = app.doc.as_mut().unwrap();
+    let photo = FieldSpec::new("Photo", DataType::Container);
+    let photo = d.db.add_field(&mut d.file, i.big.0, &photo).unwrap();
+    place(&mut app, (i.big.1, i.name), 110.0);
+    place(&mut app, (i.big.1, photo), 0.0);
+    let mut h = shown_as(app, View::Table);
+    h.run_steps(4);
+    h.state_mut().new_record();
+    h.run_steps(4);
+    let cell = Some((i.big.0, 3, photo, 1));
+    assert_eq!(crate::container::active(&h.ctx), cell);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(crate::container::active(&h.ctx), None);
+    h.event(egui::Event::Text("Ada".into()));
+    h.run_steps(2);
+    let db = &h.state().doc.as_ref().unwrap().db;
+    assert_eq!(db.field_text(i.big.0, 3, i.name, 1), "Ada");
+}
+
 /// FND-06 §2.3: a summary field shows its value over the found set and
 /// takes no typing, in a form and in a table; it is not summed again on
 /// each frame.
@@ -711,8 +764,10 @@ fn a_tables_cells_conceal() {
 fn a_table_follows_the_object_in_front() {
     use fmp12::layouts::field_flags::CONCEALED;
     let dots = "\u{2022}".repeat(8);
-    // An edit box, a drop-down list, a pop-up menu.
-    for (display, hidden) in [0, 1, 2].into_iter().flat_map(|d| [(d, true), (d, false)]) {
+    // An edit box, a drop-down list, a pop-up menu, checkboxes, radio buttons
+    // and a calendar.
+    let styles = [0, 1, 2, 3, 4, 6].into_iter();
+    for (display, hidden) in styles.flat_map(|d| [(d, true), (d, false)]) {
         let (mut app, i) = big(1, 0);
         // From the front to the back.
         for concealed in [hidden, !hidden] {

@@ -60,6 +60,10 @@ All notable changes to BaseCraft are listed here. The format follows
   FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#35).
 - **On a Mac, Command-Q and the other ways of quitting lost what was not saved.** They now save or ask
   first. Thank you to [@rhaksw](https://github.com/rhaksw) (#34).
+- In Table View, New Record puts the cursor in the first column that can be typed in; what was typed went
+  nowhere. Thank you to [@rhaksw](https://github.com/rhaksw) (#38).
+- In Table View, a field's checkboxes, radio buttons and drop-down calendar work in its column. Thank
+  you to [@rhaksw](https://github.com/rhaksw) (#40).
 - Table View shows the columns in the order and widths kept in the file, with its row and heading
   heights, on screen and on paper. Thank you to [@rhaksw](https://github.com/rhaksw) (#36).
 - On a Mac, the menus show the Mac's own keys, and Control or Command with the up and down arrows work as

@@ -128,25 +128,28 @@ fn shows(d: &Doc, field: (u32, u32)) -> impl Fn(&LayoutObject) -> bool {
     }
 }
 
-/// Whether `layout` conceals `field`: its column then shows bullets too. Of
-/// a field on the layout twice, the object in front decides, as for its
-/// list below (FileMaker Pro 26).
-fn concealed(d: &Doc, layout: &Layout, field: (u32, u32)) -> bool {
+/// The object of `field` on `layout` its column looks and works like: of a
+/// field there twice, the one in front (FileMaker Pro 26).
+fn front<'a>(d: &Doc, layout: &'a Layout, field: (u32, u32)) -> Option<&'a LayoutObject> {
     let shows = shows(d, field);
-    let front = layout.objects.iter().find(|o| shows(o));
-    front.is_some_and(controls::concealed)
+    layout.objects.iter().find(|o| shows(o))
 }
 
-/// `field` on `layout` where it is a drop-down list or a pop-up menu, as its
-/// column then is too (LAY-15): the object, and its value list.
+/// Whether `layout` conceals `field`: its column then shows bullets too.
+fn concealed(d: &Doc, layout: &Layout, field: (u32, u32)) -> bool {
+    front(d, layout, field).is_some_and(controls::concealed)
+}
+
+/// `field` on `layout` where it is a drop-down list, a pop-up menu,
+/// checkboxes or radio buttons, as its column then is too (LAY-15): the
+/// object, and its value list.
 fn column_list<'a>(
     d: &Doc,
     layout: &'a Layout,
     field: (u32, u32),
 ) -> Option<(&'a LayoutObject, u32)> {
-    let shows = shows(d, field);
-    let o = layout.objects.iter().find(|o| shows(o))?;
-    matches!(o.display, 1 | 2).then_some((o, o.value_list?))
+    let o = front(d, layout, field)?;
+    matches!(o.display, 1..=4).then_some((o, o.value_list?))
 }
 
 /// The portals' fields of other tables than `t`: (occurrence, field,
@@ -598,12 +601,15 @@ impl App {
         let lists: Vec<_> = (cols.iter())
             .map(|f| column_list(d, layout, (layout_to, *f)))
             .collect();
+        let calendars: Vec<_> = (cols.iter())
+            .map(|f| front(d, layout, (layout_to, *f)).filter(|o| o.display == 6))
+            .collect();
         let holds_file = |f: &u32| {
             let field = d.db.table(t).and_then(|x| x.field(*f));
             field.is_some_and(|x| x.data_type == DataType::Container)
         };
         let files: Vec<bool> = cols.iter().map(holds_file).collect();
-        let lang = crate::file_language(d);
+        let (lang, loc) = (crate::file_language(d), d.db.locale.clone());
         // LAY-15 §2.4: after a pick, the next cell, as Tab goes.
         if controls::leaving(ui.ctx()).is_some() {
             ui.memory_mut(|m| m.move_focus(egui::FocusDirection::Next));
@@ -668,7 +674,14 @@ impl App {
             // The entered row is the current one, found without a search.
             (found.get(cur).is_some_and(|r| cell(*r))).then_some(cur)
         };
-        if let Some(i) = entered.filter(|i| !rows.contains(i)) {
+        // New Record enters the row's first cell that can be entered, a
+        // picture's too (as FileMaker Pro 26).
+        let first = ui.data_mut(|d| d.remove_temp::<u64>(crate::find_focus_id()));
+        let mut enter = first == Some(0) && cur < found.len();
+        if let Some(i) = entered
+            .or(enter.then_some(cur))
+            .filter(|i| !rows.contains(i))
+        {
             rows.push(i);
             rows.sort_unstable();
         }
@@ -705,8 +718,8 @@ impl App {
                 clicked_row = Some(i);
                 pressed = true;
             }
-            // Lists and menus show their arrow in the row being edited only
-            // (FileMaker Pro 26).
+            // Lists, menus and calendars show their arrow or icon in the row
+            // being edited only (FileMaker Pro 26).
             let arrows = entered == Some(i);
             let mut x = row.left() + MARGIN;
             for (k, &f) in cols.iter().enumerate() {
@@ -729,6 +742,11 @@ impl App {
                     let target = (t, rec, f, 1);
                     let folder = d.path.as_deref().and_then(std::path::Path::parent);
                     if !is_calc {
+                        let open = i == cur && d.db.can_edit_field(t, rec, f);
+                        if open && std::mem::take(&mut enter) {
+                            let id = container::id(ui, target);
+                            ui.memory_mut(|m| m.request_focus(id));
+                        }
                         // The row is taken once, or a key that goes to
                         // another record would be undone.
                         container::enter(ui, target, |ev| {
@@ -782,6 +800,16 @@ impl App {
                 // settings), and a refused entry shows the same alert.
                 let sys_loc = crate::system_type(&d.db, t, f).map(|x| (x, d.db.locale.clone()));
                 let edit_id = ui.scope_id().with(("cell", rec, f));
+                let set = lists[k].is_some_and(|(o, _)| o.display > 2);
+                if i == cur && !set && std::mem::take(&mut enter) {
+                    let menu = lists[k].is_some_and(|(o, _)| o.display == 2);
+                    let id = if menu {
+                        controls::pop_button(edit_id)
+                    } else {
+                        edit_id
+                    };
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
                 let refusing = crate::refusing(ui, edit_id);
                 let prohibited = d.db.entry_prohibited(t, f);
                 let more = lists[k].map(|(o, _)| {
@@ -789,26 +817,39 @@ impl App {
                     (more, o.field_flags)
                 });
                 let more = more.unwrap_or_default();
-                // LAY-15 §2.7: a pop-up menu fills its cell.
-                if let Some((o, vl)) = lists[k].filter(|(o, _)| o.display == 2)
+                // LAY-15 §2.7: a pop-up menu fills its cell, and so do
+                // checkboxes and radio buttons.
+                if let Some((o, vl)) = lists[k].filter(|(o, _)| o.display > 1)
                     && let Some(lk) = look(Some(f))
                 {
-                    let open = controls::pop_open(ui.ctx(), edit_id);
+                    let open = set || controls::pop_open(ui.ctx(), edit_id);
                     let items = if open || d.db.shows_second_only(vl) {
                         d.list_items(vl, Some((layout_to, rec)))
                     } else {
                         Default::default()
                     };
                     let was = d.db.field_text(t, rec, f, 1);
-                    let arrow = arrows && o.field_flags & field_flags::ARROW != 0;
-                    let at = (edit_id, cell, arrow, open);
-                    let (r, pick) = controls::pop_up(ui, lk, at, (&items, &was), &more.0);
-                    if r.gained_focus() {
+                    let (entered, pick) = if set {
+                        let other = o.field_flags & field_flags::OTHER != 0;
+                        let other = other.then_some(edit_id);
+                        // (Of its own, not to push the next row.)
+                        let own = egui::UiBuilder::new().id_salt(edit_id).max_rect(cell);
+                        let own = &mut ui.new_child(own);
+                        let v =
+                            controls::value_set(own, lk, cell, o.display, &items.0, &was, other);
+                        (v.is_some(), v.map(controls::Pick::Value))
+                    } else {
+                        let arrow = arrows && o.field_flags & field_flags::ARROW != 0;
+                        let at = (edit_id, cell, arrow, open);
+                        let (r, pick) = controls::pop_up(ui, lk, at, (&items, &was), &more.0);
+                        (r.gained_focus(), pick)
+                    };
+                    if entered {
                         clicked_row = Some(i);
                         container::leave(ui.ctx());
                     }
                     let other = controls::dialog(ui.ctx(), edit_id, controls::Ask::Other, "");
-                    let mut v = other.map(|v| controls::with_other(2, &was, &items.0, &v));
+                    let mut v = other.map(|v| controls::with_other(o.display, &was, &items.0, &v));
                     match pick {
                         Some(controls::Pick::Value(x)) => v = Some(x),
                         Some(controls::Pick::Ask(a)) => crate::ask(ui.ctx(), edit_id, a, &was),
@@ -913,11 +954,11 @@ impl App {
                 // (egui says so of a read-only text too.)
                 let mut changed = r.changed() && !prohibited;
                 let typed = changed;
+                let form = |v: &String| match &sys_loc {
+                    Some((ty, loc)) if held.is_some() => crate::system_form(v, *ty, loc),
+                    _ => v.clone(),
+                };
                 if let Some((list, auto)) = &drop {
-                    let form = |v: &String| match &sys_loc {
-                        Some((ty, loc)) if held.is_some() => crate::system_form(v, *ty, loc),
-                        _ => v.clone(),
-                    };
                     let at = (edit_id, cell, more.1, arrows);
                     let (list, keys) = ((list, *auto && !prohibited), (&keys[..], lang));
                     let of = ((t, rec, f), &mut *s);
@@ -940,9 +981,26 @@ impl App {
                     crate::editing::record(ui.ctx(), (t, rec, f), typed_from, after);
                 }
                 let mut left = r.lost_focus() && !refusing;
+                let mut read = !calc::functions::use_system_formats().0;
+                let mut day = None;
+                if let Some(o) = calendars[k] {
+                    let icon = arrows && o.field_flags & field_flags::ARROW != 0;
+                    let icon = icon.then_some((ui.painter(), rgb(0x282828)));
+                    let at = (edit_id, cell, r.has_focus());
+                    let loc = (&loc, held.is_some());
+                    day = crate::after_calendar(ui, at, icon, s, loc, form, prohibited);
+                    left |= day.is_some();
+                    changed |= day.is_some();
+                }
                 let edit = (edit_id, (t, rec, f), focused, refusing);
                 let edit_before =
                     crate::system_edit_end(ui, edit, s, held, &mut left, &mut changed);
+                if edit_before.is_some() {
+                    read = day.is_none();
+                    if let Some(v) = day {
+                        *s = v;
+                    }
+                }
                 if r.gained_focus() {
                     clicked_row = Some(i);
                     container::leave(ui.ctx());
@@ -963,7 +1021,6 @@ impl App {
                     crate::typed(ui.ctx(), t, &mut dirty);
                     d.db.touch(t, rec);
                 }
-                let read = !calc::functions::use_system_formats().0 || edit_before.is_some();
                 let state = (changed, left, read, refusing);
                 let edit = (edit_id, edit_before, Some(was), sys_loc.as_ref());
                 crate::commit_entry(ui.ctx(), &mut d.db, (t, rec, f), state, edit);
