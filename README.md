@@ -4,6 +4,8 @@
 
 <h1 align="center">BaseCraft</h1>
 
+> **⚠️ Version 0.1.3 and earlier: saving a record you have edited can change the stored results of its number, date and time calculations, and erases those your account may not see.** Work on a copy until the next version.
+
 > **⚠️ Do not save FileMaker files that contain pictures or other files with BaseCraft 0.1.2 or earlier, or with the web version before 30 December 2026.** In a table where FileMaker has numbered an embedded container 128 or higher, saving removes that container's content without a message. If you have saved such a file, go back to a copy made before. Version 0.1.3 fixes this.
 
 <p align="center">
