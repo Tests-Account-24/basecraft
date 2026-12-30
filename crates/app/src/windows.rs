@@ -283,8 +283,8 @@ impl Row {
     }
 
     /// The offset that shows the row, from `offset`, in a window `page`
-    /// high at a zoom of `z`: the same if it is in sight.
-    // 🔸 How far FileMaker scrolls was not seen: here, no more than it takes.
+    /// high at a zoom of `z`: the same if it is in sight, else no further
+    /// than it takes (FileMaker 26).
     pub fn in_sight(&self, offset: f32, page: f32, z: f32) -> f32 {
         let [top, bottom] = [self.y[0] - self.covered[0], self.y[1] + self.covered[1]];
         offset.max(bottom * z - page).min(top * z).max(0.0)

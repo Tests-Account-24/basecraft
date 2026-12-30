@@ -2843,17 +2843,32 @@ impl App {
         }
     }
 
-    /// The window has the row `of` in sight ([`windows::Row`]): gives the
-    /// one it had. A click on a row counts, which does not scroll: the row
-    /// drawn in this frame was the one before.
-    fn row_in_sight(&self, ctx: &egui::Context, of: windows::RowOf) -> Option<windows::RowOf> {
+    /// The window has the row `of` in sight ([`windows::Row`]), or drew
+    /// none: gives the one it had.
+    fn row_in_sight(
+        &self,
+        ctx: &egui::Context,
+        of: Option<windows::RowOf>,
+    ) -> Option<windows::RowOf> {
         let id = windows::body_scroll_id(self.wins.file, &self.front_name()).with("row");
-        windows::Row::take(ctx);
         ctx.data_mut(|d| {
-            let last = d.get_temp(id);
-            d.insert_temp(id, of);
+            let last = d.remove_temp(id);
+            if let Some(of) = of {
+                d.insert_temp(id, of);
+            }
             last
         })
+    }
+
+    /// A click makes the row `of` the current one where it is, even cut by
+    /// the window's edge. The row drawn in this frame was the one before.
+    fn row_clicked(&self, ctx: &egui::Context, of: windows::RowOf) {
+        self.row_in_sight(ctx, Some(of));
+        let row = windows::Row {
+            of,
+            ..Default::default()
+        };
+        row.drawn(ctx);
     }
 
     /// The first field of the current layout's tab order, 0 without one.
@@ -4127,7 +4142,7 @@ impl App {
         doc.db.windows.drawn.clear();
         if let Some(i) = clicked_row.filter(|i| *i != pos) {
             if let Some((_, rec)) = pressed.filter(|p| p.0 == i) {
-                self.row_in_sight(ui.ctx(), (self.layout, view, rec, i));
+                self.row_clicked(ui.ctx(), (self.layout, view, rec, i));
             }
             self.go_to(i);
         }
@@ -7380,6 +7395,7 @@ impl App {
                 fmclip::layout_keys(ds, d, &ctx, &mut self.error);
                 ds.keys(&ctx);
             }
+            self.row_in_sight(&ctx, None);
             return;
         }
         if self.doc.is_none() {
@@ -7494,9 +7510,12 @@ impl App {
             .map(f64::from);
             ctx.data_mut(|d| d.insert_temp(seen, now));
             // List and Table view: a record made current comes into sight,
-            // unless a script has just scrolled the window.
-            if let Some(row) = windows::Row::take(&ctx) {
-                let last = self.row_in_sight(&ctx, row.of);
+            // unless a script has just scrolled the window. So does the
+            // current one, back from Form view, another mode or a layout
+            // without rows.
+            let row = windows::Row::take(&ctx);
+            let last = self.row_in_sight(&ctx, row.map(|r| r.of));
+            if let Some(row) = row {
                 let [o, p, _] = now.map(|x| x as f32);
                 let to = row.in_sight(o, p, self.zoom_scale());
                 if last != Some(row.of) && step.is_none() && to != o {

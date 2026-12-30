@@ -1035,7 +1035,7 @@ impl App {
         if let Some(i) = clicked_row.filter(|i| *i != cur) {
             if pressed {
                 let of = (self.layout, crate::View::Table, found[i], i);
-                self.row_in_sight(ui.ctx(), of);
+                self.row_clicked(ui.ctx(), of);
             }
             self.go_to(i);
         }
