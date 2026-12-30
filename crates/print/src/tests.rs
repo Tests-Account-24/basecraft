@@ -1595,6 +1595,56 @@ fn p07_name_form_merge_field_stays_literal() {
     }
 }
 
+/// Claris, "Placing merge fields on a layout": an empty merge field that is
+/// by itself on its line leaves no blank line, such as a label's second
+/// address line. The lines below move up and keep their own alignment. A
+/// line left blank in the layout stays, and one that holds a space.
+#[test]
+fn an_empty_merge_field_leaves_no_blank_line() {
+    use fmstore::styled::{ParaStyle, align, encode_runs};
+    let paper = Paper::letter();
+    // A label's lines as printed, each with its top and alignment; the last
+    // one, from character `right` on, is aligned right.
+    let label = |text: &str, city: &str, right: Option<u32>| {
+        let mut db = db(&[("Ada", city, "5")]);
+        let mut o = obj(20, 0.0, 0.0, None, Some(text));
+        o.bounds.bottom = 100.0;
+        if let Some(from) = right {
+            let own = ParaStyle::new(0, 1.0, align::LEFT);
+            let mut last = own;
+            last.set_align(align::RIGHT);
+            o.text_runs = vec![(2, encode_runs(&[(0, own.0), (from, last.0)]))];
+        }
+        let l = &mut db.layouts[0];
+        l.parts = vec![part(part::BODY, 0.0, 100.0)];
+        l.objects = vec![o];
+        let o = PrintOptions::default();
+        let (out, _, _) = drawn(&db, &Charts::new(), 1, &[0], &[], &paper, &o).unwrap();
+        let shapes = out.pages[0].groups.iter().flat_map(|g| &g.shapes);
+        let lines = shapes.filter_map(|s| match s {
+            Shape::Block(b) => {
+                let text: String = b.runs.iter().map(|r| r.text.as_str()).collect();
+                Some((text, b.bounds.top, format!("{:?}", b.align)))
+            }
+            _ => None,
+        });
+        lines.collect::<Vec<_>>()
+    };
+    let (three, two) = ("<<Name>>\r<<City>>\r<<Amount>>", "<<Name>>\r<<Amount>>");
+    let full = label(three, "Paris", None);
+    let texts: Vec<_> = full.iter().map(|l| l.0.as_str()).collect();
+    assert_eq!(texts, ["Ada", "Paris", "5"]);
+    for (long, short) in [(None, None), (Some(18), Some(9))] {
+        let closed = label(three, "", long);
+        assert_eq!(closed, label(two, "", short));
+        assert_eq!(closed[1].2, if long.is_some() { "Right" } else { "Left" });
+    }
+    for blank in ["", " ", " <<City>>"] {
+        let text = format!("<<Name>>\r{blank}\r<<Amount>>");
+        assert_eq!(label(&text, "", None).last(), full.last(), "{blank:?}");
+    }
+}
+
 /// The text blocks of the first page: (text, bounds, colour).
 fn blocks(out: &Out) -> Vec<(String, PdfBounds, [f64; 3])> {
     out.pages[0]

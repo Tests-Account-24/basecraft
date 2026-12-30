@@ -1219,6 +1219,67 @@ pub fn styled_pieces<'a>(text: &'a str, runs: &[(usize, CharStyle)]) -> Vec<(&'a
     out
 }
 
+/// A line to draw of a text object: its paragraph's number in the stored
+/// text, and its words with their style.
+pub type FilledLine = (usize, Vec<(String, CharStyle)>);
+
+/// The lines of `text` ([`styled_pieces`]), its merge fields filled in by
+/// `f`. A paragraph that holds something in the layout and comes out empty
+/// is left out: FileMaker removes the line of an empty merge field that is
+/// by itself on it, such as a label's second address line (Claris, "Placing
+/// merge fields on a layout"), of several with nothing between them and of
+/// an empty variable (FileMaker Pro 26.0.1). A line left blank in the layout
+/// stays.
+// 🔸 A layout calculation that comes out empty goes the same way here: not
+// seen in FileMaker.
+pub fn filled_lines(
+    text: &str,
+    runs: &[(usize, CharStyle)],
+    f: impl Fn(&str) -> String,
+) -> Vec<FilledLine> {
+    let mut paragraphs = vec![Vec::new()];
+    for (piece, style) in styled_pieces(text, runs) {
+        for (i, s) in piece.split(['\r', '\n']).enumerate() {
+            if i > 0 {
+                paragraphs.push(Vec::new());
+            }
+            if let Some(p) = paragraphs.last_mut() {
+                p.push((s, style));
+            }
+        }
+    }
+    let mut lines: Vec<FilledLine> = Vec::new();
+    for (n, pieces) in paragraphs.into_iter().enumerate() {
+        let first = lines.len();
+        let (mut held, mut empty) = (false, true);
+        lines.push((n, Vec::new()));
+        for (s, style) in pieces {
+            let words = f(s);
+            held |= !s.is_empty();
+            empty &= words.is_empty();
+            for (i, s) in words.split(['\r', '\n']).enumerate() {
+                if i > 0 {
+                    lines.push((n, Vec::new()));
+                }
+                if let Some(l) = lines.last_mut() {
+                    l.1.push((s.to_string(), style));
+                }
+            }
+        }
+        if held && empty {
+            lines.truncate(first);
+        }
+    }
+    lines
+}
+
+/// [`filled_lines`] of a text in one style.
+pub fn filled(text: &str, f: impl Fn(&str) -> String) -> String {
+    let lines = filled_lines(text, &[], f).into_iter();
+    let words = lines.map(|l| l.1.into_iter().map(|p| p.0).collect::<String>());
+    words.collect::<Vec<_>>().join("\r")
+}
+
 /// Alignment of each paragraph (`\r`-separated) of `text` from its
 /// paragraph runs: 0 = the object's own.
 pub fn paragraph_aligns(text: &str, runs: &[(usize, u8)]) -> Vec<u8> {

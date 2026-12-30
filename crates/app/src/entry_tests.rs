@@ -5001,6 +5001,56 @@ fn a_merged_date_is_in_the_active_form() {
     assert_eq!(merged(true, "03/04/2026"), "on 03/04/2026");
 }
 
+/// An empty merge field that is by itself on its line leaves no blank line
+/// in Browse and Preview, in a plain text and in one with styles; filled in,
+/// it has its line. A line left blank in the layout stays.
+#[test]
+fn an_empty_merge_field_leaves_no_blank_line() {
+    use fmstore::styled::{ParaStyle, align, encode_runs};
+    // How far under a label's first line its last one is drawn.
+    let last = |text: &str, second: &str, styled: bool, mode: Mode| {
+        let mut app = no_portal(bills(1, 0, 1));
+        let i = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+        let [f1, f2] = ["F1", "F2"].map(|n| b.field_by_name(n).unwrap().id);
+        let b = b.id;
+        d.db.set_values(b, 0, &[(f1, second.into()), (f2, "last".into())]);
+        let l = &mut d.layouts[i];
+        l.parts.iter_mut().find(|p| p.kind == 4).unwrap().height = 120.0;
+        let o = &mut l.objects[0];
+        (o.kind, o.field, o.text) = (K::TEXT, None, Some(text.into()));
+        o.bounds.bottom = o.bounds.top + 90.0;
+        if styled {
+            let mut middle = ParaStyle::new(0, 1.0, align::LEFT);
+            middle.set_align(align::CENTER);
+            o.text_runs = vec![(2, encode_runs(&[(0, middle.0)]))];
+        }
+        let mut h = run(app);
+        h.state_mut().mode = Some(mode);
+        h.run_steps(3);
+        let y = |s: &str| {
+            let mut shapes = h.output().shapes.iter();
+            let y = shapes.find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == s => Some(t.pos.y),
+                _ => None,
+            });
+            y.unwrap_or_else(|| panic!("{s} in {text:?}"))
+        };
+        y("last") - y("B1")
+    };
+    let (three, two) = ("<<Nom>>\r<<F1>>\r<<F2>>", "<<Nom>>\r<<F2>>");
+    for mode in [Mode::Browse, Mode::Preview] {
+        for styled in [false, true] {
+            let (one, full) = (last(two, "", styled, mode), last(three, "x", styled, mode));
+            assert!(full > one * 1.5, "{mode:?} {styled}: {full} and {one}");
+            assert_eq!(last(three, "", styled, mode), one, "{mode:?} {styled}");
+            let blank = last("<<Nom>>\r\r<<F2>>", "", styled, mode);
+            assert_eq!(blank, full, "{mode:?} {styled}");
+        }
+    }
+}
+
 /// A French file's formats.
 fn french_file() -> fmp12::schema::Locale {
     fmp12::schema::Locale {

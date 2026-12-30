@@ -1892,18 +1892,7 @@ fn paint_runs(
 ) {
     use fmp12::layouts::{CharStyle, face};
     if runs.is_empty() && aligns.iter().all(|a| *a == 0) && lk.faces == 0 {
-        return out.text_wrapped(lk, r, &f(text), wrap);
-    }
-    let mut lines: Vec<Vec<(String, CharStyle)>> = vec![Vec::new()];
-    for (piece, style) in fmp12::layouts::styled_pieces(text, runs) {
-        for (i, s) in f(piece).split(['\r', '\n']).enumerate() {
-            if i > 0 {
-                lines.push(Vec::new());
-            }
-            if let Some(l) = lines.last_mut() {
-                l.push((s.to_string(), style));
-            }
-        }
+        return out.text_wrapped(lk, r, &fmp12::layouts::filled(text, f), wrap);
     }
     let size_of = |s: &CharStyle| f64::from(s.size.map_or(lk.font_size, f32::from).max(4.0));
     let face_of = |s: &CharStyle| {
@@ -1918,10 +1907,9 @@ fn paint_runs(
             .and_then(|id| look::family(&lk.fonts, id as i64))
             .or_else(|| lk.family.clone())
     };
-    let lines = lines
+    let lines = fmp12::layouts::filled_lines(text, runs, f)
         .iter()
-        .enumerate()
-        .map(|(i, line)| {
+        .map(|&(i, ref line)| {
             let size = line
                 .iter()
                 .map(|p| size_of(&p.1))
