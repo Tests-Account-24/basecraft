@@ -123,7 +123,7 @@ Bugs the journey found, fixed with it:
 | Type, commit, revert, undo | ✅ | fields; Records › Commit / Revert; Edit › Undo | |
 | Related records in a portal (creation row, delete a row) | ✅ | portal rows; Records › Delete (Ctrl+E) | Tab stays in the row; lines are validated, committed and reverted with their record |
 | Pick from a value list (pop-up, drop-down, checkboxes…) | ✅ | the field's control; in a drop-down list's open list, typing, arrows, Return or a click pick a value and go to the next field; closed, it is typed in, with auto-complete if set; « Edit… » and « Other… » in Browse and Find mode | « also display second field » shows the first field only; conditional lists (related values only) follow the record or the portal row, also before the commit |
-| Form, list and table views | ✅ | View › View as …; status toolbar | Table view reads its columns (which, their order, their widths) and its rows' height from the file; a width dragged is kept for the session |
+| Form, list and table views | ✅ | View › View as …; status toolbar | Table view reads its columns (which, their order, their widths) and its rows' height from the file; a column widened, moved (drag its heading) or hidden is kept in the file where FileMaker made a table for the layout, else until the file closes |
 | Replace Field Contents, Find/Replace | ✅ | Records › Replace Field Contents…; Edit › Find/Replace (Browse, Find, Layout) | the script step opens the same dialog when « With dialog » is on, its own choice preselected; texts and options kept for the session; Layout mode finds text objects, replaces nothing, « Search across / within » greyed; in Find mode the dialog opens but searches nothing (not observed) |
 | Import records (file, folder, XML, ODBC) | 🟡 | File › Import Records (not in Find mode) | add, update matching (each field's menu) and replace into the current table, any other table of the file or a table of another file that can be written, or add into « New Table » (named after the source, a field per column, its occurrence and layout; full access only); another FileMaker file's containers come with their files (not those kept outside it); another file's tables are greyed when that file is closed or read-only; `.xls` is refused, only `.xlsx` is read; an Excel file of several sheets has a menu to choose one |
 | Export records | ✅ | File › Export Records… (Browse) | |
@@ -262,7 +262,8 @@ Left (not bugs, or not fixed here):
 * Show All Records unsorts (FND-05 §2.4 says creation order); « sorting keeps after
   Show All » is not FileMaker's behaviour there.
 * A pattern criterion matches whole words (`*e` finds words ending in e, FND-02).
-* A Table view column's width is read from the file; dragged, it is not kept in it.
+* Table view's columns, once changed, are kept in the file only where FileMaker made a
+  table for the layout (GAPS.md, 33).
 * Sort / Export's source menu reads `Current Layout (“  Name ”)` with FileMaker
   French's spaces in English too; Export's « Output file character set: » is cut.
 * An empty portal creation row has no visual cue in Browse mode.
