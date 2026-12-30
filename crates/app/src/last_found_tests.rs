@@ -72,9 +72,13 @@ fn counter(file: &[u8]) -> u32 {
 
 /// A sort order of occurrence `to`: by City, ascending.
 fn by_city(to: u32) -> Vec<u8> {
+    city(to, false)
+}
+
+fn city(to: u32, down: bool) -> Vec<u8> {
     let to = fmstore::tables::parse_key_number(&node(to)[0]).unwrap();
     let mut b = vec![0, 0, 0, 1];
-    let e = fmstore::scripts::SortEntry::new(to, CITY, false);
+    let e = fmstore::scripts::SortEntry::new(to, CITY, down);
     e.encode(&mut b).unwrap();
     b
 }
@@ -289,17 +293,22 @@ fn a_damaged_list_is_not_followed() {
     assert_eq!(opened(&ed.finish().unwrap()), "P2* P3 P6 unsorted");
 }
 
+/// [`people`] with a second layout, Others: its id.
+fn two_layouts() -> (Vec<u8>, u32) {
+    let mut f = fmp12::File::from_bytes(people()).unwrap();
+    let mut db = Database::load(&f).unwrap();
+    let layout = db.edit_schema(&mut f, |ed| ed.new_layout(OTHERS, "Others"));
+    (f.bytes().to_vec(), layout.unwrap())
+}
+
 /// Each occurrence has its own list; the layout File Options name opens,
 /// and the file's opening script finds the records there.
 #[test]
 fn each_occurrence_opens_on_its_own_list() {
     use fmstore::file_options::{FileOptions, write_file_options};
-    let mut f = fmp12::File::from_bytes(people()).unwrap();
-    let mut db = Database::load(&f).unwrap();
-    let layout = db.edit_schema(&mut f, |ed| ed.new_layout(OTHERS, "Others"));
-    let mut f = f.bytes().to_vec();
+    let (mut f, others) = two_layouts();
     let o = FileOptions {
-        open_layout: Some(layout.unwrap()),
+        open_layout: Some(others),
         on_first_window_open: Some(90),
         ..FileOptions::default()
     };
@@ -317,6 +326,94 @@ fn each_occurrence_opens_on_its_own_list() {
     // Both are left as they were by the script.
     assert_eq!(shown(h.state_mut(), PEOPLE), "P6 P3* P2 sorted");
     assert_eq!(shown(h.state_mut(), OTHERS), "P1 P5* P6 unsorted");
+}
+
+/// Records found there before a window showed it stay found.
+#[test]
+fn a_list_replaces_no_found_set() {
+    let (mut f, _) = two_layouts();
+    leave(&mut f, OTHERS, &[1, 2, 5], true, 2);
+    let mut app = open(&f);
+    app.found.insert(Occ(OTHERS), vec![3]);
+    assert_eq!(shown(&mut app, OTHERS), "P4* unsorted");
+}
+
+/// An occurrence is sorted once a window shows it, not while the file opens,
+/// which would be slow in a large one: what changed before counts.
+#[test]
+fn a_list_waits_for_its_layout() {
+    let (mut f, _) = two_layouts();
+    leave(&mut f, PEOPLE, &[2, 3, 6], true, 3);
+    leave(&mut f, OTHERS, &[1, 2, 5], true, 5);
+    let mut h = harness_for(open(&f));
+    h.run_steps(3);
+    let app = h.state_mut();
+    let t = app.table().unwrap();
+    // P5 was the first, by its city B.
+    let db = &mut app.doc.as_mut().unwrap().db;
+    db.set_values(t, 4, &[(CITY, "Z".into())]);
+    app.delete_records(&[0]);
+    app.go_to_layout(1);
+    assert_eq!(shown(app, OTHERS), "P2 P5* sorted");
+    app.go_to_layout(0);
+    assert_eq!(shown(app, PEOPLE), "P6 P3* P2 sorted");
+}
+
+/// A script that goes there first finds the same, and leaves it so, with
+/// the order's direction.
+#[test]
+fn a_script_goes_to_a_list() {
+    use fmp12::scripts::{LayoutDest, Step, StepParams, id};
+    let (mut f, others) = two_layouts();
+    leave(&mut f, OTHERS, &[1, 2, 5], true, 2);
+    put(&mut f, OTHERS, vec![(vec![vec![10]], city(OTHERS, true))]);
+    let mut app = open(&f);
+    let seen = "Get ( FoundCount ) & \" \" & Get ( RecordNumber ) & \" \" & Get ( SortState )";
+    crate::trigger_tests::script(&mut app, 90, "seen", seen, None);
+    let home = app.doc.as_ref().unwrap().layouts[0].id;
+    let go = |l| {
+        let mut s = Step::new(id::GO_TO_LAYOUT);
+        s.params = StepParams::GoToLayout {
+            dest: LayoutDest::Layout(l),
+            animation: 0,
+        };
+        s
+    };
+    let scripts = &mut app.engine.as_mut().unwrap().scripts;
+    let steps = &mut scripts.iter_mut().find(|s| s.id == 90).unwrap().steps;
+    steps.insert(0, go(others));
+    steps.push(go(home));
+    app.pending_script = Some(90);
+    let mut h = harness_for(app);
+    h.run_steps(4);
+    assert_eq!(crate::trigger_tests::global(&h, "$$seen"), "3 2 1");
+    let app = h.state_mut();
+    assert_eq!(app.layout, 0);
+    assert_eq!(shown(app, OTHERS), "P1 P2* P5 sorted");
+    let down = [(CITY, engine::Order::Descending)];
+    assert_eq!(app.sort_of(Occ(OTHERS)), down);
+}
+
+/// Each window finds it the first time it goes there.
+#[test]
+fn each_window_goes_to_a_list() {
+    let (mut f, _) = two_layouts();
+    leave(&mut f, OTHERS, &[1, 2, 5], true, 2);
+    let mut h = harness_for(open(&f));
+    h.run_steps(3);
+    let first = h.state().front_name();
+    h.state_mut().new_window();
+    h.run_steps(4);
+    assert_ne!(h.state().front_name(), first);
+    for all in ["P1 P2* P3 P4 P5 P6 unsorted"; 2] {
+        h.state_mut().go_to_layout(1);
+        h.run_steps(3);
+        assert_eq!(shown(h.state_mut(), OTHERS), "P5 P2* P1 sorted");
+        h.state_mut().show_all();
+        assert_eq!(shown(h.state_mut(), OTHERS), all);
+        h.state_mut().select_window(&first);
+        h.run_steps(3);
+    }
 }
 
 /// An account that may not see City learns nothing of its order.
@@ -351,4 +448,16 @@ fn another_table_drops_the_list() {
     };
     assert!(!list(Some("People")).is_empty());
     assert_eq!(list(None), []);
+    // Nor does a window that had not shown it yet follow it.
+    let mut app = open(f.bytes());
+    app.open_manage_database();
+    let mut dlg = app.manage_db.take().unwrap();
+    dlg.edit(|ed| {
+        let (other, ..) = ed.add_table("Other")?;
+        ed.set_occurrence_table(OTHERS, other, "Again")
+    })
+    .unwrap();
+    app.commit_manage_database(&dlg).unwrap();
+    assert_eq!(shown(&mut app, OTHERS), "unsorted");
+    assert!(app.kept_sorts.is_empty());
 }

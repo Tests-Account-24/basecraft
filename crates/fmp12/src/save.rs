@@ -241,12 +241,18 @@ pub fn read_record_set(
     p13: &[Vec<u8>],
 ) -> Result<Option<fmstore::postings::RecordSet>, Error> {
     let items = fmstore::tree::scan_under(file, p13)?;
+    Ok(record_set(&items, p13.len()))
+}
+
+/// The same, of the items under a node `depth` deep.
+pub(crate) fn record_set(
+    items: &[fmstore::tree::Item],
+    depth: usize,
+) -> Option<fmstore::postings::RecordSet> {
     let values = items
         .iter()
-        .filter(|(k, _)| k.kind == fmstore::tree::ItemKind::Value && k.full.len() == p13.len() + 1);
-    Ok(fmstore::postings::parse_set(
-        values.map(|(k, v)| (&k.full[p13.len()], v)),
-    ))
+        .filter(|(k, _)| k.kind == fmstore::tree::ItemKind::Value && k.full.len() == depth + 1);
+    fmstore::postings::parse_set(values.map(|(k, v)| (&k.full[depth], v)))
 }
 
 /// The record ids of the set at `p13` (`[T].[13]`), the union of its
@@ -2240,7 +2246,6 @@ mod tests {
     /// ahead of their table: a save, in place or not, passes them all.
     #[test]
     fn a_save_passes_the_record_lists() {
-        use crate::graph::record_list;
         use crate::schema_edit::{Editor, FieldSpec};
         use fmstore::tree::ItemKey;
         let new = crate::schema_edit::new_file("T").unwrap();
@@ -2263,7 +2268,10 @@ mod tests {
         }
         fmstore::update::commit(&mut f, &put, Default::default()).unwrap();
         let f = File::from_bytes(f).unwrap();
-        let old = |f: &File| [129, other].map(|to| record_list(f, to, t).unwrap().old);
+        let old = |f: &File| {
+            let lists = crate::graph::record_lists(f, &[(129, t), (other, t)]);
+            [129, other].map(|to| lists[&to].old)
+        };
         assert_eq!(old(&f), [false, false]);
         for in_place in [true, false] {
             let data = [(t, [(1, [(a, "1".into())].into())].into())].into();

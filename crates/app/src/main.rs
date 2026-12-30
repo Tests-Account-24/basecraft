@@ -2516,6 +2516,10 @@ impl App {
         if let Some(id) = l.map(|l| l.id) {
             self.show_layout_id(id);
         }
+        if let Some(o) = self.window_occ() {
+            // With its current record, which what comes next may read first.
+            self.found(o);
+        }
     }
 
     /// Record `r` of table `t` was just made on occurrence `o`, whose found
@@ -2538,8 +2542,10 @@ impl App {
         }
     }
 
-    /// Occurrence `o`'s found set: every record until something changes it.
+    /// Occurrence `o`'s found set: what FileMaker left it on, else every
+    /// record until something changes it.
     fn found(&mut self, o: Occ) -> &mut Vec<usize> {
+        self.take_left(o);
         let n = self
             .doc
             .as_ref()
@@ -2561,6 +2567,8 @@ impl App {
 
     fn current_record(&mut self) -> Option<usize> {
         let o = self.occ()?;
+        // First: it may come with its current record.
+        self.found(o);
         let pos = *self.current.get(&o).unwrap_or(&0);
         self.found(o).get(pos).copied()
     }

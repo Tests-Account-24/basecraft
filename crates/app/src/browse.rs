@@ -1045,62 +1045,58 @@ impl App {
         self.last_sort.insert(o, orders(keys));
     }
 
-    /// Shows each occurrence of the file just opened as FileMaker left it
-    /// (FORMAT.md §13): the records found, still sorted, on the same current
-    /// one. Every record when none was found, or once the table changed:
-    /// BaseCraft does not write the list, and would open on it for ever.
+    /// Reads what FileMaker left each occurrence of the file just opened on
+    /// (FORMAT.md §13). The window follows it once it shows the occurrence
+    /// ([`Self::take_left`]): with all of them sorted here, a large file
+    /// would be slow to open.
     pub(crate) fn restore_lists(&mut self) {
         let Some(d) = &self.doc else { return };
-        for oc in &d.db.occurrences {
-            let (o, to) = (crate::Occ(oc.id), oc.id);
-            // None for another file's table, not open yet.
-            let Some(t) = d.db.table_of(to) else { continue };
-            let ids: Vec<u32> = t.records.iter().map(|r| r.id).collect();
-            let Some(mut l) = fmp12::graph::record_list(&d.file, to, t.id) else {
-                continue;
-            };
-            let mut found: Vec<usize> = (0..ids.len()).collect();
-            if !l.old && ids.iter().any(|id| l.found.contains(id)) {
-                found.retain(|r| l.found.contains(&ids[*r]));
-            }
-            // A field deleted since sorts nothing (FileMaker keeps the old
-            // order until the next sort).
-            l.sort.retain(|k| {
-                let t = d.db.table_of(k.to);
-                t.is_some_and(|t| t.field(k.field).is_some())
-            });
-            let sorted = l.sorted && !l.sort.is_empty();
-            if sorted {
-                engine::sort_stored(&d.db, to, &mut found, &l.sort, l.blank_last);
-            }
-            // The first one when the current record was deleted since.
-            let at = found.iter().position(|r| Some(ids[*r]) == l.current);
-            let at = at.unwrap_or(0);
-            let field = |k: &SortKey| match k.to == to {
-                true => k.field,
-                false => engine::related_key(k.to, k.field),
-            };
-            let keys: Vec<Key> = l.sort.iter().map(|k| (field(k), k.order)).collect();
-            if sorted {
+        // None for another file's table, not open yet.
+        let of = d.db.occurrences.iter();
+        let of = of.filter_map(|oc| Some((oc.id, d.db.table_of(oc.id)?.id)));
+        let of: Vec<_> = of.collect();
+        let mut left = BTreeMap::new();
+        for (to, mut l) in fmp12::graph::record_lists(&d.file, &of) {
+            l.sort = script::keys_left(&d.db, &l.sort);
+            // An order by a summary field or in a language is not kept: the
+            // dialog's keys do not hold them.
+            let plain = |k: &SortKey| k.summary.is_none() && k.language == 0;
+            l.keep &= l.sort.iter().all(plain);
+            let keys = l.sort.iter().map(|k| (script::list_key(to, k), k.order));
+            let keys: Vec<Key> = keys.collect();
+            let o = crate::Occ(to);
+            if l.sorted {
                 self.last_sort.insert(o, orders(&keys));
             }
-            // No entry is every record, unsorted, the first one current.
-            if sorted || at > 0 || found.len() < ids.len() {
-                self.found.insert(o, found);
-                self.current.insert(o, at);
-                self.sorted.insert(o, sorted);
-            }
+            // Else as without a list: every record, unsorted, the first one
+            // current.
+            let says = l.sorted || l.current.is_some() || !l.found.is_empty();
             if !keys.is_empty() {
-                // An order by a summary field or in a language is not kept:
-                // the dialog's keys do not hold them.
-                let plain = |k: &SortKey| k.summary.is_none() && k.language == 0;
                 let kept = Kept {
                     keys,
                     blank_last: l.blank_last,
-                    keep: l.keep && l.sort.iter().all(plain),
+                    keep: l.keep,
                 };
                 self.kept_sorts.insert(o, kept);
             }
+            if says {
+                left.insert(to, l.into());
+            }
+        }
+        self.win.left_on = left.into();
+    }
+
+    /// The first time the window shows occurrence `o`, what FileMaker left
+    /// it on is its found set, unless it has one already.
+    pub(crate) fn take_left(&mut self, o: crate::Occ) {
+        if let Some(l) = self.win.take_left(o.0)
+            && !self.found.contains_key(&o)
+            && let Some(d) = &self.doc
+            && let Some(s) = script::FoundState::left(&d.db, o.0, &l)
+        {
+            self.current.insert(o, s.current);
+            self.sorted.insert(o, s.sorted);
+            self.found.insert(o, s.found.into_inner());
         }
     }
 

@@ -2140,13 +2140,14 @@ nothing in the file tells the formats of those values: it is read as en-US.
   one too (a record another program added since is hidden until Show All
   Records). It rewrites the list only when something else in the file changed.
 
-  BaseCraft opens a file on the list as well (`fmp12::graph::record_list`,
-  sorting again by key 10), but does not write it, except that an occurrence
-  given another table loses it. So it shows only the records found while the
-  table is as FileMaker left it, and every record once the table's change
-  counter is ahead of the list's. As a list can be ahead, a save by BaseCraft
-  raises the table's counter past those of all its lists. The sort order and
-  the current record hide nothing, and are followed either way.
+  BaseCraft opens a file on the list as well (`fmp12::graph::record_lists`,
+  sorting again by key 10 once a window shows the occurrence), but does not
+  write it, except that an occurrence given another table loses it. So it
+  shows only the records found while the table is as FileMaker left it, and
+  every record once the table's change counter is ahead of the list's. As a
+  list can be ahead, a save by BaseCraft raises the table's counter past
+  those of all its lists. The sort order and the current record hide nothing,
+  and are followed either way.
 
 **Id sets** (REC-01 v1.2 §2.3, REC-03a §2.2; also the postings of an
 index): any number of entries, in key order, never overlapping. Each is
