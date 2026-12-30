@@ -841,10 +841,10 @@ fn the_current_record_comes_into_sight() {
             h.state_mut().go_to(to);
             h.run_steps(4);
             assert!(has(&h, to), "{case}, record {to}: {:?}", whole(&h));
+            // The headings stay.
+            let heading = whole(&h).contains(&"Name".to_string());
+            assert_eq!(heading, view == View::Table, "{case}: {:?}", whole(&h));
         }
-        // The headings come with the first row.
-        let heading = whole(&h).contains(&"Name".to_string());
-        assert_eq!(heading, view == View::Table, "{case}: {:?}", whole(&h));
         // A click in the margin of a row that the window's bottom cuts, or
         // the footer.
         h.state_mut().go_to(100);
@@ -927,6 +927,37 @@ fn the_current_record_comes_back_into_sight() {
         }
     }
     assert!(lost.is_empty(), "{lost:#?}");
+}
+
+/// Table view's headings stay in place while the rows scroll under them:
+/// no row is drawn over a heading, and a click there is on the heading.
+#[test]
+fn a_tables_headings_stay() {
+    let (mut app, i) = big(200, 0);
+    place(&mut app, (i.big.1, i.name), 0.0);
+    place(&mut app, (i.big.1, i.amount), 110.0);
+    let mut h = shown_as(app, View::Table);
+    h.run_steps(3);
+    let title = |h: &Harness<'_, App>| h.get_by_label("Name").rect();
+    let at = title(&h);
+    // Two rows and a half: the third is cut by the headings.
+    crate::entry_tests::wheel(&mut h, at.center(), -55.0);
+    assert_eq!(title(&h), at);
+    let rows: Vec<_> = (h.output().shapes.iter())
+        .filter(|c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text().starts_with('r')))
+        .map(|c| c.clip_rect.intersect(c.shape.visual_bounding_rect()))
+        .collect();
+    assert!(!names(&h).contains(&"r1".into()), "{:?}", names(&h));
+    assert!(
+        rows.iter().all(|r| !r.intersects(at.shrink(1.0))),
+        "{rows:?}"
+    );
+
+    crate::design_kittests::click_at(&mut h, at.center());
+    h.run_steps(2);
+    let sorted = drawn(&h).into_iter().any(|t| t.0 == "Name \u{25B2}");
+    let record = *h.state().current.values().next().unwrap();
+    assert_eq!((sorted, record), (true, 0));
 }
 
 /// Enter Preview Mode counts the pages Preview shows: in Table view the

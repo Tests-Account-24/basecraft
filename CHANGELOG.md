@@ -22,6 +22,13 @@ All notable changes to BaseCraft are listed here. The format follows
   comment, and the paste message says so.
 - Every `{{symbol}}` on a layout is recognised, in the interface's language.
 - Adding a container keeps the index entry of an external file that could not be read.
+- **Closing BaseCraft while its window is minimized lost the text being typed in a record and the unsaved
+  layout changes.** It now saves or asks, as the close box does. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#26).
+- In Table View, the column headings stay in place while the rows scroll. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#29).
+- A file without a page setup prints on the usual paper of the computer's region: Letter in the US and
+  13 other regions, A4 elsewhere. Thank you to [@rhaksw](https://github.com/rhaksw) (#32).
 - Insert › Picture or File and Export Field Contents act on the container of the current record, not of
   the one you had left. Thank you to [@rhaksw](https://github.com/rhaksw) (#24).
 - In Table View, drop-down lists and pop-up menus show their arrow only in the row being edited. Thank

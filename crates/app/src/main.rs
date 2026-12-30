@@ -922,8 +922,7 @@ impl App {
                     .flatten()
                     .is_some_and(|o| o.flags.hide_toolbars);
                 let page_setup = fmstore::file_options::read_page_setup(file.bytes())
-                    .map(|c| print::PageSetup::stored(&c))
-                    .unwrap_or_default();
+                    .map_or_else(print::PageSetup::usual, |c| print::PageSetup::stored(&c));
                 let win = script::Window {
                     name: name.clone(),
                     ..Default::default()
@@ -6932,14 +6931,24 @@ fn hide_password_text(ctx: &egui::Context, id: egui::Id, len: usize) {
     }
 }
 impl eframe::App for App {
+    /// Quitting: everything is written first, or asked about. Not in
+    /// [`Self::ui`], which does not run while the window is minimized.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        let window = ctx.input(|i| i.viewport().clone());
+        if !window.close_requested() || self.quit() {
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        // What is asked has to be seen.
+        if window.visible() == Some(false) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         windows::begin_frame(ui.ctx());
         windows::list_files(self);
-        // Quitting: everything is written first, or asked about.
-        if ui.input(|i| i.viewport().close_requested()) && !self.quit() {
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        }
         self.file_frame(ui);
         self.run_with_open_files(ui.ctx());
         // Quitting, an alert came first: what is left is asked about.
@@ -7653,6 +7662,7 @@ fn main() -> eframe::Result {
         print(why);
     }));
     calc::functions::read_system_locale();
+    print::set_region(calc::functions::computer_region().as_deref());
     let mut app = App::default();
     let start = prefs::get();
     script_ui::clear_old_prints(&std::env::temp_dir());

@@ -96,9 +96,30 @@ pub const PAPER_SIZES: [(&str, &str, f64, f64); 9] = [
     ("Tabloïd", "Tabloid", 792.0, 1224.0),
 ];
 
+/// The regions whose usual paper is Letter (Unicode's CLDR); A4 elsewhere.
+const LETTER_REGIONS: [&str; 14] = [
+    "BZ", "CA", "CL", "CO", "CR", "GT", "MX", "NI", "PA", "PH", "PR", "SV", "US", "VE",
+];
+
+thread_local! {
+    /// The setup of a file that stores none ([`set_region`]).
+    static USUAL: std::cell::Cell<PageSetup> = std::cell::Cell::default();
+}
+
+/// The computer's region (`US`), set by the host for its thread: a file
+/// that stores no page setup is laid out on its usual paper. A4 until set,
+/// or when it is not known.
+pub fn set_region(region: Option<&str>) {
+    let letter = region.is_some_and(|r| LETTER_REGIONS.contains(&r));
+    USUAL.set(PageSetup {
+        size: usize::from(letter),
+        ..PageSetup::default()
+    });
+}
+
 /// File › Print Setup… (PRN-01 v1.9 §2.8): *Papier › Taille* and
 /// *Orientation*; Preview, Print and Save Records as PDF lay their pages
-/// out on it. The default is A4 portrait.
+/// out on it. The default is A4 portrait, a file's [`PageSetup::usual`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PageSetup {
     /// Index into [`PAPER_SIZES`].
@@ -111,6 +132,12 @@ pub struct PageSetup {
 }
 
 impl PageSetup {
+    /// The setup of a file that stores none: the usual paper of the
+    /// computer's region, upright.
+    pub fn usual() -> Self {
+        USUAL.get()
+    }
+
     /// The setup a file or a step stores: the [`PAPER_SIZES`] within 2
     /// points of its paper, or a custom one.
     pub fn stored(c: &fmstore::scripts::PageComm) -> Self {
