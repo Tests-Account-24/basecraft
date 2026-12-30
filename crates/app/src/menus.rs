@@ -696,9 +696,9 @@ impl App {
             && o.is_none_or(|o| !matches!(act, Act::None) && o.has(&act, keys))
     }
 
-    /// The shortcuts of the View and Records (or Requests) menus' commands
-    /// that the custom menu set leaves out do nothing. 🔸 The file's and
-    /// the edited field's own (Open, Close, Exit, Copy…) stay.
+    /// The shortcuts of Print and of the View and Records (or Requests)
+    /// menus' commands that the custom menu set leaves out do nothing. 🔸
+    /// The file's and the edited field's own (Open, Close, Exit, Copy…) stay.
     pub(crate) fn drop_unoffered_keys(&mut self, ctx: &egui::Context) {
         use egui::{Event, Key};
         let shortcut = |e: &Event| {
@@ -736,6 +736,8 @@ impl App {
             Mode::Find => self.requests_menu(),
             _ => self.records_menu(),
         });
+        let print = |n: &Node| matches!(n, Node::Item(i) if matches!(i.act, Act::Print));
+        own.extend(self.file_menu().into_iter().filter(print));
         // The way back to Browse stays: no menu of the set may be there in
         // this mode, the standard ones included.
         let back = |a: &Act| matches!(a, Act::Mode(Mode::Browse));
@@ -5363,11 +5365,13 @@ mod available_commands_tests {
         let made = rows(&h) - had;
         let b = h.get_by_label(toolbar::tx("New Record"));
         let greyed = b.accesskit_node().is_disabled();
-        for k in [egui::Key::E, egui::Key::F, egui::Key::L, egui::Key::S] {
+        use egui::Key;
+        for k in [Key::E, Key::F, Key::L, Key::P, Key::S] {
             h.key_press_modifiers(egui::Modifiers::COMMAND, k);
             h.run_steps(3);
             let a = h.state();
             assert!(a.mode() == Mode::Browse, "{k:?}");
+            assert!(a.steps_ui.print_dialog.is_none(), "{k:?}");
             let asked = h.query_all_by_label_contains("Permanently").next();
             assert!(asked.is_none(), "{k:?}");
         }
