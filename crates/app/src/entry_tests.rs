@@ -595,6 +595,35 @@ fn the_close_box_ends_the_field_being_typed() {
     );
 }
 
+/// A minimized window is not drawn, but it can be closed (from the taskbar).
+/// The record being typed in is kept, and the window comes back to ask about
+/// a file never saved; with nothing to save it closes.
+#[test]
+fn a_minimized_windows_close_saves_or_asks() {
+    use eframe::App as _;
+    use egui::{ViewportCommand as C, ViewportEvent, ViewportId};
+    let mut h = run(bills(2, 0, 1));
+    let close = |h: &mut Harness<App>| {
+        let mut raw = egui::RawInput::default();
+        let root = raw.viewports.entry(ViewportId::ROOT).or_default();
+        root.minimized = Some(true);
+        root.events.push(ViewportEvent::Close);
+        let mut frame = eframe::Frame::_new_kittest();
+        let ctx = h.ctx.clone();
+        let logic = |ctx: &egui::Context| h.state_mut().logic(ctx, &mut frame);
+        let mut asked = ctx.run_logic(&raw, logic).viewport_commands;
+        asked.remove(&ViewportId::ROOT).unwrap_or_default()
+    };
+    assert_eq!(close(&mut h), []);
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Nice");
+    assert!(h.state().editing.is_some());
+    let back = [C::CancelClose, C::Minimized(false), C::Focus];
+    assert_eq!(close(&mut h), back);
+    assert!(h.state().editing.is_none() && h.state().ask_close);
+    assert_eq!(values(&h, "Bills", "Ville")[0], "Nice");
+}
+
 /// Layout mode: undoing or redoing a move leaves every object on the
 /// layout, also when the move before it was of another selection with
 /// the same lowest object id.
