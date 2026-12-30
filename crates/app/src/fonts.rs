@@ -23,7 +23,9 @@ pub fn install(ctx: &egui::Context) {
 
 /// The app's own chrome (menus, dialogs, toolbars) in FileMaker's Windows
 /// font: the installed Segoe UI (never bundled) at 9 pt, 12 px at 96 dpi.
-/// Elsewhere, or without the font, egui's fonts and sizes stay.
+/// On a Mac in its Helvetica Neue, as wide as egui's font, which the
+/// dialogs' text fits, but not as thin. Elsewhere, or without the font,
+/// egui's fonts stay, as the sizes do.
 pub fn install_ui_font(ctx: &egui::Context) {
     #[cfg(windows)]
     {
@@ -70,7 +72,27 @@ pub fn install_ui_font(ctx: &egui::Context) {
             }
         });
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    for bold in [false, true] {
+        let face = print::fonts::find(HELVETICA, bold, false);
+        let Some(f) = face.filter(|f| f.family == HELVETICA) else {
+            continue;
+        };
+        let (name, family) = match bold {
+            true => (BOLD, FontFamily::Name(BOLD.into())),
+            false => (HELVETICA, FontFamily::Proportional),
+        };
+        ctx.add_font(FontInsert::new(
+            name,
+            FontData::from_blob(f.data, f.index),
+            vec![egui::epaint::text::InsertFontFamily {
+                family,
+                priority: egui::FontPriority::Highest,
+            }],
+        ));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with(name), true));
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = ctx;
 }
 
@@ -85,6 +107,8 @@ fn segoe_ui() -> std::path::PathBuf {
     fonts_dir().join("segoeui.ttf")
 }
 
+#[cfg(target_os = "macos")]
+const HELVETICA: &str = "Helvetica Neue";
 const MONO: &str = "Consolas";
 const BOLD: &str = "Segoe UI Bold";
 pub const SEMIBOLD: &str = "Segoe UI Semibold";
@@ -119,7 +143,8 @@ pub fn mono(ctx: &egui::Context, px: f32) -> egui::FontId {
     installed(ctx, MONO, px, FontFamily::Monospace)
 }
 
-/// The chrome's bold font: the installed Segoe UI Bold, else the regular one.
+/// The chrome's bold font: the installed Segoe UI Bold (on a Mac, Helvetica
+/// Neue's), else the regular one.
 pub fn bold(ctx: &egui::Context, px: f32) -> egui::FontId {
     installed(ctx, BOLD, px, FontFamily::Proportional)
 }
@@ -304,6 +329,23 @@ mod tests {
         assert_eq!((family.as_str(), ps.as_str()), ("Arial", "Arial-BoldMT"));
         let (_, ps) = postscript("arial", false, true).unwrap();
         assert_eq!(ps, "Arial-ItalicMT");
+    }
+
+    /// On a Mac the app's own text is in its Helvetica Neue: H is 722/1000 em
+    /// wide, 741 in bold (`hmtx`). In egui's font it is 692.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_macs_own_font() {
+        let ctx = egui::Context::default();
+        install_ui_font(&ctx);
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
+        let regular = egui::FontId::proportional(10.0);
+        for (font, em) in [(regular, 7.22), (bold(&ctx, 10.0), 7.41)] {
+            let w = ctx.fonts_mut(|f| f.glyph_width(&font, 'H'));
+            assert!((w - em).abs() < 0.05, "{w}, not {em}");
+        }
     }
 
     /// Arial (shipped with Windows) gets its own egui family with a real

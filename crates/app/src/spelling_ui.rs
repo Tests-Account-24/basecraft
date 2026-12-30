@@ -1224,7 +1224,13 @@ impl App {
                     // VIS-38: FileMaker's *Définir...* button, the layout
                     // chosen beside it.
                     wpf::text(ui, o, 248.0, 319.0, shown, INK);
-                    let r = at(o, [165.0, 316.0, 75.0, 22.0]);
+                    // (A Mac's font needs a little more room.)
+                    let wide = if cfg!(target_os = "macos") {
+                        79.0
+                    } else {
+                        75.0
+                    };
+                    let r = at(o, [165.0, 316.0, wide, 22.0]);
                     let define = l("Définir...", "Specify...");
                     if let Some(v) = wpf::combo(ui, r, "fo_layout", define, on, &items)
                         && let Some(o) = opts.as_mut()
