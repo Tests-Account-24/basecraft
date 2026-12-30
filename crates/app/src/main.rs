@@ -2793,23 +2793,38 @@ impl App {
         }
     }
 
-    /// The menu bar; in phone mode one ☰ button with the menus inside.
+    /// Whether the menus are in the Mac's menu bar, not in the window.
+    fn menus_above(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        let above = mac::has_menus();
+        #[cfg(not(target_os = "macos"))]
+        let above = false;
+        above
+    }
+
+    /// The menu bar; in phone mode one ☰ button with the menus inside. On a
+    /// Mac nothing is drawn: the menus are above.
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         self.track_active_field(&ui.ctx().clone());
-        egui::MenuBar::new().ui(ui, |ui| {
-            if self.phone {
-                // ☰, drawn: egui's web fonts lack U+2630.
-                let r = ui.menu_button("     ", |ui| self.menus(ui)).response;
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Menu"));
-                let stroke = ui.style().interact(&r).fg_stroke;
-                let c = r.rect.center();
-                for dy in [-5.0, 0.0, 5.0] {
-                    ui.painter().hline(c.x - 8.0..=c.x + 8.0, c.y + dy, stroke);
+        if self.menus_above() {
+            #[cfg(target_os = "macos")]
+            self.mac_menus(ui);
+        } else {
+            egui::MenuBar::new().ui(ui, |ui| {
+                if self.phone {
+                    // ☰, drawn: egui's web fonts lack U+2630.
+                    let r = ui.menu_button("     ", |ui| self.menus(ui)).response;
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Menu"));
+                    let stroke = ui.style().interact(&r).fg_stroke;
+                    let c = r.rect.center();
+                    for dy in [-5.0, 0.0, 5.0] {
+                        ui.painter().hline(c.x - 8.0..=c.x + 8.0, c.y + dy, stroke);
+                    }
+                } else {
+                    self.menus(ui);
                 }
-            } else {
-                self.menus(ui);
-            }
-        });
+            });
+        }
         // Dialogs the menus open (also when the ☰ menu is closed).
         let ctx = ui.ctx().clone();
         self.copy_dialog(&ctx);
@@ -7318,7 +7333,11 @@ impl App {
         }
         // SCR-16 v1.2 §2.4: a Card has neither menu bar nor toolbar.
         let card = self.win.style() == fmstore::windows::STYLE_CARD;
-        self.edits.menu_bar = (!card).then(|| {
+        let above = !card && self.menus_above();
+        if above {
+            self.menu_bar(ui);
+        }
+        self.edits.menu_bar = (!card && !above).then(|| {
             let bar = egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
             bar.response.rect
         });
