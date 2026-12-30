@@ -234,6 +234,8 @@ pub enum Then {
     Preview,
     Switch(usize),
     Op(LayoutOp),
+    /// Layouts › Revert Layout…, which has a question of its own.
+    Revert,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

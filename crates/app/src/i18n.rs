@@ -774,6 +774,15 @@ pub fn save_layout_question() -> &'static str {
     }
 }
 
+/// Layouts › Revert Layout…'s question (🔸 the French one is BaseCraft's).
+pub fn revert_layout_question() -> &'static str {
+    if french() {
+        "Souhaitez-vous abandonner définitivement toutes les modifications apportées à ce modèle depuis son dernier enregistrement\u{a0}?"
+    } else {
+        "Permanently discard all changes to this layout since last save?"
+    }
+}
+
 /// 🔸 Closing a file whose changes could not be written by themselves (a
 /// new file never saved, a read-only file, the browser). FileMaker names a
 /// file when it is created and writes as it goes, so it has no such

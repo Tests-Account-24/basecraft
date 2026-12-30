@@ -2764,6 +2764,8 @@ impl App {
                 self.show_layout(i);
                 self.designer = self.doc.as_ref().map(|d| design::Designer::new(d, i));
             }
+            // The same layout, as it was last saved.
+            design::Then::Revert => self.finish_layout(design::Then::Switch(self.layout)),
             // Layouts menu: written to the file (unsaved edits of the
             // current layout were saved or dropped by the question before).
             design::Then::Op(op) => {
@@ -4280,6 +4282,27 @@ impl App {
             return;
         }
         let Some(then) = ds.ask.clone() else { return };
+        if then == design::Then::Revert {
+            // FileMaker 26's question. 🔸 Return presses No.
+            let hit = wpf::alert(
+                ctx,
+                "revert_layout",
+                [367.0, 131.0],
+                (i18n::revert_layout_question(), [61.0, 41.0]),
+                None,
+                &[
+                    (tr("No"), [218.0, 99.0, 70.0, 22.0]),
+                    (tr("Yes"), [296.0, 99.0, 60.0, 22.0]),
+                ],
+            );
+            if hit.is_some() {
+                ds.ask = None;
+            }
+            if hit == Some(1) {
+                self.finish_layout(then);
+            }
+            return;
+        }
         // VIS-58: 511 × 131 px, Non on the left, the check box above.
         let silent = egui::Id::NULL.with("save_layout_silently");
         let mut on = ctx.data(|x| x.get_temp(silent)).unwrap_or(false);
