@@ -216,14 +216,18 @@ pub(crate) fn content(
                 );
             }
             None if !v.is_empty() => {
+                let (w, h) = (r.width().into(), r.height().into());
+                let ([x, y, side], n) = print::file_places(w, h, lk.font_size.into());
+                let v = |x: f64, y: f64| egui::vec2(x as f32, y as f32);
                 painter.text(
-                    r.center_top() + egui::vec2(0.0, 2.0),
+                    r.min + v(x + side / 2.0, y),
                     egui::Align2::CENTER_TOP,
                     "📄",
-                    egui::FontId::proportional((r.height() * 0.5).clamp(10.0, 32.0)),
+                    egui::FontId::proportional(side as f32),
                     Color32::from_gray(90),
                 );
-                lk.paint_text(painter, r.with_min_y(r.center().y), name);
+                let n = Rect::from_min_size(r.min + v(n.0, n.1), v(n.2, n.3));
+                lk.paint_text(painter, n, name);
             }
             None => {}
         }

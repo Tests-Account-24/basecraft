@@ -3677,41 +3677,6 @@ fn drop_down_lists_in_portals() {
     assert_eq!(h.state().m8.focus, Some(112));
 }
 
-/// Nothing typed in a container's cell of Table view takes the place of
-/// its file, which the cell names.
-#[test]
-fn a_container_in_table_view_keeps_its_file() {
-    let mut app = no_portal(bills(2, 0, 1));
-    let li = app.layout;
-    let d = app.doc.as_mut().unwrap();
-    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
-    let photo = FieldSpec::new("Photo", DataType::Container);
-    let photo = d.db.add_field(&mut d.file, b, &photo).unwrap();
-    let png = include_bytes!("../../../assets/icon/basecraft-16.png");
-    d.db.insert_file(b, 0, photo, 1, "p.png", png.to_vec());
-    let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 100);
-    o.unwrap().field.as_mut().unwrap().1 = u64::from(photo);
-    let mut h = run(app);
-    h.state_mut().set_view(View::Table);
-    h.run_steps(4);
-    let column = h.get_by_label("Photo").rect();
-    let holds = |h: &Harness<'_, App>, role: Role, v: &str| {
-        let mut all = h.query_all_by_role(role);
-        let n = all.find(|n| n.accesskit_node().value().as_deref() == Some(v));
-        n.map(|n| n.rect().center())
-    };
-    let row = holds(&h, Role::TextInput, "V2").unwrap();
-    press(&mut h, egui::pos2(column.center().x, row.y));
-    typed(&mut h, "x");
-    key(&mut h, Key::Tab);
-    let held = h.state().doc.as_ref().unwrap().db.value(b, 0, photo);
-    let calc::Value::Container(c) = held else {
-        panic!("the file is gone: {held:?}")
-    };
-    assert_eq!((c.name.as_str(), c.data.len()), ("p.png", png.len()));
-    assert!(holds(&h, Role::Cell, "p.png").is_some());
-}
-
 /// [`run`] in Table view.
 fn as_table(app: App) -> Harness<'static, App> {
     let mut h = run(app);
@@ -3819,6 +3784,74 @@ fn a_list_of_second_values_in_table_view() {
     typed(&mut h, "b2");
     key(&mut h, Key::Enter);
     assert_eq!(values(&h, "Bills", "Id"), ["2", "2"]);
+}
+
+/// A container's cell in Table view shows what it holds, as a form does:
+/// nothing typed takes its place, Tab goes on from it, no longer the one
+/// Insert fills, and a file dropped on it goes into that row's record.
+#[test]
+fn a_container_in_table_view_keeps_its_file() {
+    let mut app = no_portal(bills(2, 0, 1));
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+    let photo = FieldSpec::new("Photo", DataType::Container);
+    let photo = d.db.add_field(&mut d.file, b, &photo).unwrap();
+    let png = include_bytes!("../../../assets/icon/basecraft-16.png");
+    d.db.insert_file(b, 0, photo, 1, "p.png", png.to_vec());
+    let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 100);
+    o.unwrap().field.as_mut().unwrap().1 = u64::from(photo);
+    let mut h = as_table(app);
+    let cells = container::shown(&h.ctx);
+    let targets: Vec<_> = cells.iter().map(|c| c.1).collect();
+    assert_eq!(targets, [(b, 0, photo, 1), (b, 1, photo, 1)]);
+    let held = |h: &Harness<'_, App>, r| {
+        let v = h.state().doc.as_ref().unwrap().db.value(b, r, photo);
+        match v {
+            calc::Value::Container(c) => (c.name, c.data.len()),
+            v => (v.to_text(), 0),
+        }
+    };
+    press(&mut h, cells[1].0.center());
+    h.run_steps(4);
+    assert_eq!(shown(&mut h).1, "B2", "the row's record is the current one");
+    press(&mut h, cells[0].0.center());
+    ctrl(&mut h, Key::ArrowDown);
+    assert_eq!(
+        shown(&mut h).1,
+        "B2",
+        "the entered cell brings its row back"
+    );
+    press(&mut h, cells[0].0.center());
+    typed(&mut h, "x");
+    assert_eq!(container::active(&h.ctx), Some(targets[0]));
+    key(&mut h, Key::Tab);
+    assert_eq!(held(&h, 0), ("p.png".into(), png.len()));
+    assert_eq!(h.state().editing, None, "no record opened");
+    assert_eq!(cell_entered(&h), (0, "Ville".into()));
+    assert_eq!(container::active(&h.ctx), None);
+    h.hover_at(cells[1].0.center());
+    h.run_steps(1);
+    let file = ui_tests::Dropped("note.txt".into(), b"hello".to_vec());
+    h.input_mut().dropped_files.push(std::sync::Arc::new(file));
+    h.run_steps(3);
+    assert_eq!(held(&h, 1), ("note.txt".into(), 5));
+    // The row is too low for the name under the icon: it stands beside it.
+    let seen = |s: &str| {
+        let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == s => {
+                Some((t.visual_bounding_rect(), c.clip_rect))
+            }
+            _ => None,
+        };
+        h.output().shapes.iter().find_map(text).unwrap()
+    };
+    let ((icon, _), (name, clip)) = (seen("📄"), seen("note.txt"));
+    assert!(icon.right() <= name.left(), "{icon} {name}");
+    assert!(clip.contains_rect(name), "{name} cut by {clip}");
+    press(&mut h, cells[1].0.center());
+    ctrl(&mut h, Key::N);
+    assert_eq!(h.state_mut().current_record(), Some(2), "the new record");
 }
 
 /// Table view's cell of a field not modifiable shows its list and refuses

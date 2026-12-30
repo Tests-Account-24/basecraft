@@ -2768,6 +2768,33 @@ fn other_containers_print_an_icon_and_a_name() {
     assert!(v.matches(" Do").count() == 1 && !v.contains("here.png"));
 }
 
+/// A file's name prints under its icon, or beside it in a low field, such as
+/// Table view's.
+#[test]
+fn a_files_name_prints_beside_its_icon_in_a_low_field() {
+    for (high, beside) in [(60.0, false), (22.0, true)] {
+        let mut db = db(&PEOPLE[..1]);
+        hold(&mut db, 0, file("notes.pdf", b"%PDF-1.4".to_vec()));
+        let mut o = obj(1, 0.0, 0.0, Some(PHOTO), None);
+        (o.bounds.right, o.bounds.bottom) = (100.0, high);
+        body_only(&mut db, high, vec![o]);
+        let print = PrintOptions::default();
+        let paper = Paper::letter();
+        let (out, _, _) = drawn(&db, &Charts::new(), 1, &[0], &[], &paper, &print).unwrap();
+        let shapes = || out.pages[0].groups.iter().flat_map(|g| &g.shapes);
+        let icon = shapes().find(|s| matches!(s, Shape::Icon { .. })).unwrap();
+        let name = shapes().find(|s| matches!(s, Shape::Block(_))).unwrap();
+        let (icon, name) = (icon.bounds(), name.bounds());
+        let middle = (name.top + name.bottom) / 2.0;
+        assert_eq!(name.left > icon.right, beside, "{high}: {icon:?} {name:?}");
+        assert_eq!(middle > icon.bottom, !beside, "{high}: {icon:?} {name:?}");
+        assert!(
+            name.bottom - name.top >= 14.0,
+            "{high}: {name:?}, a line is cut"
+        );
+    }
+}
+
 /// A portal's rows print as any object does: pictures, conditional formats,
 /// checkbox sets, and each row's own value.
 #[test]

@@ -15,7 +15,7 @@ use fmp12::theme::{self, Length, ObjectStyle, PropsExt, Rgba, Unit, Value, prop}
 use crate::chrome::{self, rgb};
 use crate::look::Look;
 use crate::menus::context;
-use crate::{App, Doc, controls, i18n, tr};
+use crate::{App, Doc, container, controls, i18n, tr};
 
 pub fn tv(key: &'static str) -> &'static str {
     if !i18n::french() {
@@ -566,6 +566,11 @@ impl App {
         let lists: Vec<_> = (cols.iter())
             .map(|f| column_list(d, layout, (layout_to, *f)))
             .collect();
+        let holds_file = |f: &u32| {
+            let field = d.db.table(t).and_then(|x| x.field(*f));
+            field.is_some_and(|x| x.data_type == DataType::Container)
+        };
+        let files: Vec<bool> = cols.iter().map(holds_file).collect();
         let lang = crate::file_language(d);
         // LAY-15 §2.4: after a pick, the next cell, as Tab goes.
         if controls::leaving(ui.ctx()).is_some() {
@@ -621,7 +626,8 @@ impl App {
             let cell = |rec: usize| {
                 cols.iter().any(|f| {
                     let cell = ui.scope_id().with(("cell", rec, *f));
-                    cell == id || controls::pop_button(cell) == id
+                    let file = container::id(ui, (t, rec, *f, 1));
+                    cell == id || controls::pop_button(cell) == id || file == id
                 })
             };
             // The entered row is the current one, found without a search.
@@ -669,11 +675,30 @@ impl App {
                     cell_text(ui, cell, tr(engine::NO_ACCESS_TEXT), &name, f);
                     continue;
                 }
-                // No text goes into a container: it would take the place of
-                // its picture or file.
-                let container = (d.db.table(t).and_then(|x| x.field(f)))
-                    .is_some_and(|x| x.data_type == fmp12::schema::DataType::Container);
-                if is_calc || container || !d.db.can_edit_field(t, rec, f) {
+                // A picture or a file is drawn, as in the other views: no
+                // text goes into its cell.
+                if files[k] {
+                    let target = (t, rec, f, 1);
+                    let folder = d.path.as_deref().and_then(std::path::Path::parent);
+                    if !is_calc {
+                        // The row is taken once, or a key that goes to
+                        // another record would be undone.
+                        container::enter(ui, target, |ev| {
+                            if ev == fmp12::triggers::event::OBJECT_ENTER {
+                                clicked_row = Some(i);
+                            }
+                        });
+                    }
+                    let (p, v) = (ui.painter().clone(), d.db.value_rep(t, rec, f, 1));
+                    if let Some(lk) = look(Some(f))
+                        && let Some(a) = container::draw(ui, &p, lk, cell, &v, target, folder)
+                        && container::perform(ui.ctx(), &mut d.db, a, target, folder)
+                    {
+                        crate::typed(ui.ctx(), t, &mut dirty);
+                    }
+                    continue;
+                }
+                if is_calc || !d.db.can_edit_field(t, rec, f) {
                     // As the window sees it: summaries over the found set.
                     let fs = engine::FoundSet {
                         table: t,
@@ -732,6 +757,7 @@ impl App {
                     let (r, pick) = controls::pop_up(ui, lk, at, (&items, &was), &more.0);
                     if r.gained_focus() {
                         clicked_row = Some(i);
+                        container::leave(ui.ctx());
                     }
                     let other = controls::dialog(ui.ctx(), edit_id, controls::Ask::Other, "");
                     let mut v = other.map(|v| controls::with_other(2, &was, &items.0, &v));
@@ -870,6 +896,7 @@ impl App {
                     crate::system_edit_end(ui, edit, s, held, &mut left, &mut changed);
                 if r.gained_focus() {
                     clicked_row = Some(i);
+                    container::leave(ui.ctx());
                     ui.data_mut(|x| {
                         x.remove_temp::<bool>(edit_id.with("refocus"));
                         x.insert_temp(edit_id.with("before"), s.clone());
