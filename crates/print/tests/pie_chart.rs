@@ -150,11 +150,8 @@ fn four_lines_with_decimal_commas_are_four_slices() {
     assert_eq!(slices, 4);
 }
 
-/// The same once the file is saved and opened again. Fails while
-/// `Database::save` writes the stored result as one number, `6,354238144`
-/// (crates/engine/src/lib.rs, older than this test).
+/// The same once the file is saved and opened again.
 #[test]
-#[ignore = "needs Database::save to write a kept result's own text"]
 fn four_slices_after_saving() {
     let mut m = made();
     let r = m.db.new_record(m.table).unwrap();

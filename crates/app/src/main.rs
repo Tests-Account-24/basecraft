@@ -5552,7 +5552,8 @@ fn drawn_value(
     }
     let own = o.field.is_some_and(|f| (f.0 & 0xFFF) as u32 == c.layout_to);
     let found = (own && c.at.1 == c.layout_to).then_some(c.found);
-    doc.db.value_in(t, rec, field, rep, found)
+    let v = doc.db.shown_value(t, rec, field, rep, found);
+    v.unwrap_or_else(calc::Value::empty)
 }
 
 #[allow(clippy::too_many_arguments)]

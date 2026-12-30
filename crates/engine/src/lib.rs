@@ -1941,8 +1941,10 @@ impl Database {
                             // The text kept, as it is (CAL-15 SF01).
                             let v = match values.get(&key).filter(|_| held) {
                                 Some(v) => v.clone(),
+                                // Whoever is logged in, as `stored::run`.
                                 None => {
-                                    stored_text(&self.value_rep(t.id, i, c.id, n), &self.locale)
+                                    let _file = access::ForFile::enter();
+                                    self.field_text(t.id, i, c.id, n)
                                 }
                             };
                             // Refused by the writer below, but only after
@@ -2046,7 +2048,8 @@ impl Database {
         // Record ids given to records deleted since are not given again
         // (REC-01 §2.2.1).
         for t in &self.tables {
-            if schema.iter().any(|s| s.id == t.id)
+            if t.next_record_id > 0
+                && schema.iter().any(|s| s.id == t.id)
                 && t.next_record_id > fmp12::save::last_record_id(&saved, t.id)?
             {
                 fmstore::records::raise_last_id(
@@ -2223,6 +2226,24 @@ impl Database {
         rep: u32,
         found: Option<FoundSet>,
     ) -> Value {
+        match self.worked_out(table, record, field, rep, found) {
+            Value::Shown { value, .. } if matches!(*value, Value::Number(_)) => *value,
+            v => v,
+        }
+    }
+
+    /// [`Database::open_value`], the number an unstored calculation gives
+    /// with the text it was read from (`6,35¶4,2`), which a record does not
+    /// hold: what computes with a value takes the number alone, what shows
+    /// or copies it that text ([`Database::text_kept`]).
+    fn worked_out(
+        &self,
+        table: u32,
+        record: usize,
+        field: u32,
+        rep: u32,
+        found: Option<FoundSet>,
+    ) -> Value {
         work::read();
         // Another file's field is that file's to evaluate, as the account
         // logged in there.
@@ -2232,7 +2253,14 @@ impl Database {
             {
                 return Value::empty();
             }
-            return db.value_in(table, record, field, rep, found);
+            return match db.worked_out(table, record, field, rep, found) {
+                Value::Shown { value, text } if matches!(*value, Value::Number(_)) => {
+                    let to = self.locale.decimal;
+                    let text = external::with_decimal(&text, db.locale.decimal, to);
+                    Value::Shown { value, text }
+                }
+                v => v,
+            };
         }
         let found = found.filter(|f| f.table == table);
         let Some(t) = self.table(table) else {
@@ -2289,6 +2317,14 @@ impl Database {
                 }
                 let v = calc::evaluate(src, &mut ctx).unwrap_or_else(|_| Value::text("?"));
                 match calc_result(v, f.data_type, &self.locale) {
+                    v if f.data_type == DataType::Number => match v.plain_ref() {
+                        Value::Number(_) | Value::Container(_) => v,
+                        // As a record that holds the text gives it.
+                        _ => {
+                            let s = v.to_text();
+                            with_text(typed_in(&s, f.data_type, &self.locale), &s, &self.locale)
+                        }
+                    },
                     Value::Text(s) => typed_in(&s, f.data_type, &self.locale),
                     v => v.plain(),
                 }
@@ -2298,8 +2334,8 @@ impl Database {
     }
 
     /// [`Database::value_in`] for a calculation: a number field's value
-    /// also has the text it holds (`01234`, `A8`; REC-06 §2.4), a date or
-    /// a time what [`with_text`] keeps of it.
+    /// also has the text it holds (`01234`, `A8`; REC-06 §2.4) or that its
+    /// calculation gives, a date or a time what [`with_text`] keeps of it.
     pub(crate) fn text_kept(
         &self,
         table: u32,
@@ -2308,7 +2344,10 @@ impl Database {
         rep: u32,
         found: Option<FoundSet>,
     ) -> Value {
-        let v = self.value_in(table, record, f.id, rep, found);
+        if self.reads_empty(table, record, f.id) {
+            return self.value_in(table, record, f.id, rep, found);
+        }
+        let v = self.worked_out(table, record, f.id, rep, found);
         if !(f.kind == FieldKind::Normal || self.holds(table, record, f.id)) {
             return v;
         }
@@ -2316,6 +2355,23 @@ impl Database {
         match raw {
             Some(raw) => with_text(v, raw, &self.locale),
             None => v,
+        }
+    }
+
+    /// [`Database::value_in`] to be shown: a number has its text
+    /// ([`Database::text_kept`]).
+    pub(crate) fn number_kept(
+        &self,
+        table: u32,
+        record: usize,
+        field: u32,
+        rep: u32,
+        found: Option<FoundSet>,
+    ) -> Value {
+        let f = self.table(table).and_then(|t| t.field(field));
+        match f.filter(|f| f.data_type == DataType::Number) {
+            Some(f) => self.text_kept(table, record, f, rep, found),
+            None => self.value_in(table, record, field, rep, found),
         }
     }
 
@@ -2604,7 +2660,7 @@ impl Database {
     /// as it is, it is the same value. Empty where the account may not see
     /// the value, as [`Database::value_in`].
     pub fn field_text(&self, table: u32, record: usize, field: u32, rep: u32) -> String {
-        let v = self.value_rep(table, record, field, rep);
+        let v = self.number_kept(table, record, field, rep, None);
         match self.stored_rep(table, record, field, rep) {
             Some(s) if !v.is_empty() && !matches!(v, Value::Container(_)) => s.to_string(),
             _ => stored_text(&v, &self.locale),
@@ -3631,7 +3687,7 @@ impl Database {
             Some(f) if f.kind == FieldKind::Normal => {
                 t.raw(record, field).cloned().unwrap_or_default()
             }
-            _ => stored_text(&self.value(table, record, field), &self.locale),
+            _ => self.field_text(table, record, field, 1),
         }
     }
 
@@ -5224,6 +5280,15 @@ fn with_text(v: Value, raw: &str, loc: &fmp12::schema::Locale) -> Value {
     Value::Shown {
         value: Box::new(v),
         text: raw.to_string(),
+    }
+}
+
+/// The value `v` where a number is written as one (JSON): not the digits of
+/// several lines taken for one number.
+pub fn as_number(v: &Value) -> &Value {
+    match v {
+        Value::Shown { text, .. } if text.contains(['\r', '\n']) => v,
+        v => v.plain_ref(),
     }
 }
 

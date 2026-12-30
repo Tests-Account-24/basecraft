@@ -148,7 +148,7 @@ pub fn text_of(db: &Database, table: u32, record: usize, field: u32, shown: bool
     if normal || !shown {
         db.edit_text(table, field, stored(db, table, record, field))
     } else {
-        db.plain_text(&db.value(table, record, field))
+        db.plain_text(&db.number_kept(table, record, field, 1, None))
     }
 }
 
