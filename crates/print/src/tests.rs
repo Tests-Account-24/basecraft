@@ -1685,6 +1685,79 @@ fn p07_name_form_merge_field_stays_literal() {
     }
 }
 
+/// The lines of a label as printed, each with its top and alignment; the
+/// last one, from character `right` on, is aligned right. `calcs`: its
+/// layout calculations.
+fn printed_label(
+    text: &str,
+    city: &str,
+    right: Option<u32>,
+    calcs: Vec<Vec<u8>>,
+) -> Vec<(String, f64, String)> {
+    use fmstore::styled::{ParaStyle, align, encode_runs};
+    let mut db = db(&[("Ada", city, "5")]);
+    let mut o = obj(20, 0.0, 0.0, None, Some(text));
+    o.bounds.bottom = 100.0;
+    o.text_calcs = calcs;
+    if let Some(from) = right {
+        let own = ParaStyle::new(0, 1.0, align::LEFT);
+        let mut last = own;
+        last.set_align(align::RIGHT);
+        o.text_runs = vec![(2, encode_runs(&[(0, own.0), (from, last.0)]))];
+    }
+    body_only(&mut db, 100.0, vec![o]);
+    let (out, _) = print_records(&db, &[0]);
+    let shapes = out.pages[0].groups.iter().flat_map(|g| &g.shapes);
+    let lines = shapes.filter_map(|s| match s {
+        Shape::Block(b) => {
+            let text: String = b.runs.iter().map(|r| r.text.as_str()).collect();
+            Some((text, b.bounds.top, format!("{:?}", b.align)))
+        }
+        _ => None,
+    });
+    lines.collect()
+}
+
+/// Claris, "Placing merge fields on a layout": an empty merge field that is
+/// by itself on its line leaves no blank line, such as a label's second
+/// address line. The lines below move up and keep their own alignment. A
+/// line left blank in the layout stays, and one that holds a space.
+#[test]
+fn an_empty_merge_field_leaves_no_blank_line() {
+    let label = |text: &str, city: &str, right| printed_label(text, city, right, vec![]);
+    let (three, two) = ("<<Name>>\r<<City>>\r<<Amount>>", "<<Name>>\r<<Amount>>");
+    let full = label(three, "Paris", None);
+    let texts: Vec<_> = full.iter().map(|l| l.0.as_str()).collect();
+    assert_eq!(texts, ["Ada", "Paris", "5"]);
+    for (long, short) in [(None, None), (Some(18), Some(9))] {
+        let closed = label(three, "", long);
+        assert_eq!(closed, label(two, "", short));
+        assert_eq!(closed[1].2, if long.is_some() { "Right" } else { "Left" });
+    }
+    for blank in ["", " ", " <<City>>"] {
+        let text = format!("<<Name>>\r{blank}\r<<Amount>>");
+        assert_eq!(label(&text, "", None).last(), full.last(), "{blank:?}");
+    }
+}
+
+/// LAY-09 §2.1.4: a layout calculation whose formula has several lines
+/// shows its value, in a plain text and in a styled one. The line below it
+/// keeps its own alignment.
+#[test]
+fn a_layout_calculation_of_several_lines() {
+    let formula = "Let ( [\ra = 1 ] ;\ra )";
+    let calc = fmp12::calc::compile(formula, 0, &NoNames).unwrap().tokens;
+    let text = format!("Row <<ƒ:{formula}>>\r<<Amount>>");
+    let last = text.chars().count() - "<<Amount>>".len();
+    for right in [None, Some(last as u32)] {
+        let lines = printed_label(&text, "", right, vec![calc.clone()]);
+        let texts: Vec<_> = lines.iter().map(|l| l.0.as_str()).collect();
+        assert_eq!(texts, ["Row 1", "5"], "{right:?}");
+        let want = ["Left", if right.is_some() { "Right" } else { "Left" }];
+        assert_eq!([&lines[0].2, &lines[1].2], want, "{right:?}");
+    }
+}
+
 /// The text blocks of the first page: (text, bounds, colour).
 fn blocks(out: &Out) -> Vec<(String, PdfBounds, [f64; 3])> {
     out.pages[0]

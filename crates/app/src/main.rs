@@ -4037,7 +4037,8 @@ impl App {
                                 .filter(|_| o.kind == fmp12::layouts::kind::TEXT)
                             {
                                 rank.set(0);
-                                chrome::text_node(ui, o, lk, r, || words(s));
+                                let words = || fmp12::layouts::filled(s, words);
+                                chrome::text_node(ui, o, lk, r, words);
                             }
                             continue;
                         }
@@ -4325,7 +4326,8 @@ fn draw_text(
     f: impl Fn(&str) -> String,
 ) {
     if o.char_runs().is_empty() && o.paragraph_aligns().iter().all(|a| *a == 0) {
-        let text = o.text.as_deref().map(&f);
+        let text = o.text.as_deref();
+        let text = text.map(|t| fmp12::layouts::filled(t, f));
         display::draw(painter, o, lk, r, text.as_deref(), true);
     } else {
         lk.paint_box(painter, r);
