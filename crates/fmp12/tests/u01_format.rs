@@ -2,7 +2,7 @@
 //! node `02`, decides whether it is opened; one that is not is never
 //! written.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fmp12::{Error, File};
 use fmstore::header::{Header, HeaderError, format_number};

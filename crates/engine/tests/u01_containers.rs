@@ -3,7 +3,7 @@
 //! the database, previews too, goes with a copy or is named. Entries built
 //! here from the rules, no FileMaker file.
 
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
 
