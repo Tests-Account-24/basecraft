@@ -342,6 +342,12 @@ pub fn one_line_height(lk: &Look) -> f64 {
     (inset + pdf::line_box(asc * size, desc * size).0).ceil()
 }
 
+/// The width of `text` on one line in `lk`'s font.
+pub fn one_line_width(lk: &Look, text: &str) -> f64 {
+    let size = f64::from(lk.font_size.max(4.0));
+    TrueType::parse(&font(lk).data).map_or(0.0, |t| t.width(text, size))
+}
+
 /// Where a one-line editor for `o` goes: across the text box, on the line
 /// box of the first line LAY-08 draws for `text` (an empty text as one
 /// line), so that the editor's text sits where the painted text was.

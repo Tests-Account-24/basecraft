@@ -173,7 +173,7 @@ Bugs the journey found, fixed with it:
 | Capability | Status | Where in the UI | Gap |
 |------------|:------:|-----------------|-----|
 | Several windows: new, hide, show, tile, cascade, pick | ✅ | Window menu | Bring All to Front does nothing (🔸 in APP-13) |
-| Preferences | ✅ | Edit › Preferences… | « Add newly defined fields to current layout » is stored only (APP-03 §5): new fields are placed with the Field tool |
+| Preferences | ✅ | Edit › Preferences… | |
 | French or English interface | ✅ | Edit › Preferences… › Language | |
 | Add-ons: install, create | ✅ | Tools › Add-ons…, Tools › Create Add-on… | |
 | Help pages, About box | 🟡 | Help menu, F1 | BaseCraft Help (F1), Product Documentation and Send Feedback open BaseCraft's repository pages; About BaseCraft shows the name, version, system and licence (closed with Escape or a click outside: it has no close button); Keyboard Shortcuts, Learning Resources and Check for Updates stay greyed (no page, no update check) |
@@ -257,7 +257,6 @@ the tests' file instead of the OS dialog; Browse mode's layout origin for the te
 
 Left (not bugs, or not fixed here):
 
-* « Add newly defined fields to current layout » is stored only (APP-03 §5).
 * The Portal tool's setup has no sort or filter (Format › Portal Setup… has them).
 * Manage Database's Options column shows no validation (only indexing, auto-enter).
 * Show All Records unsorts (FND-05 §2.4 says creation order); « sorting keeps after

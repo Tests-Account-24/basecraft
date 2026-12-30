@@ -1647,7 +1647,9 @@ CSS (local reference only, never copied here).
   `[23]` = manifest metadata as protobuf of string pairs (chart palette,
   layout-builder constants, named-style display names):
   repeated 1 = `{1: group, repeated 2: {1: key, 2: value}}`, the display
-  names in the group `namedstyles`.
+  names in the group `namedstyles`; `kVerticalFieldSpacing` in the group
+  `layoutbuilder` = the points between two fields added one under the other
+  (2 in Enlightened, 4 in Enlightened Touch).
 * `[4].[5].[L]` key 11 = `01 n`: the layout uses theme *n*.
 * `[25].[5].[id]`: font catalog, ids from 128. Key 16 = family
   ("arial,sans-serif", "Helvetica Neue"), key 3 = face name ("HelveticaNeue-Bold").
