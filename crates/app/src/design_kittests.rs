@@ -1691,6 +1691,82 @@ fn locked_tools_stay() {
     assert_eq!(tool, design::Tool::Rect, "Always lock layout tools");
 }
 
+/// FileMaker 26: for several objects, the Inspector's position boxes show
+/// the rectangle around them, grey where an object has another number. A
+/// number typed, even the one shown, goes to each object, and a side's moves
+/// it without resizing it. Tab alone changes nothing.
+#[test]
+fn position_boxes_of_several_objects() {
+    let mut h = layout_mode();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    // A column of three fields: the second is wider, the third higher.
+    for (id, width, height) in [(100, 120.0, 22.0), (101, 160.0, 22.0), (102, 120.0, 40.0)] {
+        let o = ds.layout.objects.iter_mut().find(|o| o.id == id).unwrap();
+        let b = &mut o.bounds;
+        b.top += 50.0 * (id - 100) as f64;
+        (b.left, b.right, b.bottom) = (10.0, 10.0 + width, b.top + height);
+    }
+    ds.select([100, 101, 102]);
+    h.run_steps(2);
+    // The box's number, and whether it is grey.
+    let shown = |h: &Harness<'_, App>, name: &'static str| {
+        let r = chart_box(h, tr(name));
+        let mut texts = all_shapes(h).into_iter().filter_map(|s| match s {
+            egui::Shape::Text(t) if r.contains(t.visual_bounding_rect().center()) => Some(t),
+            _ => None,
+        });
+        let t = texts.next_back().unwrap();
+        let grey = t.galley.job.sections[0].format.color == chrome::TEXT_OFF;
+        (t.galley.text().to_owned(), grey)
+    };
+    // Each object's left, top, width and height.
+    let boxes = |h: &Harness<'_, App>| {
+        [100, 101, 102].map(|id| {
+            let l = &designer(h).layout;
+            let b = &l.objects.iter().find(|o| o.id == id).unwrap().bounds;
+            [b.left, b.top, b.right - b.left, b.bottom - b.top]
+        })
+    };
+    let was = boxes(&h);
+    assert_eq!(shown(&h, "Left"), ("10".into(), false));
+    assert_eq!(shown(&h, "Width"), ("160".into(), true));
+    assert_eq!(shown(&h, "Height"), ("140".into(), true));
+    let at = chart_box(&h, tr("Width")).center();
+    type_at(&mut h, at, "");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert_eq!(boxes(&h), was);
+    for (name, v) in [("Width", "160"), ("Height", "30")] {
+        retype(&mut h, tr(name), v);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+    }
+    let resized = was.map(|[left, top, ..]| [left, top, 160.0, 30.0]);
+    assert_eq!(boxes(&h), resized);
+    assert_eq!(shown(&h, "Width"), ("160".into(), false));
+    assert_eq!(shown(&h, "Height"), ("130".into(), true));
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.undo();
+    assert_eq!(boxes(&h), was, "one step");
+    for (name, v) in [("Right", "300"), ("Bottom", "200")] {
+        retype(&mut h, tr(name), v);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+    }
+    let moved = was.map(|[.., w, high]| [300.0 - w, 200.0 - high, w, high]);
+    assert_eq!(boxes(&h), moved);
+    // A locked object stays as it is.
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select([102]);
+    ds.set_locked(true);
+    ds.select([100, 101, 102]);
+    h.run_steps(2);
+    retype(&mut h, tr("Width"), "90");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(boxes(&h).map(|b| b[2]), [90.0, 90.0, 120.0]);
+}
+
 /// LAY-04 v1.2: [`styled_layout`] « Fresh » in [`shop_app`].
 fn styled_app(styles: &[(fmstore::themes::ObjectStyle, Option<&str>)]) -> (App, u32, Vec<u32>) {
     styled_layout(shop_app(), "Fresh", styles)
