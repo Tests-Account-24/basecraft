@@ -1668,7 +1668,7 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
         // the stacking order is: siblings go front first. Panels and
         // segments ([`in_order`]) are first to last in both. Tabs go by
         // their place (14.2), the same order but in the files of BaseCraft
-        // 0.1.3 and before, which listed them last to first.
+        // 0.1.4 and before, which listed them last to first.
         if !stacking.is_empty() {
             let at: BTreeMap<u64, i64> = objs
                 .iter()
@@ -1808,7 +1808,7 @@ fn step_msg(old: MsgBuf, s: &crate::scripts::Step) -> MsgBuf {
 /// Whether what a container of kind `kind` lists in field 6 is in reading
 /// order (LAY-02 §2.8: a tab or slide control's panels, a button bar's
 /// segments), not back to front.
-fn in_order(kind: u64) -> bool {
+pub fn in_order(kind: u64) -> bool {
     matches!(
         kind,
         kind::TAB_CONTROL | kind::SLIDE_CONTROL | kind::BUTTON_BAR
@@ -2399,7 +2399,7 @@ pub fn encode_objects(blob: &[u8], old: &Layout, new: &Layout) -> Vec<u8> {
                     continue;
                 };
                 let kids = children(new, o);
-                // Tabs: against the record's own list, which 0.1.3 and
+                // Tabs: against the record's own list, which 0.1.4 and
                 // before wrote backwards ([`layouts`]).
                 let was = match o.kind {
                     kind::TAB_CONTROL => listed(&MsgBuf::parse(raw).unwrap_or_default()),

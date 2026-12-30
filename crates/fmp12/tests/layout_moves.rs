@@ -264,7 +264,7 @@ fn panels_keep_their_order_and_front_tab() {
     assert_eq!(d.o(1).active_child, Some(4));
 }
 
-/// BaseCraft 0.1.3 and before listed a tab control's panels last to first,
+/// BaseCraft 0.1.4 and before listed a tab control's panels last to first,
 /// their places (14.2) right: read in the order they are drawn in, and put
 /// right when the tabs change.
 #[test]
@@ -499,4 +499,17 @@ fn the_md5_index_keeps_an_unread_files_key() {
         .collect();
     assert_eq!(index.len(), 2);
     assert!(index.contains(&key.to_vec()), "{index:02X?}");
+}
+
+/// LAY-02 §2.10: a portal moved takes its fields along in the tab order.
+#[test]
+fn a_moved_portal_takes_its_fields_along() {
+    let mut d = fields();
+    let p = portal(&mut d, 20, at(500.0, 0.0, 600.0, 300.0));
+    d.l().objects.push(p);
+    d.save();
+    d.put(4, Some(20), at(0.0, 0.0, 20.0, 100.0));
+    assert_eq!(d.save().tab_order, [1, 2, 3, 4]);
+    d.o(20).bounds = at(70.0, 0.0, 170.0, 300.0);
+    assert_eq!(d.save().tab_order, [1, 4, 2, 3]);
 }

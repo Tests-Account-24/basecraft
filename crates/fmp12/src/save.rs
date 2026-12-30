@@ -998,7 +998,7 @@ static EXECS: std::sync::Mutex<BTreeMap<Vec<u8>, Vec<u8>>> = std::sync::Mutex::n
 /// file): [`exec_form`].
 pub(crate) fn keep_exec(source: &[u8], exec: &[u8]) {
     let mut kept = EXECS.lock().unwrap_or_else(|e| e.into_inner());
-    // BaseCraft 0.1.3 and before wrote the source form in its place: any
+    // BaseCraft 0.1.4 and before wrote the source form in its place: any
     // other is better.
     if !exec.is_empty() && kept.get(source).is_none_or(|k| k == source && k != exec) {
         kept.insert(source.to_vec(), exec.to_vec());

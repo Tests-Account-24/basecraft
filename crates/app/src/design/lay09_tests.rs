@@ -259,8 +259,9 @@ fn g16_g17_insert_text_and_line() {
     assert_eq!(ObjectStyle::parse(&o.style_raw).object_type, 50);
 }
 
+/// LAY-09 §2.5: names typed or pasted are stored as identifiers, with the bit.
 #[test]
-fn tmp_typed_merge_field_is_live() {
+fn typed_merge_field_is_live() {
     let mut d = doc();
     let mut ds = Designer::new(&d, 0);
     let field = d.db.tables[0].fields[0].name.clone();
@@ -269,11 +270,12 @@ fn tmp_typed_merge_field_is_live() {
     ds.end_text_edit();
     ds.paste_plain_text(&format!("B=<<{field}>> {{{{PageNumber}}}}"));
     let ds = save(&mut d, &mut ds);
-    for o in ds.layout.objects.iter().filter(|o| o.text.is_some()) {
-        eprintln!("TMP {:?} {:?}", o.text, o.text_flags);
-    }
     for p in ["A=", "B="] {
-        let o = ds.layout.objects.iter().find(|o| o.text.as_deref().is_some_and(|t| t.starts_with(p)));
+        let o = ds
+            .layout
+            .objects
+            .iter()
+            .find(|o| o.text.as_deref().is_some_and(|t| t.starts_with(p)));
         assert_eq!(o.unwrap().text_flags, Some(8), "{p}");
     }
 }

@@ -4090,14 +4090,17 @@ fn reparent_in(
     }
     let place = |objs: &LayoutObjects| places(objs, &[id]).get(&id).copied();
     let was = place(&objs);
-    let portal = parent
-        .and_then(|p| objs.get(p))
-        .is_some_and(|p| p.kind == OBJ_PORTAL);
+    let is_portal = |p: u32| objs.get(p).is_some_and(|p| p.kind == OBJ_PORTAL);
+    let portal = parent.is_some_and(is_portal);
+    let left = holders(&holder_map(&objs), id).into_iter().any(is_portal);
     let slot = record_slot(&mut objs.block, id).ok_or(TableError::NotFound(id))?;
     let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
     set_bounds(&mut r, bounds);
     let f = r.int(3).unwrap_or(OBJ_FLAGS);
-    r.set(3, Value::Int(portal_flag(f, portal)));
+    if portal || left {
+        // Else as it is: LAY-D2 R16 has the bit outside portals too.
+        r.set(3, Value::Int(portal_flag(f, portal)));
+    }
     *slot = r.encode();
     let is_id = |v: &Value| matches!(v, Value::Int(i) if *i == u64::from(id));
     let b = &mut objs.block;
@@ -4156,10 +4159,13 @@ fn reparent_in(
 }
 
 /// LAY-02 §2.10 (X05, X09–X10): the tab order merged again
-/// ([`merged_tab_order`]) after `moved` moved, when it holds one of them.
+/// ([`merged_tab_order`]) after `moved` moved, when it holds one of them or
+/// what one holds (a portal's fields).
 fn sort_tab_order(m: &mut Items, e: &[Key], moved: &[u32]) -> Result<(), ScriptError> {
     let objs = objects_of(m, e)?;
-    if !moved.iter().any(|i| objs.tab_order.contains(i)) {
+    let map = holder_map(&objs);
+    let with = |i: &u32| moved.contains(i) || holders(&map, *i).iter().any(|p| moved.contains(p));
+    if !objs.tab_order.iter().any(with) {
         return Ok(());
     }
     let order = merged_tab_order(&objs);
@@ -4518,4 +4524,61 @@ pub fn set_object_text(
         let at = join(&object_node(m, e, object)?, &[&[TEXT]]);
         put_text(m, &at, styled.map_or(text, |s| &s.text), styled)
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// LAY-02 §2.6 and LAY-D2 R16: bit 20000 is set in a portal, cleared by
+    /// leaving one, and otherwise (a header's field, grouped) kept.
+    #[test]
+    fn the_portal_bit_outside_portals_is_kept() {
+        let mut f = include_bytes!("../../fmp12/assets/blank.fmp12").to_vec();
+        let all = read_layouts(&f).unwrap();
+        let l = *all.iter().find(|l| l.1.parts.is_some()).unwrap().0;
+        let (who, storage) = (
+            Author {
+                user: "u",
+                account: "a",
+            },
+            Storage::default(),
+        );
+        let b = Bounds {
+            top: 5.0,
+            left: 5.0,
+            bottom: 25.0,
+            right: 95.0,
+        };
+        let add = |record: Block| {
+            let o = NewObject {
+                record,
+                ..NewObject::default()
+            };
+            ObjectEdit::Add(Box::new(o), Place::Auto)
+        };
+        let new = vec![
+            add(text_record(b)),
+            add(shape_record(b, 8)),
+            add(portal_record(b, 1, 1, 1.0, 0)),
+        ];
+        let ids = edit_objects(&mut f, l, new, who, storage).unwrap();
+        let (text, group, portal) = (ids[0], ids[1], ids[2]);
+        let bit = |f: &[u8]| read_objects(f, l).unwrap().get(text).unwrap().in_portal();
+        edit_layout(&mut f, l, who, storage, |m, e| {
+            set_flag_bits(m, e, text, IN_PORTAL, IN_PORTAL)
+        })
+        .unwrap();
+        for (parent, want) in [
+            (Some(group), true),
+            (None, true),
+            (Some(portal), true),
+            (None, false),
+        ] {
+            let to = vec![ObjectEdit::Reparent(text, parent, b)];
+            edit_objects(&mut f, l, to, who, storage).unwrap();
+            assert_eq!(bit(&f), want, "{parent:?}");
+        }
+    }
 }
