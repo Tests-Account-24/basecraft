@@ -5808,8 +5808,7 @@ fn draw_field(
             }
             let value = drawn_value(doc, c, o, (t, rec, field, rep));
             if controls::concealed(o) {
-                let n = value.to_text().chars().count();
-                text(painter, &"\u{2022}".repeat(n), lk);
+                text(painter, controls::bullets(&value.to_text()), lk);
                 return;
             }
             match objects::formatted(doc, o, &value, doc.db.stored_rep(t, rec, field, rep)) {
@@ -6055,12 +6054,12 @@ fn draw_field(
                             None => {
                                 let concealed = controls::concealed(o);
                                 if !focused {
-                                    let bullets = "\u{2022}".repeat(s.chars().count());
                                     match styled.as_ref().filter(|st| !concealed && st.text == *s) {
                                         Some(st) => lk.paint_value(painter, r, st),
-                                        None => {
-                                            text(painter, if concealed { &bullets } else { s }, lk)
+                                        None if concealed => {
+                                            text(painter, controls::bullets(s), lk)
                                         }
+                                        None => text(painter, s, lk),
                                     }
                                 }
                                 // APP-11: while typing, the runs as they are.

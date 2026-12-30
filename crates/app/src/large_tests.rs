@@ -124,6 +124,20 @@ fn drawn(h: &Harness<'_, App>) -> Vec<(String, egui::Pos2)> {
     texts.collect()
 }
 
+/// The texts to be seen: not an editor's while it is not entered.
+fn seen(h: &Harness<'_, App>) -> Vec<(String, egui::Pos2)> {
+    let clear = |t: &egui::Galley| {
+        let mut parts = t.job.sections.iter();
+        parts.all(|s| s.format.color == Color32::TRANSPARENT)
+    };
+    let shapes = h.output().shapes.iter();
+    let texts = shapes.filter_map(|c| match &c.shape {
+        egui::Shape::Text(t) if !clear(&t.galley) => Some((t.galley.text().to_string(), t.pos)),
+        _ => None,
+    });
+    texts.collect()
+}
+
 /// The `Name`s drawn.
 fn names(h: &Harness<'_, App>) -> Vec<String> {
     let texts = drawn(h).into_iter().map(|t| t.0);
@@ -517,11 +531,11 @@ fn a_printed_table_conceals() {
     h.run_steps(3);
     let texts: Vec<String> = drawn(&h).into_iter().map(|t| t.0).collect();
     let at = texts.iter().position(|t| t == "::Owner").unwrap();
-    assert_eq!(texts[at + 1..], ["r0", "\u{2022}", "\u{2022}\u{2022}"]);
+    let dots = "\u{2022}".repeat(8);
+    assert_eq!(texts[at + 1..], ["r0", &dots, &dots]);
     let pdf = h.state_mut().pdf_bytes_as(None, &Default::default());
     let text = fmstore::pdf::text::text(&pdf.unwrap());
-    let row = "r0 \u{2022} \u{2022}\u{2022}";
-    assert_eq!(text, format!("Name Amount ::Owner\r{row}"));
+    assert_eq!(text, format!("Name Amount ::Owner\rr0 {dots} {dots}"));
 }
 
 /// A concealed field's column shows bullets on the screen: a cell typed in,
@@ -551,7 +565,7 @@ fn a_tables_cells_conceal() {
     let mut h = shown_as(app, View::Table);
     h.run_steps(3);
     let row = |h: &Harness<'_, App>| -> Vec<String> {
-        let texts = drawn(h).into_iter().map(|t| t.0);
+        let texts = seen(h).into_iter().map(|t| t.0);
         let row = texts.skip_while(|t| t != "::Pay").skip(1);
         row.filter(|t| t != "+").collect()
     };
@@ -561,7 +575,7 @@ fn a_tables_cells_conceal() {
         all.any(|v| v.contains("42"))
     };
     let dots = |n| "\u{2022}".repeat(n);
-    assert_eq!(row(&h), ["r0", &dots(4), &dots(4), &dots(2), &dots(8)]);
+    assert_eq!(row(&h), ["r0", &dots(8), &dots(8), &dots(8), &dots(8)]);
     assert!(!told(&h));
 
     h.get_by_role(Role::PasswordInput).focus();
@@ -583,7 +597,49 @@ fn a_tables_cells_conceal() {
         s.tables.insert(i.small.0, a);
     });
     h.run_steps(3);
-    assert_eq!(row(&h)[3..], [dots(2), tr(engine::NO_ACCESS_TEXT).into()]);
+    assert_eq!(row(&h)[3..], [dots(8), tr(engine::NO_ACCESS_TEXT).into()]);
+}
+
+/// A concealed field shows eight bullets however long its text is, and none
+/// when it is empty; while it is typed in, one for each character.
+#[test]
+fn a_concealed_field_does_not_tell_its_length() {
+    use fmp12::layouts::field_flags::CONCEALED;
+    // How many bullets each field shows, from the left, and the first's place.
+    let dots = |h: &Harness<'_, App>| {
+        let mut dots = seen(h);
+        dots.retain(|t| !t.0.is_empty() && t.0.chars().all(|c| c == '\u{2022}'));
+        dots.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        let counts: Vec<_> = dots.iter().map(|t| t.0.chars().count()).collect();
+        (counts, dots[0].1)
+    };
+    for view in [View::Form, View::List, View::Table] {
+        let (mut app, i) = big(1, 0);
+        let d = app.doc.as_mut().unwrap();
+        let [long, empty] = ["Long", "Empty"].map(|n| {
+            let f = FieldSpec::new(n, DataType::Text);
+            (d.db.add_field(&mut d.file, i.big.0, &f)).unwrap()
+        });
+        d.db.set_values(i.big.0, 0, &[(long, "twelve signs".into())]);
+        let fields = [i.amount, long, empty, i.total];
+        for (n, f) in fields.into_iter().enumerate() {
+            place(&mut app, (i.big.1, f), 110.0 * n as f64).field_flags = CONCEALED;
+        }
+        let mut h = shown_as(app, view);
+        h.run_steps(3);
+        let (shown, at) = dots(&h);
+        assert_eq!(shown, [8, 8, 8], "{view:?}");
+        // A click on the last bullet, past the end of the text.
+        crate::design_kittests::click_at(&mut h, at + egui::vec2(40.0, 6.0));
+        h.event(egui::Event::Text("7".into()));
+        h.run_steps(3);
+        assert_eq!(dots(&h).0, [2, 8, 8], "{view:?}, typed in");
+        let db = &h.state().doc.as_ref().unwrap().db;
+        assert_eq!(db.field_text(i.big.0, 0, i.amount, 1), "17", "{view:?}");
+        h.state_mut().mode = Some(Mode::Preview);
+        h.run_steps(3);
+        assert_eq!(dots(&h).0, [8, 8, 8], "{view:?}, in Preview");
+    }
 }
 
 /// Enter Preview Mode counts the pages Preview shows: in Table view the

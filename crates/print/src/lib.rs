@@ -2579,7 +2579,7 @@ fn field_words<'a>(
     };
     let own = Cow::Borrowed(lk);
     if let Some(v) = value.filter(|v| !v.is_empty() && objects::concealed(o)) {
-        return words(own, objects::bullets(&ctx.text(v)));
+        return words(own, objects::bullets(&ctx.text(v)).into());
     }
     let stored = ctx.field_stored(o.field, record);
     // SCH-06 §2.3.1: a pop-up menu or drop-down list showing only its

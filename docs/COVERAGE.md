@@ -318,7 +318,8 @@ list; the same `0x1` on both, set in FileMaker 26's Inspector). Pop-up menus off
 in Browse and Find modes. A drop-down list is a text field with its list under it, opened on
 entry, or by its arrow with "Include arrow to show and hide list"; "Auto-complete using value
 list" completes the typing while the list is closed. Drop-down Calendar (a month popup, the picked day written in the file's date
-format) and Concealed Edit Box (bullets) are implemented.
+format) and Concealed Edit Box are implemented: eight bullets whatever the text's length, none for an
+empty field (seen in FileMaker 26), and one for each character while typing (🔸).
 
 ## Error codes
 
