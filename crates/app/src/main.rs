@@ -7606,10 +7606,6 @@ impl App {
         self.windows_frame(ui);
         self.editing_end_frame(&ctx);
         self.flush();
-        if self.write_missed.is_some() {
-            // Tried again even if nobody touches the window.
-            ctx.request_repaint_after(WRITE_AGAIN);
-        }
         self.publish();
         self.close_question(&ctx);
         self.others_frame(&ctx);

@@ -210,8 +210,6 @@ fn a_failed_write_is_tried_again() {
     h.run_steps(2);
     assert!(h.state().dirty && !h.state().write_failed);
     assert!(h.state().error.is_some(), "told");
-    let wait = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-    assert!(wait <= WRITE_AGAIN, "tried again by itself: {wait:?}");
     assert_eq!(size_in(&p), "M");
     std::fs::remove_dir(&tmp).unwrap();
     retype(&mut h, 2, "L");
@@ -306,22 +304,23 @@ fn undo_in_a_global_opens_no_record() {
 /// The same in Table view: typing in a global stamps no record.
 #[test]
 fn a_global_in_table_view_opens_no_record() {
-    let mut app = shop_app();
-    let (tid, _) = third_field(&mut app, |f| f.storage.global = true);
-    let d = app.doc.as_mut().unwrap();
-    let mut by = fmp12::schema_edit::FieldSpec::new("By", fmp12::schema::DataType::Text);
-    by.auto_enter.stamp = Some(fmp12::schema::AutoStamp::ModificationAccountName);
-    d.db.add_field(&mut d.file, tid, &by).unwrap();
-    app.set_view(View::Table);
-    let mut h = run(app);
-    let record = |h: &Harness<'_, App>| {
-        let d = h.state().doc.as_ref().unwrap();
-        d.db.table(tid).unwrap().records[0].clone()
-    };
-    let was = format!("{:?}", record(&h));
-    retype(&mut h, 2, "x");
-    assert!(h.state().editing.is_none());
-    assert_eq!(format!("{:?}", record(&h)), was);
+    for global in [true, false] {
+        let mut app = shop_app();
+        let (tid, third) = third_field(&mut app, |f| f.storage.global = global);
+        let d = app.doc.as_mut().unwrap();
+        let mut by = fmp12::schema_edit::FieldSpec::new("By", fmp12::schema::DataType::Text);
+        by.auto_enter.stamp = Some(fmp12::schema::AutoStamp::ModificationAccountName);
+        let by = d.db.add_field(&mut d.file, tid, &by).unwrap();
+        let mut h = run(app);
+        h.state_mut().set_view(View::Table);
+        h.run_steps(3);
+        retype(&mut h, 2, "x");
+        assert!(h.state().view == View::Table);
+        let db = &h.state().doc.as_ref().unwrap().db;
+        assert_eq!(db.field_text(tid, 0, third, 1), "x", "global: {global}");
+        let stamp = if global { "" } else { "Admin" };
+        assert_eq!(db.field_text(tid, 0, by, 1), stamp, "global: {global}");
+    }
 }
 
 /// A shortcut acts with its own modifiers only, and as its menu item:
