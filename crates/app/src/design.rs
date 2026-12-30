@@ -4534,7 +4534,7 @@ impl Designer {
                 ui.end_row();
                 ui.label(tr("Size"));
                 let mut sz = lk.font_size as f64;
-                if crate::chrome::named(
+                let r = crate::chrome::named(
                     ui.add(
                         egui::DragValue::new(&mut sz)
                             .range(4.0..=500.0)
@@ -4542,10 +4542,14 @@ impl Designer {
                             .suffix(" pt"),
                     ),
                     tr("Size"),
-                )
-                .changed()
-                {
+                );
+                if r.changed() {
                     self.set_prop(ids, "size", prop::FONT_SIZE, Some(pt(sz)));
+                }
+                // Once dragged: a box keeps the height of any size it had.
+                let dragged = r.drag_stopped() && self.touched == Some("size");
+                if r.changed() && !r.dragged() || dragged {
+                    self.fit_spelled(doc, ids, false);
                 }
                 ui.end_row();
                 ui.label(tr("Style"));
@@ -5112,7 +5116,9 @@ impl Designer {
 
     /// APP-11 v1.1 §2.6: text objects `ids` as wide as their longest
     /// line in their font (a right-aligned one keeps its right edge). A
-    /// wrapping text keeps a width its lines do not fill, unless `grow`.
+    /// wrapping text keeps its width, unless `grow`. A box too low for its
+    /// lines grows downwards, and stays that high when the text gets
+    /// smaller (both FileMaker 26).
     /// 🔸 A centred one keeps its centre; a rotated one its bounds.
     fn fit_texts(&mut self, doc: &Doc, ids: &[u64], grow: bool) {
         for id in ids {
@@ -5120,17 +5126,23 @@ impl Designer {
             let Some(o) = self.object(*id).filter(|o| o.kind == kind::TEXT) else {
                 continue;
             };
-            let (w, align) = self.text_fit(doc, o);
-            let wraps = o.text_flags.unwrap_or(0) & fmstore::layouts::TEXT_WRAP != 0;
-            if wraps && !grow && w > o.bounds.right - o.bounds.left
-                || fmstore::themes::style_rotation(&o.style_raw) != 0
-            {
+            if fmstore::themes::style_rotation(&o.style_raw) != 0 {
                 continue;
             }
+            let (w, align) = self.text_fit(doc, o);
+            let wraps = o.text_flags.unwrap_or(0) & fmstore::layouts::TEXT_WRAP != 0;
+            let keeps = wraps && !grow;
+            // (A box fitted to its text has room for each of its lines.)
+            let room = keeps.then_some(o.bounds.right - o.bounds.left);
+            let high = self.text_height(doc, o, room.unwrap_or(1e5));
             let Some(o) = self.object_mut(*id) else {
                 continue;
             };
             let b = &mut o.bounds;
+            b.bottom = b.bottom.max(b.top + high);
+            if keeps {
+                continue;
+            }
             match align {
                 1 => b.left = ((b.left + b.right - w) / 2.0).round(),
                 2 => b.left = b.right - w,
@@ -5183,6 +5195,20 @@ impl Designer {
             None => lk.align,
         };
         (f64::from(longest.round()) + 12.0, align)
+    }
+
+    /// The height text object `o` takes with its text `w` points wide.
+    // ponytail: lines of several sizes all count as the largest one.
+    fn text_height(&self, doc: &Doc, o: &LayoutObject, w: f64) -> f64 {
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let mut lk = look::resolve(theme.as_deref(), &ObjectStyle::parse(&o.style_raw));
+        let text = o.text.as_deref().unwrap_or_default();
+        let runs = o.char_runs();
+        let sizes = fmp12::layouts::styled_pieces(text, &runs).into_iter();
+        let sizes = sizes.map(|(_, s)| s.size.map_or(lk.font_size, f32::from));
+        lk.font_size = sizes.reduce(f32::max).unwrap_or(lk.font_size);
+        let to = (self.layout.table_occurrence & 0xFFF) as u32;
+        crate::display::text_height(o, &lk, w, &doc.db.merge_names(text, to))
     }
 
     fn data_tab(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {

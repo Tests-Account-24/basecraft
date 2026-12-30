@@ -342,6 +342,21 @@ pub fn one_line_height(lk: &Look) -> f64 {
     (inset + pdf::line_box(asc * size, desc * size).0).ceil()
 }
 
+/// The height text object `o` needs to show all of `text`, `w` points
+/// wide. FileMaker 26: a line box for each line, and 2 points (Helvetica
+/// Neue: 17 at 12 points, 31 at 24, 116 for two lines at 48). LAY-08's
+/// lines are 1.25 × their size apart, which may take more.
+pub fn text_height(o: &LayoutObject, lk: &Look, w: f64, text: &str) -> f64 {
+    let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, 1e5));
+    let items = render(o, lk, r, Some(text)).0;
+    let lines = items.iter().filter(|i| matches!(i.shape, Shape::Block(_)));
+    let n = lines.count().max(1) as f64;
+    let st = style(lk, o.kind);
+    let inset = st.pad_top + st.pad_bottom + 2.0 * st.border.map_or(0.0, |b| b.width);
+    let line = one_line_height(lk) - inset;
+    (inset + (n * line + 2.0).max(n * st.leading * st.size)).ceil()
+}
+
 /// The width of `text` on one line in `lk`'s font.
 pub fn one_line_width(lk: &Look, text: &str) -> f64 {
     let size = f64::from(lk.font_size.max(4.0));
