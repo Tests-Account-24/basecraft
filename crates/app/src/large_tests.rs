@@ -746,6 +746,102 @@ fn a_concealed_field_does_not_tell_its_length() {
     }
 }
 
+/// List and Table view bring the record made current into sight, whole,
+/// between the header and the footer that stay over a list's rows, at any
+/// zoom. They stay where the user scrolls, on a click in a row partly in
+/// sight, and where a script's Scroll Window puts them.
+#[test]
+fn the_current_record_comes_into_sight() {
+    for (view, zoom) in [View::List, View::Table]
+        .into_iter()
+        .flat_map(|v| [(v, 100), (v, 150)])
+    {
+        let (mut app, i) = big(200, 0);
+        place(&mut app, (i.big.1, i.name), 0.0);
+        if view == View::List {
+            let l = app.layout;
+            let l = &mut app.doc.as_mut().unwrap().layouts[l];
+            for (kind, height) in [(part::HEADER, 30.0), (part::TOP_NAVIGATION, 40.0)] {
+                for p in &mut l.parts {
+                    p.top += height;
+                }
+                for o in &mut l.objects {
+                    (o.bounds.top, o.bounds.bottom) =
+                        (o.bounds.top + height, o.bounds.bottom + height);
+                }
+                let part = Part {
+                    kind,
+                    height,
+                    ..Default::default()
+                };
+                l.parts.insert(0, part);
+            }
+            let end = l.parts.last().map(|p| p.top + p.height);
+            l.parts.push(Part {
+                kind: part::FOOTER,
+                top: end.unwrap(),
+                height: 26.0,
+                ..Default::default()
+            });
+        }
+        app.win.zoom = zoom;
+        let mut h = shown_as(app, view);
+        h.run_steps(4);
+        // The rows, and a table's heading, whose text is drawn whole.
+        let ours = |t: &str| t.starts_with('r') || t == "Name";
+        let whole = |h: &Harness<'_, App>| -> Vec<String> {
+            let texts = h.output().shapes.iter().filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) if ours(t.galley.text()) => {
+                    let r = c.shape.visual_bounding_rect();
+                    let all = c.clip_rect.expand(0.5).contains_rect(r);
+                    all.then(|| t.galley.text().to_string())
+                }
+                _ => None,
+            });
+            texts.collect()
+        };
+        let has = |h: &Harness<'_, App>, n: usize| whole(h).contains(&format!("r{n}"));
+        let case = format!("{view:?} {zoom} %");
+        assert!(has(&h, 0) && !has(&h, 150), "{case}: {:?}", whole(&h));
+        for to in [150, 149, 199, 3, 0] {
+            h.state_mut().go_to(to);
+            h.run_steps(4);
+            assert!(has(&h, to), "{case}, record {to}: {:?}", whole(&h));
+        }
+        // The headings come with the first row.
+        let heading = whole(&h).contains(&"Name".to_string());
+        assert_eq!(heading, view == View::Table, "{case}: {:?}", whole(&h));
+        // A click in the margin of a row that the window's bottom cuts, or
+        // the footer.
+        h.state_mut().go_to(100);
+        h.run_steps(4);
+        if zoom == 100 {
+            let table = view == View::Table;
+            let margin = [tr("Left margin"), views::tv("Row margin")][usize::from(table)];
+            let margin = h.get_by_label(margin).rect();
+            let low = egui::pos2(margin.center().x, margin.bottom() - 2.0);
+            crate::entry_tests::wheel(&mut h, low, -5.0);
+            let before = drawn(&h);
+            crate::design_kittests::click_at(&mut h, low);
+            h.run_steps(4);
+            let current = *h.state().current.values().next().unwrap();
+            assert_eq!(current, 101, "{case}");
+            let at = |all: &[(String, egui::Pos2)]| all.iter().find(|t| t.0 == "r100").unwrap().1;
+            assert_eq!(at(&drawn(&h)), at(&before), "{case}");
+        }
+        crate::entry_tests::wheel(&mut h, egui::pos2(300.0, 400.0), 900.0);
+        assert!(!has(&h, 100) && !has(&h, 101), "{case}: {:?}", whole(&h));
+
+        // A script goes to a record, then to the top.
+        h.state_mut().go_to(150);
+        let front = h.state().front_name();
+        let home = (front, fmstore::scripts::SCROLL_HOME);
+        h.state_mut().wins.scroll.push(home);
+        h.run_steps(4);
+        assert!(has(&h, 0) && !has(&h, 150), "{case}: {:?}", whole(&h));
+    }
+}
+
 /// Enter Preview Mode counts the pages Preview shows: in Table view the
 /// table's, not the layout's.
 #[test]

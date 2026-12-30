@@ -6,6 +6,15 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- List View and Table View scroll to the record made current. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#19).
+- Table View shows the pictures in container fields. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#18).
+- An empty merge field alone on its line leaves no blank line, on screen and on paper. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#16).
+
 ## [0.1.4] - 2026-12-30
 
 ### Fixed
