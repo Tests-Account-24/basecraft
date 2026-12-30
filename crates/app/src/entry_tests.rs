@@ -3942,6 +3942,65 @@ fn a_calendar_in_table_view() {
     calc::functions::set_use_system_formats(false);
 }
 
+/// Find mode from Table view: the table stays, with a row for each request.
+/// Each is typed in, the row entered is the current request, and a new one's
+/// first cell takes the insertion point.
+#[test]
+fn a_tables_find_requests() {
+    let mut h = as_table(liste(1, ff::AUTO_COMPLETE, "Six"));
+    // The cells typed in, by row: where they are and their texts.
+    let rows = |h: &Harness<'_, App>| {
+        let mut all: BTreeMap<i32, Vec<(egui::Pos2, String)>> = BTreeMap::new();
+        for n in h.query_all_by_role(Role::TextInput) {
+            let (r, v) = (n.rect(), n.accesskit_node().value().unwrap_or_default());
+            if r.top() > 100.0 {
+                let row = all.entry(r.center().y as i32).or_default();
+                row.push((r.center(), v));
+            }
+        }
+        all.into_values().collect::<Vec<_>>()
+    };
+    let texts = |h: &Harness<'_, App>| -> Vec<Vec<String>> {
+        let row = |r: Vec<(egui::Pos2, String)>| r.into_iter().map(|c| c.1).collect();
+        rows(h).into_iter().map(row).collect()
+    };
+    // The current request, and the field entered.
+    let entered = |h: &Harness<'_, App>| {
+        let f = toolbar::last_focus(&h.ctx).filter(|f| h.ctx.memory(|m| m.has_focus(f.id)));
+        let t = (h.state().doc.as_ref().unwrap().db.tables.iter()).find(|t| t.name == "Bills");
+        let name = |f: u32| t.unwrap().field(f).unwrap().name.clone();
+        (h.state().req, f.and_then(|f| f.find).map(name))
+    };
+    let at = |field: &str| Some(field.to_string());
+    h.state_mut().enter_find();
+    h.run_steps(4);
+    assert_eq!(texts(&h), [[""; 6]]);
+    assert_eq!(entered(&h), (0, at("Nom")));
+    // A field's list opens under its cell, and a pick goes on to the next.
+    let cell = rows(&h)[0][1].0;
+    press(&mut h, cell);
+    h.run_steps(4);
+    assert!(is_open(&h));
+    typed(&mut h, "Six");
+    key(&mut h, Key::Enter);
+    assert_eq!(entered(&h), (0, at("Id")));
+    h.key_press_modifiers(M::COMMAND, Key::N);
+    h.run_steps(4);
+    let first = ["", "Six", "", "", "", ""];
+    assert_eq!(texts(&h), [first, [""; 6]]);
+    assert_eq!(entered(&h), (1, at("Nom")));
+    typed(&mut h, "B2");
+    let cell = rows(&h)[0][3].0;
+    press(&mut h, cell);
+    h.run_steps(4);
+    assert_eq!(entered(&h).0, 0);
+    assert_eq!(texts(&h), [first, ["B2", "", "", "", "", ""]]);
+    h.state_mut().perform_find();
+    h.run_steps(4);
+    assert_eq!(shown(&mut h).0, ["B1", "B2"]);
+    assert_eq!(rows(&h).len(), 2);
+}
+
 /// In Table view too, a list showing only its second field names the value
 /// in a cell not entered, on paper as well; a pick stores the first one's.
 #[test]
