@@ -517,6 +517,10 @@ impl App {
     /// OnObjectExit run. False when the entry is refused (its alert shows)
     /// or a trigger keeps the field or waits.
     pub(crate) fn leave_field(&mut self) -> bool {
+        // (So does the name typed in a heading of Table view.)
+        if !self.edits.stays && !self.end_naming(false, false) {
+            return false;
+        }
         // Drawn while another window has it, or for a script.
         if self.edits.stays
             || self

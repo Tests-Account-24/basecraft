@@ -9,15 +9,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{self, Stroke};
 use engine::Order;
-use fmp12::layouts::{Bounds, Column, Layout, LayoutObject, Part, field_flags, kind, part, setup};
+use fmp12::layouts::{
+    Bounds, Column, Layout, LayoutObject, Part, Table, field_flags, kind, part, setup,
+};
 use fmp12::schema::DataType;
 use fmp12::theme::{self, Length, ObjectStyle, PropsExt, Rgba, Unit, Value, prop};
 
 use crate::chrome::{self, rgb};
-use crate::look::Look;
+use crate::look::{self, Look};
 use crate::menus::context;
 use crate::modify_table::Modify;
-use crate::{App, Doc, DrawCtx, Mode, container, controls, i18n, tr};
+use crate::{App, Doc, DrawCtx, Mode, View, container, controls, i18n, tr, wpf};
 
 pub fn tv(key: &'static str) -> &'static str {
     if !i18n::french() {
@@ -33,6 +35,12 @@ pub fn tv(key: &'static str) -> &'static str {
         "Total" => "Total",
         "Table header" => "En-tête du tableau",
         "Create Field" => "Créer une rubrique",
+        "Field Name" => "Nom de rubrique",
+        "Field" => "Rubrique",
+        "Manage Database" => "Gérer la base de données",
+        "This table is in another file. Open that file to create or rename its fields." => {
+            "Cette table est dans un autre fichier. Ouvrez-le pour créer ou renommer ses rubriques."
+        }
         "Row margin" => "Marge gauche des rangées",
         "Modify Table View" => "Modifier la vue Tableau",
         "Add Fields" | "Add fields" => "Ajouter des rubriques",
@@ -53,9 +61,25 @@ pub struct State {
     order: BTreeMap<u32, Vec<u32>>,
     /// *Modify Table View*, while it is open.
     pub(crate) modify: Option<Modify>,
+    /// The name being typed in a heading.
+    naming: Option<Naming>,
     totals: BTreeSet<(u32, u32)>,
     /// Column the found set is sorted by from its header, and the order.
     sorted_by: Option<(u32, Order)>,
+}
+
+/// A name typed in a heading ([`App::name_column`]).
+struct Naming {
+    /// The window ([`script::Window::id`]) and the layout.
+    at: (u32, u32),
+    table: u32,
+    /// The column's field.
+    field: u32,
+    name: String,
+    /// To be selected: on opening, and after a message.
+    select: bool,
+    /// The question about a name awkward in formulas is open.
+    asks: bool,
 }
 
 /// The heights of the header row and of a row where the file keeps none.
@@ -138,6 +162,48 @@ fn reorder<T: Clone, K: PartialEq>(all: &mut [T], order: &[K], name: impl Fn(&T)
     places.zip(named).for_each(|(x, new)| *x = new);
 }
 
+/// `layout`'s table as the file is to keep it, with a column of `field`: as
+/// it is there, else a new one with all its columns. Its rows are then as
+/// high as FileMaker Pro 26.0.1 makes them: two points more than the line of
+/// the largest type, the headings three more.
+fn kept_table(d: &Doc, layout: &Layout, field: (u32, u32)) -> Table {
+    let mut table = layout.table.clone();
+    let all = if table.columns.is_empty() {
+        table_fields(d, layout)
+    } else {
+        vec![]
+    };
+    for (to, f) in all.into_iter().chain([field]) {
+        if table.columns.iter().all(|c| c.field != (to, f)) {
+            let x = d.db.table_of(to).and_then(|t| t.field(f));
+            let num = x.is_some_and(|x| x.data_type == DataType::Number);
+            table.columns.push(Column {
+                field: (to, f),
+                width: default_width(num).into(),
+                hidden: false,
+                added: front(d, layout, (to, f)).is_none(),
+            });
+        }
+    }
+    table.heights = table.heights.or_else(|| {
+        let theme = theme::of_layout(&d.db.themes, layout);
+        let line = |c: &Column| {
+            let style = front(d, layout, c.field).map(|o| ObjectStyle::parse(&o.style_raw));
+            let look = look::resolve(theme.as_deref(), &style.unwrap_or_default());
+            let borders = Look::default().borders;
+            let type_only = Look {
+                borders,
+                padding: [0.0; 4],
+                ..look
+            };
+            crate::display::one_line_height(&type_only)
+        };
+        let row = table.columns.iter().map(line).fold(0.0, f64::max) + 2.0;
+        Some((row + 3.0, row))
+    });
+    table
+}
+
 /// The heights of the header row and of a row of `layout`'s table.
 fn heights(layout: &Layout) -> (f32, f32) {
     let kept = layout.table.heights;
@@ -157,6 +223,65 @@ fn paint_row(ui: &mut egui::Ui, size: egui::Vec2, current: bool) -> egui::Rect {
         Stroke::new(1.0, rgb(0xBABABA)),
     );
     row
+}
+
+/// The box over heading `cell` where the name `n` is typed, and what ends
+/// it ([`App::end_naming`]): Return, Tab, a shortcut or a click elsewhere;
+/// Escape drops the name. `told`: a message is to be closed first.
+fn name_box(ui: &mut egui::Ui, cell: egui::Rect, n: &mut Naming, told: bool) -> Option<Action> {
+    use egui::{Key, Modifiers as M};
+    // (Of its own, not to push the rows.)
+    let own = egui::UiBuilder::new().id_salt("naming").max_rect(cell);
+    let ui = &mut ui.new_child(own);
+    // It has the focus again once nothing is over it.
+    let over = !ui.is_enabled() || ui.memory(|m| m.top_modal_layer().is_some());
+    let waits = told || n.asks || over;
+    n.select |= waits;
+    let label = tv("Field Name");
+    if n.select && !waits {
+        ui.scroll_to_rect(cell, None);
+        wpf::select_all(ui, label);
+    }
+    let id = wpf::text_box(ui, cell, &mut n.name, label, !waits).id;
+    let focused = !waits && ui.memory(|m| m.has_focus(id));
+    n.select &= !focused;
+    if focused {
+        let filter = egui::EventFilter {
+            tab: true,
+            horizontal_arrows: true,
+            vertical_arrows: true,
+            escape: true,
+        };
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+        // A shortcut that leaves the record ends the name first.
+        ui.data_mut(|d| d.insert_temp(crate::editing::cell_id(), id));
+    }
+    let key = |m, k| focused && ui.input_mut(|i| i.consume_key(m, k));
+    if key(M::NONE, Key::Escape) {
+        return Some(Box::new(|a: &mut App| a.views.naming = None));
+    }
+    let back = key(M::SHIFT, Key::Tab);
+    let tab = back || key(M::NONE, Key::Tab);
+    if !tab && (focused || n.select) {
+        return None;
+    }
+    let (t, lid, field) = (n.table, n.at.1, n.field);
+    // (Return has taken the focus away.)
+    let key = tab || ui.input(|i| i.key_pressed(Key::Enter));
+    Some(Box::new(move |a: &mut App| {
+        if !a.end_naming(key, false) || !tab {
+            return;
+        }
+        // Tab goes to the next heading, after the last to a new one, and
+        // Shift+Tab to the one before.
+        let l = a.doc.as_ref().and_then(|d| d.layouts.get(a.layout));
+        let cols = l.map_or_else(Vec::new, |l| a.table_columns(t, l));
+        let k = cols.iter().position(|c| *c == field);
+        let k = k.unwrap_or(cols.len().saturating_sub(1));
+        if let Some(to) = if back { k.checked_sub(1) } else { Some(k + 1) } {
+            a.name_column(t, lid, cols.get(to).copied());
+        }
+    }))
 }
 
 /// The layout object, by its place, that gives a column its font: field
@@ -345,30 +470,29 @@ impl App {
         };
         let may = d.db.layout_access(lid) == fmp12::security::MODIFIABLE;
         let known = fmstore::layouts::table_columns(d.file.bytes(), lid);
-        let known = known.ok().flatten().map_or(0, |c| c.len());
-        // (One left over from a field no longer on the form does not show.)
-        let shows =
-            |l: &Layout| l.table.columns.len() == known && table_fields(d, l).contains(&field);
-        let shows = d.layouts.iter().any(|l| l.id == lid && shows(l));
-        if hosted || d.db.access.read_only || !may || !shows {
+        let own = d.layouts.iter().find(|l| l.id == lid);
+        let own = own.filter(|_| known.is_ok_and(|k| k.is_some()));
+        let Some(l) = own.filter(|_| !hosted && !d.db.access.read_only && may) else {
             return false;
-        }
-        let mut kept = false;
+        };
+        let mut table = kept_table(d, l, field);
+        let mut was = table.columns.clone();
+        let i = was.iter().position(|c| c.field == field).unwrap_or(0);
+        change(&mut table.columns, i);
+        // (A column that goes moves none.)
+        was.retain(|c| table.columns.iter().any(|x| x.field == c.field));
+        let moved = |(a, b): (&Column, &Column)| a.field != b.field;
+        let moved = table.columns.iter().zip(&was).any(moved);
         let all = d.layouts.iter_mut().chain(&mut d.db.layouts);
         for l in all.filter(|l| l.id == lid) {
-            let columns = &mut l.table.columns;
-            if let Some(i) = columns.iter().position(|c| c.field == field) {
-                let was = columns.clone();
-                change(columns, i);
-                let moved = |(a, b): (&Column, &Column)| a.field != b.field;
-                if columns.iter().zip(&was).any(moved) {
-                    l.options |= fmp12::layouts::setup::TABLE_ORDER;
-                }
-                self.dirty |= *columns != was;
-                kept = true;
+            if moved {
+                l.order_table();
             }
+            // (No typing, though it comes while the layout is drawn.)
+            *self.dirty_before.as_mut().unwrap_or(&mut self.dirty) |= l.table != table;
+            l.table.clone_from(&table);
         }
-        kept
+        true
     }
 
     /// Keeps the width the column of `field` was dragged to.
@@ -423,7 +547,7 @@ impl App {
 
     /// *Modify Table View*'s OK: the columns of table `t` on layout `lid`
     /// go in the order of `rows` and show as it says. An added field that is
-    /// not in it any more goes: the file hides its column, if it has one.
+    /// not in it any more goes.
     pub(crate) fn set_columns(&mut self, t: u32, lid: u32, rows: &[(u32, bool)]) {
         let layout = |a: &Self| {
             let d = a.doc.as_ref()?;
@@ -436,21 +560,131 @@ impl App {
             self.show_column(lid, (to, r.0), r.1);
         }
         for r in was.iter().filter(|w| rows.iter().all(|r| r.0 != w.0)) {
-            self.show_column(lid, (to, r.0), false);
+            self.keep_column(lid, (to, r.0), |columns, i| {
+                columns.remove(i);
+            });
             let added = self.views.added.entry(lid).or_default();
             added.retain(|f| *f != r.0);
         }
         let order: Vec<_> = rows.iter().map(|r| (to, r.0)).collect();
-        for f in &order {
+        let other = |a: &Self| layout(a).is_some_and(|l| a.table_rows(t, &l) != rows);
+        if let Some(f) = order.first().filter(|_| other(self)) {
             let sort = |all: &mut Vec<Column>, _| reorder(all, &order, |c| c.field);
-            if self.keep_column(lid, *f, sort) {
-                break;
-            }
+            self.keep_column(lid, *f, sort);
         }
         self.views.order.remove(&lid);
-        if layout(self).is_some_and(|l| self.table_rows(t, &l) != rows) {
+        if other(self) {
             let order = order.into_iter().map(|f| f.1).collect();
             self.views.order.insert(lid, order);
+        }
+    }
+
+    /// A name is typed in the heading of `field` of table `t` on layout
+    /// `lid`, or of a new one ([`Self::new_column`]). 🔸 Not observed: what
+    /// an account that may not change the fields is told, and of a table of
+    /// another file.
+    fn name_column(&mut self, t: u32, lid: u32, field: Option<u32>) {
+        if self.remote_refuses(tv("Manage Database")) {
+            return;
+        }
+        let ok = self.commit_windows_unasked();
+        if !self.or_later(ok, move |a| a.name_column(t, lid, field)) {
+            return;
+        }
+        let Some(d) = self.doc.as_ref() else { return };
+        let refused = if !d.db.full_access() {
+            Some(crate::security_ui::denied())
+        } else if d.db.tables.iter().all(|x| x.id != t) {
+            Some(tv(
+                "This table is in another file. Open that file to create or rename its fields.",
+            ))
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            self.messages.push((String::new(), why.into()));
+            return;
+        }
+        let new = |a: &mut Self| a.between_frames(|a| a.new_column(t, lid));
+        let field = field.or_else(|| new(self));
+        let table = self.doc.as_ref().and_then(|d| d.db.table(t));
+        let own = table.zip(field).and_then(|(x, f)| x.field(f));
+        self.views.naming = own.map(|f| Naming {
+            at: (self.win.id, lid),
+            table: t,
+            field: f.id,
+            name: f.name.clone(),
+            select: true,
+            asks: false,
+        });
+    }
+
+    /// « + »: a new text field of table `t`, in the last column of layout
+    /// `lid`'s table. FileMaker Pro 26.0.1 makes it at the click, named
+    /// « Field » and its number, or the next one that is free, and the
+    /// columns then have an order of their own.
+    fn new_column(&mut self, t: u32, lid: u32) -> Option<u32> {
+        let d = self.doc.as_ref()?;
+        let l = d.layouts.iter().find(|l| l.id == lid)?;
+        let (mut rows, to) = (self.table_rows(t, l), l.table_occurrence & 0xFFF);
+        let fields = &d.db.table(t)?.fields;
+        let last = fmstore::fields::read_fields(d.file.bytes(), t)
+            .ok()?
+            .last_id;
+        let mut names = (last.unwrap_or(0) + 1..).map(|n| format!("{} {n}", tv("Field")));
+        let free = |n: &String| fields.iter().all(|f| !f.name.eq_ignore_ascii_case(n));
+        let f = match self.name_field(t, None, &names.find(free)?, true) {
+            Ok(f) => f?,
+            Err(why) => {
+                self.messages.extend(why.map(|m| (String::new(), m)));
+                return None;
+            }
+        };
+        let end = |columns: &mut Vec<Column>, i: usize| columns[i..].rotate_left(1);
+        if self.keep_column(lid, (to as u32, f), end)
+            && let Some(d) = self.doc.as_mut()
+        {
+            let all = d.layouts.iter_mut().chain(&mut d.db.layouts);
+            all.filter(|l| l.id == lid).for_each(Layout::order_table);
+        }
+        rows.push((f, true));
+        self.set_columns(t, lid, &rows);
+        Some(f)
+    }
+
+    /// Gives the name typed in a heading to its field, by Manage Database's
+    /// rules (`sure`: whether or not it is awkward in formulas). As in
+    /// FileMaker Pro 26.0.1, one that is refused stays to be changed, its
+    /// message shown, where a `key` ended it; else the field keeps the name
+    /// it had. False when the name stays. 🔸 The labels on the form stay as
+    /// they are: observed for a new field.
+    pub(crate) fn end_naming(&mut self, key: bool, sure: bool) -> bool {
+        let window = self.win.id;
+        let Some(n) = self.views.naming.take_if(|n| n.at.0 == window) else {
+            return true;
+        };
+        let shown = self.view == View::Table && self.mode() == Mode::Browse;
+        let d = self.doc.as_ref().filter(|_| shown);
+        let l = d.and_then(|d| d.layouts.get(self.layout));
+        // (Out of sight, it holds nothing back.)
+        let l = l.filter(|l| l.id == n.at.1 && self.table_columns(n.table, l).contains(&n.field));
+        let field = l.and_then(|_| d?.db.table(n.table)?.field(n.field));
+        let name = n.name.trim();
+        if field.is_none_or(|f| f.name == name) {
+            return true;
+        }
+        match self.between_frames(|a| a.name_field(n.table, Some(n.field), name, sure)) {
+            Ok(f) => f.is_some(),
+            Err(Some(_)) if !key => true,
+            Err(why) => {
+                // The shortcut that ended it is dropped.
+                self.edits.held = None;
+                let asks = why.is_none();
+                self.messages.extend(why.map(|m| (String::new(), m)));
+                let select = true;
+                self.views.naming = Some(Naming { select, asks, ..n });
+                false
+            }
         }
     }
 
@@ -809,6 +1043,18 @@ impl App {
             crate::fonts::note(ui.ctx(), r.id, &family, size);
             r
         };
+        // The fields without a column, each to show one.
+        let others = |ui: &mut egui::Ui, action: &mut Option<Action>| {
+            for (id, (n, _, _)) in names.iter().filter(|(id, _)| !cols.contains(id)) {
+                if ui.button(n).clicked() {
+                    let id = *id;
+                    *action = Some(Box::new(move |a: &mut App| {
+                        a.show_column(lid, (layout_to, id), true);
+                    }));
+                    ui.close();
+                }
+            }
+        };
         let still = egui::Sense::click();
         let own = if find {
             still
@@ -836,7 +1082,9 @@ impl App {
             if find {
                 continue;
             }
-            if r.clicked() {
+            if r.double_clicked() {
+                action = Some(Box::new(move |a: &mut App| a.name_column(t, lid, Some(f))));
+            } else if r.clicked() {
                 let o = match self.views.sorted_by {
                     Some((sf, Order::Ascending)) if sf == f && sorted => Order::Descending,
                     _ => Order::Ascending,
@@ -875,17 +1123,7 @@ impl App {
                     }));
                     ui.close();
                 }
-                ui.menu_button(tv("Add Field"), |ui| {
-                    for (id, (n, _, _)) in names.iter().filter(|(id, _)| !cols.contains(id)) {
-                        if ui.button(n).clicked() {
-                            let id = *id;
-                            action = Some(Box::new(move |a: &mut App| {
-                                a.show_column(lid, (layout_to, id), true);
-                            }));
-                            ui.close();
-                        }
-                    }
-                });
+                ui.menu_button(tv("Add Field"), |ui| others(ui, &mut action));
             });
             titles.push((cell, r));
         }
@@ -947,7 +1185,24 @@ impl App {
             let cells: Vec<_> = own.chain(related).collect();
             return self.request_rows(ui, t, layout, looks, &cells);
         }
-        // « + »: Manage Database, to create a field.
+        let told = !self.messages.is_empty();
+        let me = (self.win.id, lid);
+        if let Some(n) = self.views.naming.as_mut().filter(|n| n.at == me) {
+            if let Some(k) = cols.iter().position(|c| *c == n.field) {
+                action = name_box(ui, titles[k].0, n, told).or(action);
+            }
+            if n.asks
+                && let Some(sure) = crate::manage_db::ask_odd_name(ui.ctx())
+            {
+                n.asks = false;
+                action = sure.then(|| -> Action {
+                    Box::new(|a| {
+                        a.end_naming(true, true);
+                    })
+                });
+            }
+        }
+        // « + »: a new field; its menu shows a hidden one.
         let plus = egui::Rect::from_min_size(egui::pos2(x, hdr.top()), egui::vec2(PLUS, head));
         let p = ui.painter();
         p.rect_filled(plus, 0.0, rgb(0xD4D4D4));
@@ -965,7 +1220,10 @@ impl App {
         );
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tv("Create Field")));
         if r.clicked() {
-            action = Some(Box::new(|a: &mut App| a.open_manage_database()));
+            action = Some(Box::new(move |a: &mut App| a.name_column(t, lid, None)));
+        }
+        if names.keys().any(|f| !cols.contains(f)) {
+            r.context_menu(|ui| others(ui, &mut action));
         }
         ui.set_clip_rect(below);
         let last_sort = self.current_sort().to_vec();

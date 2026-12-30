@@ -1503,7 +1503,7 @@ fn click_with(h: &mut Harness<'_, App>, at: egui::Pos2, m: egui::Modifiers) {
 }
 
 /// A double click at `at` (screen): both clicks in one frame.
-fn double_click(h: &mut Harness<'_, App>, at: egui::Pos2) {
+pub(crate) fn double_click(h: &mut Harness<'_, App>, at: egui::Pos2) {
     let button = |pressed| egui::Event::PointerButton {
         pos: at,
         button: egui::PointerButton::Primary,

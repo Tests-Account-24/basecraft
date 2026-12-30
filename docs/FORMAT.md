@@ -1354,13 +1354,19 @@ such a file (`<<TO::Field>>` there) and FileMaker's display.
   `[10]` are the column's place in the stacking order, from 0, the hidden
   ones counted. With a grand summary part on the form, line objects (kind
   4) stand between the columns too. A table not laid out yet has columns
-  without height, after the « + » or without one. Found by widening, hiding
-  and adding a column in FileMaker Pro 26.0.1 (macOS) and comparing the
-  files before and after. Of all this BaseCraft writes the columns' order,
-  their widths and which are hidden (`fmstore::layouts::set_table_columns`),
-  and only in a table that these rules give back byte for byte before the
-  change: one with lines, or not laid out yet, stays as it is, and none is
-  made.
+  without height, after the « + » or without one. A column whose field is
+  on the form is like its object there, the one in front: the same control
+  (field 8, but with all repetitions: -1), format (`[5].[id].[13]`) and
+  style, in which the table sets square corners and lines at the right and
+  below, for the first column at the left too. « + » has the bit
+  `0x04000000`; a click on it makes a column, in a layout without a table
+  the whole table, and gives the columns an order of their own (key 241,
+  below). Found by widening, hiding and adding a column in FileMaker Pro
+  26.0.1 (macOS) and comparing the files before and after. Of all this
+  BaseCraft writes the columns (`fmstore::layouts::set_table_columns`), new
+  ones and a new table too, but only in a table that these rules give back
+  byte for byte before the change: one with lines, or not laid out yet,
+  stays as it is.
 * `[4].[1].[7].[L]` repeats the layout's name (key 16) and a message whose
   field 2 is its table occurrence (field 3 the menu set); keys 240 and
   241 repeat the layout's (below), key 48 = number of layout script
@@ -1391,13 +1397,21 @@ agree). `fmp12::layouts::setup`.
   | `0x200` | default view List; `0x4200` Table; neither = Form |
   | `0x400` | columns "Down first" (else "Across first") |
   | `0x8000` | "Enable Quick Find" **off** |
-  | `0x400_0000` | Table view's columns are in an order of their own. "Modify Table View" › + in FileMaker 26 keeps that order with this bit, and goes back to the form's without it. Widths, hidden and added columns do not set it |
+  | `0x400_0000` | Table view's columns are in an order of their own. "Modify Table View" › + in FileMaker 26 keeps that order with this bit, and goes back to the form's without it. Widths, hidden and added columns do not set it, the table's own « + » does |
   | `0x1000_0000` | "Show current record indicator in List view" **off** |
 
+  A layout may store none, as those BaseCraft makes. FileMaker Pro 26.0.1
+  then goes by `0xF_00F3_0801`, shows them in Layout Setup and writes them
+  with its own first change. Once one is stored it takes the others as off:
+  with `0x400_0000` alone the table has no headings. So BaseCraft writes
+  the usual ones with that bit (`setup::USUAL`).
+
   ponytail: `0x4000` was only seen with the Table default view; with it
-  FileMaker also wrote header fields 13 = 22.0 and 14 = 25.0 (not
-  decoded, BaseCraft leaves them). The other set bits (`0x800`,
-  `0xF30000`) never changed.
+  FileMaker also wrote header fields 13 = 22.0 and 14 = 25.0, the heights
+  of a table's row and of its headings: every layout with a stored table
+  has them. BaseCraft writes them with a new table: without them FileMaker
+  draws rows as high as the headings and a row together. The other set
+  bits (`0x800`, `0xF30000`) never changed.
 * **Key 240** (u64 BE, also in the catalog entry): `0x1` folder, `0x2`
   separator, `0x8` "Include in layout menus" **off** (XML
   `hidden="True"`); FileMaker writes the layout's key only once it is not

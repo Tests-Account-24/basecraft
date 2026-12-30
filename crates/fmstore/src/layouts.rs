@@ -164,6 +164,7 @@ use crate::tables::{
     join, key_number, marker, new_uid, parse_id_value, parse_key_number, read_cat, read_meta,
     remove_under, set_text, touch, under,
 };
+use crate::themes::ObjectStyle;
 use crate::tree::{ItemKey, ItemKind};
 use crate::update::Layout as Storage;
 
@@ -221,6 +222,9 @@ const TABLE: u8 = 0x0D;
 pub const HIDDEN_COLUMN: u64 = 0x1000;
 /// A column of a [`TableView`] whose field is not on the form (field 3).
 pub const ADDED_COLUMN: u64 = 0x2000;
+/// Field 3 of every column, and the bit of the one that adds one, « + ».
+const COLUMN_FLAGS: u64 = 0x3000_0080;
+const PLUS_COLUMN: u64 = 0x0400_0000;
 
 /// Part types (LAY-01 §2.3, field 1).
 pub const PART_TITLE_HEADER: u64 = 0;
@@ -1349,28 +1353,40 @@ pub fn set_layout_width(
 /// A column of a [`TableView`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TableColumn {
-    /// Its object.
-    pub id: u32,
+    /// Its field; the occurrence's last 12 bits count.
+    pub field: FieldRef,
+    /// Within [`COLUMN_WIDTHS`].
     pub width: f64,
     pub hidden: bool,
 }
 
+/// The widths a column can have.
+pub const COLUMN_WIDTHS: std::ops::RangeInclusive<f64> = 1.0..=10_000.0;
+
+/// What tells a column's field from the others'.
+fn short(f: FieldRef) -> (u32, u32) {
+    (f.occurrence & 0xFFF, f.field)
+}
+
 /// The columns of layout `id`'s [`TableView`], left to right, the hidden
-/// ones too. `None`: it has none, or not in the form [`set_table_columns`]
-/// writes.
+/// ones too: none without a table. `None`: it is not in the form
+/// [`set_table_columns`] writes.
 pub fn table_columns(file: &[u8], id: u32) -> Result<Option<Vec<TableColumn>>, ScriptError> {
     let at = join(&entry_path(id)?, &[&[TABLE]]);
     let m = crate::tables::items_under(file, &at)?;
     Ok(known_columns(&m, &at))
 }
 
-/// Gives the [`table_columns`] of layout `id` the order, the widths and the
-/// hidden ones of `columns`, and leaves the rest of its [`TableView`] as it
-/// is; all of it when they are not the same columns or it has none.
+/// Gives layout `id`'s [`TableView`] the `columns`, left to right, and
+/// leaves the rest of it as it is; all of it when it is not in the form
+/// [`table_columns`] knows. A column it lacks is made as FileMaker Pro 26.0.1
+/// makes one, like its field on the form, and one that `columns` lacks goes.
+/// A layout without a table gets one, its headings and rows `heights` high.
 pub fn set_table_columns(
     file: &mut Vec<u8>,
     id: u32,
     columns: &[TableColumn],
+    heights: (f64, f64),
     who: Author<'_>,
     storage: Storage,
 ) -> Result<(), ScriptError> {
@@ -1378,12 +1394,11 @@ pub fn set_table_columns(
     let before = crate::tables::items_under(file, &base())?;
     let e = entry_path(id)?;
     let at = join(&e, &[&[TABLE]]);
-    let ids = |c: &[TableColumn]| c.iter().map(|c| c.id).collect::<BTreeSet<_>>();
-    let own = known_columns(&before, &at);
-    if own.is_none_or(|own| own.len() != columns.len() || ids(&own) != ids(columns)) {
+    if known_columns(&before, &at).is_none() {
         return Ok(());
     }
     let mut m = before.clone();
+    fit_columns(&mut m, &e, columns, heights)?;
     lay_columns(&mut m, &at, columns)?;
     if m != before {
         touch(&mut m, &e, who)?;
@@ -1396,6 +1411,9 @@ pub fn set_table_columns(
 /// they are there: not when it has lines, as with a summary's part, nor
 /// without its « + », nor with lists of another kind.
 fn known_columns(m: &Items, at: &[Key]) -> Option<Vec<TableColumn>> {
+    if crate::tables::under(m, at).next().is_none() {
+        return Some(vec![]);
+    }
     let lists = [FIELD_INDEX, PARTS, PER_OBJECT, OBJECTS, SPATIAL, TAB_ORDER];
     // (FileMaker's tables have an empty `08`, the names, too.)
     let known = |k: &ItemKey| {
@@ -1407,17 +1425,17 @@ fn known_columns(m: &Items, at: &[Key]) -> Option<Vec<TableColumn>> {
     }
     let objs = objects_of(m, at).ok()?;
     let columns = objs.stacking.iter().map(|&id| {
-        let o = objs.get(id).filter(|o| o.field.is_some())?;
+        let o = objs.get(id)?;
         let b = o.bounds?;
-        Some(TableColumn {
-            id,
+        let column = TableColumn {
+            field: o.field?.field,
             width: b.right - b.left,
             hidden: o.flags & HIDDEN_COLUMN != 0,
-        })
+        };
+        COLUMN_WIDTHS.contains(&column.width).then_some(column)
     });
     let mut columns: Vec<_> = columns.collect::<Option<_>>()?;
-    // The « + ».
-    columns.pop()?;
+    columns.pop().filter(|plus| plus.field.field == 0)?;
     let node = |m: &Items| -> Items {
         let all = crate::tables::under(m, at);
         all.map(|(k, v)| (k.clone(), v.clone())).collect()
@@ -1434,31 +1452,31 @@ fn known_columns(m: &Items, at: &[Key]) -> Option<Vec<TableColumn>> {
 fn lay_columns(m: &mut Items, at: &[Key], columns: &[TableColumn]) -> Result<(), ScriptError> {
     let none = || malformed("table columns");
     let LayoutObjects {
-        mut block,
-        stacking,
-        objects,
-        ..
+        mut block, objects, ..
     } = objects_of(m, at)?;
     let records = block.0.iter().enumerate().filter(|f| f.1.0 == 2);
-    let places: BTreeMap<u32, (usize, &Object)> = (records.map(|f| f.0).zip(&objects))
-        .map(|(i, o)| (o.id, (i, o)))
+    let places: BTreeMap<(u32, u32), (usize, &Object)> = (records.map(|f| f.0).zip(&objects))
+        .filter_map(|(i, o)| Some((short(o.field?.field), (i, o))))
         .collect();
-    let plus = stacking.last().and_then(|id| places.get(id)).map(|p| p.1);
-    // (It has no field: 0.)
-    let plus = plus.filter(|o| o.field.is_some_and(|f| f.field.field == 0));
-    let (plus, b) = plus.and_then(|o| Some((o, o.bounds?))).ok_or_else(none)?;
+    // The « + » has no field: 0.
+    let b = places.get(&(0, 0)).and_then(|p| p.1.bounds);
+    let b = b.ok_or_else(none)?;
     let plus = TableColumn {
-        id: plus.id,
+        field: FieldRef {
+            occurrence: 0,
+            field: 0,
+        },
         width: b.right - b.left,
         hidden: false,
     };
-    let columns = || columns.iter().chain([&plus]);
-    for list in [FIELD_INDEX, SPATIAL] {
-        remove_under(m, &join(at, &[&[list]]));
-    }
-    let (mut left, mut shown) = (0.0, vec![]);
-    for (i, c) in (1..).zip(columns()) {
-        let (slot, o) = places.get(&c.id).ok_or_else(none)?;
+    remove_under(m, &join(at, &[&[SPATIAL]]));
+    // (An occurrence's marker stays when its last column goes, as FileMaker
+    // leaves it.)
+    let index = join(at, &[&[FIELD_INDEX]]);
+    m.retain(|k, _| !k.full.starts_with(&index) || k.full.len() < index.len() + 2);
+    let (mut left, mut order, mut shown) = (0.0, vec![], vec![]);
+    for (i, c) in (1..).zip(columns.iter().chain([&plus])) {
+        let (slot, o) = places.get(&short(c.field)).ok_or_else(none)?;
         let field = o.field.ok_or_else(none)?.field;
         let (_, Value::Bytes(record)) = &mut block.0[*slot] else {
             return Err(none());
@@ -1471,22 +1489,21 @@ fn lay_columns(m: &mut Items, at: &[Key], columns: &[TableColumn]) -> Result<(),
         let hidden = if c.hidden { HIDDEN_COLUMN } else { 0 };
         r.set(3, Value::Int(o.flags & !HIDDEN_COLUMN | hidden));
         *record = r.encode();
+        order.push(Value::Int(o.id.into()));
         if c.hidden {
             continue;
         }
         let (to, f) = (knum(field.occurrence)?, knum(field.field)?);
-        let index = join(at, &[&[FIELD_INDEX], &to, &f, &knum(c.id)?]);
+        let index = join(at, &[&[FIELD_INDEX], &to, &f, &knum(o.id)?]);
         insert_empty(m, index, vec![]);
         // Here by its place in the stacking order, not by its id.
         let key = spatial_key(bounds_of(&b).ok_or_else(none)?, i);
-        insert_empty(m, join(at, &[&[SPATIAL], &key]), index_ref(c.id)?);
-        shown.push(c.id);
+        insert_empty(m, join(at, &[&[SPATIAL], &key]), index_ref(o.id)?);
+        shown.push(o.id);
         left += c.width;
     }
-    let order = block.0.iter_mut().filter(|f| f.0 == 1);
-    for (f, c) in order.zip(columns()) {
-        f.1 = Value::Int(c.id.into());
-    }
+    let stacking = block.0.iter_mut().filter(|f| f.0 == 1);
+    stacking.zip(order).for_each(|(f, id)| f.1 = id);
     write_object_bytes(m, at, &block.encode())?;
     let parts = parts_of(m, at)?.unwrap_or_default();
     let body = parts.iter().position(|p| p.kind() == Some(PART_BODY));
@@ -1496,6 +1513,199 @@ fn lay_columns(m: &mut Items, at: &[Key], columns: &[TableColumn]) -> Result<(),
         put_tab_entry(m, at, pos, id, false)?;
     }
     Ok(())
+}
+
+/// Makes the objects the table of the layout at `e` lacks for `columns`,
+/// the table itself too, its headings and rows `heights` high, and drops
+/// the others; [`lay_columns`] then lays them out.
+fn fit_columns(
+    m: &mut Items,
+    e: &[Key],
+    columns: &[TableColumn],
+    (head, row): (f64, f64),
+) -> Result<(), ScriptError> {
+    let at = &join(e, &[&[TABLE]]);
+    let form = objects_of(m, e)?;
+    let own = get(m, join(e, &[&[PROPS]])).and_then(|v| occurrence_of(v));
+    let LayoutObjects {
+        mut block,
+        objects,
+        last_id,
+        ..
+    } = objects_of(m, at)?;
+    let is = |o: &Object, f| o.field.is_some_and(|x| short(x.field) == f);
+    // Those with another field, or no field but the « + »'s, go.
+    let kept = |o: &&Object| is(o, (0, 0)) || columns.iter().any(|c| is(o, short(c.field)));
+    let gone: BTreeSet<_> = objects.iter().filter(|o| !kept(o)).map(|o| o.id).collect();
+    let is_gone = |id| u32::try_from(id).is_ok_and(|id| gone.contains(&id));
+    block.0.retain(|f| match f {
+        (1, Value::Int(id)) => !is_gone(*id),
+        (2, Value::Bytes(r)) => !Block::decode(r).and_then(|r| r.int(2)).is_some_and(is_gone),
+        _ => true,
+    });
+    for id in &gone {
+        remove_under(m, &join(at, &[&[PER_OBJECT], &knum(*id)?]));
+    }
+
+    let mut new: Vec<(Block, Option<Vec<u8>>)> = vec![];
+    let plus = objects.iter().find(|o| is(o, (0, 0)));
+    let bounds = plus.and_then(|o| o.bounds).unwrap_or(Bounds {
+        top: head,
+        left: 0.0,
+        bottom: head + row,
+        right: 16.0,
+    });
+    // Nothing is entered in the « + » (`entry` 0).
+    let record = |field, entry| {
+        let mut r = field_record(bounds, field, DISPLAY_EDIT, None);
+        if let Some(mut f) = r.block(8) {
+            f.set(1, Value::Int(entry));
+            f.set(4, Value::Int(0));
+            r.set(8, nested(&f));
+        }
+        r
+    };
+    let lacks = |c: &(usize, &TableColumn)| !objects.iter().any(|o| is(o, short(c.1.field)));
+    for (i, c) in columns.iter().enumerate().filter(lacks) {
+        let (to, field) = short(c.field);
+        // Of a field on the form twice, the one in front.
+        let on_form = form.objects.iter();
+        let on_form = on_form.filter(|o| o.kind == OBJ_FIELD && is(o, (to, field)));
+        let like = on_form.max_by_key(|o| form.stacking.iter().position(|id| *id == o.id));
+        let field = FieldRef {
+            occurrence: own.unwrap_or(0) & !0xFFF | to,
+            field,
+        };
+        let mut r = record(field, 32);
+        let added = if like.is_none() { ADDED_COLUMN } else { 0 };
+        r.set(3, Value::Int(COLUMN_FLAGS | added));
+        if let Some(mut f) = like.and_then(|o| o.record.block(8)) {
+            // All its repetitions.
+            f.set(3, Value::Int(u64::MAX));
+            r.set(8, nested(&f));
+        }
+        let style = like.and_then(|o| ObjectStyle::of(&o.record));
+        r.set(5, nested(&column_style(style, i == 0).encode()));
+        new.push((r, like.and_then(|o| o.format.clone())));
+    }
+    if plus.is_none() {
+        empty_table(m, at, (head, row))?;
+        // The layout has both heights too. Without them FileMaker Pro 26.0.1
+        // draws rows as high as the headings and a row together.
+        let props = ItemKey::value(join(e, &[&[PROPS]]));
+        if let Some(mut b) = m.get(&props).and_then(|v| Block::decode(v)) {
+            b.set(13, Value::Float(row));
+            b.set(14, Value::Float(head));
+            m.insert(props, b.encode());
+        }
+        let none = FieldRef {
+            occurrence: 0,
+            field: 0,
+        };
+        let mut r = record(none, 0);
+        r.set(3, Value::Int(COLUMN_FLAGS | PLUS_COLUMN));
+        let mut style = column_style(None, false);
+        style.local.extend(plain_fill(0.671));
+        r.set(5, nested(&style.encode()));
+        new.push((r, None));
+    }
+
+    let ids = objects.iter().map(|o| o.id).chain(last_id);
+    let mut last = ids.max().unwrap_or(0);
+    for (mut r, format) in new {
+        last += 1;
+        r.set(2, Value::Int(last.into()));
+        let order = block.0.iter().position(|f| f.0 != 1);
+        let order = order.unwrap_or(block.0.len());
+        block.0.insert(order, (1, Value::Int(last.into())));
+        block.0.push((2, nested(&r)));
+        let format = format.or_else(|| new_format(OBJ_FIELD)).unwrap_or_default();
+        insert_empty(
+            m,
+            join(at, &[&[PER_OBJECT], &knum(last)?, &[FORMAT]]),
+            format,
+        );
+    }
+    insert_empty(m, join(at, &[&[PER_OBJECT], &[0]]), idv(last)?);
+    write_object_bytes(m, at, &block.encode())
+}
+
+/// A table without columns nor « + » at `at`.
+fn empty_table(m: &mut Items, at: &[Key], (head, row): (f64, f64)) -> Result<(), ScriptError> {
+    let class = |n| nested(&ints(&[(3, n)]));
+    let white = ObjectStyle {
+        class: Some(32),
+        local: plain_fill(1.0).into(),
+        states: BTreeMap::new(),
+        custom: None,
+        name: None,
+    };
+    let mut parts = [
+        Part::new(PART_HEADER, 0.0, head),
+        Part::new(PART_BODY, head, row).with_options(512),
+    ];
+    parts[0]
+        .block
+        .0
+        .extend([(10, nested(&white.encode())), (11, class(32))]);
+    parts[1].block.0.extend([(10, class(34)), (11, class(35))]);
+    marker(m, at);
+    write_parts(m, at, &parts)?;
+    marker(m, &join(at, &[&[NAME_INDEX]]));
+    Ok(())
+}
+
+/// A plain grey fill, 0 black to 1 white, without a picture or a shadow.
+fn plain_fill(grey: f64) -> [(u64, Prop); 3] {
+    let none = |n: u64, field: u8| {
+        let block = Block(vec![(1, Value::Int(n)), (field, nested(&ints(&[(1, 0)])))]);
+        (n, Prop::Other(block.encode()))
+    };
+    let fill = Prop::Color([grey, grey, grey, 1.0]);
+    [none(1, 18), (PROP_FILL, fill), none(36, 12)]
+}
+
+/// A column's style: its field's `own` on the form, with the table's square
+/// corners and its grey lines, at the right of a cell and below it, and
+/// also at the left of the `first` column's.
+fn column_style(own: Option<ObjectStyle>, first: bool) -> ObjectStyle {
+    use crate::themes::{self as th, PART_REPEAT_BORDER, PART_SELF, PROP_BORDER_COLOR as COLOR};
+    let mut s = own.unwrap_or_else(|| ObjectStyle::default_for(STYLE_FIELD));
+    let grey = |v: f64| Prop::Color([v, v, v, 1.0]);
+    let line = |side: u64, v: f64| {
+        let width = th::PROP_BORDER_WIDTH + side;
+        let point = crate::xmlcopy::css_length(width, "1pt").map(|w| (width, w));
+        let line = [
+            (COLOR + side, grey(v)),
+            (th::PROP_BORDER_LINE + side, Prop::Int(5)),
+        ];
+        line.into_iter().chain(point)
+    };
+    let zero = Block(vec![
+        (1, Value::Float(0.0)),
+        (2, Value::Int(6)),
+        (3, Value::Int(0)),
+    ]);
+    let zero = nested(&Block(vec![(1, nested(&zero)), (2, nested(&zero))]));
+    for side in 0..4 {
+        let corner = th::PROP_RADIUS + side;
+        let square = Block(vec![(1, Value::Int(corner)), (13, zero.clone())]);
+        s.local.insert(corner, Prop::Other(square.encode()));
+        if side == 0 || side == 3 && !first {
+            s.local.insert(th::PROP_BORDER_LINE + side, Prop::Int(1));
+        } else {
+            s.local.extend(line(side, 0.5));
+        }
+    }
+    let focus = [(COLOR + 1, grey(0.5)), (COLOR + 2, grey(0.5))];
+    let below = line(2, 0.75).collect::<Vec<_>>();
+    for (at, props) in [
+        ((PART_SELF, th::STATE_FOCUS), focus.into()),
+        ((PART_REPEAT_BORDER, th::STATE_NORMAL), below),
+    ] {
+        s.states.entry(at).or_default().extend(props);
+    }
+    s
 }
 
 /// Sets `fields` of layout `id`'s property block (`02`) in the entry,

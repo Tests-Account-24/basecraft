@@ -7976,13 +7976,15 @@ impl App {
                 .as_ref()
                 .and_then(|d| d.layouts.get(self.layout))
                 .is_some_and(|l| l.width as f32 * zoom + 17.0 > ui.available_width());
-            let area = if wide {
+            // (A table is as wide as its columns.)
+            let table = self.view == View::Table && self.mode() == Mode::Browse;
+            let area = if wide || table {
                 egui::ScrollArea::both()
             } else {
                 egui::ScrollArea::vertical()
             };
             // Table view's scroll bars come when needed (VIS-33).
-            let bars = if self.view == View::Table && self.mode() == Mode::Browse {
+            let bars = if table {
                 egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
             } else {
                 egui::scroll_area::ScrollBarVisibility::AlwaysVisible
