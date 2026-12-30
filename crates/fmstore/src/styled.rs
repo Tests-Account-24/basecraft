@@ -3,9 +3,9 @@
 //! A value with at least one style attribute is a node under its field
 //! key: `00` the 12-byte STO-04 header whose third word is 1 (character runs)
 //! + 2 (paragraph runs) + 4 for a simple text ([`Styled::flags`]), `01`… the text (XOR-5A, unchanged by the
-//! style), and the sub-node `FF`: `01` the character runs, `02` the
-//! paragraph runs. A run table is R, R × (first character, style index),
-//! S, S × (use count, record length, record), all big-endian.
+//!   style), and the sub-node `FF`: `01` the character runs, `02` the
+//!   paragraph runs. A run table is R, R × (first character, style index),
+//!   S, S × (use count, record length, record), all big-endian.
 //!
 //! - [`Styled`]: a text and its runs, one style per run (the tables are
 //!   built on writing: styles in order of first use, with their counts).
