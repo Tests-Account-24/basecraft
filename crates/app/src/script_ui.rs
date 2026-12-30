@@ -873,8 +873,8 @@ impl App {
 
     /// File › Print Setup…: opens the dialog on the file's setup.
     pub(crate) fn open_page_setup(&mut self) {
-        self.steps_ui.page_setup =
-            Some(self.doc.as_ref().map(|d| d.page_setup).unwrap_or_default());
+        let file = self.doc.as_ref().map(|d| d.page_setup);
+        self.steps_ui.page_setup = Some(file.unwrap_or_else(print::PageSetup::usual));
     }
 
     /// The file's paper and orientation, written into it when they change
