@@ -1820,6 +1820,8 @@ impl Editor {
                 .map(|o| o.base_table);
             let now = (source == 0).then_some(t);
             self.drop_uses(was.into_iter().chain(now), &[to]);
+            // The record list (FORMAT.md §13) is of the former table.
+            self.remove_tree(&[to_elem(to), vec![7]]);
             self.set(node.clone(), 2, new);
             self.bump(node);
         }
