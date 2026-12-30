@@ -33,6 +33,7 @@ pub(crate) mod controls_ui;
 #[cfg(test)]
 mod copy_tests;
 mod dynamic;
+pub(crate) mod field_labels;
 #[cfg(test)]
 mod fms_corpus;
 #[cfg(test)]
@@ -1678,7 +1679,7 @@ impl Designer {
             };
             for g in ancestors(&self.layout, o) {
                 if self.object(g).is_some_and(|g| g.kind == kind::GROUP) {
-                    self.refit_group(g);
+                    Self::refit_group(&mut self.layout, g);
                 }
             }
         }
@@ -3195,8 +3196,7 @@ impl Designer {
 
     /// LAY-14 §2.3: group `g`'s bounds become the union of its members'
     /// (layout coordinates), the members' relative to it again.
-    fn refit_group(&mut self, g: u64) {
-        let l = &self.layout;
+    fn refit_group(l: &mut Layout, g: u64) {
         let members: Vec<(u64, Bounds)> = (l.objects.iter())
             .filter(|o| o.parent == Some(g))
             .map(|o| (o.id, l.absolute(o)))
@@ -3204,17 +3204,18 @@ impl Designer {
         let Some(u) = union(members.iter().map(|m| m.1.clone())) else {
             return;
         };
-        let origin = (self.object(g).and_then(|o| o.parent))
-            .and_then(|p| self.object(p))
-            .map(|p| self.layout.absolute(p))
+        let object = |id: u64| l.objects.iter().find(|o| o.id == id);
+        let origin = (object(g).and_then(|o| o.parent))
+            .and_then(object)
+            .map(|p| l.absolute(p))
             .map_or((0.0, 0.0), |b| (b.left, b.top));
         for (id, mut b) in members {
             shift(&mut b, -u.left, -u.top);
-            if let Some(o) = self.object_mut(id) {
+            if let Some(o) = l.objects.iter_mut().find(|o| o.id == id) {
                 o.bounds = b;
             }
         }
-        if let Some(o) = self.object_mut(g) {
+        if let Some(o) = l.objects.iter_mut().find(|o| o.id == g) {
             let mut b = u;
             shift(&mut b, -origin.0, -origin.1);
             o.bounds = b;
@@ -3233,7 +3234,7 @@ impl Designer {
                 o.options |= anchors;
             }
         }
-        self.refit_group(g);
+        Self::refit_group(&mut self.layout, g);
         self.sel = BTreeSet::from([g]);
     }
 
@@ -3258,7 +3259,7 @@ impl Designer {
             let at = if i < at { at - 1 } else { at };
             self.layout.objects.insert(at + 1, o);
         }
-        self.refit_group(g);
+        Self::refit_group(&mut self.layout, g);
     }
 
     /// LAY-14 §2.4: Edit › Copy Object Style is enabled with one object

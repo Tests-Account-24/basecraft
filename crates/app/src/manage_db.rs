@@ -5572,6 +5572,7 @@ impl App {
         // The last sort is known of those not shown yet too.
         let known = self.found.keys().chain(self.kept_sorts.keys());
         let was: Vec<_> = known.map(|o| (*o, table(d, *o))).collect();
+        let names = crate::design::field_labels::names(&d.db);
         d.db.reload_schema(&mut d.file, new.bytes().to_vec())
             .map_err(|e| e.to_string())?;
         crate::design::reload_layouts(d);
@@ -5585,6 +5586,7 @@ impl App {
         }
         self.layout = self.layout.min(d.layouts.len().saturating_sub(1));
         self.dirty = true;
+        self.layouts_follow(&names);
         Ok(())
     }
 }
