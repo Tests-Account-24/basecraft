@@ -96,9 +96,11 @@ struct Index {
 
 /// The keys of a match value: one per line (a multi-key).
 pub(crate) fn key_lines(v: &Value) -> Vec<Value> {
+    // CAL-10b §2.1, as `fmstore::relations`.
+    const ENDS: [char; 4] = ['\r', '\n', '\u{2028}', '\u{2029}'];
     let t = v.to_text();
-    if t.contains(['\r', '\n']) {
-        t.split(['\r', '\n'])
+    if t.contains(ENDS) {
+        t.split(ENDS)
             .filter(|l| !l.is_empty())
             .map(Value::text)
             .collect()

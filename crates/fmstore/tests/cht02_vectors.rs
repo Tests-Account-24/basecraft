@@ -957,6 +957,35 @@ fn c64() -> R {
     Ok(())
 }
 
+/// v1.7 §2.8: a *Bulles* chart whose lists differ (2/1/1, two Y series given
+/// in the clipboard XML) reads each series' data by the lists' own counts.
+fn bubble_lists() -> R {
+    let (f, id, c) = built()?;
+    let mut ch = e(read_chart(&f, id, c))?;
+    let mut s = base();
+    e(s.set_kind(ChartKind::Bubble))?;
+    let entry = s.bytes[300..325].to_vec();
+    s.bytes[299] = 2;
+    s.bytes.splice(325..325, entry);
+    ch.settings = Some(s);
+    // Y 0005 and 0007, X 0009, radius 000B, labels 000C; the X axis'
+    // minimum is 000D.
+    ch.calcs = (5..=0x0D)
+        .map(|k| Ok((k, tc(&format!("c{k:X}"))?)))
+        .collect::<Result<_, String>>()?;
+    let name = |c: &Calc| ch.calcs.iter().find(|x| x.1 == *c).map(|x| x.0);
+    let ev = |c: &Calc, _: &()| name(c).map_or(String::new(), |k| format!("{k:X}"));
+    let d = e(series(&ch, &[()], Some(0), ev))?;
+    let of =
+        |y: &fmstore::charts::YSeries| [&y.values, &y.x, &y.radius, &y.labels].map(|v| v.join(","));
+    check(
+        d.ys.len() == 2
+            && of(&d.ys[0]) == ["5", "9", "B", "C"]
+            && of(&d.ys[1]) == ["7", "", "", ""],
+        || format!("{d:?}"),
+    )
+}
+
 fn c43() -> R {
     let g = Background::Gradient(Gradient::FromUpperRight);
     vector(
@@ -1268,6 +1297,7 @@ const CHT02: &[Vector] = &[
     ("C60 legend radial centre: 100", c60),
     ("C61, C62 second colours: 48–51, 109–112", c61_c62),
     ("C64 Y minimum and maximum: 000e, 000f (file)", c64),
+    ("§2.8 Bulles, lists 2/1/1", bubble_lists),
     ("2 to 4 series as BaseCraft 0.1 wrote them", old_blocks),
     ("tick increments, damaged blocks", unknown_shapes),
 ];

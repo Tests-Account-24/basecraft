@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use eframe::egui;
 
-use crate::{App, Mode, design};
+use crate::{App, Mode, View, design};
 
 /// A file's windows, front first, with their [`script::Window::z`].
 type Stacked = Vec<(String, u64)>;
@@ -253,6 +253,44 @@ pub(crate) fn body_scroll_id(file: u64, name: &str) -> egui::Id {
     egui::Id::NULL.with(("bc_body_scroll", file, name))
 }
 
+/// A row's layout, view, record and place in the found set.
+pub(crate) type RowOf = (usize, View, usize, usize);
+
+/// The current record's row, drawn in List or Table view.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Row {
+    pub of: RowOf,
+    /// Its top and bottom, from the top of what scrolls.
+    pub y: [f32; 2],
+    /// How high the window's top and bottom are covered (the navigation
+    /// parts, and a list's header and footer).
+    pub covered: [f32; 2],
+}
+
+impl Row {
+    fn id() -> egui::Id {
+        egui::Id::NULL.with("bc_current_row")
+    }
+
+    /// The window that is drawn has this current row.
+    pub fn drawn(self, ctx: &egui::Context) {
+        ctx.data_mut(|d| d.insert_temp(Self::id(), self));
+    }
+
+    /// The row the window just drawn has, once.
+    pub fn take(ctx: &egui::Context) -> Option<Row> {
+        ctx.data_mut(|d| d.remove_temp(Self::id()))
+    }
+
+    /// The offset that shows the row, from `offset`, in a window `page`
+    /// high at a zoom of `z`: the same if it is in sight, else no further
+    /// than it takes (FileMaker 26).
+    pub fn in_sight(&self, offset: f32, page: f32, z: f32) -> f32 {
+        let [top, bottom] = [self.y[0] - self.covered[0], self.y[1] + self.covered[1]];
+        offset.max(bottom * z - page).min(top * z).max(0.0)
+    }
+}
+
 fn listed_id(next: bool) -> egui::Id {
     egui::Id::NULL.with(("bc_windows", next))
 }
@@ -304,7 +342,10 @@ impl App {
     pub fn apply_window(&mut self, window: script::Window) {
         self.view = window.view;
         self.win = window.clone();
+        // Its front panels are already back with its extras.
+        let tabs = std::mem::take(&mut self.tabs);
         self.show_layout_id(window.layout);
+        self.tabs = tabs;
         self.mode = Some(match window.mode {
             script::Mode::Find => Mode::Find,
             script::Mode::Preview => Mode::Preview,
@@ -458,7 +499,10 @@ impl App {
         let (Some(front), Some(d)) = (self.whole_window(), self.doc.as_ref()) else {
             return;
         };
-        let fresh = design::Designer::new(d, self.layout);
+        let mut fresh = design::Designer::new(d, self.layout);
+        if let Some(ds) = &self.designer {
+            fresh.fronts.clone_from(&ds.fronts);
+        }
         let Some(e) = self.engine.as_mut() else {
             return;
         };

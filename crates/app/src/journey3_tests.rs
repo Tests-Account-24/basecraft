@@ -27,6 +27,8 @@ fn objects(j: &J) -> Vec<fmp12::layouts::LayoutObject> {
 
 fn start(name: &str) -> (J, std::path::PathBuf) {
     let mut j = J::new();
+    // These journeys place their fields with the Field tool ([`J::place`]).
+    crate::prefs::set_flag("add_fields_to_layout", false);
     let dir = J::dir(name);
     j.tmp.push(dir.clone());
     let path = dir.join(format!("{name}.fmp12"));
@@ -421,7 +423,7 @@ fn journey_fields_options_validation() {
 
 impl J {
     /// Manage Database: fields `fields` (name, type) in the file's table.
-    fn add_fields(&mut self, fields: &[(&str, &str)]) {
+    fn define(&mut self, fields: &[(&str, &str)]) {
         assert!(self.menu(&["File", "Manage", "Database…"]));
         assert!(self.click("Fields"), "Fields tab");
         for (n, ty) in fields {
@@ -430,8 +432,11 @@ impl J {
         assert!(self.click("OK"), "Manage Database OK");
         self.run(3);
         assert!(self.app().manage_db.is_none(), "Manage Database still open");
-        // « Add newly defined fields to current layout » is stored only
-        // (APP-03 §5): the fields placed with the Field tool.
+    }
+
+    /// [`J::define`], then the fields on the layout ([`J::place`]).
+    fn add_fields(&mut self, fields: &[(&str, &str)]) {
+        self.define(fields);
         let names: Vec<&str> = fields.iter().map(|f| f.0).collect();
         self.place(&names);
     }
@@ -2516,6 +2521,41 @@ fn journey_save_copy_and_recover() {
     );
     assert_eq!(records_in(&out), 2, "the recovered file's records");
     j.click("OK");
+    j.finish();
+}
+
+/// APP-03 §5: a field defined in Layout mode is in the file at once, and on
+/// its layout when the layout is saved; one more step to undo.
+#[test]
+fn journey_field_defined_in_layout_mode() {
+    let (mut j, path) = start("Beds");
+    crate::prefs::set_flag("add_fields_to_layout", true);
+    // The table's fields and those on its layout, in the file.
+    let on_disk = || {
+        let f = fmp12::File::from_bytes(std::fs::read(&path).unwrap()).unwrap();
+        let l = fmp12::layouts::layouts(&f).unwrap().remove(0);
+        let fields = engine::Database::load(&f).unwrap().tables[0].fields.len();
+        (
+            fields,
+            l.objects.iter().filter(|o| o.field.is_some()).count(),
+        )
+    };
+    let (n, _) = on_disk();
+    j.define(&[("Soil", "Text")]);
+    assert_eq!(on_disk(), (n + 1, 1));
+    assert!(j.menu(&["View", "Layout Mode"]));
+    j.define(&[("Depth", "Number")]);
+    assert_eq!(on_disk(), (n + 2, 1), "defined, the layout not saved yet");
+    let ds = j.h.state_mut().designer.as_mut().unwrap();
+    ds.undo();
+    assert!(!ds.changed());
+    ds.redo();
+    assert!(j.menu(&["Layouts", "Save Layout"]));
+    assert!(j.menu(&["View", "Browse Mode"]));
+    assert_eq!(on_disk(), (n + 2, 2));
+    j.record(&[("Soil", "clay"), ("Depth", "20")]);
+    j.reopen(&path);
+    assert_eq!(j.values("Beds", "Depth"), ["20"]);
     j.finish();
 }
 

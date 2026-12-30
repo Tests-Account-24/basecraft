@@ -847,6 +847,24 @@ pub fn set_cells(w: f64, h: f64, pitch: f64, text_widths: &[f64]) -> Vec<(usize,
     out
 }
 
+/// Where a container field `w` × `h` points shows a file that is no picture,
+/// from its corner: its icon (left, top, side) and its name's box. The icon
+/// stands above the name, or beside it in a field too low for both, such as
+/// Table view's (FileMaker Pro 26.0.1: 60 and 22 or 17 points high; 🔸 from
+/// which height).
+pub fn file_places(w: f64, h: f64, font_size: f64) -> ([f64; 3], Rect) {
+    if h >= 3.0 * font_size {
+        let side = (h * 0.5).clamp(10.0, 32.0);
+        return ([(w - side) / 2.0, 2.0, side], (0.0, h / 2.0, w, h / 2.0));
+    }
+    let side = (h - 4.0).clamp(8.0, 16.0);
+    let left = side + 2.0;
+    (
+        [2.0, (h - side) / 2.0, side],
+        (left, 0.0, (w - left).max(0.0), h),
+    )
+}
+
 /// The symbols of layout text (Claris, "Inserting the date, page number,
 /// or other variable onto a layout"): `{{Name}}` shows `Get ( Name )`
 /// (`{{PageNumber}}`, `{{PageCount}}`, `{{CurrentDate}}`, `{{CurrentTime}}`,
@@ -1565,9 +1583,8 @@ impl Out {
         }
         // The screen's icon, a page with a folded corner (its font is not in
         // every build of this crate).
-        let side = (h * 0.5).clamp(10.0, 32.0);
-        let (ix, iy) = (x + (w - side) / 2.0, y + 2.0);
-        let at = |(px, py): (f64, f64)| (ix + px * side, iy + py * side);
+        let ([ix, iy, side], n) = file_places(w, h, f64::from(lk.font_size));
+        let at = |(px, py): (f64, f64)| (x + ix + px * side, y + iy + py * side);
         let stroke = Stroke {
             width: side / 16.0,
             rgb: [90.0 / 255.0; 3],
@@ -1588,7 +1605,7 @@ impl Out {
         } else {
             fmp12::containers::ref_name(&c.path)
         };
-        self.text_wrapped(lk, (x, y + h / 2.0, w, h / 2.0), name, Wrap::Field);
+        self.text_wrapped(lk, (x + n.0, y + n.1, n.2, n.3), name, Wrap::Field);
     }
 
     /// A shadow or gradient of the box `r`, made once per look and size.
@@ -1961,18 +1978,7 @@ fn paint_runs(
 ) {
     use fmp12::layouts::{CharStyle, face};
     if runs.is_empty() && aligns.iter().all(|a| *a == 0) && lk.faces == 0 {
-        return out.text_wrapped(lk, r, &f(text), wrap);
-    }
-    let mut lines: Vec<Vec<(String, CharStyle)>> = vec![Vec::new()];
-    for (piece, style) in fmp12::layouts::styled_pieces(text, runs) {
-        for (i, s) in f(piece).split(['\r', '\n']).enumerate() {
-            if i > 0 {
-                lines.push(Vec::new());
-            }
-            if let Some(l) = lines.last_mut() {
-                l.push((s.to_string(), style));
-            }
-        }
+        return out.text_wrapped(lk, r, &fmp12::layouts::filled(text, f), wrap);
     }
     let size_of = |s: &CharStyle| f64::from(s.size.map_or(lk.font_size, f32::from).max(4.0));
     let face_of = |s: &CharStyle| {
@@ -1987,10 +1993,9 @@ fn paint_runs(
             .and_then(|id| look::family(&lk.fonts, id as i64))
             .or_else(|| lk.family.clone())
     };
-    let lines = lines
+    let lines = fmp12::layouts::filled_lines(text, runs, f)
         .iter()
-        .enumerate()
-        .map(|(i, line)| {
+        .map(|&(i, ref line)| {
             let size = line
                 .iter()
                 .map(|p| size_of(&p.1))
@@ -2099,6 +2104,10 @@ pub struct PrintOptions<'a> {
     pub references: Option<&'a References>,
     /// The program's own words (`<No Access>`) in its language.
     pub tr: fn(&'static str) -> &'static str,
+    /// Table view's columns and rows, printed in place of the file's own
+    /// layout, whose access to records still applies. A cell shows its value
+    /// as on screen: on one line, cut at its right edge, in one style.
+    pub table: Option<&'a Layout>,
 }
 
 impl Default for PrintOptions<'_> {
@@ -2110,6 +2119,7 @@ impl Default for PrintOptions<'_> {
             pages: None,
             references: None,
             tr: |s| s,
+            table: None,
         }
     }
 }
@@ -2146,11 +2156,8 @@ fn drawn(
     paper: &Paper,
     print: &PrintOptions,
 ) -> Result<(Out, fp::PdfOptions, usize), String> {
-    let layout = db
-        .layouts
-        .iter()
-        .find(|l| l.id == layout_id)
-        .ok_or_else(|| format!("no layout {layout_id}"))?;
+    let own = db.layouts.iter().find(|l| l.id == layout_id);
+    let layout = (print.table.or(own)).ok_or_else(|| format!("no layout {layout_id}"))?;
     // A layout that gives no access to records prints none of their values.
     let through;
     let db = if db.layout_records(layout_id) == fmp12::security::NO_ACCESS {
@@ -2506,7 +2513,11 @@ fn draw(
     // One slid left is as narrow as its value on one line (PRN-01 §2.5).
     let own = &o.bounds;
     let slid = r.2 + r.3 + 1e-6 < own.right - own.left + own.bottom - own.top;
-    let wrap = if slid { Wrap::No } else { Wrap::Field };
+    let wrap = if slid || ctx.print.table.is_some() {
+        Wrap::No
+    } else {
+        Wrap::Field
+    };
     // The box around all the repetitions, in the look the first one gives.
     let reps = ctx.repetitions(o);
     let o = reps.first().unwrap_or(o);
@@ -2687,7 +2698,7 @@ fn field_words<'a>(
     };
     let own = Cow::Borrowed(lk);
     if let Some(v) = value.filter(|v| !v.is_empty() && objects::concealed(o)) {
-        return words(own, objects::bullets(&ctx.text(v)));
+        return words(own, objects::bullets(&ctx.text(v)).into());
     }
     let stored = ctx.field_stored(o.field, record);
     // SCH-06 §2.3.1: a pop-up menu or drop-down list showing only its
@@ -2702,11 +2713,13 @@ fn field_words<'a>(
         }
     }
     let text = match (value, &o.format) {
-        (Some(v), Some(f)) => match format::apply_stored(f, v, stored, &ctx.db.locale) {
-            Some((s, Some(c))) => return words(coloured(c), s),
-            Some((s, None)) => s,
-            None => ctx.text(v),
-        },
+        (Some(v), Some(f)) => {
+            match format::apply_stored(f, v, ctx.db.shown_type(o.field), stored, &ctx.db.locale) {
+                Some((s, Some(c))) => return words(coloured(c), s),
+                Some((s, None)) => s,
+                None => ctx.text(v),
+            }
+        }
         (Some(v), None) => ctx.db.plain_text(v),
         (None, _) => String::new(),
     };
@@ -2720,6 +2733,9 @@ fn field_words<'a>(
         let at = ctx.at(record);
         let s = ctx.db.eval_tokens(ph, at.table, at.to, record).to_text();
         return words(coloured([0xCC; 3]), s);
+    }
+    if ctx.print.table.is_some() {
+        return words(own, text.replace(['\r', '\n'], " "));
     }
     // APP-11: a styled value prints with its runs (shown as stored).
     let styled = ctx.field_styled(o.field, record).filter(|s| s.text == text);

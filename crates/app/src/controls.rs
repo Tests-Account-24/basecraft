@@ -8,7 +8,7 @@ use calc::collate::{Language, primary};
 
 use crate::look::Look;
 
-pub(crate) use print::objects::concealed;
+pub(crate) use print::objects::{bullets, concealed};
 
 pub fn t(key: &'static str) -> &'static str {
     if !crate::i18n::french() {

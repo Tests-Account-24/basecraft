@@ -14,9 +14,13 @@ pub fn concealed(o: &LayoutObject) -> bool {
     o.display == 0 && o.field_flags & fmp12::layouts::field_flags::CONCEALED != 0
 }
 
-/// What a [`concealed`] field shows for `text`.
-pub fn bullets(text: &str) -> String {
-    "\u{2022}".repeat(text.chars().count())
+/// What a [`concealed`] field shows for `text`: eight bullets, whatever its
+/// length, as in FileMaker; nothing when it is empty.
+pub fn bullets(text: &str) -> &'static str {
+    match text {
+        "" => "",
+        _ => "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}",
+    }
 }
 
 /// Where a calculation of the object is evaluated: table, layout

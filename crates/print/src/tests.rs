@@ -158,6 +158,7 @@ fn db(rows: &[(&str, &str, &str)]) -> Database {
         base_folder: String::new(),
         container_dir: None,
         container_folders: Vec::new(),
+        open_folders: Default::default(),
         encrypted_at_rest: false,
         pictures: Default::default(),
         saved: Default::default(),
@@ -1132,6 +1133,95 @@ fn chart_limits_are_evaluated() {
     assert_eq!(limits(11, true, ["10", "200"]), [Some(10.0), Some(200.0)]);
 }
 
+/// CAL-02 §2.4 and CHT-02 §2.7: a chart draws its values, not the digits of
+/// their text: decimal commas, times and dates in a French file, over the
+/// found set, over delimited data, and for the axis' limits.
+#[test]
+fn chart_values_are_not_their_digits() {
+    use fmp12::schema::{DataType, DateOrder};
+    use fmstore::charts::{
+        ChartKind, ChartTheme, Settings, Source, X_DATA, Y_DATA, bubble_radius, bubble_x,
+    };
+    struct People;
+    impl fmp12::calc::Resolve for People {
+        fn occurrences(&self) -> Vec<(u32, String)> {
+            vec![(T, "People".into())]
+        }
+        fn fields(&self, _: u32) -> Vec<(u32, String)> {
+            let f = [(NAME, "Name"), (CITY, "City"), (AMOUNT, "Amount")];
+            f.map(|(id, n)| (id, n.into())).to_vec()
+        }
+    }
+    let mut db = db(&[
+        ("0:59:00", "31/12/2026", "3,5"),
+        ("1:00:00", "01/01/2027", "12,75"),
+    ]);
+    db.locale.language = 24;
+    db.locale.decimal = ',';
+    db.locale.date_order = DateOrder::Dmy;
+    for (id, kind) in [(NAME, DataType::Time), (CITY, DataType::Date)] {
+        let f = db.tables[0].fields.iter_mut().find(|f| f.id == id);
+        f.unwrap().data_type = kind;
+    }
+    let data = |kind, source, calcs: &[(u16, &str)]| {
+        let mut s = Settings::default_block(&ChartTheme::basecraft_default());
+        s.set_kind(kind).unwrap();
+        s.set_source(source).unwrap();
+        s.set_y_minimum(true).unwrap();
+        s.set_y_maximum(true).unwrap();
+        let b = fmstore::layouts::Bounds {
+            top: 0.0,
+            left: 0.0,
+            bottom: 200.0,
+            right: 400.0,
+        };
+        let mut c = fmstore::charts::Chart::new(b, s).unwrap();
+        for (sub, v) in calcs {
+            let k = fmp12::calc::compile(v, T, &People).unwrap();
+            let (source, exec) = (k.tokens, k.compiled);
+            c.set_calc(*sub, Some(fmstore::scripts::Calc { source, exec }));
+        }
+        chart::data(&db, &c, T, &[0, 1], Some(0))
+    };
+    let y = |source, calc| {
+        let d = data(ChartKind::Column, source, &[(Y_DATA, calc)]);
+        d.series[0].1.clone()
+    };
+    assert_eq!(y(Source::FoundSet, "People::Amount"), [3.5, 12.75]);
+    assert_eq!(y(Source::FoundSet, "People::Amount / 5"), [0.7, 2.55]);
+    assert_eq!(y(Source::FoundSet, "People::Name"), [3540.0, 3600.0]);
+    let days = y(Source::FoundSet, "People::City");
+    assert_eq!(days[1] - days[0], 1.0);
+    assert_eq!(
+        y(Source::CurrentRecord, "List ( 3.5 ; 12.75 )"),
+        [3.5, 12.75]
+    );
+    assert_eq!(
+        y(Source::CurrentRecord, "\"3,5¶abc¶,25\""),
+        [3.5, 0.0, 0.25]
+    );
+    assert_eq!(y(Source::CurrentRecord, "People::Name"), [3540.0]);
+
+    let d = data(
+        ChartKind::Bubble,
+        Source::FoundSet,
+        &[
+            (X_DATA, "People::Amount"),
+            (Y_DATA, "1"),
+            (bubble_x(1, 1), "People::Name"),
+            (bubble_radius(1, 1), "People::Amount"),
+            // One series: the Y axis' minimum and maximum.
+            (0x0E, "0.5"),
+            (0x0F, "Time ( 8 ; 0 ; 0 )"),
+        ],
+    );
+    assert_eq!((d.x, d.categories.len()), (vec![3.5, 12.75], 2));
+    assert_eq!(d.categories[0], "3,5");
+    assert_eq!(d.bubbles[0].x, [3540.0, 3600.0]);
+    assert_eq!(d.bubbles[0].radius, [3.5, 12.75]);
+    assert_eq!(d.y_limits, [Some(0.5), Some(28800.0)]);
+}
+
 /// CHT-02 §2.2, byte 161: a chart's X labels at 45° in the PDF, turned about
 /// their start; its Y title a quarter turn.
 #[test]
@@ -1592,6 +1682,79 @@ fn p07_name_form_merge_field_stays_literal() {
     let (bytes, _) = pdf_from(&db, &Charts::new(), 1, &[0], &[], &paper, None, &o).unwrap();
     for s in ["(PZ <<People::Name>>) Tj", "(PX Ada) Tj", "(PB Ada) Tj"] {
         assert!(has(&bytes, s), "{s}");
+    }
+}
+
+/// The lines of a label as printed, each with its top and alignment; the
+/// last one, from character `right` on, is aligned right. `calcs`: its
+/// layout calculations.
+fn printed_label(
+    text: &str,
+    city: &str,
+    right: Option<u32>,
+    calcs: Vec<Vec<u8>>,
+) -> Vec<(String, f64, String)> {
+    use fmstore::styled::{ParaStyle, align, encode_runs};
+    let mut db = db(&[("Ada", city, "5")]);
+    let mut o = obj(20, 0.0, 0.0, None, Some(text));
+    o.bounds.bottom = 100.0;
+    o.text_calcs = calcs;
+    if let Some(from) = right {
+        let own = ParaStyle::new(0, 1.0, align::LEFT);
+        let mut last = own;
+        last.set_align(align::RIGHT);
+        o.text_runs = vec![(2, encode_runs(&[(0, own.0), (from, last.0)]))];
+    }
+    body_only(&mut db, 100.0, vec![o]);
+    let (out, _) = print_records(&db, &[0]);
+    let shapes = out.pages[0].groups.iter().flat_map(|g| &g.shapes);
+    let lines = shapes.filter_map(|s| match s {
+        Shape::Block(b) => {
+            let text: String = b.runs.iter().map(|r| r.text.as_str()).collect();
+            Some((text, b.bounds.top, format!("{:?}", b.align)))
+        }
+        _ => None,
+    });
+    lines.collect()
+}
+
+/// Claris, "Placing merge fields on a layout": an empty merge field that is
+/// by itself on its line leaves no blank line, such as a label's second
+/// address line. The lines below move up and keep their own alignment. A
+/// line left blank in the layout stays, and one that holds a space.
+#[test]
+fn an_empty_merge_field_leaves_no_blank_line() {
+    let label = |text: &str, city: &str, right| printed_label(text, city, right, vec![]);
+    let (three, two) = ("<<Name>>\r<<City>>\r<<Amount>>", "<<Name>>\r<<Amount>>");
+    let full = label(three, "Paris", None);
+    let texts: Vec<_> = full.iter().map(|l| l.0.as_str()).collect();
+    assert_eq!(texts, ["Ada", "Paris", "5"]);
+    for (long, short) in [(None, None), (Some(18), Some(9))] {
+        let closed = label(three, "", long);
+        assert_eq!(closed, label(two, "", short));
+        assert_eq!(closed[1].2, if long.is_some() { "Right" } else { "Left" });
+    }
+    for blank in ["", " ", " <<City>>"] {
+        let text = format!("<<Name>>\r{blank}\r<<Amount>>");
+        assert_eq!(label(&text, "", None).last(), full.last(), "{blank:?}");
+    }
+}
+
+/// LAY-09 §2.1.4: a layout calculation whose formula has several lines
+/// shows its value, in a plain text and in a styled one. The line below it
+/// keeps its own alignment.
+#[test]
+fn a_layout_calculation_of_several_lines() {
+    let formula = "Let ( [\ra = 1 ] ;\ra )";
+    let calc = fmp12::calc::compile(formula, 0, &NoNames).unwrap().tokens;
+    let text = format!("Row <<ƒ:{formula}>>\r<<Amount>>");
+    let last = text.chars().count() - "<<Amount>>".len();
+    for right in [None, Some(last as u32)] {
+        let lines = printed_label(&text, "", right, vec![calc.clone()]);
+        let texts: Vec<_> = lines.iter().map(|l| l.0.as_str()).collect();
+        assert_eq!(texts, ["Row 1", "5"], "{right:?}");
+        let want = ["Left", if right.is_some() { "Right" } else { "Left" }];
+        assert_eq!([&lines[0].2, &lines[1].2], want, "{right:?}");
     }
 }
 
@@ -2611,6 +2774,33 @@ fn other_containers_print_an_icon_and_a_name() {
     assert!(v.matches(" Do").count() == 1 && !v.contains("here.png"));
 }
 
+/// A file's name prints under its icon, or beside it in a low field, such as
+/// Table view's.
+#[test]
+fn a_files_name_prints_beside_its_icon_in_a_low_field() {
+    for (high, beside) in [(60.0, false), (22.0, true)] {
+        let mut db = db(&PEOPLE[..1]);
+        hold(&mut db, 0, file("notes.pdf", b"%PDF-1.4".to_vec()));
+        let mut o = obj(1, 0.0, 0.0, Some(PHOTO), None);
+        (o.bounds.right, o.bounds.bottom) = (100.0, high);
+        body_only(&mut db, high, vec![o]);
+        let print = PrintOptions::default();
+        let paper = Paper::letter();
+        let (out, _, _) = drawn(&db, &Charts::new(), 1, &[0], &[], &paper, &print).unwrap();
+        let shapes = || out.pages[0].groups.iter().flat_map(|g| &g.shapes);
+        let icon = shapes().find(|s| matches!(s, Shape::Icon { .. })).unwrap();
+        let name = shapes().find(|s| matches!(s, Shape::Block(_))).unwrap();
+        let (icon, name) = (icon.bounds(), name.bounds());
+        let middle = (name.top + name.bottom) / 2.0;
+        assert_eq!(name.left > icon.right, beside, "{high}: {icon:?} {name:?}");
+        assert_eq!(middle > icon.bottom, !beside, "{high}: {icon:?} {name:?}");
+        assert!(
+            name.bottom - name.top >= 14.0,
+            "{high}: {name:?}, a line is cut"
+        );
+    }
+}
+
 /// A portal's rows print as any object does: pictures, conditional formats,
 /// checkbox sets, and each row's own value.
 #[test]
@@ -2735,7 +2925,7 @@ fn part_borders_print() {
     assert_eq!(lines, [(36.0 + 60.0 - 1.0, 498.0, 2.0, [1.0, 0.0, 0.0])]);
 }
 
-/// A concealed field prints bullets, in the body and in a portal's rows.
+/// A concealed field prints eight bullets, in the body and in a portal's rows.
 #[test]
 fn concealed_fields_print_bullets() {
     let mut db = db(&PEOPLE[..1]);
@@ -2750,7 +2940,8 @@ fn concealed_fields_print_bullets() {
     body_only(&mut db, 60.0, vec![o, portal, row]);
     let (_, v) = print_records(&db, &[0]);
     assert!(!v.contains("Ada"));
-    assert_eq!(v.matches("(\u{2022}\u{2022}\u{2022}) Tj").count(), 2);
+    let dots = format!("({}) Tj", "\u{2022}".repeat(8));
+    assert_eq!(v.matches(&dots).count(), 2);
 }
 
 /// What a hidden object holds does not print either: a portal's rows, a

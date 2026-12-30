@@ -6,6 +6,78 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- List View and Table View bring the current record back into sight when a window that showed no row
+  shows some again. Thank you to [@rhaksw](https://github.com/rhaksw) (#22).
+- Layout mode: a click on a tab brings its panel to the front, and so do the arrows of Slide Control
+  Setup, so objects on every tab and slide can be seen, selected and edited. Layout mode opens on the
+  tab shown in Browse mode. The default tab does not change.
+- Layout mode: objects pasted, duplicated or inserted over a tab or slide control go into its front
+  panel instead of showing on every tab.
+- Going to another layout, or leaving Layout mode, shows the default tabs again; a tab control could
+  come up empty.
+- Saving a record is faster in a table with a word index that holds no words: only that index is
+  built, not all of them. Thank you to [@rhaksw](https://github.com/rhaksw) (#20).
+- In Table View, a field placed twice on the layout shows what the copy in front shows: bullets only
+  if that one is concealed. Thank you to [@rhaksw](https://github.com/rhaksw) (#21).
+- List View and Table View scroll to the record made current. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#19).
+- Table View shows the pictures in container fields. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#18).
+- An empty merge field alone on its line leaves no blank line, on screen and on paper. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#16).
+
+## [0.1.4] - 2026-12-30
+
+### Fixed
+
+- **Saving a record you had edited could rewrite the result of its stored number, date and time
+  calculations.** Several lines became one number, `01234` became `1234` and `12 kg` became `12`;
+  dates and times lost the form they were written in. A result already altered is put right when a
+  field the calculation reads is edited.
+- **Saving erased the stored calculations that the logged-in account may not see, in the records it
+  had edited.**
+- A number calculation that is not stored keeps its text in fields, charts, exports and other
+  calculations, and related number fields print and export with the text they hold.
+- Replace All and Replace Field Contents keep text styles, and stored calculations follow the styles
+  of the fields they copy. Replace Field Contents by calculation sees the found set and its order.
+- Numbers, dates and times in fields are read in the file's own formats, and keep the separator or
+  AM/PM form they were typed with. A typed date, time or timestamp that does not read is refused
+  instead of stored; under a number, date or time format, a value that is not one shows nothing.
+- Summaries of repeating fields count every repetition; List keeps numbers as entered.
+- GetSummary, TableIDs, LayoutObjectNames, DatabaseNames and ExecuteSQL's table names answer as
+  FileMaker does; Insert From Index shows one line per index key.
+- Record ids are never given twice, and the modification count is saved.
+- External container files go to the field's own folder, and a lost file can be put back by inserting
+  it again. Quick Find no longer searches container file names.
+- A field defined in Manage Database goes on the current layout with its label, as the two layout
+  settings say. Thank you to [@rhaksw](https://github.com/rhaksw) (#15).
+- In List View, the header and the footer stay in the window while the records scroll. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#17).
+- Charts: in a file with a decimal comma, 3,5 was drawn as 35, and times and dates were drawn from the
+  digits of their text. Charts now draw the values themselves (seconds for a time, days for a date),
+  including the X values, radii and Y axis limits of Bubble and Scatter charts.
+- Charts: a Bubble chart pasted from XML with more Y series than X or radius entries drew wrong
+  positions and sizes.
+- In Table View, a click on a cell opens the field's drop-down list or pop-up menu. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#14).
+- A concealed field shows eight bullets, however long its text, on screen and on paper. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#13).
+- **In Table View, typing in the cell of a picture or file removed it, without a message.**
+  The cell now takes no typing and names the file. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#12).
+- In Table View, a concealed field shows bullets instead of its text, for screen readers too.
+  Thank you to [@rhaksw](https://github.com/rhaksw) (#11).
+- The report assistant puts each total under the column it totals, as FileMaker does. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#10).
+- **A text with a style and a curly quote, a euro sign or another character outside
+  the Latin alphabets, saved by FileMaker, showed as an empty field.**
+- In Table View, Preview, Print and Save as PDF show the table, with its headings on
+  every page, instead of the layout's form (#8, thanks to @rhaksw).
+
+## [0.1.3] - 2026-12-30
+
 ### Added
 
 - Layout mode: View › Show. Sample Data shows the current record's values, or
@@ -216,6 +288,15 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- **Data loss:** in a file from FileMaker, containers stored in the database and
+  numbered 128 or higher in their table could be missing on screen and be removed
+  at the first save. No container is removed any more while a record's reference
+  is not understood. Do not save such a file again with 0.1.2 or earlier.
+- In List view, a summary field in a sub-summary part shows its group's value, not
+  the found set's (#4, thanks to @rhaksw).
+- The report assistant's lists scroll to every field (#3, thanks to @rhaksw), and
+  its subtotals and grand totals are in the finished report (#6, thanks to
+  @rhaksw).
 - In files whose formats are not French (US, UK, Swiss, year-first…), the indexes
   of number, date, time and timestamp fields were written as if the file were
   French, so FileMaker could miss records in finds and relationships. They now
@@ -991,7 +1072,9 @@ issue #1, among others:
   macOS and the web.
 - The builds are not code-signed.
 
-[Unreleased]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.2...main
+[Unreleased]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.4...main
+[0.1.4]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.3...v0.1.4
+[0.1.3]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ripleyXLR8/basecraft/releases/tag/v0.1.0

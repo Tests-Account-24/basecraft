@@ -538,25 +538,13 @@ impl Look {
         f: impl Fn(&str) -> String,
     ) {
         if runs.is_empty() && aligns.iter().all(|a| *a == 0) && self.simple() {
-            return self.paint_text_in(painter, r, clip, &f(text), wrap);
+            let text = fmp12::layouts::filled(text, f);
+            return self.paint_text_in(painter, r, clip, &text, wrap);
         }
         let c = self.content_rect(r);
-        // Paragraphs of (text, style) pieces.
-        let mut paras: Vec<Vec<(String, CharStyle)>> = vec![Vec::new()];
-        for (piece, style) in fmp12::layouts::styled_pieces(text, runs) {
-            for (i, line) in f(piece).split(['\r', '\n']).enumerate() {
-                if i > 0 {
-                    paras.push(Vec::new());
-                }
-                if let Some(p) = paras.last_mut() {
-                    p.push((line.to_string(), style));
-                }
-            }
-        }
-        let jobs: Vec<(LayoutJob, LayoutJob, u8)> = paras
+        let jobs: Vec<(LayoutJob, LayoutJob, u8)> = fmp12::layouts::filled_lines(text, runs, f)
             .iter()
-            .enumerate()
-            .map(|(i, p)| {
+            .map(|&(i, ref p)| {
                 // FileMaker: 1 left, 2 centre, 3 right, 4 full (drawn left).
                 let align = match aligns.get(i).copied().unwrap_or(0) {
                     0 => self.align,

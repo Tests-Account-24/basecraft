@@ -645,12 +645,10 @@ impl App {
     /// Stores runs `st` as value `key` of record `rec`.
     fn store_styled(&mut self, t: u32, rec: usize, key: u32, st: Styled) -> Option<()> {
         let d = self.doc.as_mut()?;
-        let tb = d.db.table_mut(t, rec)?;
-        let global = tb.is_global(key);
-        tb.set_styled(rec, key, Some(st));
-        if !global {
+        if !d.db.table_mut(t, rec)?.is_global(key) {
             d.db.touch(t, rec);
         }
+        d.db.set_styled(t, rec, key, Some(st));
         self.changed(t);
         Some(())
     }
@@ -1221,7 +1219,12 @@ mod tests {
                 && f.kind == fmp12::schema::FieldKind::Normal
                 && !f.def.global()
         });
-        let name = name.unwrap().id;
+        let (name, text) = name.map(|f| (f.id, f.name.clone())).unwrap();
+        // APP-11 §2.4: a stored calculation follows the runs of its field.
+        let text = format!("${{{text}}}");
+        let copy = fmp12::schema::DataType::Text;
+        let copy = fmp12::schema_edit::FieldSpec::calculated("copy", copy, &text);
+        let copy = d.db.add_field(&mut d.file, t, &copy).unwrap();
         let rec = d.db.new_record(t).unwrap();
         d.db.set_values(t, rec, &[(name, "abcd".into())]);
         let bar = app.menu_bar_model(&ctx);
@@ -1248,6 +1251,7 @@ mod tests {
             .map(|i| st.per_char(CharStyle::plain(12, [0; 4]))[i].has(mask::BOLD))
             .collect();
         assert_eq!(on, [false, true, true, false]);
+        assert_eq!(db.styled_rep(t, rec, copy, 1), Some(st));
         assert_eq!(db.value(t, rec, name).to_text(), "abcd");
 
         select(2, 2);

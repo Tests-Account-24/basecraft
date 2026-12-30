@@ -656,6 +656,8 @@ impl App {
         };
         let d = self.doc.as_ref()?;
         let references = crate::container::references(d);
+        let l = d.layouts.get(self.layout)?;
+        let table = (self.view == crate::View::Table).then(|| self.table_on_paper(t, l));
         let opts = print::PrintOptions {
             first_page: c.first_page.trim().parse().unwrap_or(1),
             appearance,
@@ -663,8 +665,8 @@ impl App {
             pages: c.pages,
             references: Some(&references),
             tr,
+            table: table.as_ref(),
         };
-        let l = d.layouts.get(self.layout)?;
         let blank;
         let db = if c.records == PrintRecords::Blank {
             // A copy with one empty record (no auto-enter): the file's
