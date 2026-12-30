@@ -704,6 +704,39 @@ fn a_tables_cells_conceal() {
     assert_eq!(row(&h)[3..], [dots(8), tr(engine::NO_ACCESS_TEXT).into()]);
 }
 
+/// A field on the layout twice, once concealed: its column shows what the
+/// object in front shows (FileMaker Pro 26), bullets or the text, on the
+/// screen and on paper. Screen readers are told no more than that.
+#[test]
+fn a_table_follows_the_object_in_front() {
+    use fmp12::layouts::field_flags::CONCEALED;
+    let dots = "\u{2022}".repeat(8);
+    // An edit box, a drop-down list, a pop-up menu.
+    for (display, hidden) in [0, 1, 2].into_iter().flat_map(|d| [(d, true), (d, false)]) {
+        let (mut app, i) = big(1, 0);
+        // From the front to the back.
+        for concealed in [hidden, !hidden] {
+            let o = place(&mut app, (i.big.1, i.name), 0.0);
+            match concealed {
+                true => o.field_flags = CONCEALED,
+                false => (o.display, o.value_list) = (display, Some(i.list)),
+            }
+        }
+        let mut h = shown_as(app, View::Table);
+        for mode in [Mode::Browse, Mode::Preview] {
+            h.state_mut().mode = Some(mode);
+            h.run_steps(3);
+            let shown: Vec<String> = seen(&h).into_iter().map(|t| t.0).collect();
+            let case = format!("{display} {hidden} {mode:?}: {shown:?}");
+            assert_eq!(shown.contains(&dots), hidden, "{case}");
+            assert_eq!(shown.contains(&"r0".into()), !hidden, "{case}");
+            let mut told = h.root().children_recursive();
+            let told = told.any(|n| n.accesskit_node().value().as_deref() == Some("r0"));
+            assert!(!(told && hidden), "{case}");
+        }
+    }
+}
+
 /// A concealed field shows eight bullets however long its text is, and none
 /// when it is empty; while it is typed in, one for each character.
 #[test]

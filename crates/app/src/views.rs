@@ -92,10 +92,13 @@ fn shows(d: &Doc, field: (u32, u32)) -> impl Fn(&LayoutObject) -> bool {
     }
 }
 
-/// Whether `layout` conceals `field`: its column then shows bullets too.
+/// Whether `layout` conceals `field`: its column then shows bullets too. Of
+/// a field on the layout twice, the object in front decides, as for its
+/// list below (FileMaker Pro 26).
 fn concealed(d: &Doc, layout: &Layout, field: (u32, u32)) -> bool {
     let shows = shows(d, field);
-    (layout.objects.iter()).any(|o| shows(o) && controls::concealed(o))
+    let front = layout.objects.iter().find(|o| shows(o));
+    front.is_some_and(controls::concealed)
 }
 
 /// `field` on `layout` where it is a drop-down list or a pop-up menu, as its
