@@ -263,7 +263,7 @@ pub(crate) struct Row {
     /// Its top and bottom, from the top of what scrolls.
     pub y: [f32; 2],
     /// How high the window's top and bottom are covered (the navigation
-    /// parts, and a list's header and footer).
+    /// parts, a list's header and footer, a table's headings).
     pub covered: [f32; 2],
 }
 
