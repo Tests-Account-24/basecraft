@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{self, Stroke};
 use engine::Order;
-use fmp12::layouts::{Bounds, Layout, LayoutObject, Part, field_flags, kind, part};
+use fmp12::layouts::{Bounds, Column, Layout, LayoutObject, Part, field_flags, kind, part};
 use fmp12::schema::DataType;
 use fmp12::theme::{self, Length, ObjectStyle, PropsExt, Rgba, Unit, Value, prop};
 
@@ -48,9 +48,9 @@ pub struct State {
     sorted_by: Option<(u32, Order)>,
 }
 
-const ROW: f32 = 22.0;
-/// The header row's height, the rows' left margin and the « + » column.
-const HEAD: f32 = 25.0;
+/// The heights of the header row and of a row where the file keeps none.
+const HEIGHTS: (f32, f32) = (25.0, 22.0);
+/// The rows' left margin and the « + » column.
 const MARGIN: f32 = 23.0;
 const PLUS: f32 = 16.0;
 
@@ -63,11 +63,47 @@ fn default_width(num: bool) -> f32 {
 }
 
 impl State {
-    /// The width of field `f`'s column on layout `lid`.
-    fn width(&self, lid: u32, f: u32, num: bool) -> f32 {
-        let dragged = self.widths.get(&(lid, f)).copied();
-        dragged.unwrap_or(default_width(num))
+    /// The width of field `f`'s column on `layout`: as dragged, else the
+    /// file's.
+    fn width(&self, layout: &Layout, f: u32, num: bool) -> f32 {
+        let dragged = self.widths.get(&(layout.id, f)).copied();
+        dragged.unwrap_or_else(|| {
+            let to = (layout.table_occurrence & 0xFFF) as u32;
+            column(layout, (to, f)).map_or(default_width(num), |c| c.width as f32)
+        })
     }
+}
+
+/// The column the file keeps for `field` (occurrence, field) on `layout`.
+fn column(layout: &Layout, field: (u32, u32)) -> Option<&Column> {
+    layout.table.columns.iter().find(|c| c.field == field)
+}
+
+/// The fields of `layout`'s table (occurrence, field), the hidden ones too:
+/// in the file's order, then the form's others from left to right.
+fn table_fields(d: &Doc, layout: &Layout) -> Vec<(u32, u32)> {
+    let place = |o: &LayoutObject| {
+        let (to, f, _) = o.field.filter(|_| o.kind == 1)?;
+        let b = layout.absolute(o);
+        Some((b.left, b.top, ((to & 0xFFF) as u32, f as u32)))
+    };
+    let mut form: Vec<_> = layout.objects.iter().filter_map(place).collect();
+    // Left to right, then top to bottom (VIS-33: Nom, Id, NomMaj).
+    form.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let on_form = |f| form.iter().any(|x| x.2 == f);
+    let exists = |(to, f)| d.db.table_of(to).is_some_and(|t| t.field(f).is_some());
+    let kept = layout.table.columns.iter();
+    let kept = kept.filter(|c| on_form(c.field) || c.added && exists(c.field));
+    let mut seen = BTreeSet::new();
+    (kept.map(|c| c.field).chain(form.iter().map(|x| x.2)))
+        .filter(|f| seen.insert(*f))
+        .collect()
+}
+
+/// The heights of the header row and of a row of `layout`'s table.
+fn heights(layout: &Layout) -> (f32, f32) {
+    let kept = layout.table.heights;
+    kept.map_or(HEIGHTS, |(head, row)| (head as f32, row as f32))
 }
 
 /// The layout object, by its place, that gives a column its font: field
@@ -118,23 +154,18 @@ fn column_list<'a>(
 fn related_columns(d: &Doc, t: u32, layout: &Layout) -> (Vec<(u32, u32, String)>, Vec<f32>) {
     let mut related: Vec<(u32, u32, String)> = Vec::new();
     let mut widths = Vec::new();
-    let mut fields: Vec<_> = layout.objects.iter().filter(|o| o.kind == 1).collect();
-    fields.sort_by(|a, b| {
-        let (a, b) = (layout.absolute(a), layout.absolute(b));
-        a.left.total_cmp(&b.left).then(a.top.total_cmp(&b.top))
-    });
-    for o in fields {
-        let Some((to, f, _)) = o.field else { continue };
-        let to = (to & 0xFFF) as u32;
+    for (to, f) in table_fields(d, layout) {
         let Some(rt) = d.db.table_of(to).filter(|x| x.id != t) else {
             continue;
         };
-        let Some(field) = rt.fields.iter().find(|x| x.id == f as u32) else {
+        let Some(field) = rt.fields.iter().find(|x| x.id == f) else {
             continue;
         };
-        if !related.iter().any(|r| r.0 == to && r.1 == f as u32) {
-            related.push((to, f as u32, format!("::{}", field.name)));
-            widths.push(default_width(field.data_type == DataType::Number));
+        let kept = column(layout, (to, f));
+        if kept.is_none_or(|c| !c.hidden) {
+            related.push((to, f, format!("::{}", field.name)));
+            let default = default_width(field.data_type == DataType::Number);
+            widths.push(kept.map_or(default, |c| c.width as f32));
         }
     }
     (related, widths)
@@ -155,16 +186,13 @@ pub(crate) fn paper_rows(layout: &Layout) -> Layout {
         style_raw: paper_style(&rules),
         ..Default::default()
     };
+    let (head, high) = heights(layout);
+    let titles = [line(0), line(2), vec![fill]].concat();
     Layout {
         width: 0.0,
         parts: vec![
-            row(
-                part::HEADER,
-                0.0,
-                HEAD,
-                [line(0), line(2), vec![fill]].concat(),
-            ),
-            row(part::BODY, HEAD, ROW, line(2)),
+            row(part::HEADER, 0.0, head, titles),
+            row(part::BODY, head, high, line(2)),
         ],
         objects: Vec::new(),
         ..layout.clone()
@@ -200,29 +228,21 @@ fn ink(hex: u32) -> Value {
 }
 
 impl App {
-    /// The table view's columns: the layout's fields of its table, left
-    /// to right, then the fields added, without the hidden ones.
+    /// The table view's columns: the layout's fields of its table, in the
+    /// file's order, the others left to right, then the fields added,
+    /// without the hidden ones, here or in the file.
     pub fn table_columns(&self, t: u32, layout: &Layout) -> Vec<u32> {
         let Some(d) = self.doc.as_ref() else {
             return Vec::new();
         };
-        let mut cols: Vec<(f64, f64, u32)> = layout
-            .objects
-            .iter()
-            .filter(|o| o.kind == 1)
-            .filter_map(|o| {
-                let (to, f, _) = o.field?;
-                (d.db.table_of((to & 0xFFF) as u32)?.id == t).then_some((
-                    o.bounds.left,
-                    o.bounds.top,
-                    f as u32,
-                ))
-            })
-            .collect();
-        // Left to right, then top to bottom (VIS-33: Nom, Id, NomMaj).
-        cols.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-        let mut v: Vec<u32> = cols.into_iter().map(|c| c.2).collect();
-        v.extend(self.views.added.get(&layout.id).into_iter().flatten());
+        let added = self.views.added.get(&layout.id);
+        let added = added.map_or(&[][..], Vec::as_slice);
+        let own = |to| d.db.table_of(to).is_some_and(|x| x.id == t);
+        let hidden = |f: &(u32, u32)| column(layout, *f).is_some_and(|c| c.hidden);
+        let mut v = table_fields(d, layout);
+        v.retain(|f| own(f.0) && (added.contains(&f.1) || !hidden(f)));
+        let mut v: Vec<u32> = v.into_iter().map(|f| f.1).collect();
+        v.extend(added);
         let mut seen = BTreeSet::new();
         v.retain(|f| seen.insert(*f) && !self.views.hidden.contains(&(layout.id, *f)));
         v
@@ -241,7 +261,7 @@ impl App {
             let num = field.is_some_and(|x| x.data_type == DataType::Number);
             let title = field.map(|x| x.name.clone()).unwrap_or_default();
             let to = (layout.table_occurrence & 0xFFF) as u32;
-            ((to, f, title), self.views.width(layout.id, f, num))
+            ((to, f, title), self.views.width(layout, f, num))
         });
         let (related, widths) = related_columns(d, t, layout);
         let theme = theme::of_layout(&d.db.themes, layout);
@@ -282,8 +302,8 @@ impl App {
                 });
             };
             // The title's words that fit on one line, in the middle.
-            let gap = (f64::from(HEAD) - fmstore::pdf::LEADING * size) / 2.0;
-            let room = |side| {
+            let gap = (paper.parts[0].height - fmstore::pdf::LEADING * size) / 2.0;
+            let room = |side, gap: f64| {
                 let gap = points(gap.max(0.0));
                 (theme::INNER_BORDER, prop::PADDING + side, gap)
             };
@@ -294,7 +314,7 @@ impl App {
                 text_flags: Some(fmstore::layouts::TEXT_WRAP),
                 ..Default::default()
             };
-            cell(0, &[centre, room(0), room(2)], title);
+            cell(0, &[centre, room(0, gap), room(2, gap)], title);
             // (A portal's column has no list on the screen either.)
             let own = to == (layout.table_occurrence & 0xFFF) as u32;
             let list = column_list(d, layout, (to, f)).filter(|_| own);
@@ -310,7 +330,8 @@ impl App {
                 format: Some(fmp12::formats::Format::new_default()),
                 ..Default::default()
             };
-            cell(1, &[], value);
+            // The row's whole height: a low one would cut the letters.
+            cell(1, &[room(0, 0.0), room(2, 0.0)], value);
         }
         // Painted from the last to the first: read from left to right.
         paper.objects.reverse();
@@ -347,10 +368,11 @@ impl App {
         self.views.sorted_by = None;
     }
 
-    /// Table view (VIS-33): a 25 pt header of the column titles, 22 pt rows
-    /// in the field's font after a 23 pt margin, a « + » to create a field,
-    /// the related fields of the layout's portals (« ::Montant », the first
-    /// related record's value) and a dark row that adds a record.
+    /// Table view (VIS-33): a header of the column titles, rows in the
+    /// field's font after a 23 pt margin, both as high as the file says (25
+    /// and 22 pt by default), a « + » to create a field, the related fields
+    /// of the layout's portals (« ::Montant », the first related record's
+    /// value) and a dark row that adds a record.
     pub fn table_view(
         &mut self,
         ui: &mut egui::Ui,
@@ -395,14 +417,15 @@ impl App {
         let rel_hidden: Vec<bool> = related.iter().map(|r| hides(r.0, r.1)).collect();
         let num = |f: &u32| names.get(f).is_some_and(|n| n.2);
         let widths: Vec<f32> = (cols.iter())
-            .map(|f| self.views.width(lid, *f, num(f)))
+            .map(|f| self.views.width(layout, *f, num(f)))
             .collect();
         let total_w = widths.iter().sum::<f32>() + rel_widths.iter().sum::<f32>();
+        let (head, high) = heights(layout);
         let mut action: Option<Action> = None;
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let full = ui.available_width().max(MARGIN + total_w + PLUS);
         // Header: titles, sort arrows, resize handles, the column menu.
-        let (hdr, _) = ui.allocate_exact_size(egui::vec2(full, HEAD), egui::Sense::hover());
+        let (hdr, _) = ui.allocate_exact_size(egui::vec2(full, head), egui::Sense::hover());
         // It stays at the window's top while the rows scroll.
         let window = ui.clip_rect();
         let hdr = hdr.translate(egui::vec2(0.0, (window.top() - hdr.top()).max(0.0)));
@@ -449,7 +472,7 @@ impl App {
         let mut x = hdr.left() + MARGIN;
         for (k, &f) in cols.iter().enumerate() {
             let w = widths[k];
-            let cell = egui::Rect::from_min_size(egui::pos2(x, hdr.top()), egui::vec2(w, HEAD));
+            let cell = egui::Rect::from_min_size(egui::pos2(x, hdr.top()), egui::vec2(w, head));
             let (name, _, _) = names.get(&f).cloned().unwrap_or_default();
             let arrow = match self.views.sorted_by {
                 Some((sf, o)) if sf == f && sorted => {
@@ -515,7 +538,7 @@ impl App {
                 });
             });
             // Resize: drag the right edge.
-            let edge = egui::Rect::from_center_size(cell.right_center(), egui::vec2(6.0, HEAD));
+            let edge = egui::Rect::from_center_size(cell.right_center(), egui::vec2(6.0, head));
             let drag = ui
                 .interact(edge, ui.scope_id().with(("resize", f)), egui::Sense::drag())
                 .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
@@ -530,13 +553,13 @@ impl App {
         for (k, (_, f, name)) in related.iter().enumerate() {
             let cell = egui::Rect::from_min_size(
                 egui::pos2(x, hdr.top()),
-                egui::vec2(rel_widths[k], HEAD),
+                egui::vec2(rel_widths[k], head),
             );
             title(ui, cell, name, Some(*f), (1, k as u32));
             x += rel_widths[k];
         }
         // « + »: Manage Database, to create a field.
-        let plus = egui::Rect::from_min_size(egui::pos2(x, hdr.top()), egui::vec2(PLUS, HEAD));
+        let plus = egui::Rect::from_min_size(egui::pos2(x, hdr.top()), egui::vec2(PLUS, head));
         let p = ui.painter();
         p.rect_filled(plus, 0.0, rgb(0xD4D4D4));
         p.text(
@@ -626,7 +649,7 @@ impl App {
         // The rows in sight, and the one whose cell has the focus (egui
         // takes the focus from an editor not shown).
         let (top, clip) = (ui.cursor().top(), ui.clip_rect());
-        let at = |y: f32| (((y - top) / ROW).floor().max(0.0) as usize).min(found.len());
+        let at = |y: f32| (((y - top) / high).floor().max(0.0) as usize).min(found.len());
         let mut rows: Vec<usize> =
             (at(clip.top())..(at(clip.bottom()) + 1).min(found.len())).collect();
         let focus = ui.memory(|m| m.focused());
@@ -648,27 +671,27 @@ impl App {
             rows.sort_unstable();
         }
         if let Some(&rec) = found.get(cur) {
-            let y = HEAD + ROW * cur as f32;
+            let y = head + high * cur as f32;
             let row = crate::windows::Row {
                 of: (self.layout, crate::View::Table, rec, cur),
-                y: [y, y + ROW],
-                covered: [HEAD, 0.0],
+                y: [y, y + high],
+                covered: [head, 0.0],
             };
             row.drawn(ui.ctx());
         }
         let mut next = 0;
         let gap = |ui: &mut egui::Ui, n: usize| {
             if n > 0 {
-                ui.allocate_exact_size(egui::vec2(row_w, ROW * n as f32), egui::Sense::hover());
+                ui.allocate_exact_size(egui::vec2(row_w, high * n as f32), egui::Sense::hover());
             }
         };
         for i in rows {
             let rec = found[i];
             gap(ui, i - next);
             next = i + 1;
-            let (row, _) = ui.allocate_exact_size(egui::vec2(row_w, ROW), egui::Sense::hover());
+            let (row, _) = ui.allocate_exact_size(egui::vec2(row_w, high), egui::Sense::hover());
             let p = ui.painter();
-            let margin = egui::Rect::from_min_size(row.min, egui::vec2(MARGIN, ROW));
+            let margin = egui::Rect::from_min_size(row.min, egui::vec2(MARGIN, high));
             p.rect_filled(row, 0.0, rgb(0xF9F9F9));
             p.rect_filled(margin, 0.0, rgb(if i == cur { 0xE6E6E6 } else { 0xBFBFBF }));
             p.hline(
@@ -686,7 +709,7 @@ impl App {
             let mut x = row.left() + MARGIN;
             for (k, &f) in cols.iter().enumerate() {
                 let w = widths[k];
-                let cell = egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(w, ROW));
+                let cell = egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(w, high));
                 ui.painter().vline(
                     cell.right() - 0.5,
                     cell.y_range(),
@@ -853,7 +876,8 @@ impl App {
                 } else {
                     rgb(0x282828)
                 };
-                let r = ui.put(
+                // (An editor higher than its cell does not push the next row.)
+                let r = ui.place(
                     cell,
                     egui::TextEdit::singleline(buf)
                         .id(edit_id)
@@ -944,7 +968,7 @@ impl App {
             }
             for (k, (to, f, name)) in related.iter().enumerate() {
                 let w = rel_widths[k];
-                let cell = egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(w, ROW));
+                let cell = egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(w, high));
                 ui.painter().vline(
                     cell.right() - 0.5,
                     cell.y_range(),
@@ -976,7 +1000,7 @@ impl App {
             tv("Row margin"),
         );
         // The new-record row: dark, « + » in the margin.
-        let (row, _) = ui.allocate_exact_size(egui::vec2(row_w, ROW), egui::Sense::click());
+        let (row, _) = ui.allocate_exact_size(egui::vec2(row_w, high), egui::Sense::click());
         ui.painter().rect_filled(row, 0.0, rgb(0xABABAB));
         ui.painter().text(
             egui::pos2(row.left() + MARGIN / 2.0, row.center().y),
@@ -1002,7 +1026,7 @@ impl App {
             .map(|(k, f)| (k, *f))
             .collect();
         if !totals.is_empty() {
-            let (row, _) = ui.allocate_exact_size(egui::vec2(row_w, ROW), egui::Sense::hover());
+            let (row, _) = ui.allocate_exact_size(egui::vec2(row_w, high), egui::Sense::hover());
             ui.painter().rect_filled(row, 0.0, rgb(0xE1E1E1));
             for (k, f) in totals {
                 let x = row.left() + MARGIN + widths[..k].iter().sum::<f32>();
@@ -1032,7 +1056,7 @@ impl App {
                 let text = format!("{what} {total}");
                 let cell = egui::Rect::from_min_size(
                     egui::pos2(x + 4.0, row.top()),
-                    egui::vec2(widths[k] - 4.0, ROW),
+                    egui::vec2(widths[k] - 4.0, high),
                 );
                 ui.put(cell, egui::Label::new(egui::RichText::new(text).strong()));
             }

@@ -1334,8 +1334,17 @@ such a file (`<<TO::Field>>` there) and FileMaker's display.
   `a69_url.svg` is used by two buttons of one group and counts 1); the
   writer changes it by the change in uses since the file was opened (at
   least 1 while one object uses it, 0 when none does: the entry stays).
-* `[4].[5].[L].[13]` holds a second copy of parts, objects and indexes
-  (meaning not settled; left as is).
+* `[4].[5].[L].[13]` is the layout's Table view, a layout of its own:
+  parts, objects and indexes as above (`Layout::table`; read, never
+  written). Its header part (type 1) is the column headings, its body
+  (type 4) one row, each as high as it shows. Each column is a field
+  object as wide as the column, from left to right; the object without a
+  field (0, 0), 16 points wide, is the « + » column. Two bits of a
+  column's flags (field 3) come from « Modify Table View »: `0x1000` when
+  the column is hidden (it keeps its bounds, and the next one starts where
+  it does), `0x2000` when it was added there, its field not being on the
+  form. Found by widening, hiding and adding a column in FileMaker Pro
+  26.0.1 (macOS) and comparing the files before and after.
 * `[4].[1].[7].[L]` repeats the layout's name (key 16) and a message whose
   field 2 is its table occurrence (field 3 the menu set); keys 240 and
   241 repeat the layout's (below), key 48 = number of layout script
@@ -1394,8 +1403,8 @@ agree). `fmp12::layouts::setup`.
   OnLayoutKeystroke, OnLayoutEnter, OnLayoutExit, OnLayoutSizeChange,
   OnModeEnter, OnModeExit, OnViewChange, OnGestureTap,
   OnExternalCommandReceived; Preview is greyed out for OnRecordLoad.
-* Not decoded: Table View Properties (grid, parts, column headers, row
-  height; the XML `<GridStyle>` and `<TableView>`), "Reset Quick Find".
+* Not decoded: Table View Properties (grid, parts, column headers, custom
+  row height; the XML `<GridStyle>` and `<TableView>`), "Reset Quick Find".
 
 ### Charts (`fmp12::charts`) ✅ read, 🔸 edited
 
