@@ -3980,6 +3980,41 @@ fn a_list_of_second_values_in_table_view() {
     assert_eq!(values(&h, "Bills", "Id"), ["2", "2"]);
 }
 
+/// New Record enters the tab order's first field, a picture's too, as in
+/// FileMaker Pro 26. Tab goes on from it.
+#[test]
+fn a_new_record_enters_a_picture() {
+    for first in [true, false] {
+        let mut app = no_portal(bills(2, 0, 1));
+        let li = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        let t = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+        let photo = FieldSpec::new("Photo", DataType::Container);
+        let photo = d.db.add_field(&mut d.file, t, &photo).unwrap();
+        let l = &mut d.layouts[li];
+        let mut o = l.objects.iter().find(|o| o.id == 103).unwrap().clone();
+        o.id = 200;
+        o.field.as_mut().unwrap().1 = u64::from(photo);
+        l.objects.retain(|o| o.id != 103);
+        l.objects.push(o);
+        l.tab_order = match first {
+            true => vec![200, 100, 101, 102],
+            false => vec![100, 200, 101, 102],
+        };
+        let mut h = run(app);
+        h.state_mut().new_record();
+        h.run_steps(4);
+        let cell = Some((t, 2, photo, 1));
+        assert_eq!(container::active(&h.ctx), cell.filter(|_| first));
+        if first {
+            key(&mut h, Key::Tab);
+            assert_eq!(container::active(&h.ctx), None);
+        }
+        typed(&mut h, "x");
+        assert_eq!(values(&h, "Bills", "Nom")[2], "x");
+    }
+}
+
 /// Insert › Picture and Export Field Contents work on a container of the
 /// current record: once a key or the toolbar makes another one current, on
 /// its container, as in FileMaker 26, not on the one last clicked. In

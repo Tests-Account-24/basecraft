@@ -5949,7 +5949,10 @@ fn draw_field(
                 let target = (t, rec, field, rep);
                 if entry != FieldEntry::ViewOnly && !is_calc {
                     let id = container::id(ui, target);
-                    if focus_wanted(ui.ctx(), c, o) {
+                    // New Record: only if it is the tab order's first.
+                    let first = ui.data(|d| d.get_temp(find_focus_id())) == Some(o.id);
+                    let new = c.current && first && take_find_focus(ui.ctx(), o.id);
+                    if focus_wanted(ui.ctx(), c, o) || new {
                         ui.memory_mut(|m| m.request_focus(id));
                     }
                     let row = c.left_row();
