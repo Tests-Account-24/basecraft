@@ -45,7 +45,7 @@ pub fn resolve(fm: &str, folder: Option<&Path>) -> Option<(PathBuf, bool)> {
             // `/C:/dir/x` → `C:/dir/x`.
             PathBuf::from(abs)
         } else {
-            PathBuf::from(format!("/{abs}"))
+            fmstore::runtime::on_disk(PathBuf::from(format!("/{abs}")))
         }
     } else {
         folder?.join(rest)
@@ -394,6 +394,28 @@ mod tests {
         for p in ["sub/a.txt", "sub/été.csv", &"d/".repeat(200)] {
             assert_eq!(decode_path_list(&old(p)), [format!("file:{p}")]);
         }
+    }
+
+    /// `Get(DocumentsPath)` and its like, after `file:`, lead to the file
+    /// they name: on a Mac they start with the disk's name. A data source's
+    /// full path does too.
+    #[test]
+    fn a_full_path_finds_its_file() {
+        let dir = std::env::temp_dir().join(format!("basecraft-full-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.fmp12"), "a").unwrap();
+        let full = calc::functions::fm_path(&dir.join("a.fmp12"));
+        let (p, _) = resolve(&format!("file:{full}"), None).unwrap();
+        assert!(p.is_file(), "{full}: {p:?}");
+        let kind = match std::env::consts::OS {
+            "windows" => "filewin",
+            "macos" => "filemac",
+            _ => "file",
+        };
+        let line = fmstore::occurrences::SourcePath::parse(&format!("{kind}:{full}"));
+        let p = fmstore::runtime::source_path(Path::new("db"), &line, true).unwrap();
+        assert!(p.is_file(), "{full}: {p:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A database open in a window is not written over, deleted or renamed
