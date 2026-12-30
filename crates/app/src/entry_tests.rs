@@ -3816,6 +3816,13 @@ fn a_container_in_table_view_keeps_its_file() {
     h.run_steps(4);
     assert_eq!(shown(&mut h).1, "B2", "the row's record is the current one");
     press(&mut h, cells[0].0.center());
+    ctrl(&mut h, Key::ArrowDown);
+    assert_eq!(
+        shown(&mut h).1,
+        "B2",
+        "the entered cell brings its row back"
+    );
+    press(&mut h, cells[0].0.center());
     typed(&mut h, "x");
     assert_eq!(container::active(&h.ctx), Some(targets[0]));
     key(&mut h, Key::Tab);
@@ -3842,6 +3849,9 @@ fn a_container_in_table_view_keeps_its_file() {
     let ((icon, _), (name, clip)) = (seen("📄"), seen("note.txt"));
     assert!(icon.right() <= name.left(), "{icon} {name}");
     assert!(clip.contains_rect(name), "{name} cut by {clip}");
+    press(&mut h, cells[1].0.center());
+    ctrl(&mut h, Key::N);
+    assert_eq!(h.state_mut().current_record(), Some(2), "the new record");
 }
 
 /// Table view's cell of a field not modifiable shows its list and refuses

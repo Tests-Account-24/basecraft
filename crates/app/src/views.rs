@@ -681,10 +681,13 @@ impl App {
                     let target = (t, rec, f, 1);
                     let folder = d.path.as_deref().and_then(std::path::Path::parent);
                     if !is_calc {
-                        container::enter(ui, target, |_| {});
-                        if ui.memory(|m| m.has_focus(container::id(ui, target))) {
-                            clicked_row = Some(i);
-                        }
+                        // The row is taken once, or a key that goes to
+                        // another record would be undone.
+                        container::enter(ui, target, |ev| {
+                            if ev == fmp12::triggers::event::OBJECT_ENTER {
+                                clicked_row = Some(i);
+                            }
+                        });
                     }
                     let (p, v) = (ui.painter().clone(), d.db.value_rep(t, rec, f, 1));
                     if let Some(lk) = look(Some(f))
