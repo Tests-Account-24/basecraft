@@ -6,6 +6,11 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- On a Mac, the Finder opens `.fmp12` files in BaseCraft, with Open With or a drop on its icon in the Dock.
+  Thank you to [@rhaksw](https://github.com/rhaksw) (#41).
+
 ### Fixed
 
 - PDF, TIFF, WebP and animated GIF files inserted by FileMaker are exported and copied as themselves, no

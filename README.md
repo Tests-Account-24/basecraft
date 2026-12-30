@@ -601,9 +601,8 @@ The tests run on Windows x64 and Linux x86_64. The arm64 and aarch64 packages ar
 but not tested; on macOS the tests are run without a pass being required, and the web
 version is only compiled.
 
-The Windows installer adds BaseCraft to « Open with » for `.fmp12` files and leaves the
-program that opens them by a double-click as it is. On macOS, open files from BaseCraft
-(File › Open…) or drop them on its window: Finder does not offer BaseCraft for them.
+The Windows installer and the macOS app add BaseCraft to « Open with » for `.fmp12`
+files and leave the program that opens them by a double-click as it is.
 
 Every package holds the app (`basecraft`) and the command line (`basecraft-cli`).
 The builds are not signed: Windows SmartScreen and macOS Gatekeeper warn on first
