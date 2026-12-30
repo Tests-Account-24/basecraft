@@ -2901,9 +2901,11 @@ impl App {
             return;
         };
         // The tab order's first field; when it did not take the insertion
-        // point (hidden, view only), the first drawn.
+        // point (hidden, view only), the first drawn. A table goes by its
+        // columns.
+        let table = self.view == View::Table && self.mode() == Mode::Browse;
         let entry = match self.find_focus.take() {
-            Some(0) => self.first_field(),
+            Some(0) if !table => self.first_field(),
             o => o,
         };
         ui.ctx().data_mut(|d| {

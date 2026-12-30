@@ -666,7 +666,14 @@ impl App {
             // The entered row is the current one, found without a search.
             (found.get(cur).is_some_and(|r| cell(*r))).then_some(cur)
         };
-        if let Some(i) = entered.filter(|i| !rows.contains(i)) {
+        // New Record enters the row's first cell that can be entered, a
+        // picture's too (as FileMaker Pro 26).
+        let first = ui.data_mut(|d| d.remove_temp::<u64>(crate::find_focus_id()));
+        let mut enter = first == Some(0) && cur < found.len();
+        if let Some(i) = entered
+            .or(enter.then_some(cur))
+            .filter(|i| !rows.contains(i))
+        {
             rows.push(i);
             rows.sort_unstable();
         }
@@ -727,6 +734,11 @@ impl App {
                     let target = (t, rec, f, 1);
                     let folder = d.path.as_deref().and_then(std::path::Path::parent);
                     if !is_calc {
+                        let open = i == cur && d.db.can_edit_field(t, rec, f);
+                        if open && std::mem::take(&mut enter) {
+                            let id = container::id(ui, target);
+                            ui.memory_mut(|m| m.request_focus(id));
+                        }
                         // The row is taken once, or a key that goes to
                         // another record would be undone.
                         container::enter(ui, target, |ev| {
@@ -780,6 +792,15 @@ impl App {
                 // settings), and a refused entry shows the same alert.
                 let sys_loc = crate::system_type(&d.db, t, f).map(|x| (x, d.db.locale.clone()));
                 let edit_id = ui.scope_id().with(("cell", rec, f));
+                if i == cur && std::mem::take(&mut enter) {
+                    let menu = lists[k].is_some_and(|(o, _)| o.display == 2);
+                    let id = if menu {
+                        controls::pop_button(edit_id)
+                    } else {
+                        edit_id
+                    };
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
                 let refusing = crate::refusing(ui, edit_id);
                 let prohibited = d.db.entry_prohibited(t, f);
                 let more = lists[k].map(|(o, _)| {
