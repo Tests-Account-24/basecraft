@@ -1181,15 +1181,8 @@ pub fn paragraph_runs(b: &[u8]) -> Vec<(usize, u8)> {
         .collect()
 }
 
-/// `text` cut where its runs start (character indexes of the stored
-/// text), each piece with its style. A cut inside a merge field `<<…>>`
-/// moves to the field's start, so merge fields stay whole.
-pub fn styled_pieces<'a>(text: &'a str, runs: &[(usize, CharStyle)]) -> Vec<(&'a str, CharStyle)> {
-    if runs.is_empty() {
-        return vec![(text, CharStyle::default())];
-    }
-    // Byte offset of every character, and the merge fields' byte ranges.
-    let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+/// The merge fields `<<…>>` of `text`, as byte ranges.
+fn merge_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
     let mut fields = Vec::new();
     let mut from = 0;
     while let Some(a) = text[from..].find("<<") {
@@ -1199,6 +1192,19 @@ pub fn styled_pieces<'a>(text: &'a str, runs: &[(usize, CharStyle)]) -> Vec<(&'a
         fields.push(from + a..from + a + b + 2);
         from += a + b + 2;
     }
+    fields
+}
+
+/// `text` cut where its runs start (character indexes of the stored
+/// text), each piece with its style. A cut inside a merge field `<<…>>`
+/// moves to the field's start, so merge fields stay whole.
+pub fn styled_pieces<'a>(text: &'a str, runs: &[(usize, CharStyle)]) -> Vec<(&'a str, CharStyle)> {
+    if runs.is_empty() {
+        return vec![(text, CharStyle::default())];
+    }
+    // Byte offset of every character, and the merge fields' byte ranges.
+    let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
+    let fields = merge_ranges(text);
     let cut = |c: usize| {
         let i = starts.get(c).copied().unwrap_or(text.len());
         fields
@@ -1237,19 +1243,29 @@ pub fn filled_lines(
     runs: &[(usize, CharStyle)],
     f: impl Fn(&str) -> String,
 ) -> Vec<FilledLine> {
-    let mut paragraphs = vec![Vec::new()];
+    let mut paragraphs = vec![(0, Vec::new())];
+    let mut line_ends = 0;
     for (piece, style) in styled_pieces(text, runs) {
-        for (i, s) in piece.split(['\r', '\n']).enumerate() {
-            if i > 0 {
-                paragraphs.push(Vec::new());
+        let fields = merge_ranges(piece);
+        let mut from = 0;
+        for (i, _) in piece.match_indices(['\r', '\n']) {
+            line_ends += 1;
+            // A layout calculation's formula can have several lines.
+            if fields.iter().any(|f| f.contains(&i)) {
+                continue;
             }
             if let Some(p) = paragraphs.last_mut() {
-                p.push((s, style));
+                p.1.push((&piece[from..i], style));
             }
+            paragraphs.push((line_ends, Vec::new()));
+            from = i + 1;
+        }
+        if let Some(p) = paragraphs.last_mut() {
+            p.1.push((&piece[from..], style));
         }
     }
     let mut lines: Vec<FilledLine> = Vec::new();
-    for (n, pieces) in paragraphs.into_iter().enumerate() {
+    for (n, pieces) in paragraphs {
         let first = lines.len();
         let (mut held, mut empty) = (false, true);
         lines.push((n, Vec::new()));
