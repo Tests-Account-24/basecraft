@@ -624,6 +624,25 @@ fn a_minimized_windows_close_saves_or_asks() {
     assert_eq!(values(&h, "Bills", "Ville")[0], "Nice");
 }
 
+/// What a Mac's Quit must not end at once: a record being typed in, and
+/// Layout mode.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_record_or_layout_open_is_not_saved_yet() {
+    let mut h = run(bills(2, 0, 1));
+    assert!(h.state().saved());
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Nice");
+    assert!(!h.state().saved());
+    let app = h.state_mut();
+    app.commit();
+    // As the end of a frame leaves a file on disk.
+    app.dirty = false;
+    assert!(app.saved());
+    app.enter_layout();
+    assert!(!app.saved());
+}
+
 /// Layout mode: undoing or redoing a move leaves every object on the
 /// layout, also when the move before it was of another selection with
 /// the same lowest object id.

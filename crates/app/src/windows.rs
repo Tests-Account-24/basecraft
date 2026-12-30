@@ -1211,6 +1211,22 @@ impl App {
         ok
     }
 
+    /// Nothing of the file waits for [`App::quit`] to save it or to ask: no
+    /// record open, no window in Layout mode, the scripts and the file saved.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn saved(&self) -> bool {
+        let layout = |d: &Option<design::Designer>| d.is_some();
+        self.doc.is_none()
+            || self.editing.is_none()
+                && self.created.is_none()
+                && self.m8.drafts.is_empty()
+                && !self.any_parked()
+                && !layout(&self.designer)
+                && !self.wins.extras.values().any(|x| layout(&x.designer))
+                && !self.workspace.dirty
+                && !self.dirty
+    }
+
     /// The layout changes not saved yet, of any window of the file: saved
     /// (without asking when it is the user's choice), or asked about with
     /// their window in front (false).

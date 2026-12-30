@@ -518,6 +518,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 name = "basecraft"
 version = "0.1.4"
 dependencies = [
+ "block2 0.6.2",
  "calc",
  "clipboard-win",
  "eframe",
@@ -529,6 +530,9 @@ dependencies = [
  "fmstore",
  "gtk",
  "image",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "print",
  "remote",
  "rfd",

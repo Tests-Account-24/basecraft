@@ -77,6 +77,9 @@ mod leaving;
 mod look;
 #[cfg(test)]
 mod m4_tests;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod mac;
 mod manage_db;
 mod manage_layouts;
 mod manage_themes;
@@ -6943,6 +6946,8 @@ impl eframe::App for App {
         }
         #[cfg(target_arch = "wasm32")]
         web_unsaved_warning(std::iter::once(&*self).chain(&self.others).any(|a| a.dirty));
+        #[cfg(target_os = "macos")]
+        mac::unsaved(!std::iter::once(&*self).chain(&self.others).all(App::saved));
         // Web viewers live in the main window, the first file's.
         webview::sync(ui.ctx(), frame);
         self.web_calls(ui.ctx().embed_viewports());
@@ -7631,6 +7636,8 @@ fn creator(app: App) -> eframe::AppCreator<'static> {
         prefs::visuals(&cc.egui_ctx);
         fonts::install_ui_font(&cc.egui_ctx);
         fonts::install(&cc.egui_ctx);
+        #[cfg(target_os = "macos")]
+        mac::started(&cc.egui_ctx);
         Ok(Box::new(app))
     })
 }
@@ -7662,6 +7669,8 @@ fn main() -> eframe::Result {
     if let Some(icon) = icon() {
         viewport = viewport.with_icon(icon);
     }
+    #[cfg(target_os = "macos")]
+    mac::listen();
     let ran = eframe::run_native(
         "BaseCraft",
         eframe::NativeOptions {
