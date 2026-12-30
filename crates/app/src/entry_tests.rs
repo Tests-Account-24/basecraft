@@ -371,6 +371,18 @@ fn press_input(h: &mut Harness<'_, App>, s: &str) {
     h.run_steps(3);
 }
 
+/// File › Print… has Ctrl+P (⌘P on a Mac), as its menu says. The field is
+/// left first: what is typed in it is printed too.
+#[test]
+fn ctrl_p_opens_print() {
+    let mut h = run(bills(2, 0, 1));
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Nice");
+    ctrl(&mut h, Key::P);
+    assert!(h.state().steps_ui.print_dialog.is_some());
+    assert_eq!(values(&h, "Bills", "Ville")[0], "Nice");
+}
+
 /// SCH-03 v1.5 §2.9, O56 with Ctrl+D, on the record and on a portal row;
 /// Revert Record takes the copy out and leaves the original.
 #[test]

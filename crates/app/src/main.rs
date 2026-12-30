@@ -7303,6 +7303,10 @@ impl App {
         if self.doc.is_none() {
             return;
         }
+        // File › Print… (APP-01), in every mode.
+        if self.doc.as_ref().is_some_and(|d| d.db.can_print()) && key(M::COMMAND, Key::P) {
+            self.steps_ui.print_dialog = Some(Default::default());
+        }
         if key(M::COMMAND, Key::W) {
             self.close_window();
             return;
