@@ -1,11 +1,11 @@
-//! APP-11 v1.2 §2.3: styled field values.
+//! APP-11 v1.3 §2.3: styled field values.
 //!
 //! A value with at least one style attribute is a node under its field
-//! key: `00` the 12-byte STO-04 header whose third word is 4 + 1 (character
-//! runs) + 2 (paragraph runs), `01`… the text (XOR-5A, unchanged by the
-//! style), and the sub-node `FF`: `01` the character runs, `02` the
-//! paragraph runs. A run table is R, R × (first character, style index),
-//! S, S × (use count, record length, record), all big-endian.
+//! key: `00` the 12-byte STO-04 header whose third word is 1 (character runs)
+//! + 2 (paragraph runs) + 4 for a simple text ([`Styled::flags`]), `01`… the text (XOR-5A, unchanged by the
+//!   style), and the sub-node `FF`: `01` the character runs, `02` the
+//!   paragraph runs. A run table is R, R × (first character, style index),
+//!   S, S × (use count, record length, record), all big-endian.
 //!
 //! - [`Styled`]: a text and its runs, one style per run (the tables are
 //!   built on writing: styles in order of first use, with their counts).
@@ -356,10 +356,10 @@ pub fn decode_runs<const N: usize>(b: &[u8]) -> Option<Vec<(u32, [u8; N])>> {
 }
 
 /// The (byte length, flags) of a styled node's header: 12 bytes, third
-/// word 5, 6 or 7.
+/// word 1, 2 or 3, + 4 or not.
 pub fn styled_header(h: &[u8]) -> Option<(usize, u32)> {
     let be = |i: usize| u32::from_be_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
-    (h.len() == 12 && matches!(be(8), 5..=7)).then(|| (be(0) as usize, be(8)))
+    (h.len() == 12 && matches!(be(8), 1..=3 | 5..=7)).then(|| (be(0) as usize, be(8)))
 }
 
 fn join(at: &[Key], rest: &[&[u8]]) -> FullKey {
@@ -438,10 +438,14 @@ impl Styled {
             && self.paras.iter().all(|(_, s)| s.mask() == 0)
     }
 
-    /// The header's third word: 4, + 1 with character runs, + 2 with
-    /// paragraph runs.
+    /// The header's third word: 1 with character runs, + 2 with paragraph
+    /// runs, + 4 when every character is below U+01AA and none is a line
+    /// feed (STO-D2 R5, R6; APP-11 v1.3 saw `prix 10 €` bold with 1).
     pub fn flags(&self) -> u32 {
-        4 + u32::from(!self.chars.is_empty()) + 2 * u32::from(!self.paras.is_empty())
+        let simple = |c: char| c < '\u{1AA}' && c != '\n';
+        4 * u32::from(self.text.chars().all(simple))
+            + u32::from(!self.chars.is_empty())
+            + 2 * u32::from(!self.paras.is_empty())
     }
 
     /// The leaf items of the value at full key `at`: the plain text's
@@ -579,7 +583,7 @@ impl Styled {
         for (i, s) in per.iter_mut().enumerate() {
             let a = starts[i];
             let b = starts.get(i + 1).map_or(usize::MAX, |n| n - 1);
-            if a <= range.end.max(range.start) && range.start <= b {
+            if (a < range.end || a <= range.start) && range.start <= b {
                 f(s);
             }
         }
@@ -615,7 +619,10 @@ impl Styled {
         }
         let shift = |p: u32| -> u32 {
             let p = p as usize;
-            let q = if p >= del.end {
+            let q = if del.is_empty() && p == del.start {
+                // Inserted at the start of a paragraph: still its first.
+                p
+            } else if p >= del.end {
                 p - del.len() + ins
             } else if p > del.start {
                 del.start + ins
@@ -645,9 +652,9 @@ impl Styled {
         }
         let a: Vec<char> = self.text.chars().collect();
         let b: Vec<char> = text.chars().collect();
-        let p = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+        let mut p = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
         let room = a.len().min(b.len()) - p;
-        let s = a
+        let mut s = a
             .iter()
             .rev()
             .zip(b.iter().rev())
@@ -656,6 +663,12 @@ impl Styled {
             .count();
         if p == 0 && s == 0 {
             return None;
+        }
+        // A line inserted between two paragraphs follows the first: the
+        // second one keeps its style where it now starts.
+        let end = |c: Option<&char>| matches!(c, Some('\r' | '\n'));
+        if p > 0 && p + s == a.len() && end(a.get(p - 1)) && end(b.get(b.len() - s - 1)) {
+            (p, s) = (p - 1, s + 1);
         }
         let mut out = self.clone();
         out.splice(p..a.len() - s, b.len() - p - s);
@@ -810,7 +823,26 @@ mod tests {
             p
         };
         assert_eq!(s.paras, vec![(0, base), (3, c), (6, base)]);
+        // Typed at the start of the centred paragraph, and before the text.
+        s.text = "ab\rcd\ref".into();
+        assert_eq!(
+            s.fit("ab\rXcd\ref").unwrap().paras,
+            [(0, base), (3, c), (7, base)]
+        );
+        assert_eq!(
+            s.fit("Xab\rcd\ref").unwrap().paras,
+            [(0, base), (4, c), (7, base)]
+        );
+        // A return at the end of the first one.
+        assert_eq!(
+            s.fit("ab\r\rcd\ref").unwrap().paras,
+            [(0, base), (4, c), (7, base)]
+        );
         s.apply_paras(0..9, base, |p| *p = base);
         assert!(s.paras.is_empty());
+        // A selection ending with a return does not touch the next one.
+        s.apply_paras(0..3, base, |p| p.set_align(align::CENTER));
+        assert_eq!(s.paras, [(0, c), (3, base)]);
+        assert_eq!(s.fit("Xab\rcd\ref").unwrap().paras, [(0, c), (4, base)]);
     }
 }

@@ -364,6 +364,11 @@ pub fn quick_find(db: &Database, layout: &fmp12::layouts::Layout, text: &str) ->
             continue;
         };
         let to = (to & 0xFFF) as u32;
+        // A container is not searched (APP-13 §2.7, I24).
+        let file = |x: &crate::Field| x.data_type == DataType::Container;
+        if (db.table_of(to)).is_some_and(|t| t.field(f as u32).is_some_and(file)) {
+            continue;
+        }
         let name = if to == from {
             f.to_string()
         } else {

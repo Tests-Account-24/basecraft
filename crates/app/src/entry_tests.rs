@@ -846,7 +846,7 @@ fn a_changed_key_of_a_sort_not_kept_shows_in_sort_state() {
     assert_eq!(state(&mut h), "1");
 }
 
-fn wheel(h: &mut Harness<'_, App>, at: egui::Pos2, dy: f32) {
+pub(crate) fn wheel(h: &mut Harness<'_, App>, at: egui::Pos2, dy: f32) {
     h.event(egui::Event::PointerMoved(at));
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -3677,6 +3677,206 @@ fn drop_down_lists_in_portals() {
     assert_eq!(h.state().m8.focus, Some(112));
 }
 
+/// [`run`] in Table view.
+fn as_table(app: App) -> Harness<'static, App> {
+    let mut h = run(app);
+    h.state_mut().set_view(View::Table);
+    h.run_steps(4);
+    h
+}
+
+/// A click in the first of Table view's cells of `role` that holds `v`.
+fn click_cell(h: &mut Harness<'_, App>, role: Role, v: &str) {
+    let all = h.query_all_by_role(role);
+    let all = all.filter(|n| n.accesskit_node().value().as_deref() == Some(v));
+    let at = all.map(|n| n.rect().center());
+    let at = at.min_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
+    press(h, at.unwrap_or_else(|| panic!("no cell {v}")));
+    h.run_steps(4);
+}
+
+/// The record and the field of the cell entered in Table view.
+fn cell_entered(h: &Harness<'_, App>) -> (usize, String) {
+    let f = toolbar::last_focus(&h.ctx).filter(|f| h.ctx.memory(|m| m.has_focus(f.id)));
+    let (t, r, f) = f.unwrap().record.unwrap();
+    let t = h.state().doc.as_ref().unwrap().db.table(t).unwrap();
+    (r, t.field(f).unwrap().name.clone())
+}
+
+/// A field's drop-down list in its column of Table view, as in a form: it
+/// opens under the cell, a pick goes into that row's record and on to the
+/// next cell, Escape takes nothing; closed, the typing is completed.
+#[test]
+fn drop_down_lists_in_table_view() {
+    let mut h = as_table(liste(1, ff::AUTO_COMPLETE, "Six"));
+    assert!(!is_open(&h));
+    click_cell(&mut h, Role::TextInput, "V1");
+    assert_eq!((rows(&h).0.len(), at_hand(&h).as_str()), (20, ""));
+    assert_eq!(cell_entered(&h), (1, "Ville".into()));
+    typed(&mut h, "Tro");
+    assert_eq!(at_hand(&h), "Trois");
+    key(&mut h, Key::Enter);
+    assert!(!is_open(&h));
+    assert_eq!(values(&h, "Bills", "Ville"), ["Six", "Trois"]);
+    assert_eq!(cell_entered(&h), (1, "Id".into()));
+
+    click_cell(&mut h, Role::TextInput, "Six");
+    assert_eq!(at_hand(&h), "Six");
+    click_row(&mut h, "Neuf");
+    assert_eq!(values(&h, "Bills", "Ville"), ["Neuf", "Trois"]);
+    assert_eq!(cell_entered(&h), (0, "Id".into()));
+
+    click_cell(&mut h, Role::TextInput, "Neuf");
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Escape);
+    assert_eq!((ville(&h).as_str(), is_open(&h)), ("Neuf", false));
+    retype(&mut h, "Qua");
+    assert_eq!(editor(&h).as_deref(), Some("Quatre"));
+    key(&mut h, Key::Tab);
+    assert_eq!(ville(&h), "Quatre");
+
+    // With its arrow, only the arrow opens it.
+    let mut h = as_table(liste(1, ff::ARROW, "Six"));
+    click_cell(&mut h, Role::TextInput, "Six");
+    assert_eq!((editor(&h).as_deref(), is_open(&h)), (Some("Six"), false));
+    arrow(&mut h);
+    assert_eq!(at_hand(&h), "Six");
+    click_row(&mut h, "Un");
+    assert_eq!(values(&h, "Bills", "Ville"), ["Un", "V1"]);
+}
+
+/// A field's pop-up menu fills its cell in Table view, « Other… » included.
+#[test]
+fn pop_up_menus_in_table_view() {
+    let mut h = as_table(liste(2, ff::OTHER, "Deux"));
+    click_cell(&mut h, Role::ComboBox, "V1");
+    assert_eq!(rows(&h).0[..2], ["Un", "Deux"]);
+    click_row(&mut h, "Cinq");
+    assert_eq!(values(&h, "Bills", "Ville"), ["Deux", "Cinq"]);
+    assert_eq!(shown(&mut h).1, "B2", "the row's record is the current one");
+    click_cell(&mut h, Role::ComboBox, "Deux");
+    key(&mut h, Key::End);
+    click_row(&mut h, "Other…");
+    h.key_press_modifiers(M::COMMAND, Key::A);
+    typed(&mut h, "Hors liste");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert_eq!(values(&h, "Bills", "Ville"), ["Hors liste", "Cinq"]);
+    // The keyboard is in the menu's cell: Tab goes on from it.
+    key(&mut h, Key::Tab);
+    assert_eq!(cell_entered(&h), (0, "Id".into()));
+}
+
+/// In Table view too, a list showing only its second field names the value
+/// in a cell not entered, on paper as well; a pick stores the first one's.
+#[test]
+fn a_list_of_second_values_in_table_view() {
+    let mut app = drop_downs(0);
+    let li = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[li];
+    l.objects.retain(|o| matches!(o.id, 101 | 102));
+    let mut h = as_table(app);
+    let pdf = h.state_mut().pdf_bytes_as(None, &Default::default());
+    let text = fmstore::pdf::text::text(&pdf.unwrap());
+    assert_eq!(text, "Ville Id\rRed B1\rV1 B2");
+    click_cell(&mut h, Role::TextInput, "B1");
+    assert_eq!(editor(&h).as_deref(), Some("1"));
+    typed(&mut h, "b2");
+    key(&mut h, Key::Enter);
+    assert_eq!(values(&h, "Bills", "Id"), ["2", "2"]);
+}
+
+/// A container's cell in Table view shows what it holds, as a form does:
+/// nothing typed takes its place, Tab goes on from it, no longer the one
+/// Insert fills, and a file dropped on it goes into that row's record.
+#[test]
+fn a_container_in_table_view_keeps_its_file() {
+    let mut app = no_portal(bills(2, 0, 1));
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+    let photo = FieldSpec::new("Photo", DataType::Container);
+    let photo = d.db.add_field(&mut d.file, b, &photo).unwrap();
+    let png = include_bytes!("../../../assets/icon/basecraft-16.png");
+    d.db.insert_file(b, 0, photo, 1, "p.png", png.to_vec());
+    let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 100);
+    o.unwrap().field.as_mut().unwrap().1 = u64::from(photo);
+    let mut h = as_table(app);
+    let cells = container::shown(&h.ctx);
+    let targets: Vec<_> = cells.iter().map(|c| c.1).collect();
+    assert_eq!(targets, [(b, 0, photo, 1), (b, 1, photo, 1)]);
+    let held = |h: &Harness<'_, App>, r| {
+        let v = h.state().doc.as_ref().unwrap().db.value(b, r, photo);
+        match v {
+            calc::Value::Container(c) => (c.name, c.data.len()),
+            v => (v.to_text(), 0),
+        }
+    };
+    press(&mut h, cells[1].0.center());
+    h.run_steps(4);
+    assert_eq!(shown(&mut h).1, "B2", "the row's record is the current one");
+    press(&mut h, cells[0].0.center());
+    ctrl(&mut h, Key::ArrowDown);
+    assert_eq!(
+        shown(&mut h).1,
+        "B2",
+        "the entered cell brings its row back"
+    );
+    press(&mut h, cells[0].0.center());
+    typed(&mut h, "x");
+    assert_eq!(container::active(&h.ctx), Some(targets[0]));
+    key(&mut h, Key::Tab);
+    assert_eq!(held(&h, 0), ("p.png".into(), png.len()));
+    assert_eq!(h.state().editing, None, "no record opened");
+    assert_eq!(cell_entered(&h), (0, "Ville".into()));
+    assert_eq!(container::active(&h.ctx), None);
+    h.hover_at(cells[1].0.center());
+    h.run_steps(1);
+    let file = ui_tests::Dropped("note.txt".into(), b"hello".to_vec());
+    h.input_mut().dropped_files.push(std::sync::Arc::new(file));
+    h.run_steps(3);
+    assert_eq!(held(&h, 1), ("note.txt".into(), 5));
+    // The row is too low for the name under the icon: it stands beside it.
+    let seen = |s: &str| {
+        let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == s => {
+                Some((t.visual_bounding_rect(), c.clip_rect))
+            }
+            _ => None,
+        };
+        h.output().shapes.iter().find_map(text).unwrap()
+    };
+    let ((icon, _), (name, clip)) = (seen("📄"), seen("note.txt"));
+    assert!(icon.right() <= name.left(), "{icon} {name}");
+    assert!(clip.contains_rect(name), "{name} cut by {clip}");
+    press(&mut h, cells[1].0.center());
+    ctrl(&mut h, Key::N);
+    assert_eq!(h.state_mut().current_record(), Some(2), "the new record");
+}
+
+/// Table view's cell of a field not modifiable shows its list and refuses
+/// a pick, once.
+#[test]
+fn a_table_views_list_not_modifiable() {
+    for display in [1, 2] {
+        let mut app = locked();
+        let li = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        let colours = fmp12::valuelists::Source::Custom("Red\rBlue".into());
+        let vl = (d.db.add_value_list(&mut d.file, "Colours", &colours)).unwrap();
+        let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 101);
+        let o = o.unwrap();
+        (o.display, o.value_list) = (display, Some(vl));
+        let mut h = as_table(app);
+        let role = [Role::TextInput, Role::ComboBox][display as usize - 1];
+        click_cell(&mut h, role, "abc");
+        told(&mut h, 0);
+        click_row(&mut h, "Red");
+        told(&mut h, 1);
+        assert_eq!(values(&h, "Bills", "Lock")[0], "abc");
+    }
+}
+
 /// A field that shows a formatted value (Qty), or its list's second one
 /// (Id), is left as another: its triggers run each time, and Tab goes on
 /// from it when it is entered again.
@@ -4955,6 +5155,7 @@ fn a_merged_date_is_in_the_active_form() {
             records: &[0],
             sort: &[],
         };
+        let found = (found, &[][..], None);
         merge_fields(d, &Globals::new(), "on <<Ne>>", true, to, Some(0), found)
     };
     calc::functions::set_use_system_formats(true);
@@ -4963,6 +5164,56 @@ fn a_merged_date_is_in_the_active_form() {
     calc::functions::set_use_system_formats(false);
     assert_eq!(merged(false, "4/3/2026"), "on 4/3/2026");
     assert_eq!(merged(true, "03/04/2026"), "on 03/04/2026");
+}
+
+/// An empty merge field that is by itself on its line leaves no blank line
+/// in Browse and Preview, in a plain text and in one with styles; filled in,
+/// it has its line. A line left blank in the layout stays.
+#[test]
+fn an_empty_merge_field_leaves_no_blank_line() {
+    use fmstore::styled::{ParaStyle, align, encode_runs};
+    // How far under a label's first line its last one is drawn.
+    let last = |text: &str, second: &str, styled: bool, mode: Mode| {
+        let mut app = no_portal(bills(1, 0, 1));
+        let i = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+        let [f1, f2] = ["F1", "F2"].map(|n| b.field_by_name(n).unwrap().id);
+        let b = b.id;
+        d.db.set_values(b, 0, &[(f1, second.into()), (f2, "last".into())]);
+        let l = &mut d.layouts[i];
+        l.parts.iter_mut().find(|p| p.kind == 4).unwrap().height = 120.0;
+        let o = &mut l.objects[0];
+        (o.kind, o.field, o.text) = (K::TEXT, None, Some(text.into()));
+        o.bounds.bottom = o.bounds.top + 90.0;
+        if styled {
+            let mut middle = ParaStyle::new(0, 1.0, align::LEFT);
+            middle.set_align(align::CENTER);
+            o.text_runs = vec![(2, encode_runs(&[(0, middle.0)]))];
+        }
+        let mut h = run(app);
+        h.state_mut().mode = Some(mode);
+        h.run_steps(3);
+        let y = |s: &str| {
+            let mut shapes = h.output().shapes.iter();
+            let y = shapes.find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == s => Some(t.pos.y),
+                _ => None,
+            });
+            y.unwrap_or_else(|| panic!("{s} in {text:?}"))
+        };
+        y("last") - y("B1")
+    };
+    let (three, two) = ("<<Nom>>\r<<F1>>\r<<F2>>", "<<Nom>>\r<<F2>>");
+    for mode in [Mode::Browse, Mode::Preview] {
+        for styled in [false, true] {
+            let (one, full) = (last(two, "", styled, mode), last(three, "x", styled, mode));
+            assert!(full > one * 1.5, "{mode:?} {styled}: {full} and {one}");
+            assert_eq!(last(three, "", styled, mode), one, "{mode:?} {styled}");
+            let blank = last("<<Nom>>\r\r<<F2>>", "", styled, mode);
+            assert_eq!(blank, full, "{mode:?} {styled}");
+        }
+    }
 }
 
 /// A French file's formats.

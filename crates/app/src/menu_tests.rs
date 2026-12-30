@@ -1830,7 +1830,7 @@ fn vertical_bar_in_browse() {
     let d = h.state().doc.as_ref().unwrap();
     let l = d.layouts.iter().find(|l| l.id == id).unwrap();
     let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
-        crate::preview::draw(ui, d, l, &[0], &[], 0);
+        crate::preview::draw(ui, d, l, false, &[0], &[], 0);
     });
     let place = |n: &str| {
         let mut shapes = out.shapes.iter();

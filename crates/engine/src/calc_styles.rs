@@ -136,6 +136,30 @@ impl Database {
         }
     }
 
+    /// Sets the style runs of value `key` of `record`; the stored
+    /// calculations that copy the value take them (APP-11 §2.4).
+    pub fn set_styled(&mut self, table: u32, record: usize, key: u32, s: Option<Styled>) {
+        if let Some(t) = self.table_mut(table, record) {
+            t.set_styled(record, key, s);
+        }
+        self.restyled(table, record, key);
+    }
+
+    /// The runs of value `key` changed, not its text.
+    fn restyled(&mut self, table: u32, record: usize, key: u32) {
+        // (Another file's calculations are evaluated there.)
+        let own = self.foreign(table).is_none();
+        if own && self.table(table).is_some_and(|t| !t.is_global(key)) {
+            self.recalc(table, record, &[key]);
+        }
+    }
+
+    /// The runs of value `key` of `record`, stored and as calculated.
+    fn style_state(&self, table: u32, record: usize, key: u32) -> (Option<Styled>, Option<Value>) {
+        let runs = self.table(table).and_then(|t| t.styled(record, key));
+        (runs, self.calc_styled(table, record, key))
+    }
+
     /// Keeps the runs of `v` with value `key` of `record` once its text is
     /// stored: styled text sets them, any other value clears them. Nothing
     /// changes when the value was not stored (privileges refused it).
@@ -143,6 +167,17 @@ impl Database {
         if self.foreign(table).is_some() {
             return self.foreign_styles(table, record, key, v);
         }
+        let was = self.style_state(table, record, key);
+        self.keep_styles(table, record, key, v);
+        // What was calculated once the text was set saw the runs before.
+        if self.style_state(table, record, key) != was {
+            self.restyled(table, record, key);
+        }
+    }
+
+    /// [`Database::store_styles`] for a table of this file, the stored
+    /// calculations left as they are.
+    pub(crate) fn keep_styles(&mut self, table: u32, record: usize, key: u32, v: &Value) {
         let s = self.styles_of(v);
         let Some(t) = self.tables.iter_mut().find(|t| t.id == table) else {
             return;
@@ -156,14 +191,17 @@ impl Database {
         // kept with the runs stored, so a later edit of the value (its
         // text or its runs) drops it.
         let styled = matches!(v.plain_ref(), Value::Styled { .. })
-            && !t.is_global(key)
             && t.raw(record, key).map(String::as_str) == Some(v.to_text().as_str());
         let runs = t.styled(record, key);
-        if let Some(r) = t.records.get_mut(record) {
+        let kept = match t.is_global(key) {
+            true => Some(&mut t.global_calc_styles),
+            false => t.records.get_mut(record).map(|r| &mut r.calc_styles),
+        };
+        if let Some(kept) = kept {
             if styled {
-                r.calc_styles.insert(key, (v.plain_ref().clone(), runs));
+                kept.insert(key, (v.plain_ref().clone(), runs));
             } else {
-                r.calc_styles.remove(&key);
+                kept.remove(&key);
             }
         }
     }
@@ -172,7 +210,11 @@ impl Database {
     /// while the value and its runs are as stored ([`Database::store_styles`]).
     pub fn calc_styled(&self, table: u32, record: usize, key: u32) -> Option<Value> {
         let t = self.table(table)?;
-        let (v, runs) = t.records.get(record)?.calc_styles.get(&key)?;
+        let kept = match t.is_global(key) {
+            true => &t.global_calc_styles,
+            false => &t.records.get(record)?.calc_styles,
+        };
+        let (v, runs) = kept.get(&key)?;
         (t.raw(record, key).map(String::as_str) == Some(v.to_text().as_str())
             && t.styled(record, key) == *runs)
             .then(|| v.clone())

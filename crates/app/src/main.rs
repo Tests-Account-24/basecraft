@@ -90,6 +90,8 @@ mod perf_tests;
 mod phone;
 mod prefs;
 mod preview;
+#[cfg(test)]
+mod record_engine_tests;
 mod records;
 #[cfg(not(target_arch = "wasm32"))]
 mod recover_ui;
@@ -2841,6 +2843,19 @@ impl App {
         }
     }
 
+    /// The window has the row `of` in sight ([`windows::Row`]): gives the
+    /// one it had. A click on a row counts, which does not scroll: the row
+    /// drawn in this frame was the one before.
+    fn row_in_sight(&self, ctx: &egui::Context, of: windows::RowOf) -> Option<windows::RowOf> {
+        let id = windows::body_scroll_id(self.wins.file, &self.front_name()).with("row");
+        windows::Row::take(ctx);
+        ctx.data_mut(|d| {
+            let last = d.get_temp(id);
+            d.insert_temp(id, of);
+            last
+        })
+    }
+
     /// The first field of the current layout's tab order, 0 without one.
     fn first_field(&self) -> Option<u64> {
         let l = self.doc.as_ref()?.layouts.get(self.layout)?;
@@ -2910,7 +2925,14 @@ impl App {
         };
         let layout = layout;
         if mode == Mode::Preview {
-            self.pages = preview::draw(ui, doc, &layout, &found, &sort, self.page);
+            let table = view == View::Table;
+            let layout = if table {
+                self.table_on_paper(t, &layout)
+            } else {
+                layout
+            };
+            let Some(doc) = self.doc.as_ref() else { return };
+            self.pages = preview::draw(ui, doc, &layout, table, &found, &sort, self.page);
             self.page = self.page.min(self.pages.saturating_sub(1));
             return;
         }
@@ -2967,19 +2989,29 @@ impl App {
         } else {
             0.0
         };
+        use fmp12::layouts::part::{BOTTOM_NAVIGATION, FOOTER, HEADER, TOP_NAVIGATION};
+        use fmp12::layouts::part::{TITLE_FOOTER, TITLE_HEADER};
+        // List view leaves out the title header and footer, which are for
+        // the first page: what follows moves up (FileMaker Pro 26.0.1).
+        let title =
+            |p: &&fmp12::layouts::Part| list && matches!(p.kind, TITLE_HEADER | TITLE_FOOTER);
+        let titles: Vec<_> = layout.parts.iter().filter(title).collect();
+        let title_h = |p: &&fmp12::layouts::Part| p.height;
+        let above: f64 = titles.iter().filter(|p| p.top < btop).map(title_h).sum();
         let height = layout
             .parts
             .iter()
             .map(|p| p.top + p.height)
             .fold(0.0, f64::max)
-            + extra;
+            + extra
+            - titles.iter().map(title_h).sum::<f64>();
         let resp = ui.allocate_response(
             Vec2::new(layout.width as f32 + margin, height as f32),
             egui::Sense::hover(),
         );
         // Not cut at the layout's edges: its objects move beyond them.
         let painter = ui.painter().clone();
-        let origin = resp.rect.min + Vec2::new(margin, 0.0);
+        let origin = resp.rect.min + Vec2::new(margin, -above as f32);
         // The journeys find the fields' boxes from it.
         #[cfg(test)]
         ui.ctx()
@@ -3016,36 +3048,36 @@ impl App {
         // Parts below the body move down by the extra list rows.
         let shift = |y: f64| if y >= btop + bh { y + extra } else { y };
         // The navigation parts stay at the window's top and bottom while
-        // the rest scrolls: each one's (top, bottom, kind, offset).
-        use fmp12::layouts::part::{BOTTOM_NAVIGATION, TOP_NAVIGATION};
-        let pins: Vec<(f64, f64, u64, f32)> = layout
-            .parts
-            .iter()
-            .filter(|_| live)
-            .filter_map(|p| {
-                let (a, b) = (shift(p.top) as f32, shift(p.top + p.height) as f32);
-                let dy = match p.kind {
-                    TOP_NAVIGATION => (window.top() - origin.y - a).max(0.0),
-                    BOTTOM_NAVIGATION => window.bottom() - origin.y - b,
-                    _ => return None,
-                };
-                Some((p.top, p.top + p.height, p.kind, dy))
-            })
-            .collect();
-        let pin = |y: f64| pins.iter().find(|x| y >= x.0 && y < x.1).map(|x| x.3);
+        // the rest scrolls, and in List view the header and the footer
+        // beside them (Claris, "Layout part types": at the top and at the
+        // bottom of every screen): each one's (top, bottom, offset).
+        let mut pins: Vec<(f64, f64, f32)> = Vec::new();
         // Everything else is cut at the pinned parts' edges.
         let mut free = window;
-        for &(a, b, k, dy) in &pins {
-            if k == TOP_NAVIGATION {
-                free.min.y = free.min.y.max(origin.y + shift(b) as f32 + dy);
-            } else {
-                free.max.y = free.max.y.min(origin.y + shift(a) as f32 + dy);
+        let stays = |p: &fmp12::layouts::Part, navigation, beside| {
+            live && (p.kind == navigation || list && p.kind == beside)
+        };
+        for p in &layout.parts {
+            if stays(p, TOP_NAVIGATION, HEADER) {
+                let y = origin.y + shift(p.top) as f32;
+                let dy = (free.top() - y).max(0.0);
+                free.min.y = y + dy + p.height as f32;
+                pins.push((p.top, p.top + p.height, dy));
             }
         }
+        for p in layout.parts.iter().rev() {
+            if stays(p, BOTTOM_NAVIGATION, FOOTER) {
+                let b = origin.y + shift(p.top + p.height) as f32;
+                let dy = free.bottom() - b;
+                free.max.y -= p.height as f32;
+                pins.push((p.top, p.top + p.height, dy));
+            }
+        }
+        let pin = |y: f64| pins.iter().find(|x| y >= x.0 && y < x.1).map(|x| x.2);
         let full = painter.with_clip_rect(window);
         let painter = painter.with_clip_rect(free);
         for (pi, p) in layout.parts.iter().enumerate() {
-            if flowed.contains(&pi) {
+            if flowed.contains(&pi) || title(&p) {
                 continue;
             }
             let pinned = pin(p.top);
@@ -3072,7 +3104,8 @@ impl App {
                 if let Some(c) = pl.background.or(pinned.map(|_| bg)).or(gradient) {
                     painter.rect_filled(r, 0.0, c);
                     pl.paint_under(painter, r, false);
-                    if pinned.is_some() && pl.background.is_some() {
+                    let navigation = matches!(p.kind, TOP_NAVIGATION | BOTTOM_NAVIGATION);
+                    if pinned.is_some() && navigation && pl.background.is_some() {
                         let r = Rect::from_x_y_ranges(beyond.clone(), r.y_range());
                         ui.painter().rect_filled(r, 0.0, c);
                     }
@@ -3122,6 +3155,7 @@ impl App {
         // List view: the current record's band highlighted, with
         // FileMaker's dark bar on its left; a click selects a record.
         let mut clicked_row = None;
+        let mut pressed = None;
         if list && bh > 0.0 && !body_y.is_empty() {
             let band = |i: usize| {
                 Rect::from_min_size(
@@ -3130,6 +3164,14 @@ impl App {
                 )
             };
             let cur = band(pos);
+            if let Some(&rec) = found.get(pos) {
+                let row = windows::Row {
+                    of: (self.layout, view, rec, pos),
+                    y: [cur.top(), cur.bottom()].map(|y| y - resp.rect.top()),
+                    covered: [free.top() - window.top(), window.bottom() - free.bottom()],
+                };
+                row.drawn(ui.ctx());
+            }
             painter.rect_filled(cur, 0.0, chrome::rgb(0xEBF2F9));
             // Layout Setup › "Show current record indicator in List view":
             // a black bar filling the left margin.
@@ -3159,6 +3201,7 @@ impl App {
             {
                 let y = (p.y - origin.y) as f64;
                 clicked_row = body_y.iter().position(|t| y >= *t && y < t + bh);
+                pressed = clicked_row.and_then(|i| Some((i, *found.get(i)?)));
             }
         }
         // The bodies' and the bands' borders, over the highlight.
@@ -3223,6 +3266,7 @@ impl App {
                 layout_to,
                 found: found_set,
                 sort: sort_keys,
+                level: None,
             }
         };
         let by_id: BTreeMap<u64, usize> = layout
@@ -3314,6 +3358,21 @@ impl App {
         // popover last). A portal queues its objects once per row, right
         // after itself, through the same steps.
         let order = objects::paint_order(&layout, &self.objs);
+        // The flowed sub-summary `top` is in.
+        let band = |top: f64| {
+            flowed.iter().copied().find(|&i| {
+                let p = &layout.parts[i];
+                top >= p.top && top < p.top + p.height
+            })
+        };
+        // Its break field's place in the sort, for object `o` at `top`: a
+        // summary field shows the group's value there. (A popover is in no
+        // part.)
+        let sort_level = |o: &fmp12::layouts::LayoutObject, top: f64| {
+            let i = band(top).filter(|_| objects::popover_of(&layout, o).is_none())?;
+            let by = layout.parts[i].break_field?.1;
+            sort_fields.iter().position(|f| *f == by)
+        };
         let mut queue: std::collections::VecDeque<(usize, Option<PortalRow>)> =
             order.iter().map(|&i| (i, None)).collect();
         while let Some((i, prow)) = queue.pop_front() {
@@ -3341,6 +3400,10 @@ impl App {
                 .filter(|p| objects::popover_of(&layout, o) == Some(*p))
                 .and_then(|p| by_id.get(&p))
                 .map(|&i| &layout.objects[i]);
+            let within = |p: &&fmp12::layouts::Part| (p.top..p.top + p.height).contains(&home);
+            if over.is_none() && titles.iter().any(within) {
+                continue;
+            }
             let holder = anc.iter().find(|a| matches!(a.kind, 9 | 15));
             let inner = prow.is_some() && o.kind != 15 && holder.is_some_and(|a| a.kind == 9);
             let mut at = Vec2::ZERO;
@@ -3372,10 +3435,8 @@ impl App {
             let in_body = home >= btop && home < btop + bh;
             // In List view an object of the body or of a flowed
             // sub-summary is drawn in each of its part's rows.
-            let in_flow = flowed.iter().copied().find(|&i| {
-                let p = &layout.parts[i];
-                ab.top >= p.top && ab.top < p.top + p.height
-            });
+            let in_flow = band(ab.top);
+            let level = sort_level(o, ab.top);
             let instances: Vec<(f64, Option<usize>)> = if over.is_some() && !inner {
                 let b = self.objs.opener.map(|b| b.at);
                 let rec = prow.map_or(b.and_then(|b| b.0), |w| w.rec);
@@ -3446,6 +3507,7 @@ impl App {
                 doc.db.windows.drawn.set((layout_to, outer), (cto, rec));
                 let row_ctx = |rec| DrawCtx {
                     at: (ct, cto, prow.map_or(rec, |w| w.rec)),
+                    level,
                     ..row_ctx(rec)
                 };
                 let owner = |doc: &Doc| owner_of(doc, o, ct, cto, prow.map_or(rec, |w| w.rec));
@@ -3988,7 +4050,8 @@ impl App {
                                 if !live {
                                     return s.to_string();
                                 }
-                                live_words(doc, &globals, o, (s, &rank), cto, rec, found_set)
+                                let set = (found_set, sort_keys, level);
+                                live_words(doc, &globals, o, (s, &rank), cto, rec, set)
                             };
                             draw_text(&painter, o, lk, r, words);
                             if let Some(s) = o
@@ -3997,7 +4060,8 @@ impl App {
                                 .filter(|_| o.kind == fmp12::layouts::kind::TEXT)
                             {
                                 rank.set(0);
-                                chrome::text_node(ui, o, lk, r, || words(s));
+                                let words = || fmp12::layouts::filled(s, words);
+                                chrome::text_node(ui, o, lk, r, words);
                             }
                             continue;
                         }
@@ -4047,7 +4111,9 @@ impl App {
             let s = o.text.as_deref().unwrap_or_default();
             if o.live_text() {
                 let whole = (s, &std::cell::Cell::new(0));
-                live_words(doc, &globals, o, whole, cto, rec, found_set)
+                let level = sort_level(o, layout.absolute(o).top);
+                let set = (found_set, sort_keys, level);
+                live_words(doc, &globals, o, whole, cto, rec, set)
             } else {
                 s.to_string()
             }
@@ -4060,6 +4126,9 @@ impl App {
         }
         doc.db.windows.drawn.clear();
         if let Some(i) = clicked_row.filter(|i| *i != pos) {
+            if let Some((_, rec)) = pressed.filter(|p| p.0 == i) {
+                self.row_in_sight(ui.ctx(), (self.layout, view, rec, i));
+            }
             self.go_to(i);
         }
         if let Some((tc, p)) = clicked_tab {
@@ -4283,7 +4352,8 @@ fn draw_text(
     f: impl Fn(&str) -> String,
 ) {
     if o.char_runs().is_empty() && o.paragraph_aligns().iter().all(|a| *a == 0) {
-        let text = o.text.as_deref().map(&f);
+        let text = o.text.as_deref();
+        let text = text.map(|t| fmp12::layouts::filled(t, f));
         display::draw(painter, o, lk, r, text.as_deref(), true);
     } else {
         lk.paint_box(painter, r);
@@ -4302,19 +4372,19 @@ fn live_words(
     (s, rank): (&str, &std::cell::Cell<usize>),
     cto: u32,
     rec: Option<usize>,
-    found_set: engine::FoundSet,
+    set: Summed,
 ) -> String {
     let s = s.replace("{{1015}}", "?");
-    let s = print::placeholders(&doc.db, o, (&s, rank), cto, rec, Some(found_set));
+    let s = print::placeholders(&doc.db, o, (&s, rank), cto, rec, Some(set.0));
     let by_name = o.merges_names();
-    merge_fields(doc, globals, &s, by_name, cto, rec, found_set)
+    merge_fields(doc, globals, &s, by_name, cto, rec, set)
 }
 
 /// Replaces `<<Field>>` and `<<TO::Field>>` merge fields in layout text.
 /// LAY-09 v1.6 §2.5 (P07): only the stored identifier form is merged
 /// unless `by_name` ([`fmp12::layouts::LayoutObject::merges_names`]); a
 /// name form is then drawn as text. `found_set`: the window's found set, what
-/// a summary field summarises.
+/// a summary field summarises, or in a sub-summary `rec`'s group in it.
 fn merge_fields(
     doc: &Doc,
     globals: &Globals,
@@ -4322,7 +4392,7 @@ fn merge_fields(
     by_name: bool,
     layout_to: u32,
     rec: Option<usize>,
-    found_set: engine::FoundSet,
+    (found_set, sort, level): Summed,
 ) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -4373,7 +4443,15 @@ fn merge_fields(
                 (true, Some(_)) => (r, set),
                 (false, _) => (*related.first()?, set),
             };
-            let v = doc.db.shown_value(tbl.id, r, f, 1, Some(set));
+            let def = tbl.field(f);
+            let summary = def.is_some_and(|x| x.kind == fmp12::schema::FieldKind::Summary);
+            let v = match level.filter(|_| summary && to == layout_to && row.is_none()) {
+                Some(level) => doc.db.can_see(tbl.id, r, f).then(|| {
+                    let sums = &doc.shown(tbl.id, set.records, sort).sums;
+                    sums.of_group(&doc.db, (tbl.id, f), level, r, set.records, set.sort)
+                }),
+                None => doc.db.shown_value(tbl.id, r, f, 1, Some(set)),
+            };
             let text = |v| doc.db.plain_text(&v);
             Some(v.map_or(tr(engine::NO_ACCESS_TEXT).into(), text))
         });
@@ -4566,6 +4644,9 @@ impl script::Host for AppHost<'_> {
         let Some(l) = self.db.layouts.iter().find(|l| l.id == w.layout) else {
             return 1;
         };
+        // (The columns make no difference to the count.)
+        let table = (w.view == View::Table).then(|| views::paper_rows(l));
+        let l = table.as_ref().unwrap_or(l);
         let sort: Vec<(u32, engine::Order)> = w
             .sort
             .iter()
@@ -4714,7 +4795,13 @@ struct DrawCtx<'a> {
     layout_to: u32,
     found: engine::FoundSet<'a>,
     sort: &'a [(u32, Order)],
+    /// In a sub-summary, its break field's place in the sort: a summary
+    /// field shows the value of the record's group by it.
+    level: Option<usize>,
 }
+
+/// What a summary field summarises: [`DrawCtx`]'s `found`, `sort` and `level`.
+type Summed<'a> = (engine::FoundSet<'a>, &'a [(u32, Order)], Option<usize>);
 
 /// Table, occurrence and record.
 type At = (u32, u32, Option<usize>);
@@ -5236,6 +5323,68 @@ fn drop_items(
     (doc.drop_items(edit, list, open || auto), auto && !open)
 }
 
+/// After the editor `r` of a drop-down list in Browse mode (`at`, `keys` and
+/// `more`: see [`controls::drop_list`]), on the text `s` of the value `of`:
+/// the typing completed with `list` if `auto` (LAY-15 §2.5), and the value
+/// picked in it, which leaves the field (§2.4), each as the editor writes it
+/// (`form`). `was`: the text and the selection before. A pick is refused in
+/// a field not modifiable (`prohibited`), and changes none that is only
+/// selected (`fixed`). Whether the text changed, and whether by a pick.
+#[allow(clippy::too_many_arguments)]
+fn after_drop_down(
+    ui: &mut egui::Ui,
+    r: &egui::Response,
+    at: (egui::Id, Rect, u64),
+    (list, auto): (&memo::Items, bool),
+    keys: (&[egui::Event], calc::collate::Language),
+    more: &[controls::Ask],
+    (of, s): ((u32, usize, u32), &mut String),
+    was: (String, (usize, usize)),
+    form: impl Fn(&String) -> String,
+    (prohibited, fixed): (bool, bool),
+) -> (bool, bool) {
+    let edit = at.0;
+    let mut changed = false;
+    // Left, it takes the completion too.
+    if r.lost_focus()
+        && let Some(v) = controls::take_completed(ui.ctx(), edit, s)
+        && v != *s
+    {
+        *s = v;
+        changed = true;
+    }
+    if auto
+        && r.changed()
+        && let Some(done) = controls::completion(ui, edit, list, s, &form)
+    {
+        let typed = s.chars().count();
+        s.clone_from(&done.0);
+        controls::completed(ui.ctx(), edit, typed, done);
+    }
+    let v = match controls::drop_list(ui, r, at, (list, s.as_str()), keys, more) {
+        Some(controls::Pick::Value(v)) => form(&v),
+        Some(controls::Pick::Ask(a)) => {
+            ask(ui.ctx(), edit, a, s);
+            return (changed, false);
+        }
+        None => return (changed, false),
+    };
+    if v != *s && prohibited {
+        ui.data_mut(|d| d.insert_temp(edit.with("refocus"), true));
+        editing::refuse(ui.ctx(), Some(edit));
+        return (changed, false);
+    }
+    let picked = v != *s && !fixed;
+    if picked {
+        *s = v;
+        set_cursor(ui.ctx(), edit, s.chars().count());
+        let after = (s.clone(), editing::selection(ui.ctx(), edit));
+        editing::record(ui.ctx(), of, was, after);
+    }
+    controls::leave(ui.ctx(), edit);
+    (changed || picked, picked)
+}
+
 fn edit_values_id(id: egui::Id) -> egui::Id {
     id.with("edit_values")
 }
@@ -5400,7 +5549,8 @@ fn takes_draft(doc: &Doc, c: &DrawCtx, o: &fmp12::layouts::LayoutObject) -> bool
 }
 
 /// What summary field `field` shows: the found set's value (FND-06 §2.3;
-/// a running one up to the record), or for a field of another occurrence,
+/// a running one up to the record), in a sub-summary the value of the
+/// record's group, or for a field of another occurrence,
 /// that of the records related to the layout's. In a portal row, a field
 /// of the row's table: that of all the related records; of another one:
 /// that of the records related to the row's.
@@ -5415,8 +5565,11 @@ fn summary_value(
     let own = to == at_to || t == at_t && !doc.db.is_related(at_to, to);
     if to == c.layout_to || own && at_to == c.layout_to {
         let (found, sort) = (c.found.records, c.found.sort);
-        let shown = doc.shown(t, found, c.sort);
-        return shown.sums.at(&doc.db, (t, field), rec, found, sort);
+        let sums = &doc.shown(t, found, c.sort).sums;
+        return match c.level {
+            Some(level) => sums.of_group(&doc.db, (t, field), level, rec, found, sort),
+            None => sums.at(&doc.db, (t, field), rec, found, sort),
+        };
     }
     let (from, rec, to) = if own {
         (c.layout_to, c.record, at_to)
@@ -5442,7 +5595,8 @@ fn drawn_value(
     }
     let own = o.field.is_some_and(|f| (f.0 & 0xFFF) as u32 == c.layout_to);
     let found = (own && c.at.1 == c.layout_to).then_some(c.found);
-    doc.db.value_in(t, rec, field, rep, found)
+    let v = doc.db.shown_value(t, rec, field, rep, found);
+    v.unwrap_or_else(calc::Value::empty)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5762,8 +5916,7 @@ fn draw_field(
             }
             let value = drawn_value(doc, c, o, (t, rec, field, rep));
             if controls::concealed(o) {
-                let n = value.to_text().chars().count();
-                text(painter, &"\u{2022}".repeat(n), lk);
+                text(painter, controls::bullets(&value.to_text()), lk);
                 return;
             }
             match objects::formatted(doc, o, &value, doc.db.stored_rep(t, rec, field, rep)) {
@@ -6009,12 +6162,12 @@ fn draw_field(
                             None => {
                                 let concealed = controls::concealed(o);
                                 if !focused {
-                                    let bullets = "\u{2022}".repeat(s.chars().count());
                                     match styled.as_ref().filter(|st| !concealed && st.text == *s) {
                                         Some(st) => lk.paint_value(painter, r, st),
-                                        None => {
-                                            text(painter, if concealed { &bullets } else { s }, lk)
+                                        None if concealed => {
+                                            text(painter, controls::bullets(s), lk)
                                         }
+                                        None => text(painter, s, lk),
                                     }
                                 }
                                 // APP-11: while typing, the runs as they are.
@@ -6124,51 +6277,21 @@ fn draw_field(
                             _ => v.clone(),
                         };
                         if let Some(list) = &dropped {
-                            // Left, it takes the completion too.
-                            if r.lost_focus()
-                                && let Some(v) = controls::take_completed(ui.ctx(), edit_id, s)
-                                && v != *s
-                            {
-                                *s = v;
-                                changed = true;
-                            }
-                            if auto
-                                && r.changed()
-                                && let Some(done) = controls::completion(ui, edit_id, list, s, form)
-                            {
-                                let typed = s.chars().count();
-                                s.clone_from(&done.0);
-                                controls::completed(ui.ctx(), edit_id, typed, done);
-                            }
-                            let at = (edit_id, inner, o.field_flags);
-                            let keys = (&keys[..], lang);
-                            let pick =
-                                controls::drop_list(ui, &r, at, (list, s.as_str()), keys, &more);
-                            let mut pick = match pick {
-                                Some(controls::Pick::Ask(a)) => {
-                                    ask(ui.ctx(), ask_id, a, s);
-                                    None
-                                }
-                                Some(controls::Pick::Value(v)) => Some(v),
-                                None => None,
-                            };
-                            if let Some(v) = &mut pick {
-                                *v = form(v);
-                            }
-                            if pick.as_ref().is_some_and(|v| v != s) && prohibited {
-                                ui.data_mut(|d| d.insert_temp(edit_id.with("refocus"), true));
-                                editing::refuse(ui.ctx(), Some(edit_id));
-                            } else if let Some(v) = pick {
-                                if v != *s && entry != FieldEntry::Selectable {
-                                    *s = v;
-                                    changed = true;
-                                    events.push((o.id, event::OBJECT_MODIFY));
-                                    set_cursor(ui.ctx(), edit_id, s.chars().count());
-                                    let after = (s.clone(), editing::selection(ui.ctx(), edit_id));
-                                    let was = (boxed.clone(), sel);
-                                    editing::record(ui.ctx(), (t, rec, key), was, after);
-                                }
-                                controls::leave(ui.ctx(), edit_id);
+                            let (other, picked) = after_drop_down(
+                                ui,
+                                &r,
+                                (edit_id, inner, o.field_flags),
+                                (list, auto),
+                                (&keys[..], lang),
+                                &more,
+                                ((t, rec, key), s),
+                                (boxed.clone(), sel),
+                                form,
+                                (prohibited, entry == FieldEntry::Selectable),
+                            );
+                            changed |= other;
+                            if picked {
+                                events.push((o.id, event::OBJECT_MODIFY));
                             }
                         }
                         // Drop-down calendar: the icon (Inspector "Include
@@ -6642,8 +6765,17 @@ fn commit_field(
 /// The refusal alert's message in the interface's language, French as in
 /// LAY-03 v1.12 §2.11.2 (🔸 FileMaker's English was not observed).
 fn refusal_text(r: &engine::Refusal) -> String {
-    use engine::Refusal::{Date, Timestamp};
+    use engine::Refusal::{Date, Time, Timestamp};
     match (r, i18n::french()) {
+        // LAY-03 v1.14 V76, FND-01 alert T.
+        (Time(x), true) => format!(
+            "La valeur de cette rubrique doit être une heure valable (exprimée en heures, \
+             heures et minutes ou heures, minutes et secondes) au format “{x}”."
+        ),
+        (Time(x), false) => format!(
+            "The value in this field must be a valid time (in hours, hours and minutes, or \
+             hours, minutes and seconds), in the format “{x}”."
+        ),
         (Date(x), true) => format!(
             "La valeur de cette rubrique doit être une date valable comprise entre \
              l'an 1 et l'an 4000 au format “{x}”."
@@ -7298,11 +7430,16 @@ impl App {
                 ui.colored_label(Color32::RED, e);
             }
             self.dirty_before = Some(std::mem::take(&mut self.dirty));
-            // Windows' scroll bar: 17 pt, always there (VIS-01 §3).
+            // Windows' scroll bar: 17 pt, always there (VIS-01 §3). No fade
+            // at the page's edges: it would cover what stays there.
             ui.spacing_mut().scroll = egui::style::ScrollStyle {
                 bar_width: 17.0,
                 bar_inner_margin: 0.0,
                 bar_outer_margin: 0.0,
+                fade: egui::style::ScrollFadeStyle {
+                    strength: 0.0,
+                    ..Default::default()
+                },
                 ..egui::style::ScrollStyle::solid()
             };
             let zoom = self.zoom_scale();
@@ -7327,13 +7464,17 @@ impl App {
             let me = self.front_name();
             let seen = windows::body_scroll_id(self.wins.file, &me);
             let mut area = area;
-            if let Some(i) = self.wins.scroll.iter().position(|(n, _)| *n == me) {
+            let mut to = ctx.data_mut(|d| d.remove_temp::<f32>(seen.with("to")));
+            let step = self.wins.scroll.iter().position(|(n, _)| *n == me);
+            if let Some(i) = step {
                 let op = self.wins.scroll.remove(i).1;
                 let [o, p, c] = ctx.data(|d| d.get_temp(seen)).unwrap_or([0.0; 3]);
-                if let Some(to) = fmstore::runtime::windowsteps::scroll(op, o, p, c) {
-                    area = area.vertical_scroll_offset(to as f32);
-                }
+                let y = fmstore::runtime::windowsteps::scroll(op, o, p, c);
+                to = y.map(|y| y as f32).or(to);
                 ctx.request_repaint();
+            }
+            if let Some(to) = to {
+                area = area.vertical_scroll_offset(to);
             }
             let out = area
                 .auto_shrink(false)
@@ -7352,6 +7493,17 @@ impl App {
             ]
             .map(f64::from);
             ctx.data_mut(|d| d.insert_temp(seen, now));
+            // List and Table view: a record made current comes into sight,
+            // unless a script has just scrolled the window.
+            if let Some(row) = windows::Row::take(&ctx) {
+                let last = self.row_in_sight(&ctx, row.of);
+                let [o, p, _] = now.map(|x| x as f32);
+                let to = row.in_sight(o, p, self.zoom_scale());
+                if last != Some(row.of) && step.is_none() && to != o {
+                    ctx.data_mut(|d| d.insert_temp(seen.with("to"), to));
+                    ctx.request_repaint();
+                }
+            }
             self.take_lines(ui.ctx());
             self.take_refusal(ui.ctx());
             // Typing into a global opens no record (REC-02 §2.2).

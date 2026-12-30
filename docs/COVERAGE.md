@@ -27,7 +27,7 @@ dialogs from compiled WPF resources, which have no plain list of settings).
 Container storage (Field Options › Storage) is not a counted list either: embedded, open
 external and secure external storage (with or without fewer folders, with or without
 encryption at rest) are read and written as FileMaker writes them (FORMAT.md §13); only
-open-storage folder calculations and base directories other than the first are not.
+open-storage folder calculations other than a text constant and base directories other than the first are not.
 
 ## How each list was made
 
@@ -318,7 +318,8 @@ list; the same `0x1` on both, set in FileMaker 26's Inspector). Pop-up menus off
 in Browse and Find modes. A drop-down list is a text field with its list under it, opened on
 entry, or by its arrow with "Include arrow to show and hide list"; "Auto-complete using value
 list" completes the typing while the list is closed. Drop-down Calendar (a month popup, the picked day written in the file's date
-format) and Concealed Edit Box (bullets) are implemented.
+format) and Concealed Edit Box are implemented: eight bullets whatever the text's length, none for an
+empty field (seen in FileMaker 26), and one for each character while typing (🔸).
 
 ## Error codes
 

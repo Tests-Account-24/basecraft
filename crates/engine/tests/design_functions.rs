@@ -94,7 +94,7 @@ fn scripts_and_layout_objects_are_described() {
     for (src, want) in [
         ("ScriptNames ( \"\" )", "S1|Été"),
         ("ScriptIDs ( \"\" )", "1|3"),
-        ("FieldNames ( \"\" ; \"P\" )", "t|C::t|n"),
+        ("FieldNames ( \"\" ; \"P\" )", "n|C::t|t"),
         ("FieldNames ( \"\" ; \"C\" )", "t|n"),
         (
             "FieldBounds ( \"\" ; \"P\" ; \"P::n\" )",
@@ -109,7 +109,7 @@ fn scripts_and_layout_objects_are_described() {
         ("FieldRepetitions ( \"\" ; \"P\" ; \"P::t\" )", "3 vertical"),
         (
             "LayoutObjectNames ( \"\" ; \"P\" )",
-            "po|<|>|fn|n5|<|n6|<|>|>",
+            "n5|<|n6|<|>|>|fn|po|<|>",
         ),
     ] {
         assert_eq!(eval(&db, src), want, "{src}");

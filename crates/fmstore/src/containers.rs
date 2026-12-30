@@ -4,7 +4,7 @@
 //!   with open external storage (definition byte 10 = `30`, key `26`,
 //!   node `27` holding the path as a text-constant calculation, CAL-42a).
 //! - The record value (§2.2) is a text ([`Value`]): the store entry's
-//!   number in two digits plus [`MARKER`] (stored in the SCH-02 §2.8 node
+//!   key in hexadecimal plus [`MARKER`] (stored in the SCH-02 §2.8 node
 //!   form by [`crate::text`]), or the two reference lines. Callers put
 //!   [`Value::text`] into the record like any other text.
 //! - IO-06 §2.2: a picture imported from a folder by reference,
@@ -32,7 +32,9 @@
 //! - (v1.1) `REMO` and the remote stream's name are raw UTF-8, not XOR-5A;
 //!   `FNAM` is SCSU XOR-5A with a 2-byte *character* count;
 //! - header `08` values and `00` use the catalog id form (`01 01`);
-//! - an id above `FF` is written with all its hex digits (🔸 §5);
+//! - an id from 128 on is written as its key (`8000` = 128) and read in
+//!   the form BaseCraft wrote up to 0.1.2 too ([`entry_ids`]; §2.2,
+//!   v1.9: seen up to 300, 🔸 three-byte keys not seen);
 //! - SEC-04: an image keeps its image streams (`SIZE`, `DPI_`, `pngF`) as
 //!   in open storage (🔸 not observed); a secure file is decrypted to
 //!   the plain size stated in its remote stream, padding not checked
@@ -963,6 +965,28 @@ fn drop_entry(
     Ok(entry)
 }
 
+/// The store entries a record's text may name, the likeliest first; none
+/// for any other text. The digits are the entry's key ([`key_number`]):
+/// `7F` = 127, `8000` = 128, `C00000` = 16 512. BaseCraft wrote the plain
+/// number up to 0.1.2: `80` = 128, `100` = 256. A text is both only from
+/// `8000` to `BFFF`, 128 or 32 768: the entries the store has tell.
+pub fn entry_ids(text: &str) -> Vec<u32> {
+    let digits = text.strip_suffix(MARKER).filter(|d| {
+        let hex = |b: u8| b.is_ascii_digit() || (b'A'..=b'F').contains(&b);
+        d.len() >= 2 && d.bytes().all(hex)
+    });
+    let Some(n) = digits.and_then(|d| u32::from_str_radix(d, 16).ok()) else {
+        return Vec::new();
+    };
+    let len = digits.map_or(0, str::len);
+    let key = match len {
+        2 | 4 | 6 => parse_key_number(&n.to_be_bytes()[4 - len / 2..]),
+        _ => None,
+    };
+    let plain = Some(n).filter(|&n| key != Some(n) && key_number(n).is_some());
+    key.into_iter().chain(plain).collect()
+}
+
 /// A record value of a container field (§2.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
@@ -980,7 +1004,11 @@ impl Value {
     /// (CR-separated).
     pub fn text(&self) -> String {
         match self {
-            Self::Entry(id) => format!("{id:02X}{MARKER}"),
+            Self::Entry(id) => {
+                let key = key_number(*id).unwrap_or_else(|| id.to_be_bytes().to_vec());
+                let hex: String = key.iter().map(|b| format!("{b:02X}")).collect();
+                format!("{hex}{MARKER}")
+            }
             Self::Reference { relative, absolute } => {
                 format!("file:{relative}\rfilewin:{absolute}")
             }
@@ -1009,13 +1037,10 @@ impl Value {
         self.disk_path()?.rsplit('/').next()
     }
 
-    /// Reads a record's text.
+    /// Reads a record's text, a store entry as the first of [`entry_ids`].
     pub fn parse(text: &str) -> Option<Self> {
-        if let Some(d) = text.strip_suffix(MARKER) {
-            let hex = |b: u8| b.is_ascii_digit() || (b'A'..=b'F').contains(&b);
-            return (d.len() >= 2 && d.bytes().all(hex))
-                .then(|| u32::from_str_radix(d, 16).ok().map(Self::Entry))
-                .flatten();
+        if text.ends_with(MARKER) {
+            return entry_ids(text).first().map(|id| Self::Entry(*id));
         }
         if let Some(p) = text.strip_prefix("image:") {
             let path = p.split('\r').next().unwrap_or_default();
@@ -1261,6 +1286,35 @@ pub fn embed_external(
     let mut remap: BTreeMap<u32, u32> = BTreeMap::new();
     let mut changed: BTreeSet<u32> = BTreeSet::new();
     let dir = base_folder_in(&m);
+    let fields: BTreeSet<u16> = fields::read_fields(file, table)?
+        .fields
+        .values()
+        .filter(|f| f.definition.and_then(|d| d.data_type()) == Some(DataType::Container))
+        .filter_map(|f| u16::try_from(f.id).ok())
+        .collect();
+    let recs = join(&base[..1], &[&[crate::records::RECORDS]]);
+    let ids: BTreeSet<u32> = before
+        .keys()
+        .filter(|k| k.full.len() > recs.len() && k.full.starts_with(&recs))
+        .filter_map(|k| parse_key_number(&k.full[recs.len()]))
+        .collect();
+    // The values rewritten below, by the only entry they can name: one with
+    // more references (a global's, a text not understood) is not dropped.
+    let had: BTreeSet<u32> = store.entries.keys().copied().collect();
+    let entry_named = |text: &str| -> Option<u32> {
+        let mut ids = entry_ids(text).into_iter().filter(|id| had.contains(id));
+        ids.next().filter(|_| ids.next().is_none())
+    };
+    let mut found: BTreeMap<u32, u32> = BTreeMap::new();
+    for rid in ids.iter().filter(|_| !fields.is_empty()) {
+        let path = join(&recs, &[&key_number(*rid).ok_or(ContainerError::NoId)?]);
+        let rec = crate::record::record_of(&before, &path);
+        for (_, reps) in rec.fields.iter().filter(|(f, _)| fields.contains(f)) {
+            for id in reps.values().filter_map(|t| entry_named(t)) {
+                *found.entry(id).or_default() += 1;
+            }
+        }
+    }
     let externals: Vec<u32> = store
         .entries
         .values()
@@ -1277,7 +1331,9 @@ pub fn embed_external(
         if bytes.len() as u64 != size || md5(&bytes) != hash {
             continue;
         }
-        if let Some(to) = same_content(&store, &bytes) {
+        let refs = store.entries.get(&id).map(|e| e.refs);
+        let to = same_content(&store, &bytes).filter(|_| found.get(&id).copied() == refs);
+        if let Some(to) = to {
             let gone = drop_entry(&mut m, &base, &mut store, id)?;
             if let Some(t) = store.entries.get_mut(&to) {
                 t.refs += gone.refs;
@@ -1292,18 +1348,6 @@ pub fn embed_external(
             changed.insert(id);
         }
     }
-    let fields: BTreeSet<u16> = fields::read_fields(file, table)?
-        .fields
-        .values()
-        .filter(|f| f.definition.and_then(|d| d.data_type()) == Some(DataType::Container))
-        .filter_map(|f| u16::try_from(f.id).ok())
-        .collect();
-    let recs = join(&base[..1], &[&[crate::records::RECORDS]]);
-    let ids: BTreeSet<u32> = before
-        .keys()
-        .filter(|k| k.full.len() > recs.len() && k.full.starts_with(&recs))
-        .filter_map(|k| parse_key_number(&k.full[recs.len()]))
-        .collect();
     let mut rewrites = Vec::new();
     for rid in ids.into_iter().filter(|_| !fields.is_empty()) {
         let path = join(&recs, &[&key_number(rid).ok_or(ContainerError::NoId)?]);
@@ -1312,7 +1356,9 @@ pub fn embed_external(
         for (_, reps) in rec.fields.iter_mut().filter(|(f, _)| fields.contains(f)) {
             for text in reps.values_mut() {
                 let to = match Value::parse(text) {
-                    Some(Value::Entry(id)) => remap.get(&id).copied(),
+                    Some(Value::Entry(_)) => {
+                        entry_named(text).and_then(|id| remap.get(&id).copied())
+                    }
                     Some(v @ (Value::Reference { .. } | Value::Picture { .. })) => {
                         let relative = v.disk_path().unwrap_or_default();
                         let Ok(bytes) = disk.read(relative) else {
@@ -1683,6 +1729,24 @@ mod tests {
         // v1.3 H01: upper-case hexadecimal.
         assert_eq!(Value::parse("12\u{E000}"), Some(Value::Entry(18)));
         assert_eq!(Value::parse("1\u{E000}"), None);
+        // The entry's key; then what BaseCraft wrote up to 0.1.2.
+        for (id, digits) in [
+            (127, "7F"),
+            (128, "8000"),
+            (255, "807F"),
+            (256, "8080"),
+            (16_511, "BFFF"),
+            (16_512, "C00000"),
+        ] {
+            let text = format!("{digits}\u{E000}");
+            assert_eq!(Value::Entry(id).text(), text);
+            assert_eq!(Value::parse(&text), Some(Value::Entry(id)));
+        }
+        for id in [128, 255, 256, 4095, 4096, 32_767, 49_152, 65_536] {
+            assert_eq!(entry_ids(&format!("{id:02X}\u{E000}")), [id]);
+        }
+        assert_eq!(entry_ids("8000\u{E000}"), [128, 32_768]);
+        assert_eq!(entry_ids("FFFFFFFFF\u{E000}"), []);
         assert_eq!(Value::parse("abc"), None);
         assert_eq!(swap_case(PNGF), *b"pngF");
     }
