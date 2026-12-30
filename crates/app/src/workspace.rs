@@ -2553,7 +2553,12 @@ impl StepEditor {
             StepParams::SetField { field, .. } => {
                 ui.horizontal(|ui| {
                     ui.label(tr("Field:"));
+                    let by_formula = field.is_some_and(|f| f.repetition == 0);
                     field_picker(ui, "sf_field", doc, field);
+                    // The repetition's formula goes on giving it.
+                    if let Some(f) = field.as_mut().filter(|_| by_formula) {
+                        f.repetition = 0;
+                    }
                 });
                 calcs.push((tr("Value:"), Slot::Main));
             }
