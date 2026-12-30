@@ -87,6 +87,19 @@ fn with_keys<'a>(nodes: &'a [Node], keys: &str) -> Option<&'a Item> {
     })
 }
 
+/// The items of `nodes`, the sub-menus' included.
+fn items(nodes: &[Node]) -> Vec<&Item> {
+    let mut all = Vec::new();
+    for n in nodes {
+        match n {
+            Node::Item(i) => all.push(i),
+            Sep => {}
+            Node::Sub { items: v, .. } | Node::Dyn(v) => all.extend(items(v)),
+        }
+    }
+    all
+}
+
 impl State {
     /// Field `f` gets the keyboard back next frame, with
     /// [`Self::selection`] (after a Format command).
@@ -627,6 +640,63 @@ fn limit(menus: Menus, nodes: &mut [Node]) {
     }
 }
 
+/// The shortcut a key press makes, as the menus write it: with Ctrl, or F3.
+fn pressed_keys(e: &egui::Event) -> Option<String> {
+    use egui::{Event, Key};
+    let Event::Key {
+        key,
+        pressed: true,
+        modifiers: m,
+        ..
+    } = e
+    else {
+        return None;
+    };
+    let name = match key {
+        Key::ArrowUp => "Up",
+        Key::ArrowDown => "Down",
+        Key::ArrowLeft => "Left",
+        Key::ArrowRight => "Right",
+        Key::Equals => "=",
+        k => k.name(),
+    };
+    // On a Mac Control itself too with these two ([`shown_keys`]).
+    let ctrl = m.command || m.ctrl && matches!(key, Key::ArrowUp | Key::ArrowDown);
+    let on = [(ctrl, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")];
+    let mods: String = on.iter().filter(|x| x.0).map(|x| x.1).collect();
+    (ctrl || *key == Key::F3).then(|| format!("{mods}{name}"))
+}
+
+/// The commands of the View, Layouts and Arrange menus that have a shortcut
+/// of their own in Layout mode.
+fn layout_shortcut(a: &Act) -> bool {
+    matches!(
+        a,
+        Act::Rulers
+            | Act::Grid
+            | Act::Snap
+            | Act::ShowGuides
+            | Act::SnapGuides
+            | Act::DynamicGuides
+            | Act::Toolbar
+            | Act::ObjectsTab(_)
+            | Act::Inspector
+            | Act::Zoom(_)
+            | Act::NewLayout
+            | Act::DeleteLayout
+            | Act::LayoutStep { .. }
+            | Act::SaveLayout
+            | Act::Group
+            | Act::Ungroup
+            | Act::AddToGroup
+            | Act::RemoveFromGroup
+            | Act::Lock(_)
+            | Act::Order { .. }
+            | Act::Rotate
+            | Act::Align(_)
+    )
+}
+
 impl App {
     /// « Available menu commands » of the account logged in.
     fn menus_allowed(&self) -> Menus {
@@ -700,29 +770,8 @@ impl App {
     /// menus' commands that the custom menu set leaves out do nothing. 🔸
     /// The file's and the edited field's own (Open, Close, Exit, Copy…) stay.
     pub(crate) fn drop_unoffered_keys(&mut self, ctx: &egui::Context) {
-        use egui::{Event, Key};
-        let shortcut = |e: &Event| {
-            let Event::Key {
-                key,
-                pressed: true,
-                modifiers: m,
-                ..
-            } = e
-            else {
-                return None;
-            };
-            let name = match key {
-                Key::ArrowUp => "Up",
-                Key::ArrowDown => "Down",
-                Key::Equals => "=",
-                k => k.name(),
-            };
-            let on = [(m.command, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")];
-            let mods: String = on.iter().filter(|x| x.0).map(|x| x.1).collect();
-            (m.command || *key == Key::F3).then(|| format!("{mods}{name}"))
-        };
         if self.menu_set_now() <= fmstore::menus::STANDARD_SET
-            || !ctx.input(|i| i.events.iter().any(|e| shortcut(e).is_some()))
+            || !ctx.input(|i| i.events.iter().any(|e| pressed_keys(e).is_some()))
         {
             return;
         }
@@ -746,8 +795,57 @@ impl App {
         };
         ctx.input_mut(|i| {
             i.events
-                .retain(|e| !shortcut(e).is_some_and(|keys| off(&keys)));
+                .retain(|e| !pressed_keys(e).is_some_and(|keys| off(&keys)));
         });
+    }
+
+    /// APP-01 §2.3: a shortcut the menus show for a command of Layout mode
+    /// ([`layout_shortcut`]) runs it; `true` when one was pressed. Of two
+    /// items with the same shortcut, the first available takes it. A greyed
+    /// one does nothing, or Bring Forward's would open Find/Replace.
+    pub(crate) fn layout_menu_keys(&mut self, ctx: &egui::Context) -> bool {
+        let ready = self.designer.as_ref().is_some_and(|ds| !ds.asking());
+        if !ready || self.active.is_some() {
+            return false;
+        }
+        // The arrows are a text box's while it has the keyboard.
+        let typing = ctx.memory(|m| m.focused()).is_some();
+        let arrow = |k: &str| {
+            ["Up", "Down", "Left", "Right"]
+                .iter()
+                .any(|a| k.ends_with(a))
+        };
+        let pressed: Vec<(egui::Event, String)> = ctx.input(|i| {
+            let keys = |e: &egui::Event| Some((e.clone(), pressed_keys(e)?));
+            i.events.iter().filter_map(keys).collect()
+        });
+        if pressed.is_empty() {
+            return false;
+        }
+        // Some menus write Alt+Ctrl+Y, others Ctrl+Alt+S.
+        let sorted = |keys: &str| {
+            let mut v: Vec<String> = keys.split('+').map(str::to_string).collect();
+            v.sort();
+            v
+        };
+        let bar = self.menu_bar_model(ctx);
+        let all: Vec<&Item> = bar.iter().flat_map(|m| items(&m.items)).collect();
+        let hit = pressed.iter().find_map(|(e, k)| {
+            let k = (!typing || !arrow(k)).then(|| sorted(&keys(k)))?;
+            let same: Vec<&&Item> = all.iter().filter(|i| sorted(&i.keys) == k).collect();
+            let i = (same.iter().find(|i| i.on))
+                .or_else(|| same.iter().find(|i| layout_shortcut(&i.act)))
+                .filter(|i| layout_shortcut(&i.act))?;
+            Some((e, i.on.then(|| i.act.clone())))
+        });
+        let Some((e, act)) = hit else {
+            return false;
+        };
+        ctx.input_mut(|i| i.events.retain(|x| x != e));
+        if let Some(a) = act {
+            self.run_menu(ctx, a);
+        }
+        true
     }
 
     /// The menus, in the menu bar or in the ☰ button of phone mode.

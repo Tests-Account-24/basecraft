@@ -3663,3 +3663,162 @@ fn a_front_tab_gone_leaves_another() {
     let toggled = browse_tab(&h, "One").accesskit_node().toggled();
     assert_eq!(toggled, Some(egui::accesskit::Toggled::True));
 }
+
+/// APP-01 §2.3: the shortcuts that the View, Layouts and Arrange menus show
+/// run their commands, with Command on a Mac, and none acts as the same key
+/// with fewer keys held: Ctrl+Alt+L locks, or does nothing with nothing
+/// selected, and never leaves Layout mode as Ctrl+L does.
+#[test]
+fn layout_shortcuts_run_their_commands() {
+    use egui::{Key as K, Modifiers as M, os::OperatingSystem as Os};
+    type On = fn(&design::Designer) -> bool;
+    let (alt, shift, alone) = (M::ALT, M::SHIFT, M::NONE);
+    let press = |h: &mut Harness<'_, App>, m, k| {
+        h.key_press_modifiers(m, k);
+        h.run_steps(2);
+    };
+    let edges = |h: &Harness<'_, App>, right: bool| {
+        [100, 101, 102].map(|id| {
+            let o = designer(h).layout.objects.iter().find(|o| o.id == id);
+            let b = &o.unwrap().bounds;
+            if right { b.right } else { b.left }
+        })
+    };
+    for (os, cmd) in [
+        (Os::Windows, M::CTRL | M::COMMAND),
+        (Os::Mac, M::MAC_CMD | M::COMMAND),
+    ] {
+        let mut h = layout_mode();
+        h.ctx.set_os(os);
+        let settings: [(M, K, On); 9] = [
+            (alt | shift, K::R, |d| d.show_rulers),
+            (alt, K::Y, |d| d.show_grid),
+            (alt | shift, K::Y, |d| d.snap_grid),
+            (alt, K::X, |d| d.show_guides),
+            (alt | shift, K::X, |d| d.snap_guides),
+            (alt, K::B, |d| d.dynamic_guides),
+            (alone, K::I, |d| d.show_inspector),
+            (alt, K::K, |d| d.show_objects && d.objects_tab == 0),
+            (alt, K::N, |d| d.show_objects && d.objects_tab == 2),
+        ];
+        for (m, k, on) in settings {
+            let was = on(designer(&h));
+            press(&mut h, cmd | m, k);
+            assert_eq!(on(designer(&h)), !was, "{os:?}: {m:?} {k:?}");
+        }
+        assert!(!h.state().launch.open, "{os:?}: Quick Open");
+        let bar = h.state().win.toolbar;
+        press(&mut h, cmd | alt, K::S);
+        assert_eq!(h.state().win.toolbar, !bar, "{os:?}: the status toolbar");
+        // A Mac's own list has other keys for the zoom.
+        if os == Os::Windows {
+            press(&mut h, alone, K::F3);
+            assert!(h.state().win.zoom > 100, "{}", h.state().win.zoom);
+            press(&mut h, shift, K::F3);
+        }
+
+        // Nothing selected: Lock is greyed.
+        press(&mut h, cmd | alt, K::L);
+        assert!(h.state().mode() == Mode::Layout, "{os:?}: left the layout");
+        h.state_mut().designer.as_mut().unwrap().select([100]);
+        press(&mut h, cmd | alt, K::L);
+        assert_eq!(designer(&h).movable_count(), 0, "{os:?}: locked");
+        press(&mut h, cmd | alt | shift, K::L);
+        assert_eq!(designer(&h).movable_count(), 1, "{os:?}: unlocked");
+        press(&mut h, cmd | shift, K::L);
+        assert!(h.state().mode() == Mode::Layout, "{os:?}: Align Left");
+        let place = |h: &Harness<'_, App>| {
+            let all = &designer(h).layout.objects;
+            all.iter().position(|o| o.id == 100).unwrap()
+        };
+        let last = designer(&h).layout.objects.len() - 1;
+        for (m, k, at) in [
+            (alt, K::J, last),
+            (alt | shift, K::F, last - 1),
+            (alt, K::F, 0),
+            (alt | shift, K::J, 1),
+        ] {
+            press(&mut h, cmd | m, k);
+            assert_eq!(place(&h), at, "{os:?}: {m:?} {k:?}");
+        }
+        let all = [100, 101, 102];
+        h.state_mut().designer.as_mut().unwrap().select(all);
+        press(&mut h, cmd, K::R);
+        assert!(designer(&h).group_selected(), "{os:?}: grouped");
+        press(&mut h, cmd | shift, K::R);
+        assert!(!designer(&h).group_selected(), "{os:?}: ungrouped");
+        press(&mut h, cmd | alt, K::ArrowLeft);
+        assert_eq!(edges(&h, false), [10.0; 3], "{os:?}: aligned");
+        press(&mut h, cmd, K::S);
+        assert!(!designer(&h).changed(), "{os:?}: saved");
+        assert!(h.state().mode() == Mode::Layout);
+        let arrows = if os == Os::Mac { M::CTRL } else { cmd };
+        press(&mut h, arrows, K::ArrowUp);
+        assert_eq!(h.state().layout, 0, "{os:?}: the layout before");
+        press(&mut h, arrows, K::ArrowDown);
+        assert_eq!(h.state().layout, 1, "{os:?}: the next one");
+        press(&mut h, cmd, K::N);
+        assert!(
+            h.query_all_by_label("Computer").next().is_some(),
+            "{os:?}: a new layout"
+        );
+    }
+    // The French menus write Ctrl+Alt+Droite.
+    let mut h = layout_mode();
+    crate::i18n::set_french(Some(true));
+    h.state_mut().designer.as_mut().unwrap().select([100, 101]);
+    press(&mut h, M::COMMAND | alt, K::ArrowRight);
+    crate::i18n::set_french(None);
+    assert_eq!(edges(&h, true), [260.0, 260.0, 390.0]);
+}
+
+/// A custom menu set shows in Browse, Find and Preview mode only (SCH-08
+/// v1.4 §2.5): in Layout mode the menus are the standard ones, and the
+/// shortcuts theirs. The set here has no Arrange menu, and Ctrl+Alt+L is one
+/// of its own commands'.
+#[test]
+fn layout_shortcuts_under_a_custom_menu_set() {
+    use fmstore::menus::{self as mn, NewItem, NewMenu, modifier};
+    let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+    let mut app = shop_app();
+    let d = app.doc.as_mut().unwrap();
+    design::write_layouts(d).unwrap();
+    let mut b = d.file.bytes().to_vec();
+    let view = mn::create_menu_from_standard(&mut b, 4, who, st).unwrap();
+    let own = NewMenu {
+        name: "Own",
+        comment: "",
+        title: None,
+        options: mn::OPTIONS_OBSERVED,
+    };
+    let own = mn::create_menu(&mut b, &own, who, st).unwrap();
+    let copy = NewItem::Command {
+        command: mn::cmd::COPY,
+        name: None,
+    };
+    mn::add_menu_item(&mut b, own, &copy, None, who, st).unwrap();
+    let keys = (b'L', modifier::CTRL | modifier::ALT);
+    mn::set_item_overrides(&mut b, own, 0, Some(keys), false, who, st).unwrap();
+    let set = mn::create_menu_set(&mut b, "Short", "", &[view, own], who, st).unwrap();
+    mn::write_default_set(&mut b, set, st).unwrap();
+    d.db.reload_schema(&mut d.file, b).unwrap();
+    app.refresh_menus();
+
+    let mut h = harness_for(app);
+    h.run_steps(2);
+    let shows = |h: &Harness<'_, App>, menu| h.query_all_by_label(menu).next().is_some();
+    assert!(shows(&h, "Own") && !shows(&h, "Scripts"), "the set's menus");
+    let mut h = layout_mode_in(h);
+    assert!(
+        !shows(&h, "Own") && shows(&h, "Arrange"),
+        "the standard ones"
+    );
+    h.state_mut().designer.as_mut().unwrap().select([100]);
+    h.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        egui::Key::L,
+    );
+    h.run_steps(2);
+    assert!(h.state().mode() == Mode::Layout);
+    assert_eq!(designer(&h).movable_count(), 0, "locked");
+}
