@@ -7377,11 +7377,15 @@ impl App {
         if self.doc.is_none() {
             return;
         }
+        // File › Print… (APP-01), in every mode.
+        if self.doc.as_ref().is_some_and(|d| d.db.can_print()) && ctrl_only(ctx, Key::P) {
+            self.steps_ui.print_dialog = Some(Default::default());
+        }
         if key(M::COMMAND, Key::W) {
             self.close_window();
             return;
         }
-        if key(M::COMMAND, Key::L) {
+        if ctrl_only(ctx, Key::L) {
             if self.mode() == Mode::Layout {
                 self.leave_layout(design::Then::Exit);
             } else {
@@ -7724,6 +7728,22 @@ fn icon() -> Option<std::sync::Arc<egui::IconData>> {
             .map(std::sync::Arc::new)
     })
     .clone()
+}
+
+/// Takes a press of Ctrl+`k` (⌘ on a Mac) without Shift or Alt.
+/// `consume_key` takes it with them too: Ctrl+Shift+P is Plain Text,
+/// Ctrl+Shift+L Align Left.
+fn ctrl_only(ctx: &egui::Context, k: egui::Key) -> bool {
+    use egui::{Event, Modifiers as M};
+    let other = |e: &Event| {
+        !matches!(e, Event::Key { key, pressed: true, modifiers, .. }
+            if *key == k && modifiers.matches_exact(M::COMMAND))
+    };
+    ctx.input_mut(|i| {
+        let all = i.events.len();
+        i.events.retain(other);
+        i.events.len() < all
+    })
 }
 
 /// Brings an open tool window's OS window to the front.
