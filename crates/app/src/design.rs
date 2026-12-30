@@ -229,6 +229,8 @@ pub enum NewKind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Then {
     Exit,
+    /// File › Close: to Browse mode, then the window closes.
+    Close,
     /// APP-01 §2.3: to Find or Preview mode, the same layout.
     Find,
     Preview,
