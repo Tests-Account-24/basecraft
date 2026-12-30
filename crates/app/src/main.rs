@@ -922,8 +922,7 @@ impl App {
                     .flatten()
                     .is_some_and(|o| o.flags.hide_toolbars);
                 let page_setup = fmstore::file_options::read_page_setup(file.bytes())
-                    .map(|c| print::PageSetup::stored(&c))
-                    .unwrap_or_default();
+                    .map_or_else(print::PageSetup::usual, |c| print::PageSetup::stored(&c));
                 let win = script::Window {
                     name: name.clone(),
                     ..Default::default()
@@ -7637,6 +7636,7 @@ fn main() -> eframe::Result {
         print(why);
     }));
     calc::functions::read_system_locale();
+    print::set_region(calc::functions::computer_region().as_deref());
     let mut app = App::default();
     let start = prefs::get();
     script_ui::clear_old_prints(&std::env::temp_dir());
