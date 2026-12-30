@@ -777,10 +777,10 @@ pub fn save_layout_question() -> &'static str {
     }
 }
 
-/// Layouts › Revert Layout…'s question (🔸 the French one is BaseCraft's).
+/// Layouts › Revert Layout…'s question.
 pub fn revert_layout_question() -> &'static str {
     if french() {
-        "Souhaitez-vous abandonner définitivement toutes les modifications apportées à ce modèle depuis son dernier enregistrement\u{a0}?"
+        "Souhaitez-vous supprimer définitivement toutes les modifications de ce modèle depuis son dernier enregistrement\u{a0}?"
     } else {
         "Permanently discard all changes to this layout since last save?"
     }
