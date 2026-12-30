@@ -563,13 +563,13 @@ fn subtotals_and_grand_totals() {
             (part::TRAILING_GRAND_SUMMARY, 298.0, 48.0, None),
         ]
     );
-    let mut objects: Vec<(i32, i32, Option<u32>, Option<&str>)> = l
-        .objects
-        .iter()
-        .filter(|o| o.bounds.top > 110.0)
+    // Each object's top, left and right.
+    let below = l.objects.iter().filter(|o| o.bounds.top > 110.0);
+    let mut objects: Vec<_> = below
         .map(|o| {
-            let (y, x) = (o.bounds.top as i32, o.bounds.left as i32);
-            (y, x, o.field.map(|f| f.1 as u32), o.text.as_deref())
+            let b = [o.bounds.top, o.bounds.left, o.bounds.right].map(|v| v as i32);
+            let field = o.field.map(|f| f.1 as u32);
+            (b[0], b[1], b[2], field, o.text.as_deref())
         })
         .collect();
     objects.sort();
@@ -577,18 +577,18 @@ fn subtotals_and_grand_totals() {
     assert_eq!(
         objects,
         [
-            (121, 141, None, label),
-            (121, 262, s_f, None),
-            (169, 20, t_f, None),
-            (169, 141, None, label),
-            (169, 262, s_f, None),
-            (217, 141, t_f, None),
-            (217, 262, n_f, None),
-            (261, 20, t_f, None),
-            (261, 141, None, label),
-            (261, 262, s_f, None),
-            (309, 141, None, label),
-            (309, 262, s_f, None),
+            (121, 141, 261, None, label),
+            (121, 315, 382, s_f, None),
+            (169, 20, 140, t_f, None),
+            (169, 141, 261, None, label),
+            (169, 315, 382, s_f, None),
+            (217, 141, 261, t_f, None),
+            (217, 262, 382, n_f, None),
+            (261, 20, 140, t_f, None),
+            (261, 141, 261, None, label),
+            (261, 315, 382, s_f, None),
+            (309, 141, 261, None, label),
+            (309, 315, 382, s_f, None),
         ]
     );
 
@@ -622,7 +622,8 @@ fn totals_below_the_records() {
         ..Default::default()
     };
     let mut l = fmp12::layouts::Layout::default();
-    build(&mut l, &def, |f| f.to_string(), &Default::default());
+    let name = |f: u32| f.to_string();
+    build(&mut l, &def, name, |_| None, &Default::default());
     let held: Vec<(u64, Vec<u64>)> = l.parts[1..]
         .iter()
         .map(|p| {
@@ -643,6 +644,49 @@ fn totals_below_the_records() {
             (part::TRAILING_SUB_SUMMARY, vec![7, 9, 8]),
             (part::TRAILING_SUB_SUMMARY, vec![6, 8]),
             (part::TRAILING_GRAND_SUMMARY, vec![8]),
+        ]
+    );
+}
+
+/// A total is under the column it totals, right edges together. 🔸 The
+/// app's own: a second total of a column, and a total of a field that is
+/// not one, come after the last column; a label is in the column before
+/// its total or, if that one is taken, beside the total.
+#[test]
+fn totals_under_their_columns() {
+    use crate::design::report::{ReportDef, build};
+    // 12 and 22 total field 2, 14 field 4 and 19 field 9.
+    let end = |f: u32, label: bool| (f, 1, label);
+    let def = ReportDef {
+        to: 1,
+        fields: vec![2, 3, 4],
+        categories: vec![1],
+        grand_totals: vec![end(14, true), end(12, true), end(22, false), end(19, true)],
+        ..Default::default()
+    };
+    let mut l = fmp12::layouts::Layout::default();
+    let name = |f: u32| f.to_string();
+    build(&mut l, &def, name, |f| Some(f % 10), &Default::default());
+    let p = l.parts.last().unwrap();
+    assert_eq!(p.kind, part::TRAILING_GRAND_SUMMARY);
+    let within = l.objects.iter().filter(|o| o.bounds.top >= p.top);
+    let mut held: Vec<(i32, i32, Option<u64>, Option<&str>)> = within
+        .map(|o| {
+            let b = [o.bounds.left, o.bounds.right].map(|v| v as i32);
+            (b[0], b[1], o.field.map(|f| f.1), o.text.as_deref())
+        })
+        .collect();
+    held.sort();
+    assert_eq!(
+        held,
+        [
+            (20, 140, None, Some("12")),
+            (194, 261, Some(12), None),
+            (262, 382, None, Some("14")),
+            (436, 503, Some(14), None),
+            (557, 624, Some(22), None),
+            (625, 677, None, Some("19")),
+            (678, 745, Some(19), None),
         ]
     );
 }

@@ -8,9 +8,9 @@
 //! Utilisation* / *Activer le modèle* / *Trier les enregistrements*
 //! (categories first, ascending, then the extra keys).
 //!
-//! 🔸 not observed: where FileMaker puts a total across its part, and
-//! whether a total above its records also adds a part below them, as
-//! Claris's help says.
+//! A total is under the column it totals (observed in FileMaker 26, issue
+//! 5). 🔸 not observed: where its label goes, and a total of a field that
+//! is not a column.
 //! 🔸 not built (LAY-12 §5): the footer, page number, layout name, custom
 //! text and logo items (screen 7: only *Date du jour* in the header is
 //! placed), what *Exécuter le script automatiquement* does, and *Ajouter*
@@ -196,18 +196,22 @@ impl ReportDef {
 /// at 262).
 const COL: f64 = 121.0;
 const COL_W: f64 = 120.0;
+/// A total's width: its right edge is its column's (issue 5).
+const TOTAL_W: f64 = 67.0;
 const HEADER_H: f64 = 110.0;
 const SUB_H: f64 = 48.0;
 const BODY_H: f64 = 44.0;
 
 /// Gives `l` the report's parts, objects and tab order, List view on
-/// opening (§2.3). `name` gives a field's name, `format` a new field's
-/// data formats. ponytail: with several categories the columns step by
+/// opening (§2.3). `name` gives a field's name, `totalled` the field that
+/// a summary field summarizes, `format` a new field's data formats.
+/// ponytail: with several categories the columns step by
 /// one per category (§2.3 has one); 🔸 FileMaker's own placement.
 pub fn build(
     l: &mut Layout,
     def: &ReportDef,
     name: impl Fn(u32) -> String,
+    totalled: impl Fn(u32) -> Option<u32>,
     format: &fmp12::formats::Format,
 ) {
     let kept = |kind: u64| {
@@ -301,31 +305,47 @@ pub fn build(
             add(text(s, rect(20.0, left, 22.0, 150.0)));
         }
     }
-    let x0 = 20.0 + COL * def.categories.len() as f64;
+    // The left edge of a column, the categories first.
+    let x = |i: usize| 20.0 + COL * i as f64;
     for (i, f) in def.fields.iter().enumerate() {
-        add(text(name(*f), rect(42.0, x0 + COL * i as f64, 22.0, COL_W)));
+        add(text(name(*f), rect(42.0, x(n + i), 22.0, COL_W)));
     }
     let mut tab = Vec::new();
     for (p, category, totals) in &parts {
         let top = p.top + 11.0;
         if let Some(j) = *category {
-            let b = rect(top, 20.0 + COL * j as f64, 32.0, COL_W);
+            let b = rect(top, x(j), 32.0, COL_W);
             tab.push(add(field(def.categories[j], b, 70)));
         }
-        // 🔸 FileMaker's own placement: here from the first column on, in
-        // the order they were added, each after its label.
-        let mut left = x0;
-        for (f, label) in totals {
+        // Each total under its column. 🔸 One without a column to itself
+        // comes after the last column, in the order they were added.
+        let mut taken: Vec<usize> = category.iter().copied().collect();
+        let mut places = Vec::new();
+        for (f, _) in totals {
+            let own = def.fields.iter().position(|c| totalled(*f) == Some(*c));
+            let own = own.map(|i| n + i).filter(|i| !taken.contains(i));
+            let after = n + def.fields.len();
+            let i = own.or_else(|| (after..).find(|i| !taken.contains(i)));
+            let i = i.unwrap_or(after);
+            taken.push(i);
+            places.push(i);
+        }
+        for ((f, label), i) in totals.iter().zip(places) {
+            let left = x(i) + COL_W - TOTAL_W;
             if *label {
-                add(text(name(*f), rect(top, left, 22.0, COL_W)));
-                left += COL;
+                // 🔸 In the column before or, if that one is taken, in what
+                // the total leaves of its own.
+                let (l, w) = match i.checked_sub(1) {
+                    Some(b) if !taken.contains(&b) => (x(b), COL_W),
+                    _ => (x(i), left - x(i) - 1.0),
+                };
+                add(text(name(*f), rect(top, l, SUB_H - 11.0, w)));
             }
-            tab.push(add(field(*f, rect(top, left, 32.0, COL_W), 70)));
-            left += COL;
+            tab.push(add(field(*f, rect(top, left, 32.0, TOTAL_W), 70)));
         }
         if p.kind == part::BODY {
             for (i, f) in def.fields.iter().enumerate() {
-                let b = rect(top, x0 + COL * i as f64, 22.0, COL_W);
+                let b = rect(top, x(n + i), 22.0, COL_W);
                 tab.push(add(field(*f, b, 61)));
             }
         }
@@ -373,22 +393,17 @@ pub fn steps(def: &ReportDef, layout: u32) -> Vec<Step> {
 pub fn create(d: &mut Doc, id: u32, def: &ReportDef) -> Result<(), String> {
     let e = |e: &dyn std::fmt::Display| e.to_string();
     let format = super::new_field_format(d);
-    let names: Vec<(u32, String)> =
-        d.db.table_of(def.to)
-            .map(|t| t.fields.iter().map(|f| (f.id, f.name.clone())).collect())
-            .unwrap_or_default();
-    let name = |f: u32| {
-        names
-            .iter()
-            .find(|n| n.0 == f)
-            .map_or(String::new(), |n| n.1.clone())
-    };
+    let fields = d.db.table_of(def.to).map(|t| t.fields.clone());
+    let fields = fields.unwrap_or_default();
+    let of = |f: u32| fields.iter().find(|x| x.id == f);
+    let name = |f: u32| of(f).map_or(String::new(), |x| x.name.clone());
+    let totalled = |f: u32| Some(of(f)?.def.summary()?.field);
     let l =
         d.db.layouts
             .iter_mut()
             .find(|l| l.id == id)
             .ok_or("no layout")?;
-    build(l, def, name, &format);
+    build(l, def, name, totalled, &format);
     super::write_layouts(d)?;
     // The parts as written get their node keys.
     d.db.layouts = fmp12::layouts::layouts(&d.file).map_err(|x| e(&x))?;
