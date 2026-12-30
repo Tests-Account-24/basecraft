@@ -1744,14 +1744,16 @@ impl Designer {
         }
     }
 
+    /// Whether a dialog, a question or Set Tab Order is open: the layout
+    /// takes no keys.
+    pub fn asking(&self) -> bool {
+        self.dialog.is_some() || self.setup.is_some() || self.ask.is_some() || self.tab_order_open()
+    }
+
     /// Keyboard: arrows move (Shift = 10 pt), Delete, Escape, undo/redo,
     /// clipboard, duplicate.
     pub fn keys(&mut self, ctx: &egui::Context) {
-        if self.dialog.is_some()
-            || self.setup.is_some()
-            || self.ask.is_some()
-            || self.tab_order_open()
-        {
+        if self.asking() {
             return;
         }
         if self.text_edit.is_some() {
