@@ -1335,16 +1335,26 @@ such a file (`<<TO::Field>>` there) and FileMaker's display.
   writer changes it by the change in uses since the file was opened (at
   least 1 while one object uses it, 0 when none does: the entry stays).
 * `[4].[5].[L].[13]` is the layout's Table view, a layout of its own:
-  parts, objects and indexes as above (`Layout::table`; read, never
-  written). Its header part (type 1) is the column headings, its body
-  (type 4) one row, each as high as it shows. Each column is a field
-  object as wide as the column, from left to right; the object without a
-  field (0, 0), 16 points wide, is the « + » column. Two bits of a
+  parts, objects and indexes as above (`Layout::table`). Its header part
+  (type 1) is the column headings, its body (type 4) one row, each as high
+  as it shows. Each column is a field object as wide as the column, from
+  left to right, in the stacking order too; the object without a field
+  (0, 0), 16 points wide, is the « + » column, the last one. Two bits of a
   column's flags (field 3) come from « Modify Table View »: `0x1000` when
   the column is hidden (it keeps its bounds, and the next one starts where
   it does), `0x2000` when it was added there, its field not being on the
-  form. Found by widening, hiding and adding a column in FileMaker Pro
-  26.0.1 (macOS) and comparing the files before and after.
+  form. A hidden column is in the stacking order only: not in the body's
+  key 7, nor in `[1]`, `[10]` and `[21]`. The last two bytes of a key of
+  `[10]` are the column's place in the stacking order, from 0, the hidden
+  ones counted. With a grand summary part on the form, line objects (kind
+  4) stand between the columns too. A table not laid out yet has columns
+  without height, after the « + » or without one. Found by widening, hiding
+  and adding a column in FileMaker Pro 26.0.1 (macOS) and comparing the
+  files before and after. Of all this BaseCraft writes the columns' order,
+  their widths and which are hidden (`fmstore::layouts::set_table_columns`),
+  and only in a table that these rules give back byte for byte before the
+  change: one with lines, or not laid out yet, stays as it is, and none is
+  made.
 * `[4].[1].[7].[L]` repeats the layout's name (key 16) and a message whose
   field 2 is its table occurrence (field 3 the menu set); keys 240 and
   241 repeat the layout's (below), key 48 = number of layout script
@@ -1375,6 +1385,7 @@ agree). `fmp12::layouts::setup`.
   | `0x200` | default view List; `0x4200` Table; neither = Form |
   | `0x400` | columns "Down first" (else "Across first") |
   | `0x8000` | "Enable Quick Find" **off** |
+  | `0x400_0000` | Table view's columns are in an order of their own. "Modify Table View" › + in FileMaker 26 keeps that order with this bit, and goes back to the form's without it. Widths, hidden and added columns do not set it |
   | `0x1000_0000` | "Show current record indicator in List view" **off** |
 
   ponytail: `0x4000` was only seen with the Table default view; with it

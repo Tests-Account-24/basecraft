@@ -1,9 +1,9 @@
 //! Table view as in FileMaker: one column per field of the layout's body,
-//! one row per record; columns resized by dragging their right edge,
-//! sorted by a click on their header (again: descending), fields added or
-//! hidden from the header's menu, an optional total row; the current
-//! record highlighted. Rows off screen are not drawn. In Find mode, one
-//! row per request.
+//! one row per record; columns moved by dragging their header, resized by
+//! dragging its right edge, sorted by a click on it (again: descending),
+//! fields added or hidden from the header's menu, an optional total row;
+//! the current record highlighted. Rows off screen are not drawn. In Find
+//! mode, one row per request.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,12 +38,15 @@ pub fn tv(key: &'static str) -> &'static str {
     }
 }
 
-/// Table view settings, per layout id.
+/// Table view settings, per layout id: those the file does not keep
+/// ([`App::keep_column`]), until it closes.
 #[derive(Default)]
 pub struct State {
     widths: BTreeMap<(u32, u32), f32>,
     hidden: BTreeSet<(u32, u32)>,
     pub(crate) added: BTreeMap<u32, Vec<u32>>,
+    /// The columns shown, once one was moved.
+    order: BTreeMap<u32, Vec<u32>>,
     totals: BTreeSet<(u32, u32)>,
     /// Column the found set is sorted by from its header, and the order.
     sorted_by: Option<(u32, Order)>,
@@ -264,7 +267,103 @@ impl App {
         v.extend(added);
         let mut seen = BTreeSet::new();
         v.retain(|f| seen.insert(*f) && !self.views.hidden.contains(&(layout.id, *f)));
+        if let Some(order) = self.views.order.get(&layout.id) {
+            v.sort_by_key(|f| order.iter().position(|x| x == f).unwrap_or(order.len()));
+        }
         v
+    }
+
+    /// Whether the file keeps a column of `field` (occurrence, field) in the
+    /// table of layout `lid`; `change` then changes it, by its place among
+    /// the columns, and the file is saved. Not in a file, or by an account,
+    /// that may not change the layout, nor in a table BaseCraft does not
+    /// know ([`fmstore::layouts::table_columns`]): what changes there lasts
+    /// until the file closes.
+    fn keep_column(
+        &mut self,
+        lid: u32,
+        field: (u32, u32),
+        change: impl Fn(&mut Vec<Column>, usize),
+    ) -> bool {
+        let hosted = self.hosted();
+        let Some(d) = self.doc.as_mut() else {
+            return false;
+        };
+        let may = d.db.layout_access(lid) == fmp12::security::MODIFIABLE;
+        let known = fmstore::layouts::table_columns(d.file.bytes(), lid);
+        let known = known.ok().flatten().map_or(0, |c| c.len());
+        // (One left over from a field no longer on the form does not show.)
+        let shows =
+            |l: &Layout| l.table.columns.len() == known && table_fields(d, l).contains(&field);
+        let shows = d.layouts.iter().any(|l| l.id == lid && shows(l));
+        if hosted || d.db.access.read_only || !may || !shows {
+            return false;
+        }
+        let mut kept = false;
+        let all = d.layouts.iter_mut().chain(&mut d.db.layouts);
+        for l in all.filter(|l| l.id == lid) {
+            let columns = &mut l.table.columns;
+            if let Some(i) = columns.iter().position(|c| c.field == field) {
+                let was = columns.clone();
+                change(columns, i);
+                let moved = |(a, b): (&Column, &Column)| a.field != b.field;
+                if columns.iter().zip(&was).any(moved) {
+                    l.options |= fmp12::layouts::setup::TABLE_ORDER;
+                }
+                self.dirty |= *columns != was;
+                kept = true;
+            }
+        }
+        kept
+    }
+
+    /// Keeps the width the column of `field` was dragged to.
+    fn keep_width(&mut self, lid: u32, field: (u32, u32)) {
+        let at = (lid, field.1);
+        if let Some(w) = self.views.widths.get(&at).map(|w| w.round().into())
+            && self.keep_column(lid, field, |columns, i| columns[i].width = w)
+        {
+            self.views.widths.remove(&at);
+        }
+    }
+
+    /// Shows or hides the column of `field`.
+    fn show_column(&mut self, lid: u32, field: (u32, u32), show: bool) {
+        let at = (lid, field.1);
+        let kept = self.keep_column(lid, field, |columns, i| columns[i].hidden = !show);
+        let added = self.views.added.entry(lid).or_default();
+        added.retain(|f| *f != field.1);
+        if show && !kept {
+            added.push(field.1);
+        }
+        if show || kept {
+            self.views.hidden.remove(&at);
+        } else {
+            self.views.hidden.insert(at);
+        }
+    }
+
+    /// Puts the column of `field` where it is in `order`, the columns of
+    /// table `t` that show on layout `lid`.
+    fn move_column(&mut self, t: u32, lid: u32, field: (u32, u32), order: Vec<u32>) {
+        let i = order.iter().position(|f| *f == field.1).unwrap_or(0);
+        self.keep_column(lid, field, |columns, from| {
+            // In front of the next one the file has, else behind the last.
+            let moved = columns.remove(from);
+            let place = |f: &u32| columns.iter().position(|c| c.field == (field.0, *f));
+            let next = order.iter().skip(i + 1).find_map(place);
+            let last = || order[..i].iter().rev().find_map(place).map(|p| p + 1);
+            let to = next.or_else(last).unwrap_or(from);
+            columns.insert(to, moved);
+        });
+        self.views.order.remove(&lid);
+        let layout = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.layouts.iter().find(|l| l.id == lid));
+        if layout.is_some_and(|l| self.table_columns(t, l) != order) {
+            self.views.order.insert(lid, order);
+        }
     }
 
     /// `layout` as Preview, Print and PDF lay it out in Table view: the
@@ -598,7 +697,7 @@ impl App {
             egui::Rect::from_min_max(hdr.min + egui::vec2(MARGIN, 0.0), hdr.max),
             tv("Table header"),
         );
-        let title = |ui: &egui::Ui, cell: egui::Rect, s: &str, f: Option<u32>, salt| {
+        let title = |ui: &egui::Ui, cell: egui::Rect, s: &str, f: Option<u32>, salt, sense| {
             let (family, font, size) = field_look(f);
             let p = ui.painter();
             p.text(
@@ -614,11 +713,7 @@ impl App {
                 Stroke::new(1.0, rgb(0xBFBFBF)),
             );
             let r = ui
-                .interact(
-                    cell,
-                    ui.scope_id().with(("col", salt)),
-                    egui::Sense::click(),
-                )
+                .interact(cell, ui.scope_id().with(("col", salt)), sense)
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             // Named without its sort arrow.
             let label = s.trim_end_matches(['▲', '▼']).trim_end().to_owned();
@@ -626,10 +721,18 @@ impl App {
             crate::fonts::note(ui.ctx(), r.id, &family, size);
             r
         };
+        let still = egui::Sense::click();
+        let own = if find {
+            still
+        } else {
+            egui::Sense::click_and_drag()
+        };
+        let mut titles = Vec::new();
         let mut x = hdr.left() + MARGIN;
         for (k, &f) in cols.iter().enumerate() {
             let w = widths[k];
             let cell = egui::Rect::from_min_size(egui::pos2(x, hdr.top()), egui::vec2(w, head));
+            x += w;
             let (name, _, _) = names.get(&f).cloned().unwrap_or_default();
             let arrow = match self.views.sorted_by {
                 Some((sf, o)) if sf == f && sorted => {
@@ -641,9 +744,8 @@ impl App {
                 }
                 _ => "",
             };
-            let r = title(ui, cell, &format!("{name}{arrow}"), Some(f), (0, f));
+            let r = title(ui, cell, &format!("{name}{arrow}"), Some(f), (0, f), own);
             if find {
-                x += w;
                 continue;
             }
             if r.clicked() {
@@ -681,7 +783,7 @@ impl App {
                 }
                 if ui.button(tv("Hide Field")).clicked() {
                     action = Some(Box::new(move |a: &mut App| {
-                        a.views.hidden.insert((lid, f));
+                        a.show_column(lid, (layout_to, f), false);
                     }));
                     ui.close();
                 }
@@ -690,24 +792,53 @@ impl App {
                         if ui.button(n).clicked() {
                             let id = *id;
                             action = Some(Box::new(move |a: &mut App| {
-                                a.views.hidden.remove(&(lid, id));
-                                a.views.added.entry(lid).or_default().push(id);
+                                a.show_column(lid, (layout_to, id), true);
                             }));
                             ui.close();
                         }
                     }
                 });
             });
-            // Resize: drag the right edge.
+            titles.push((cell, r));
+        }
+        for (k, (cell, r)) in titles.iter().enumerate() {
+            let f = cols[k];
+            // Move: drag the title, to in front of the first column whose
+            // middle is past the pointer.
+            let left = egui::PointerButton::Primary;
+            let dropped = r.drag_stopped_by(left);
+            let dragged = r.dragged_by(left) || dropped;
+            if let Some(p) = r.interact_pointer_pos().filter(|_| dragged) {
+                let n = titles.iter().filter(|t| t.0.center().x < p.x).count();
+                let mut order = cols.clone();
+                order.remove(k);
+                order.insert(if n > k { n - 1 } else { n }, f);
+                if !dropped {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+                if order != cols && dropped {
+                    action = Some(Box::new(move |a: &mut App| {
+                        a.move_column(t, lid, (layout_to, f), order);
+                    }));
+                } else if order != cols {
+                    let at = titles.get(n).map_or(x, |t| t.0.left());
+                    painter.vline(at, hdr.y_range(), Stroke::new(3.0, rgb(0x6D6D6D)));
+                }
+            }
+            // Resize: drag the right edge. (It is over the next title too.)
             let edge = egui::Rect::from_center_size(cell.right_center(), egui::vec2(6.0, head));
             let drag = ui
                 .interact(edge, ui.scope_id().with(("resize", f)), egui::Sense::drag())
                 .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-            if drag.dragged() {
-                let nw = (w + drag.drag_delta().x).max(30.0);
+            if drag.dragged() && drag.drag_delta().x != 0.0 {
+                let nw = (widths[k] + drag.drag_delta().x).clamp(30.0, 10_000.0);
                 self.views.widths.insert((lid, f), nw);
             }
-            x += w;
+            if drag.drag_stopped() {
+                action = Some(Box::new(move |a: &mut App| {
+                    a.keep_width(lid, (layout_to, f));
+                }));
+            }
         }
         // ponytail: related columns are read-only, not sortable nor
         // resizable; add when the table view keeps occurrence columns.
@@ -716,7 +847,7 @@ impl App {
                 egui::pos2(x, hdr.top()),
                 egui::vec2(rel_widths[k], head),
             );
-            title(ui, cell, name, Some(*f), (1, k as u32));
+            title(ui, cell, name, Some(*f), (1, k as u32), still);
             x += rel_widths[k];
         }
         // What the header covers is neither drawn nor clicked.

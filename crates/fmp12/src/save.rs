@@ -1392,6 +1392,41 @@ pub fn save_layouts_with_icons(
     save_layouts(&File::from_bytes(bytes)?, &layouts)
 }
 
+/// Writes the columns changed in the layouts' tables
+/// ([`fmstore::layouts::set_table_columns`]): the file so written, and
+/// `layouts` with the tables they have there. `None`: no column changed.
+fn save_columns(
+    file: &File,
+    old: &[crate::layouts::Layout],
+    layouts: &[crate::layouts::Layout],
+) -> Result<Option<(File, Vec<crate::layouts::Layout>)>, Error> {
+    use fmstore::layouts::{TableColumn, set_table_columns};
+    let table = |all: &[crate::layouts::Layout], id| {
+        let layout = all.iter().find(|l| l.id == id);
+        layout.map(|l| l.table.clone())
+    };
+    let changed = |l: &&crate::layouts::Layout| table(old, l.id).is_some_and(|t| t != l.table);
+    let mut bytes = None;
+    for l in layouts.iter().filter(changed) {
+        let columns = l.table.columns.iter().map(|c| TableColumn {
+            id: c.id,
+            width: c.width,
+            hidden: c.hidden,
+        });
+        let columns: Vec<_> = columns.collect();
+        let bytes = bytes.get_or_insert_with(|| file.bytes().to_vec());
+        set_table_columns(bytes, l.id, &columns, AUTHOR, Default::default())
+            .map_err(|e| Error::Layout(e.to_string()))?;
+    }
+    let Some(bytes) = bytes else { return Ok(None) };
+    let file = File::from_bytes(bytes)?;
+    let (written, mut layouts) = (crate::layouts::layouts(&file)?, layouts.to_vec());
+    for l in &mut layouts {
+        l.table = table(&written, l.id).unwrap_or_default();
+    }
+    Ok(Some((file, layouts)))
+}
+
 /// Rebuilds `file` with edited layouts. Objects added, moved, resized and
 /// deleted go first through `fmstore` ([`object_edits`]); then each layout
 /// that differs from the file so written gets its records patched
@@ -1402,6 +1437,13 @@ pub fn save_layouts_with_icons(
 pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<Vec<u8>, Error> {
     use crate::layouts::{self as ly, LayoutObject};
     let old_all = ly::layouts(file)?;
+    // Table View's columns first, which take no rebuild; the rest compares
+    // the layouts with the file so written.
+    let columns = save_columns(file, &old_all, layouts)?;
+    let (file, old_all, layouts) = match &columns {
+        Some((file, layouts)) => (file, ly::layouts(file)?, &layouts[..]),
+        None => (file, old_all, layouts),
+    };
     // Nothing to rewrite: the file as it is (a rebuild of a large file
     // costs seconds).
     if layouts.iter().all(|new| {

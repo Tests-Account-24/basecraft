@@ -1199,6 +1199,8 @@ impl Designer {
             return;
         };
         self.index = i;
+        // Its table is changed in Table View, maybe in another window.
+        self.layout.take_table(&doc.layouts[i]);
         doc.layouts[i] = self.layout.clone();
         doc.triggers.layouts.insert(l, self.layout.triggers.clone());
         doc.triggers.objects.retain(|k, _| k.0 != l);
@@ -1437,8 +1439,8 @@ impl Designer {
     }
 
     /// Takes back the history kept for this layout. The name and the
-    /// catalog flags Manage Layouts changed since are no step of it: its
-    /// whole-layout states take them.
+    /// catalog flags Manage Layouts changed since are no step of it, nor
+    /// are Table View's columns: its whole-layout states take them.
     pub fn with_history(mut self, kept: Option<KeptUndo>) -> Self {
         if let Some((was, mut h)) = kept.filter(|(l, _)| l.id == self.layout.id) {
             for s in h.states_mut().flatten() {
@@ -1449,6 +1451,7 @@ impl Designer {
                 if l.flags == was.flags {
                     l.flags = self.layout.flags;
                 }
+                l.take_table(&self.layout);
             }
             self.history = h;
         }

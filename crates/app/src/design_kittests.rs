@@ -1419,7 +1419,12 @@ fn app07_portal_setup() {
 }
 
 /// A mouse drag from `a` to `b` (screen) with `m` held.
-fn drag_with(h: &mut Harness<'_, App>, a: egui::Pos2, b: egui::Pos2, m: egui::Modifiers) {
+pub(crate) fn drag_with(
+    h: &mut Harness<'_, App>,
+    a: egui::Pos2,
+    b: egui::Pos2,
+    m: egui::Modifiers,
+) {
     let button = |pos, pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
