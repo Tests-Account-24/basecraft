@@ -830,9 +830,10 @@ pub fn rebuild_indexes(
 /// of each index loses those records, then gets back the ones still in
 /// the file under their current values' keys; the counters are
 /// rewritten. Reads the table catalog, the table's field catalog and
-/// indexes and those records, not the whole file. When a field has W4
-/// index bits but no index on disk, every index is rebuilt in full
-/// ([`rebuild_indexes`]). Returns the dropped fields.
+/// indexes and those records, not the whole file. A field with W4 index
+/// bits but no index on disk (none built yet, or a word index without a
+/// word in any record, V8) has its own built from every record of the
+/// table. Returns the dropped fields.
 pub fn update_indexes(
     file: &mut Vec<u8>,
     table: u32,
@@ -872,13 +873,17 @@ pub fn update_indexes(
     if let Some(v) = crate::tree::lookup(file, &at[..1], &at[1])? {
         before.insert(ItemKey::value(at.to_vec()), v);
     }
-    let stored = indexed_fields(&before, &t);
-    if !fields.is_subset(&stored) {
-        return rebuild_indexes(file, table, layout);
+    let missing = &fields - &indexed_fields(&before, &t);
+    let mut every = Items::new();
+    if !missing.is_empty() {
+        every.clone_from(&before);
+        for items in crate::tree::scan_under_each(file, &[vec![t.clone(), vec![RECORDS]]])? {
+            every.extend(items);
+        }
     }
     let fc = read_fc(&before, &t);
     // The stored index without `records`, plus `fresh` (built from those
-    // records alone: `before` holds no other).
+    // records alone: `before` holds no other; a missing one from `every`).
     let merged = |node: &[Key], fresh: Index| -> Result<Index, IndexError> {
         let mut idx = read_from(&before, node)?;
         for ids in idx.values_mut() {
@@ -894,8 +899,13 @@ pub fn update_indexes(
     let mut dropped = Vec::new();
     for f in fields {
         let node = field_node(&t, f)?;
+        let from = if missing.contains(&f) {
+            &every
+        } else {
+            &before
+        };
         if key_type(&before, &t, f).is_some() {
-            let idx = merged(&node, rebuild(&before, &t, f, Lang::Unicode)?)?;
+            let idx = merged(&node, rebuild(from, &t, f, Lang::Unicode)?)?;
             write_to(&mut m, &node, &idx, true);
             continue;
         }
@@ -904,7 +914,7 @@ pub fn update_indexes(
             .get(&u32::from(f))
             .and_then(|d| d.definition)
             .and_then(|d| d.options().index_lang().lang());
-        match lang.map(|l| rebuild(&before, &t, f, l)) {
+        match lang.map(|l| rebuild(from, &t, f, l)) {
             Some(Ok(fresh)) => {
                 let mut idx = merged(&node, fresh)?;
                 keep_subs(&mut idx, &flagged_subs(&before, &t, u32::from(f)));

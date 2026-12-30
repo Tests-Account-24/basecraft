@@ -9,9 +9,12 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::{Rng, Tally};
-use fmstore::fields::{DataType, NewField, create_field};
+use fmstore::fields::{DataType, NewField, SideKeys, create_field, set_options};
 use fmstore::header::Header;
-use fmstore::index::{Lang, Sub, build_index, index_key, read_index, set_entries};
+use fmstore::index::{
+    Lang, Sub, build_index, index_key, read_index, set_entries, update_indexes, verify_index,
+    write_index,
+};
 use fmstore::options::{IndexLang, Options};
 use fmstore::postings::{Counters, SPLIT_GAP, init_index, lookup, read_counters};
 use fmstore::record::Record;
@@ -611,4 +614,60 @@ fn incremental_equals_rebuild() {
         splits += usize::from(d.len() > 1);
     }
     assert!(splits > 0, "no split chunk exercised");
+}
+
+/// Two fields marked for their words with no index on disk: `e`, in which no
+/// record has a word (V8), and `w`, whose index was not built yet. A change
+/// of one record builds theirs, and leaves the other fields' pairs of the
+/// other records as they are: it does not rebuild every index.
+#[test]
+fn a_missing_index_does_not_rebuild_the_others() {
+    let lay = Layout::default();
+    let (mut f, tid) = setup(1);
+    let words = Options::PLAIN
+        .with_word_index(true)
+        .with_index_lang(IndexLang::Known(Lang::French));
+    let add = |f: &mut Vec<u8>, name: &str| {
+        let plain = NewField::standard(DataType::Text);
+        ok(create_field(f, tid, name, &plain, WHO, lay)).0 as u16
+    };
+    let (e, w) = (add(&mut f, "e"), add(&mut f, "w"));
+    for text in ["deux mots", "un"] {
+        let r = rec(&[(K, "abc"), (w, text)]);
+        ok(create_record_with(
+            &mut f,
+            tid,
+            &r,
+            WriteWith::default(),
+            lay,
+        ));
+    }
+    for id in [e, w] {
+        let side = SideKeys::default();
+        ok(set_options(
+            &mut f,
+            tid,
+            u32::from(id),
+            words,
+            &side,
+            WHO,
+            lay,
+        ));
+    }
+    assert!(ok(read_index(&f, tid, w)).is_empty());
+    // A pair that only a rebuild of `k` would remove.
+    let mut k = ok(read_index(&f, tid, K));
+    k.values_mut().for_each(|ids| {
+        ids.insert(900);
+    });
+    ok(write_index(&mut f, tid, K, &k, lay));
+
+    ok(update_indexes(&mut f, tid, &BTreeSet::from([2]), lay));
+    assert_eq!(ok(read_index(&f, tid, K)), k);
+    for id in [e, w] {
+        let diff = ok(verify_index(&f, tid, id, Lang::French));
+        assert!(diff.is_empty(), "{id}: {diff:?}");
+    }
+    assert_eq!(ok(read_index(&f, tid, e)).len(), 0);
+    assert_eq!(ok(read_index(&f, tid, w)).len(), 3);
 }
