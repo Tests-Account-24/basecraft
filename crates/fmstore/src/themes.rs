@@ -1580,6 +1580,18 @@ pub fn style_names(raw: &[u8]) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// `kVerticalFieldSpacing` in `17` of a compiled theme: the points between
+/// two fields FileMaker puts one under the other.
+pub fn field_spacing(raw: &[u8]) -> Option<f64> {
+    let kept = pairs(&Block::decode(raw).unwrap_or_default());
+    let own =
+        |p: &&(String, String, Value)| p.0 == "layoutbuilder" && p.1 == "kVerticalFieldSpacing";
+    match &kept.iter().find(own)?.2 {
+        Value::Bytes(b) => std::str::from_utf8(b).ok()?.parse().ok(),
+        _ => None,
+    }
+}
+
 /// What *Enreg. modif. dans thème* leaves of a layout's keys `21` and
 /// `17`: the fields BaseCraft does not know (without any, both are empty,
 /// as FileMaker leaves them).
@@ -1703,6 +1715,26 @@ mod tests {
         user: "user1ab",
         account: "Admin",
     };
+
+    /// The points between two fields, as a FileMaker theme keeps them.
+    #[test]
+    fn space_between_fields() {
+        let mut b = Block::default();
+        put_pair(
+            &mut b,
+            NAMED_STYLES,
+            "kVerticalFieldSpacing",
+            &text_value("9"),
+        );
+        assert_eq!(field_spacing(&b.encode()), None);
+        put_pair(
+            &mut b,
+            "layoutbuilder",
+            "kVerticalFieldSpacing",
+            &text_value("4"),
+        );
+        assert_eq!(field_spacing(&b.encode()), Some(4.0));
+    }
 
     /// LAY-04 v1.9 §2.13: a default changed is the class's own record, not
     /// the one of a text inside that part (`[32, 70]`).
