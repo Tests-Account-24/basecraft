@@ -659,6 +659,33 @@ fn shortcuts_do_not_leave_a_refused_entry() {
     assert_eq!(values(&h, "Bills", "Nom").len(), 2);
 }
 
+/// On a Mac, Control and an arrow go to the next or the previous record
+/// from a field too. Command and an arrow do with no field entered; in a
+/// field they go to an end of its text, as in every Mac application.
+#[test]
+fn a_macs_keys_between_records() {
+    let mut h = run(bills(2, 0, 1));
+    h.ctx.set_os(egui::os::OperatingSystem::Mac);
+    // As a Mac's keyboard gives them: Command is not Control there.
+    let command = M::MAC_CMD | M::COMMAND;
+    let press = |h: &mut Harness<'_, App>, m: M, k: Key| {
+        h.key_press_modifiers(m, k);
+        h.run_steps(4);
+        shown(h).1
+    };
+    assert_eq!(press(&mut h, M::CTRL, Key::ArrowDown), "B2");
+    assert_eq!(press(&mut h, command, Key::ArrowUp), "B1");
+    assert_eq!(press(&mut h, command, Key::ArrowDown), "B2");
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Nice");
+    assert_eq!(press(&mut h, command, Key::ArrowUp), "B2", "in the field");
+    typed(&mut h, "A ");
+    press(&mut h, command, Key::ArrowDown);
+    typed(&mut h, "!");
+    assert_eq!(press(&mut h, M::CTRL, Key::ArrowUp), "B1");
+    assert_eq!(values(&h, "Bills", "Ville")[1], "A Nice!");
+}
+
 /// FND-04 §2.1, §2.8: a sort keeps the current record; a changed key
 /// moves it to its place, still current; a new record waits for its
 /// commit.
