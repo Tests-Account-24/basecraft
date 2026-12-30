@@ -1559,12 +1559,18 @@ fn fields_tab_drag_onto_layout() {
     assert_eq!(steps.0, Some(Action::New));
 }
 
-/// Book A6: an Alt-drag (or Ctrl-drag) of a field drags a copy; the
-/// original stays (one « Nouveau » step).
+/// Book A6: an Alt-drag (or Ctrl-drag, but not Command on a Mac) of a field
+/// drags a copy; the original stays (one « Nouveau » step).
 #[test]
 fn alt_drag_duplicates() {
-    for m in [egui::Modifiers::ALT, egui::Modifiers::COMMAND] {
+    use egui::os::OperatingSystem as Os;
+    for (os, m) in [
+        (Os::Windows, egui::Modifiers::ALT),
+        (Os::Windows, egui::Modifiers::COMMAND),
+        (Os::Mac, egui::Modifiers::ALT),
+    ] {
         let mut h = layout_mode();
+        h.ctx.set_os(os);
         let b = designer(&h)
             .layout
             .objects
@@ -1587,6 +1593,66 @@ fn alt_drag_duplicates() {
         assert_eq!((c.field, c.bounds.top - b.top), (orig.field, 60.0));
         let steps = h.state_mut().designer.as_mut().unwrap().undo_steps();
         assert_eq!(steps.0, Some(Action::New));
+    }
+}
+
+/// Claris help, « Moving objects »: with Shift a drag goes straight across
+/// or straight down; the object under the pointer goes with it whether it
+/// was selected or not, and only a click takes it out of the selection.
+#[test]
+fn shift_drags_straight() {
+    use egui::Modifiers as M;
+    let mut h = layout_mode();
+    let o = designer(&h).canvas_origin;
+    let at = |h: &Harness<'_, App>, id: u64| {
+        let o = designer(h).layout.objects.iter().find(|o| o.id == id);
+        let b = &o.unwrap().bounds;
+        (b.left, b.top)
+    };
+    let row = at(&h, 100).1;
+    let on = |left: f32, top: f64| o + egui::vec2(left + 20.0, top as f32 + 10.0);
+    // Selected before the drag, mostly down.
+    click_with(&mut h, on(10.0, row), M::NONE);
+    let from = on(10.0, row);
+    drag_with(&mut h, from, from + egui::vec2(16.0, 60.0), M::SHIFT);
+    assert_eq!(at(&h, 100), (10.0, row + 60.0));
+    assert_eq!(designer(&h).selection(), [100]);
+    // Added by the press of the drag, mostly across: both move.
+    let from = on(270.0, row);
+    drag_with(&mut h, from, from + egui::vec2(60.0, 16.0), M::SHIFT);
+    assert_eq!(designer(&h).selection(), [100, 102]);
+    assert_eq!(at(&h, 102), (330.0, row));
+    assert_eq!(at(&h, 100), (70.0, row + 60.0));
+    click_with(&mut h, on(330.0, row), M::SHIFT);
+    assert_eq!(designer(&h).selection(), [100]);
+}
+
+/// Claris help, « Moving objects »: on a Mac, Command drags an object, or
+/// its handle, past what it would snap to, and makes no copy.
+#[test]
+fn command_drags_without_snapping_on_a_mac() {
+    use egui::Modifiers as M;
+    let command = M::MAC_CMD | M::COMMAND;
+    for (m, left, right) in [(M::NONE, 150.0, 270.0), (command, 144.0, 276.0)] {
+        let mut h = layout_mode();
+        h.ctx.set_os(egui::os::OperatingSystem::Mac);
+        let o = designer(&h).canvas_origin;
+        let n = designer(&h).layout.objects.len();
+        let bounds = |h: &Harness<'_, App>| {
+            let o = designer(h).layout.objects.iter().find(|o| o.id == 101);
+            o.unwrap().bounds.clone()
+        };
+        let row = bounds(&h).top as f32;
+        // Its right edge comes 6 points from the left edge of the next field.
+        let from = o + egui::vec2(160.0, row + 10.0);
+        drag_with(&mut h, from, from + egui::vec2(4.0, 60.0), m);
+        assert_eq!(bounds(&h).left, left, "{m:?}: moved");
+        assert_eq!(designer(&h).layout.objects.len(), n, "{m:?}: a copy");
+        h.state_mut().designer.as_mut().unwrap().undo();
+        h.run_steps(1);
+        let from = o + egui::vec2(260.0, row + 11.0);
+        drag_with(&mut h, from, from + egui::vec2(16.0, 0.0), m);
+        assert_eq!(bounds(&h).right, right, "{m:?}: resized");
     }
 }
 
