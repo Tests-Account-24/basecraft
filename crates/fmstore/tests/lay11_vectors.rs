@@ -18,11 +18,12 @@ use fmstore::labels::{
     set_print_flags, set_print_setup,
 };
 use fmstore::layouts::{
-    Block, Bounds, NewKind, OBJ_TEXT, PART_BODY, PART_HEADER, Views, create_layout,
+    Block, Bounds, NewKind, OBJ_TEXT, PART_BODY, PART_HEADER, Prop, Views, create_layout,
     read_layout_header, read_layouts, read_objects, set_layout_views,
 };
 use fmstore::runtime::quickfind::{quick_find_enabled, set_quick_find};
 use fmstore::tables::Author;
+use fmstore::themes::{PROP_VERTICAL_ALIGN, object_style};
 use fmstore::tree::build_items;
 use fmstore::update::Layout;
 
@@ -215,17 +216,76 @@ fn lay11_summary() {
         || format!("{:?} {ewidth:?}", env.print),
     );
 
-    // Derived (🔸): a custom format without fixed margins.
+    // Without fixed margins; the heights by LAY-D12 R20 (T15, T18).
     let p = label_plan(&LabelFormat::custom(2, 10.0, 5.0, None));
     t.check(
         "custom",
-        p.parts[1].height() == Some(189.0)
-            && p.bounds == b(27.0, 6.0, 216.0, 274.0)
+        p.parts[1].height() == Some(142.0)
+            && p.bounds == b(130.0, 6.0, 272.0, 274.0)
             && p.print.fixed_margins.is_none()
             && p.print.columns.map(|c| (c.count, c.width)) == Some((2, 283.0))
-            && p.stored.column_width == 282.0
+            && p.stored.column_width == 283.0
             && p.stored.layout_width == 571.0,
         || format!("{p:?}"),
+    );
+    // v1.4 E16–E18.
+    let heights = [2.54, 2.5, 0.42].map(|h| {
+        let p = label_plan(&LabelFormat::custom(3, 6.985, h, None));
+        let spans = p.parts.iter().map(|p| (p.top(), p.height()));
+        spans.collect::<Vec<_>>()
+    });
+    let span = |top, height| (Some(top), Some(height));
+    t.check(
+        "heights",
+        heights
+            == [
+                vec![span(0.0, 60.0), span(60.0, 72.0)],
+                vec![span(0.0, 59.0), span(59.0, 71.0)],
+                vec![span(0.0, 12.0)],
+            ],
+        || format!("{heights:?}"),
+    );
+    let wizard = |per_row, width, cm: Option<f64>| {
+        let f = LabelFormat::custom(per_row, width, 2.54, cm.map(Margins::all));
+        label_plan(&f).stored
+    };
+    let widths = [6.703, 7.0, 5.0, 2.54].map(|w| {
+        let s = wizard(3, w, None);
+        (s.column_width, s.layout_width)
+    });
+    t.check(
+        "E16",
+        widths == [190.0, 198.0, 141.0, 72.0].map(|w| (w, 571.0)),
+        || format!("{widths:?}"),
+    );
+    let widths = [wizard(2, 6.703, None), wizard(1, 10.0, None)].map(|s| s.column_width);
+    t.check("E17", widths == [190.0, 283.0], || format!("{widths:?}"));
+    for (cm, top, side, width) in [(1.0, 28.35, 28.0, 539.0), (0.42, 11.91, 12.0, 571.0)] {
+        let s = wizard(3, 6.703, Some(cm));
+        let m = s.margins;
+        t.check(
+            "E18",
+            (m.top - top).abs() < 0.01
+                && m.bottom == m.top
+                && (m.left, m.right) == (side, side)
+                && (s.layout_width, s.column_width) == (width, 190.0),
+            || format!("{s:?}"),
+        );
+    }
+    // §2.2: `TextObj flags="10"`: placeholders, wrapped in the object.
+    let objects = read_objects(&f, et.id).unwrap_or_else(|e| panic!("{e:?}"));
+    let kept = fmstore::layouts::text_flags(&objects.objects[0]);
+    t.check("E02 flags", kept == Some(10), || format!("{kept:?}"));
+    // The address is centred down its label; the envelope's is as before.
+    let centred = |id| {
+        let objects = read_objects(&f, id).unwrap_or_else(|e| panic!("{e:?}"));
+        let style = object_style(&objects.objects[0]);
+        style.and_then(|s| s.local.get(&PROP_VERTICAL_ALIGN).cloned())
+    };
+    t.check(
+        "centred",
+        centred(et.id) == Some(Prop::Int(1)) && centred(env.id).is_none(),
+        || format!("{:?}", centred(et.id)),
     );
     t.check(
         "returns",

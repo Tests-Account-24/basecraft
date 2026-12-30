@@ -8,6 +8,20 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Labels print where FileMaker prints them: the column width kept in the layout, down first, heights at
+  72 points per inch, the address centred. Layouts set to print in columns do so in Preview, Print and
+  PDF. Thank you to [@rhaksw](https://github.com/rhaksw) for measuring them in FileMaker.
+- Repeating fields print all the repetitions shown, in portal rows too.
+- A blank record prints without global or calculated values, in plain boxes or underlines.
+- `<<$$variable>>` prints its value, `<<` and an unknown merge field print as typed, and a field value
+  that looks like a placeholder is left alone. A merge field naming an unknown table occurrence no
+  longer shows a field of the current table.
+- Preview breaks the pages where the PDF does. No record's body shares the page after a discarded
+  remainder, and page numbers restart after a header or footer that asks for it.
+- Text is printed on the lines where FileMaker puts it, and a line that begins above its label or its
+  page is no longer lost.
+- Conditional formatting: "is between" reads its second value by the field's type and the file's formats.
+- Browse: a value with styled text wraps inside its field.
 - Ungrouping objects, or dragging one out of a portal, panel or group and then deleting that container,
   no longer makes the save fail or deletes the objects taken out.
 - Objects dragged into or out of portals, tab and slide panels and popovers are saved in the right

@@ -8567,6 +8567,20 @@ pub(crate) mod tests {
         assert_eq!((p.columns, p.column_width), (3, 189.0));
         let f = read_print_flags(d.file.bytes(), l.id).unwrap().unwrap();
         assert!(f.columns && f.vertical && f.fixed_margins);
+        assert_eq!(l.column_width, 189.0);
+        let theme = fmp12::theme::of_layout(&d.db.themes, &l).expect("a theme");
+        let style = fmp12::theme::ObjectStyle::parse(&t.style_raw);
+        let look = print::look::resolve(Some(&theme), &style);
+        assert_eq!(look.valign, 1, "centred down the label");
+        // Its labels print side by side; its rows in Table view do not.
+        let columns = |l: &Layout| {
+            let paper = crate::preview::pdf_paper(Default::default(), l);
+            let pages = print::paginate(&d.db, l, &[0; 200], &[], &paper);
+            let bands = pages.iter().flat_map(|p| &p.bands);
+            bands.map(|b| b.column).max()
+        };
+        assert_eq!(columns(&l), Some(2));
+        assert_eq!(columns(&crate::views::paper_rows(&l)), Some(0));
         let env = LayoutOp::Wizard {
             name: "Enveloppes".into(),
             to,
@@ -8586,6 +8600,16 @@ pub(crate) mod tests {
         assert!(f.duplex && f.columns && f.vertical && f.fixed_margins);
         let p = read_print_setup(&b, l.id).unwrap().unwrap();
         assert_eq!((p.columns, p.column_width), (3, 189.0));
+        // Two columns, then no fixed margins either: they share the page.
+        for (off, width) in [(0, 279.5), (fmstore::labels::F1_FIXED_MARGINS, 285.5)] {
+            let mut to = d.db.layouts[k].clone();
+            to.columns = 2;
+            to.options &= !off;
+            assert!(crate::layout_setup::apply(&mut d.db.layouts[k], &to));
+            let b = crate::saved_bytes(&d, None).unwrap();
+            let p = read_print_setup(&b, l.id).unwrap().unwrap();
+            assert_eq!((p.columns, p.column_width), (2, width));
+        }
     }
 
     /// LAY-09 v1.8 §2.5 (P10–P11): the Insert-menu and paste gestures,

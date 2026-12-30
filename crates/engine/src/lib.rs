@@ -2086,12 +2086,14 @@ impl Database {
         if let Some(r) = fmp12::layouts::merge_ref(name) {
             return Some(r);
         }
-        let (to_name, field) = name.split_once("::").unwrap_or(("", name));
-        let to = self
-            .occurrences
-            .iter()
-            .find(|o| o.name.eq_ignore_ascii_case(to_name))
-            .map_or(layout_to, |o| o.id);
+        let (to, field) = match name.split_once("::") {
+            Some((to, field)) => {
+                let to = to.to_lowercase();
+                let named = |o: &&fmp12::graph::TableOccurrence| o.name.to_lowercase() == to;
+                (self.occurrences.iter().find(named)?.id, field)
+            }
+            None => (layout_to, name),
+        };
         Some((to, self.table_of(to)?.field_by_name(field)?.id))
     }
 
@@ -6375,6 +6377,11 @@ pub(crate) mod tests {
             "Hi <<Name>>, <<Pets::Owner>> <<Nope>>"
         );
         assert_eq!(db.merge_field(&r(PETS, 1), T), Some((PETS, 1)));
+        // LAY-09 §2.2: a name before `::` that is no occurrence's finds
+        // nothing, not the layout's own field.
+        assert_eq!(db.merge_field("people::Name", T), db.merge_field("Name", T));
+        assert!(db.merge_field("Name", T).is_some());
+        assert_eq!(db.merge_field("Nobody::Name", T), None);
         // LAY-09 v1.2 MF03: typed names stored with U+0001 / U+0002.
         assert_eq!(
             db.merge_stored("Hi <<Name>>, <<Pets::Owner>> <<Nope>> <<$$v>>", T),
