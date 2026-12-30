@@ -142,7 +142,8 @@ impl View {
                 records: &self.found,
                 sort: &self.sort,
             });
-            db.value_in(t, r, f, rep, found)
+            let v = db.shown_value(t, r, f, rep, found);
+            v.unwrap_or_else(calc::Value::empty)
         });
         let real = value.filter(|v| match v {
             calc::Value::Container(_) => !v.is_empty(),

@@ -27,7 +27,7 @@ dialogs from compiled WPF resources, which have no plain list of settings).
 Container storage (Field Options › Storage) is not a counted list either: embedded, open
 external and secure external storage (with or without fewer folders, with or without
 encryption at rest) are read and written as FileMaker writes them (FORMAT.md §13); only
-open-storage folder calculations and base directories other than the first are not.
+open-storage folder calculations other than a text constant and base directories other than the first are not.
 
 ## How each list was made
 

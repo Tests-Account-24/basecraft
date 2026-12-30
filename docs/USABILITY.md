@@ -261,8 +261,6 @@ Left (not bugs, or not fixed here):
 * Manage Database's Options column shows no validation (only indexing, auto-enter).
 * Show All Records unsorts (FND-05 §2.4 says creation order); « sorting keeps after
   Show All » is not FileMaker's behaviour there.
-* Under system formats an impossible date (`30/2/1992`) is kept as typed, no alert
-  (as observed, V64–V69).
 * A pattern criterion matches whole words (`*e` finds words ending in e, FND-02).
 * Table view column widths are not kept in the file.
 * Sort / Export's source menu reads `Current Layout (“  Name ”)` with FileMaker

@@ -434,7 +434,7 @@ fn denied(d: &mut Doc) -> Res<()> {
 
 /// A number, else the text in the file's formats: as `set` reads it.
 fn value_json(db: &Database, v: &calc::Value) -> Json {
-    match v {
+    match engine::as_number(v) {
         calc::Value::Number(n) => {
             let t = v.to_text();
             serde_json::from_str::<Json>(&t)

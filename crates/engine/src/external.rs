@@ -1177,10 +1177,8 @@ impl Database {
                 continue;
             }
             self.change(t, |o, t| {
-                if let Some(tb) = o.now.tables.iter_mut().find(|x| x.id == t) {
-                    for (k, s) in x.styles {
-                        tb.set_styled(r, k, s);
-                    }
+                for (k, s) in x.styles {
+                    o.now.set_styled(t, r, k, s);
                 }
             });
         }
@@ -1412,6 +1410,8 @@ impl Database {
             }
             t.globals.retain(|k, _| shown.shows(*k));
             t.global_styles.retain(|k, _| t.globals.contains_key(k));
+            let kept = |k: &u32, _: &mut _| t.globals.contains_key(k);
+            t.global_calc_styles.retain(kept);
             t.globals.iter_mut().for_each(|(k, v)| shown.convert(*k, v));
             t.id = external_id(source, id);
         }
@@ -1463,8 +1463,8 @@ impl Database {
             };
             own.records = std::mem::take(&mut t.records);
             own.containers = std::mem::take(&mut t.containers);
+            own.next_record_id = own.next_record_id.max(t.next_record_id);
             own.missing_containers = std::mem::take(&mut t.missing_containers);
-            own.next_record_id = t.next_record_id;
             for f in t.fields {
                 if let Some(o) = own.fields.iter_mut().find(|o| o.id == f.id) {
                     o.def.serial_next = f.def.serial_next;

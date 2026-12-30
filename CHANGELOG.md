@@ -8,6 +8,25 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- **Saving a record you had edited could rewrite the result of its stored number, date and time
+  calculations.** Several lines became one number, `01234` became `1234` and `12 kg` became `12`;
+  dates and times lost the form they were written in. A result already altered is put right when a
+  field the calculation reads is edited.
+- **Saving erased the stored calculations that the logged-in account may not see, in the records it
+  had edited.**
+- A number calculation that is not stored keeps its text in fields, charts, exports and other
+  calculations, and related number fields print and export with the text they hold.
+- Replace All and Replace Field Contents keep text styles, and stored calculations follow the styles
+  of the fields they copy. Replace Field Contents by calculation sees the found set and its order.
+- Numbers, dates and times in fields are read in the file's own formats, and keep the separator or
+  AM/PM form they were typed with. A typed date, time or timestamp that does not read is refused
+  instead of stored; under a number, date or time format, a value that is not one shows nothing.
+- Summaries of repeating fields count every repetition; List keeps numbers as entered.
+- GetSummary, TableIDs, LayoutObjectNames, DatabaseNames and ExecuteSQL's table names answer as
+  FileMaker does; Insert From Index shows one line per index key.
+- Record ids are never given twice, and the modification count is saved.
+- External container files go to the field's own folder, and a lost file can be put back by inserting
+  it again. Quick Find no longer searches container file names.
 - A field defined in Manage Database goes on the current layout with its label, as the two layout
   settings say. Thank you to [@rhaksw](https://github.com/rhaksw) (#15).
 - In List View, the header and the footer stay in the window while the records scroll. Thank you to

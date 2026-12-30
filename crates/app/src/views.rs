@@ -683,7 +683,8 @@ impl App {
                     let v = if sums.contains(&f) {
                         shown.sums.at(&d.db, (t, f), rec, found, &sort_keys)
                     } else {
-                        d.db.value_in(t, rec, f, 1, Some(fs))
+                        let v = d.db.shown_value(t, rec, f, 1, Some(fs));
+                        v.unwrap_or_else(calc::Value::empty)
                     };
                     let mut v = d.db.plain_text(&v);
                     if hidden[k] {
@@ -960,12 +961,19 @@ impl App {
                 let total = known.unwrap_or_else(|| {
                     // Only the values the account may see count.
                     let seen = |r: &usize| d.db.shown_value(t, *r, f, 1, None);
-                    let texts = found.iter().filter_map(seen).map(|v| v.to_text());
+                    let values = found.iter().filter_map(seen);
                     let total = if num {
-                        let sum: f64 = texts.filter_map(|s| s.trim().parse::<f64>().ok()).sum();
+                        let number = |v: calc::Value| match v.plain() {
+                            calc::Value::Number(n) => Some(n.to_f64()),
+                            _ => None,
+                        };
+                        let sum: f64 = values.filter_map(number).sum();
                         sum.to_string()
                     } else {
-                        texts.filter(|s| !s.is_empty()).count().to_string()
+                        values
+                            .filter(|v| !v.to_text().is_empty())
+                            .count()
+                            .to_string()
                     };
                     shown.totals.borrow_mut().insert(f, total.clone());
                     total

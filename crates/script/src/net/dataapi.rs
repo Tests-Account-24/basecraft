@@ -200,7 +200,7 @@ fn json_value(
             Json::String(format!("{m:02}/{d:02}/{y:04}"))
         }
         (Some(fmp12::schema::DataType::Number), _) => {
-            let t = v.to_text();
+            let t = engine::as_number(&v).to_text();
             match serde_json::from_str::<Json>(&t) {
                 Ok(n @ Json::Number(_)) => n,
                 _ => Json::String(t),

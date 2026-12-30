@@ -235,7 +235,8 @@ pub fn formatted(
     v: &calc::Value,
     stored: Option<&str>,
 ) -> Option<(String, Option<Color32>)> {
-    let (s, c) = print::format::apply_stored(o.format.as_ref()?, v, stored, &doc.db.locale)?;
+    let dt = doc.db.shown_type(o.field);
+    let (s, c) = print::format::apply_stored(o.format.as_ref()?, v, dt, stored, &doc.db.locale)?;
     Some((s, c.map(|c| Color32::from_rgb(c[0], c[1], c[2]))))
 }
 

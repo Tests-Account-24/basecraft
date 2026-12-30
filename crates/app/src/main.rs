@@ -90,6 +90,8 @@ mod perf_tests;
 mod phone;
 mod prefs;
 mod preview;
+#[cfg(test)]
+mod record_engine_tests;
 mod records;
 #[cfg(not(target_arch = "wasm32"))]
 mod recover_ui;
@@ -5565,7 +5567,8 @@ fn drawn_value(
     }
     let own = o.field.is_some_and(|f| (f.0 & 0xFFF) as u32 == c.layout_to);
     let found = (own && c.at.1 == c.layout_to).then_some(c.found);
-    doc.db.value_in(t, rec, field, rep, found)
+    let v = doc.db.shown_value(t, rec, field, rep, found);
+    v.unwrap_or_else(calc::Value::empty)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6734,8 +6737,17 @@ fn commit_field(
 /// The refusal alert's message in the interface's language, French as in
 /// LAY-03 v1.12 §2.11.2 (🔸 FileMaker's English was not observed).
 fn refusal_text(r: &engine::Refusal) -> String {
-    use engine::Refusal::{Date, Timestamp};
+    use engine::Refusal::{Date, Time, Timestamp};
     match (r, i18n::french()) {
+        // LAY-03 v1.14 V76, FND-01 alert T.
+        (Time(x), true) => format!(
+            "La valeur de cette rubrique doit être une heure valable (exprimée en heures, \
+             heures et minutes ou heures, minutes et secondes) au format “{x}”."
+        ),
+        (Time(x), false) => format!(
+            "The value in this field must be a valid time (in hours, hours and minutes, or \
+             hours, minutes and seconds), in the format “{x}”."
+        ),
         (Date(x), true) => format!(
             "La valeur de cette rubrique doit être une date valable comprise entre \
              l'an 1 et l'an 4000 au format “{x}”."

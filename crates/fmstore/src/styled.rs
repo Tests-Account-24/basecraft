@@ -583,7 +583,7 @@ impl Styled {
         for (i, s) in per.iter_mut().enumerate() {
             let a = starts[i];
             let b = starts.get(i + 1).map_or(usize::MAX, |n| n - 1);
-            if a <= range.end.max(range.start) && range.start <= b {
+            if (a < range.end || a <= range.start) && range.start <= b {
                 f(s);
             }
         }
@@ -619,7 +619,10 @@ impl Styled {
         }
         let shift = |p: u32| -> u32 {
             let p = p as usize;
-            let q = if p >= del.end {
+            let q = if del.is_empty() && p == del.start {
+                // Inserted at the start of a paragraph: still its first.
+                p
+            } else if p >= del.end {
                 p - del.len() + ins
             } else if p > del.start {
                 del.start + ins
@@ -649,9 +652,9 @@ impl Styled {
         }
         let a: Vec<char> = self.text.chars().collect();
         let b: Vec<char> = text.chars().collect();
-        let p = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+        let mut p = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
         let room = a.len().min(b.len()) - p;
-        let s = a
+        let mut s = a
             .iter()
             .rev()
             .zip(b.iter().rev())
@@ -660,6 +663,12 @@ impl Styled {
             .count();
         if p == 0 && s == 0 {
             return None;
+        }
+        // A line inserted between two paragraphs follows the first: the
+        // second one keeps its style where it now starts.
+        let end = |c: Option<&char>| matches!(c, Some('\r' | '\n'));
+        if p > 0 && p + s == a.len() && end(a.get(p - 1)) && end(b.get(b.len() - s - 1)) {
+            (p, s) = (p - 1, s + 1);
         }
         let mut out = self.clone();
         out.splice(p..a.len() - s, b.len() - p - s);
@@ -814,7 +823,26 @@ mod tests {
             p
         };
         assert_eq!(s.paras, vec![(0, base), (3, c), (6, base)]);
+        // Typed at the start of the centred paragraph, and before the text.
+        s.text = "ab\rcd\ref".into();
+        assert_eq!(
+            s.fit("ab\rXcd\ref").unwrap().paras,
+            [(0, base), (3, c), (7, base)]
+        );
+        assert_eq!(
+            s.fit("Xab\rcd\ref").unwrap().paras,
+            [(0, base), (4, c), (7, base)]
+        );
+        // A return at the end of the first one.
+        assert_eq!(
+            s.fit("ab\r\rcd\ref").unwrap().paras,
+            [(0, base), (4, c), (7, base)]
+        );
         s.apply_paras(0..9, base, |p| *p = base);
         assert!(s.paras.is_empty());
+        // A selection ending with a return does not touch the next one.
+        s.apply_paras(0..3, base, |p| p.set_align(align::CENTER));
+        assert_eq!(s.paras, [(0, c), (3, base)]);
+        assert_eq!(s.fit("Xab\rcd\ref").unwrap().paras, [(0, c), (4, base)]);
     }
 }
