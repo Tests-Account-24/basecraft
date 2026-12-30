@@ -2654,7 +2654,12 @@ impl App {
         if i >= self.requests.len() {
             self.requests.push((BTreeMap::new(), false));
         }
-        self.req = i.min(self.requests.len() - 1);
+        let i = i.min(self.requests.len() - 1);
+        // Table view has a row for each: its first cell is entered.
+        if i != self.req && self.view == View::Table {
+            self.find_focus = Some(0);
+        }
+        self.req = i;
         (self.request, self.omit) = self.requests[self.req].clone();
         self.mark_request();
     }
@@ -2904,7 +2909,7 @@ impl App {
         // The tab order's first field; when it did not take the insertion
         // point (hidden, view only), the first drawn. A table goes by its
         // columns.
-        let table = self.view == View::Table && self.mode() == Mode::Browse;
+        let table = self.view == View::Table;
         let entry = match self.find_focus.take() {
             Some(0) if !table => self.first_field(),
             o => o,
@@ -2983,7 +2988,7 @@ impl App {
             theme.as_ref(),
             &fmp12::theme::ObjectStyle::of_layout(&layout),
         );
-        if view == View::Table && mode == Mode::Browse {
+        if view == View::Table {
             self.table_view(ui, t, &layout, &found, &looks);
             return;
         }
@@ -3298,6 +3303,7 @@ impl App {
                 found: found_set,
                 sort: sort_keys,
                 level: None,
+                cell: false,
             }
         };
         let by_id: BTreeMap<u64, usize> = layout
@@ -4829,6 +4835,8 @@ struct DrawCtx<'a> {
     /// In a sub-summary, its break field's place in the sort: a summary
     /// field shows the value of the record's group by it.
     level: Option<usize>,
+    /// A cell of Table view.
+    cell: bool,
 }
 
 /// What a summary field summarises: [`DrawCtx`]'s `found`, `sort` and `level`.
@@ -5779,9 +5787,17 @@ fn draw_field(
                     Stroke::new(1.0, chrome::rgb(0x0091CE)),
                     StrokeKind::Inside,
                 );
-            } else if s.is_empty() && !by_calc {
-                // E04: no magnifier on a *Défini par calcul* field.
-                let g = Rect::from_min_size(r.min + Vec2::new(17.0, 8.0), Vec2::splat(11.0));
+            } else if s.is_empty()
+                && !by_calc
+                && !(c.cell && matches!(o.display, 3 | 4) && o.value_list.is_some())
+            {
+                // E04: no magnifier on a *Défini par calcul* field, nor under
+                // a cell's checkboxes or radio buttons.
+                let (at, size) = match c.cell {
+                    true => (Vec2::splat(2.5), 9.0),
+                    false => (Vec2::new(17.0, 8.0), 11.0),
+                };
+                let g = Rect::from_min_size(r.min + at, Vec2::splat(size));
                 chrome::glass(painter, g, chrome::rgb(0x979797));
             }
             // Checkbox and radio button sets stay sets in a find request.
