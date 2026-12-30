@@ -433,9 +433,12 @@ impl App {
         let window = self.win.id;
         let typed = |at| ctx.data(|d| d.get_temp::<bool>(crate::modified_id(at)).is_some());
         // Its editor told that it was left.
-        self.edits
-            .typing
-            .take_if(|x| x.window == window && x.left.is_none() && !typed(x.at));
+        let left =
+            (self.edits.typing).take_if(|x| x.window == window && x.left.is_none() && !typed(x.at));
+        if left.is_some() {
+            // Its object may be hidden now.
+            ctx.request_repaint();
+        }
         if self.mode() == Mode::Browse
             && let Some(f) = last_focus(ctx).filter(|f| ctx.memory(|m| m.has_focus(f.id)))
             && let Some(at) = f.record
@@ -463,6 +466,14 @@ impl App {
         if self.edits.typing.as_ref().is_some_and(hidden) && self.typed_reads() {
             self.leave_once();
         }
+    }
+
+    /// The object typed in and its row, until its editor told that it was
+    /// left.
+    pub(crate) fn typed_in(&self, ctx: &egui::Context) -> Option<(u64, crate::RowKey)> {
+        let mut x = self.edits.typing.iter();
+        let x = x.find(|x| x.window == self.win.id && x.left.is_none())?;
+        crate::object_row(ctx, x.edit)
     }
 
     /// [`Self::leave_field`] for what is looked at in each frame: a trigger
@@ -718,9 +729,16 @@ impl App {
         let Some(id) = focus.filter(|f| Some(*f) == field || Some(*f) == cell) else {
             return;
         };
+        // On a Mac the arrows take Control (`crate::menus::pressed_keys`);
+        // with Command they stay in the field's text.
+        let mac = ctx.os().is_mac();
+        let with = |k: &Key| match k {
+            Key::ArrowUp | Key::ArrowDown if mac => M::CTRL,
+            _ => M::COMMAND,
+        };
         let leaves = |e: &Event| {
             matches!(e, Event::Key { key, pressed: true, modifiers, .. }
-                if LEAVE.contains(key) && modifiers.matches_exact(M::COMMAND))
+                if LEAVE.contains(key) && modifiers.matches_exact(with(key)))
         };
         let held: Vec<Event> = ctx.input_mut(|i| {
             let (held, rest) = std::mem::take(&mut i.events).into_iter().partition(leaves);

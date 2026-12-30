@@ -253,8 +253,9 @@ impl Seen<'_> {
                 let at =
                     shown.and_then(|&r| self.db.row_field_record((self.to, outer), (pto, r), to));
                 let v = self.db.table_of(to).zip(at).map(|(t, r)| {
-                    let v = self.db.value_rep(t.id, r, f as u32, rep.max(1) as u32);
-                    Value::Text(v.to_text())
+                    let rep = rep.max(1) as u32;
+                    let v = self.db.shown_value(t.id, r, f as u32, rep, None);
+                    Value::Text(v.map_or(String::new(), |v| v.to_text()))
                 });
                 return v.unwrap_or_else(Value::empty);
             }
@@ -299,7 +300,7 @@ impl Seen<'_> {
         } else {
             *self.db.related(self.to, r, to).get(row.max(1) - 1)?
         };
-        Some(self.db.value_rep(t.id, at, f, rep as u32))
+        self.db.shown_value(t.id, at, f, rep as u32, None)
     }
 
     /// What summary field `f` of occurrence `to` shows on the layout's

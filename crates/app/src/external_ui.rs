@@ -546,6 +546,15 @@ pub(crate) fn missing_tables() -> &'static str {
     )
 }
 
+/// 🔸 Our words: a relationship that deletes related records and has no
+/// match criterion.
+pub(crate) fn no_criterion() -> &'static str {
+    l(
+        "Impossible d'effectuer cette opération car un lien qui supprime les enregistrements liés n'a aucun critère.",
+        "This operation could not be completed because a relationship that deletes related records has no match criterion.",
+    )
+}
+
 pub(crate) fn chain_denied() -> &'static str {
     l(
         "Cette opération n'a pu être effectuée car vous ne disposez pas des autorisations d'accès requises pour un ou plusieurs enregistrements.",

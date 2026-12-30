@@ -168,6 +168,9 @@ pub fn tr(key: &'static str) -> &'static str {
         "This record cannot be modified in this window because it is already being modified in a different window." => {
             "L'enregistrement n'est pas modifiable dans cette fenêtre car il est déjà en cours de modification dans une autre fenêtre."
         }
+        "This layout cannot be modified in this window because it has unsaved changes in a different window. Save or revert them there first." => {
+            "Ce modèle ne peut pas être modifié dans cette fenêtre, car une autre fenêtre contient des modifications non enregistrées de ce modèle. Enregistrez-les ou annulez-les d'abord dans cette fenêtre."
+        }
         "The record being modified in this window was deleted. Its changes are lost." => {
             "L'enregistrement en cours de modification dans cette fenêtre a été supprimé. Ses modifications sont perdues."
         }

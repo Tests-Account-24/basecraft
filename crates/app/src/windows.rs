@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use eframe::egui;
 
-use crate::{App, Mode, design};
+use crate::{App, Mode, View, design};
 
 /// A file's windows, front first, with their [`script::Window::z`].
 type Stacked = Vec<(String, u64)>;
@@ -253,6 +253,44 @@ pub(crate) fn body_scroll_id(file: u64, name: &str) -> egui::Id {
     egui::Id::NULL.with(("bc_body_scroll", file, name))
 }
 
+/// A row's layout, view, record and place in the found set.
+pub(crate) type RowOf = (usize, View, usize, usize);
+
+/// The current record's row, drawn in List or Table view.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Row {
+    pub of: RowOf,
+    /// Its top and bottom, from the top of what scrolls.
+    pub y: [f32; 2],
+    /// How high the window's top and bottom are covered (the navigation
+    /// parts, a list's header and footer, a table's headings).
+    pub covered: [f32; 2],
+}
+
+impl Row {
+    fn id() -> egui::Id {
+        egui::Id::NULL.with("bc_current_row")
+    }
+
+    /// The window that is drawn has this current row.
+    pub fn drawn(self, ctx: &egui::Context) {
+        ctx.data_mut(|d| d.insert_temp(Self::id(), self));
+    }
+
+    /// The row the window just drawn has, once.
+    pub fn take(ctx: &egui::Context) -> Option<Row> {
+        ctx.data_mut(|d| d.remove_temp(Self::id()))
+    }
+
+    /// The offset that shows the row, from `offset`, in a window `page`
+    /// high at a zoom of `z`: the same if it is in sight, else no further
+    /// than it takes (FileMaker 26).
+    pub fn in_sight(&self, offset: f32, page: f32, z: f32) -> f32 {
+        let [top, bottom] = [self.y[0] - self.covered[0], self.y[1] + self.covered[1]];
+        offset.max(bottom * z - page).min(top * z).max(0.0)
+    }
+}
+
 fn listed_id(next: bool) -> egui::Id {
     egui::Id::NULL.with(("bc_windows", next))
 }
@@ -273,6 +311,9 @@ fn list_window(ctx: &egui::Context, l: Listed) {
             .push(l)
     });
 }
+
+/// Our wording.
+const LAYOUT_ELSEWHERE: &str = "This layout cannot be modified in this window because it has unsaved changes in a different window. Save or revert them there first.";
 
 impl App {
     /// The front window's name.
@@ -304,7 +345,10 @@ impl App {
     pub fn apply_window(&mut self, window: script::Window) {
         self.view = window.view;
         self.win = window.clone();
+        // Its front panels are already back with its extras.
+        let tabs = std::mem::take(&mut self.tabs);
         self.show_layout_id(window.layout);
+        self.tabs = tabs;
         self.mode = Some(match window.mode {
             script::Mode::Find => Mode::Find,
             script::Mode::Preview => Mode::Preview,
@@ -453,12 +497,14 @@ impl App {
         // A script run leaves Layout mode, so the window is made here as
         // the New Window step makes it. ponytail: the new window's layout
         // is the one saved in the file, without the source window's
-        // unsaved changes (🔸 in APP-13 §5); saving one window's layout
-        // then the other's keeps the last.
+        // unsaved changes (🔸 in APP-13 §5); see [`Self::share_layouts`].
         let (Some(front), Some(d)) = (self.whole_window(), self.doc.as_ref()) else {
             return;
         };
-        let fresh = design::Designer::new(d, self.layout);
+        let mut fresh = design::Designer::new(d, self.layout);
+        if let Some(ds) = &self.designer {
+            fresh.fronts.clone_from(&ds.fronts);
+        }
         let Some(e) = self.engine.as_mut() else {
             return;
         };
@@ -490,6 +536,37 @@ impl App {
         self.wins.adjust = Some((w.name.clone(), script::Adjust::Maximize));
         self.win = w;
         self.mode = Some(Mode::Layout);
+    }
+
+    /// APP-D6 R9: one window at a time changes a layout. A change made in
+    /// the front window while a window behind has unsaved changes of the same
+    /// layout is refused, with an alert; the windows behind without changes
+    /// show the layout as it was last saved. So no window saves over what
+    /// another one did. ponytail: FileMaker (deduced) also refuses once the
+    /// other window has saved, until it leaves the layout; here the change is
+    /// then accepted, on the layout as saved.
+    pub(crate) fn share_layouts(&mut self) {
+        let Some(d) = self.doc.as_ref() else { return };
+        let open: Vec<&String> = (self.engine.iter().flat_map(|e| &e.windows))
+            .map(|w| &w.name)
+            .collect();
+        let mut held = false;
+        for (name, x) in &mut self.wins.extras {
+            let Some(ds) = x.designer.as_mut().filter(|_| open.contains(&name)) else {
+                continue;
+            };
+            if ds.changed() {
+                let id = ds.layout.id;
+                held |= self.designer.as_ref().is_some_and(|f| f.layout.id == id);
+            } else if ds.outdated(d) {
+                ds.start_over(d);
+            }
+        }
+        if let Some(ds) = self.designer.as_mut().filter(|ds| held && ds.changed()) {
+            ds.start_over(d);
+            let msg = crate::tr(LAYOUT_ELSEWHERE).to_string();
+            self.messages.push((String::new(), msg));
+        }
     }
 
     /// Whether window `name` was hidden with Window › Hide Window.
@@ -647,6 +724,7 @@ impl App {
             self.workspace.ask_close = true;
             return;
         }
+        self.end_transaction();
         self.flush();
         self.remote_flush();
         if self.dirty && self.doc.is_some() {
@@ -1173,6 +1251,22 @@ impl App {
         ok
     }
 
+    /// Nothing of the file waits for [`App::quit`] to save it or to ask: no
+    /// record open, no window in Layout mode, the scripts and the file saved.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn saved(&self) -> bool {
+        let layout = |d: &Option<design::Designer>| d.is_some();
+        self.doc.is_none()
+            || self.editing.is_none()
+                && self.created.is_none()
+                && self.m8.drafts.is_empty()
+                && !self.any_parked()
+                && !layout(&self.designer)
+                && !self.wins.extras.values().any(|x| layout(&x.designer))
+                && !self.workspace.dirty
+                && !self.dirty
+    }
+
     /// The layout changes not saved yet, of any window of the file: saved
     /// (without asking when it is the user's choice), or asked about with
     /// their window in front (false).
@@ -1213,6 +1307,7 @@ impl App {
         if !self.or_later(ok, |a| a.leaving.quit = true) {
             return false;
         }
+        self.end_transaction();
         self.flush();
         self.remote_flush();
         if self.dirty {

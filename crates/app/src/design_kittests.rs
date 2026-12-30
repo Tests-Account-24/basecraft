@@ -1085,7 +1085,7 @@ fn text_inputs(h: &Harness<'_, App>) -> Vec<egui::Pos2> {
     v
 }
 
-fn click_at(h: &mut Harness<'_, App>, at: egui::Pos2) {
+pub(crate) fn click_at(h: &mut Harness<'_, App>, at: egui::Pos2) {
     let button = |pressed| egui::Event::PointerButton {
         pos: at,
         button: egui::PointerButton::Primary,
@@ -3356,4 +3356,243 @@ fn popover_contents_and_cross() {
         holder.record.block(18).unwrap().int(4),
         os.button_of(holder.id).map(u64::from)
     );
+}
+
+const ON_PANEL: egui::Vec2 = egui::vec2(60.0, 260.0);
+const TAB_ONE: egui::Vec2 = egui::vec2(50.0, 212.0);
+const TAB_TWO: egui::Vec2 = egui::vec2(110.0, 212.0);
+
+/// [`shop_app`] in Browse mode, its Invoices layout with a tab control
+/// (`slide`: a slide control) and one rectangle on each panel, all at the
+/// same place: (the control, its panels, their rectangles).
+fn panels_app(slide: bool) -> (Harness<'static, App>, u64, Vec<u64>, Vec<u64>) {
+    let mut h = layout_mode();
+    let app = h.state_mut();
+    let (ds, doc) = (app.designer.as_mut().unwrap(), app.doc.as_mut().unwrap());
+    let rect = |top, left, bottom, right| fmp12::layouts::Bounds {
+        top,
+        left,
+        bottom,
+        right,
+    };
+    if slide {
+        ds.insert_now(design::Tool::SlideControl);
+        ds.controls.slide = None;
+    } else {
+        ds.insert_tab_control(
+            rect(200.0, 20.0, 370.0, 310.0),
+            &["One".into(), "Two".into()],
+        );
+    }
+    let c = ds.selection()[0];
+    let objs = &mut ds.layout.objects;
+    objs.iter_mut().find(|o| o.id == c).unwrap().bounds = rect(200.0, 20.0, 370.0, 310.0);
+    let panels: Vec<u64> = (objs.iter().filter(|o| o.parent == Some(c)))
+        .map(|o| o.id)
+        .collect();
+    let mut on = Vec::new();
+    for p in &panels {
+        let style = objs[0].style_raw.clone();
+        on.push(500 + p);
+        objs.insert(
+            0,
+            fmp12::layouts::LayoutObject {
+                id: 500 + p,
+                kind: 5,
+                parent: Some(*p),
+                options: fmp12::layouts::anchor::LEFT | fmp12::layouts::anchor::TOP,
+                bounds: rect(40.0, 20.0, 80.0, 120.0),
+                style_raw: style,
+                ..Default::default()
+            },
+        );
+    }
+    ds.select([]);
+    ds.apply(doc);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(3);
+    assert_eq!(h.state().mode(), Mode::Browse);
+    (h, c, panels, on)
+}
+
+fn toggle_layout_mode(h: &mut Harness<'_, App>) {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(3);
+}
+
+/// Clicks the canvas at `at` (layout coordinates); what is selected then.
+fn pick(h: &mut Harness<'_, App>, at: egui::Vec2) -> Vec<u64> {
+    let o = designer(h).canvas_origin;
+    // Not the second click of a double-click.
+    h.run_steps(4);
+    click_at(h, o + at);
+    designer(h).selection()
+}
+
+fn browse_tab<'a>(h: &'a Harness<'_, App>, name: &'a str) -> egui_kittest::Node<'a> {
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, name)
+}
+
+/// LAY-D6 R30, ded2:886: Layout mode opens on the tab Browse mode showed; a
+/// click on a tab brings its panel to the front, where objects are picked,
+/// moved, inserted and pasted. None of it is an edit but the edits.
+#[test]
+fn layout_mode_shows_the_tab_clicked() {
+    let (mut h, tc, panels, on) = panels_app(false);
+    let objects = |h: &Harness<'_, App>| {
+        let app = h.state();
+        let d = app.doc.as_ref().unwrap();
+        let file = fmp12::File::from_bytes(crate::saved_bytes(d, None).unwrap()).unwrap();
+        let all = fmp12::layouts::layouts(&file).unwrap();
+        let id = d.layouts[app.layout].id;
+        all.into_iter().find(|l| l.id == id).unwrap().objects
+    };
+    let get = |os: &[fmp12::layouts::LayoutObject], id: u64| {
+        os.iter().find(|o| o.id == id).unwrap().clone()
+    };
+    browse_tab(&h, "Two").click();
+    h.run_steps(3);
+    toggle_layout_mode(&mut h);
+    // (The fixture's own insertion is there to undo.)
+    let steps = |h: &mut Harness<'_, App>| h.state_mut().designer.as_mut().unwrap().undo_steps();
+    let before = steps(&mut h);
+    assert_eq!(pick(&mut h, ON_PANEL), [on[1]], "the tab of Browse mode");
+    assert_eq!(pick(&mut h, TAB_ONE), [tc], "the control, as before");
+    assert_eq!(pick(&mut h, ON_PANEL), [on[0]], "the first tab in front");
+    // Shift keeps the rest of the selection, not what is now behind.
+    h.run_steps(4);
+    let o = designer(&h).canvas_origin;
+    let shift = egui::Modifiers::SHIFT;
+    h.event(egui::Event::PointerMoved(o + TAB_TWO));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: o + TAB_TWO,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: shift,
+        });
+    }
+    h.run_steps(2);
+    assert!(!designer(&h).selection().contains(&on[0]), "hidden");
+    assert_eq!(pick(&mut h, ON_PANEL), [on[1]]);
+    assert!(!designer(&h).changed(), "only looked at");
+    assert_eq!(steps(&mut h), before, "no undo step");
+    // Moved there, it stays there.
+    let at = |h: &Harness<'_, App>, id: u64| {
+        let o = designer(h).layout.objects.iter().find(|o| o.id == id);
+        o.map(|o| (o.parent, o.bounds.left, o.bounds.top)).unwrap()
+    };
+    let from = (ON_PANEL.x, ON_PANEL.y);
+    drag_canvas(&mut h, from, (from.0 + 100.0, from.1 + 40.0));
+    let (parent, left, top) = at(&h, on[1]);
+    assert_eq!(parent, Some(panels[1]));
+    assert!(left > 100.0 && top > 60.0, "moved: {left} {top}");
+    // Pasted and drawn: on the front panel too.
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.copy();
+    ds.paste();
+    let copy = ds.selection()[0];
+    assert_ne!(copy, on[1]);
+    let (parent, x, y) = at(&h, copy);
+    assert_eq!((parent, x, y), (Some(panels[1]), left + 10.0, top + 10.0));
+    h.state_mut().designer.as_mut().unwrap().undo();
+    // Saved and read again: moved, the default tab as it was.
+    save_layout(&mut h);
+    let ds = designer(&h);
+    assert_eq!(get(&ds.layout.objects, tc).active_child, Some(panels[0]));
+    let back = objects(&h);
+    assert_eq!(
+        get(&back, tc).active_child,
+        Some(panels[0]),
+        "the default tab"
+    );
+    let moved = get(&back, on[1]);
+    assert_eq!((moved.bounds.left, moved.bounds.top), (left, top));
+    assert_eq!(moved.parent, Some(panels[1]));
+    // LAY-02 §2.9: Browse mode opens on the default tab.
+    toggle_layout_mode(&mut h);
+    assert!(h.state().tabs.is_empty());
+    let toggled = browse_tab(&h, "One").accesskit_node().toggled();
+    assert_eq!(toggled, Some(egui::accesskit::Toggled::True));
+}
+
+/// VIS-77, vis-k 921: the arrows of Slide Control Setup show the slide
+/// they name; a slide added shows, and the last one removed gives way to
+/// the one before it (LAY-D6 R3).
+#[test]
+fn slide_setup_arrows_show_the_slide() {
+    let (mut h, c, _, on) = panels_app(true);
+    toggle_layout_mode(&mut h);
+    let next = design::controls_ui::t("Next panel");
+    let press = |h: &mut Harness<'_, App>, name: &str| {
+        h.get_by_label(name).click();
+        h.run_steps(3);
+    };
+    assert_eq!(pick(&mut h, ON_PANEL), [on[0]]);
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select([c]);
+    ds.open_slide_setup();
+    h.run_steps(3);
+    press(&mut h, next);
+    assert_eq!(pick(&mut h, ON_PANEL), [on[1]]);
+    press(&mut h, next);
+    assert!(designer(&h).selection().is_empty(), "it went behind");
+    assert_eq!(pick(&mut h, ON_PANEL), [on[2]]);
+    press(&mut h, design::controls_ui::t("Previous panel"));
+    assert_eq!(pick(&mut h, ON_PANEL), [on[1]]);
+    assert!(!designer(&h).changed());
+    press(&mut h, design::controls_ui::t("Add panel"));
+    assert_eq!(pick(&mut h, ON_PANEL), [c], "the new one, empty");
+    press(&mut h, design::controls_ui::t("Remove panel"));
+    assert_eq!(pick(&mut h, ON_PANEL), [on[2]]);
+}
+
+/// A front panel that goes (undo, Tab Control Setup) leaves another in
+/// front, and the choice is not taken to another layout (ded2:874).
+#[test]
+fn a_front_tab_gone_leaves_another() {
+    let (mut h, tc, panels, on) = panels_app(false);
+    toggle_layout_mode(&mut h);
+    let setup = |h: &mut Harness<'_, App>, f: &dyn Fn(&mut design::controls_ui::TabDlg)| {
+        let ds = h.state_mut().designer.as_mut().unwrap();
+        ds.select([tc]);
+        ds.open_tab_setup_selected();
+        let mut d = ds.controls.tabs.take().unwrap();
+        f(&mut d);
+        ds.apply_tabs(&d);
+        h.run_steps(3);
+    };
+    // A third tab, in front, undone.
+    setup(&mut h, &|d| d.tabs.push((None, "Three".into())));
+    assert_eq!(pick(&mut h, egui::vec2(180.0, 212.0)), [tc]);
+    assert_eq!(pick(&mut h, ON_PANEL), [tc], "empty");
+    h.state_mut().designer.as_mut().unwrap().undo();
+    h.run_steps(3);
+    assert_eq!(pick(&mut h, ON_PANEL), [on[0]], "the default one");
+    // R2: the last tab, in front, deleted: the first one; back by undo.
+    pick(&mut h, TAB_TWO);
+    assert_eq!(pick(&mut h, ON_PANEL), [on[1]]);
+    setup(&mut h, &|d| drop(d.tabs.remove(1)));
+    assert_eq!(pick(&mut h, ON_PANEL), [on[0]]);
+    h.state_mut().designer.as_mut().unwrap().undo();
+    // The first one in front, deleted: the next, now the default.
+    setup(&mut h, &|d| drop(d.tabs.remove(0)));
+    assert_eq!(pick(&mut h, ON_PANEL), [on[1]]);
+    let o = designer(&h).layout.objects.iter().find(|o| o.id == tc);
+    assert_eq!(o.unwrap().active_child, Some(panels[1]));
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.undo();
+    toggle_layout_mode(&mut h);
+    // Another layout and back: the default tab.
+    browse_tab(&h, "Two").click();
+    h.run_steps(3);
+    let here = h.state().layout;
+    let other = (0..h.state().doc.as_ref().unwrap().layouts.len()).find(|i| *i != here);
+    h.state_mut().go_to_layout(other.unwrap());
+    h.run_steps(2);
+    assert!(h.state().tabs.is_empty(), "kept on another layout");
+    h.state_mut().go_to_layout(here);
+    h.run_steps(2);
+    let toggled = browse_tab(&h, "One").accesskit_node().toggled();
+    assert_eq!(toggled, Some(egui::accesskit::Toggled::True));
 }

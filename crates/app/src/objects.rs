@@ -123,21 +123,22 @@ pub fn popover_of(l: &Layout, o: &LayoutObject) -> Option<u64> {
     None
 }
 
-/// Front panel of a slide control: the user's choice, else field 6, else
-/// its first panel.
-pub fn front_slide(l: &Layout, sc: &LayoutObject, chosen: &BTreeMap<u64, u64>) -> Option<u64> {
-    chosen
-        .get(&sc.id)
-        .copied()
-        .or(sc.active_child)
-        .or_else(|| panels(l, sc.id).first().copied())
+/// Front panel of a tab or slide control: the user's choice, else the
+/// default one, else its first panel. A panel it no longer has is not one.
+pub fn front_panel(l: &Layout, tc: &LayoutObject, chosen: &BTreeMap<u64, u64>) -> Option<u64> {
+    let ps = panels(l, tc.id);
+    let known = [chosen.get(&tc.id).copied(), tc.active_child];
+    let mut known = known.into_iter().flatten();
+    known
+        .find(|p| ps.contains(p))
+        .or_else(|| ps.first().copied())
 }
 
-fn panels(l: &Layout, sc: u64) -> Vec<u64> {
+fn panels(l: &Layout, tc: u64) -> Vec<u64> {
     let mut v: Vec<u64> = l
         .objects
         .iter()
-        .filter(|x| x.parent == Some(sc) && x.kind == kind::SLIDE_PANEL)
+        .filter(|x| x.parent == Some(tc) && matches!(x.kind, kind::TAB_PANEL | kind::SLIDE_PANEL))
         .map(|x| x.id)
         .collect();
     v.sort_unstable();
@@ -146,7 +147,8 @@ fn panels(l: &Layout, sc: u64) -> Vec<u64> {
 
 /// Not drawn in Browse mode: inside a closed popover, on a slide panel
 /// behind the front one, a panel itself, or hidden by its "hide object
-/// when" calculation (or an enclosing object's).
+/// when" calculation (or an enclosing object's), unless it `stays` for the
+/// field being edited in it (LAY-D7 R19).
 pub fn skipped(
     doc: &Doc,
     l: &Layout,
@@ -154,6 +156,7 @@ pub fn skipped(
     st: &State,
     chosen: &BTreeMap<u64, u64>,
     c: print::objects::Context,
+    stays: impl Fn(&LayoutObject) -> bool,
 ) -> bool {
     if o.kind == kind::SLIDE_PANEL {
         return true;
@@ -163,12 +166,12 @@ pub fn skipped(
     }
     let mut cur = Some(o);
     while let Some(x) = cur {
-        if print::objects::hidden(&doc.db, x, c) {
+        if print::objects::hidden(&doc.db, x, c) && !stays(x) {
             return true;
         }
         if x.kind == kind::SLIDE_PANEL
             && let Some(sc) = x.parent.and_then(|p| by_id(l, p))
-            && front_slide(l, sc, chosen) != Some(x.id)
+            && front_panel(l, sc, chosen) != Some(x.id)
         {
             return true;
         }
@@ -235,7 +238,8 @@ pub fn formatted(
     v: &calc::Value,
     stored: Option<&str>,
 ) -> Option<(String, Option<Color32>)> {
-    let (s, c) = print::format::apply_stored(o.format.as_ref()?, v, stored, &doc.db.locale)?;
+    let dt = doc.db.shown_type(o.field);
+    let (s, c) = print::format::apply_stored(o.format.as_ref()?, v, dt, stored, &doc.db.locale)?;
     Some((s, c.map(|c| Color32::from_rgb(c[0], c[1], c[2]))))
 }
 
@@ -564,7 +568,7 @@ pub fn slide_control(
 ) {
     lk.paint_box(painter, r);
     let ps = panels(l, o.id);
-    let front = front_slide(l, o, chosen);
+    let front = front_panel(l, o, chosen);
     let at = ps.iter().position(|p| Some(*p) == front).unwrap_or(0);
     if o.flags & slide::NO_SWIPE == 0 {
         let resp = ui.interact(r, ui.scope_id().with(("slide", o.id)), Sense::drag());

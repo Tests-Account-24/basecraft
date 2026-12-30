@@ -164,7 +164,7 @@ pub fn values_through(
         return vec![if summary {
             crate::summary_at(db, t.id, field, record, found, &[])
         } else {
-            db.value(t.id, record, field)
+            db.number_kept(t.id, record, field, 1, None)
         }];
     }
     if t.is_global(field) {
@@ -407,6 +407,7 @@ impl Export<'_> {
         let fmt = self.layout_format(c);
         let text = |v: &Value| match fmt.and_then(|f| crate::format::apply(f, v, loc)) {
             Some((s, _)) => s,
+            None if self.formatted => stored_text(crate::as_number(v), loc),
             None => stored_text(v, loc),
         };
         let through = || self.through(record, c, sums);
@@ -435,7 +436,7 @@ impl Export<'_> {
                 let v = if n == 1 {
                     through().into_iter().next().unwrap_or_else(Value::empty)
                 } else {
-                    self.db.value_rep(c.table, record, c.field, n)
+                    self.db.number_kept(c.table, record, c.field, n, None)
                 };
                 text(&v)
             })
@@ -546,7 +547,10 @@ impl Export<'_> {
                                 .next()
                                 .unwrap_or_else(Value::empty)
                         }
-                        _ => crate::typed_in(s, c.data_type, &self.db.locale),
+                        _ => {
+                            let loc = &self.db.locale;
+                            crate::with_text(crate::typed_in(s, c.data_type, loc), s, loc)
+                        }
                     };
                     if v.is_empty() {
                         continue;

@@ -2516,6 +2516,10 @@ impl StepEditor {
             self.open_options(st);
         }
         let mut calcs = Vec::new();
+        // A script of another file shows no name; picking one of this file
+        // makes the step run that one.
+        let elsewhere = st.script_source().is_some();
+        let mut own = false;
         match &mut st.params {
             StepParams::Comment(t) => {
                 ui.add(
@@ -2549,7 +2553,12 @@ impl StepEditor {
             StepParams::SetField { field, .. } => {
                 ui.horizontal(|ui| {
                     ui.label(tr("Field:"));
+                    let by_formula = field.is_some_and(|f| f.repetition == 0);
                     field_picker(ui, "sf_field", doc, field);
+                    // The repetition's formula goes on giving it.
+                    if let Some(f) = field.as_mut().filter(|_| by_formula) {
+                        f.repetition = 0;
+                    }
                 });
                 calcs.push((tr("Value:"), Slot::Main));
             }
@@ -2591,13 +2600,14 @@ impl StepEditor {
                 ui.horizontal(|ui| {
                     ui.label(tr("Script:"));
                     let cur = script
+                        .filter(|_| !elsewhere)
                         .and_then(|s| scripts.iter().find(|x| x.0 == s))
                         .map_or("?", |x| x.1.as_str());
                     egui::ComboBox::from_id_salt("ps_script")
                         .selected_text(cur)
                         .show_ui(ui, |ui| {
                             for (sid, n) in scripts {
-                                ui.selectable_value(script, Some(*sid), n);
+                                own |= ui.selectable_value(script, Some(*sid), n).clicked();
                             }
                         });
                 });
@@ -2761,7 +2771,7 @@ impl StepEditor {
                                 SortOrder::Ascending
                             };
                         }
-                        if ui.small_button("\u{2715}").clicked() {
+                        if ui.small_button("\u{D7}").clicked() {
                             remove = Some(i);
                         }
                     });
@@ -2798,6 +2808,9 @@ impl StepEditor {
                 ui.label(RichText::new(tr("This step has no options")).color(Color32::GRAY));
             }
             StepParams::Other => {}
+        }
+        if own {
+            st.use_own_script();
         }
         calcs
     }
@@ -4054,19 +4067,25 @@ fn raw_edit(
     }
     if sh.script {
         let mut script = st.inline_id();
+        let elsewhere = st.script_source().is_some();
+        let mut own = false;
         ui.horizontal(|ui| {
             ui.label(tr("Script:"));
             let cur = script
+                .filter(|_| !elsewhere)
                 .and_then(|s| scripts.iter().find(|x| x.0 == s))
                 .map_or("?", |x| x.1.as_str());
             egui::ComboBox::from_id_salt("raw_script")
                 .selected_text(cur)
                 .show_ui(ui, |ui| {
                     for (sid, n) in scripts {
-                        ui.selectable_value(&mut script, Some(*sid), n);
+                        own |= (ui.selectable_value(&mut script, Some(*sid), n)).clicked();
                     }
                 });
         });
+        if own {
+            st.use_own_script();
+        }
         if script != st.inline_id() {
             let parameter = None;
             let params = StepParams::PerformScript { script, parameter };
@@ -4158,7 +4177,7 @@ fn target_ui(ui: &mut egui::Ui, st: &mut Step, doc: &Doc, var: bool) {
     ui.horizontal(|ui| {
         ui.label(tr("Field:"));
         field_picker(ui, "raw_field", doc, &mut f);
-        if f.is_some() && ui.small_button("\u{2715}").clicked() {
+        if f.is_some() && ui.small_button("\u{D7}").clicked() {
             f = None;
         }
         if var {
@@ -4400,7 +4419,7 @@ fn find_requests_ui(
         ui.horizontal(|ui| {
             ui.label(format!("{} {}", tr("Request"), r + 1));
             ui.checkbox(&mut q.omit, tr("Omit"));
-            if ui.small_button("\u{2715}").clicked() {
+            if ui.small_button("\u{D7}").clicked() {
                 remove = Some(r);
             }
         });
@@ -4414,7 +4433,7 @@ fn find_requests_ui(
                     *f = x;
                 }
                 ui.text_edit_singleline(t);
-                if ui.small_button("\u{2715}").clicked() {
+                if ui.small_button("\u{D7}").clicked() {
                     drop = Some(k);
                 }
             });

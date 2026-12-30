@@ -108,7 +108,7 @@ Bugs the journey found, fixed with it:
 | Tab order | ✅ | Layouts › Set Tab Order… | as FileMaker: a floating panel and an arrow on each field, popover button and slide control; click the arrows in turn or type a number in one; Add remaining / Remove / Clear All; Browse mode's Tab follows it, looping and skipping hidden fields (LAY-06 §2.2) |
 | Shadows, borders per side, gradients, focus and hover looks | — | Inspector › Appearance; shadow values behind the pencil | drawn in every mode and in PDFs; the Fill choices are None and Solid Color only; not compared with FileMaker's rendering; not counted among the 86 |
 | Object script triggers | ✅ | Format › Set Script Triggers… (and the field context menu), Inspector › Data › Script Triggers | both edit the same triggers: per event a script, parameter and modes; one object selected |
-| Merge fields, symbols, layout calculations | 🟡 | Insert menu; typing `<<Field>>` | every symbol (Other Symbol… lists the `Get` names), Merge Field…, Merge Variable and Layout Calculation… work, at the insertion point or in a new text object; merge fields typed by name work; Layout mode shows symbols by number; « Calcul »'s result type is not stored (🔸) |
+| Merge fields, symbols, layout calculations | 🟡 | Insert menu; typing `<<Field>>` | every symbol (Other Symbol… lists the `Get` names), Merge Field…, Merge Variable and Layout Calculation… work, at the insertion point or in a new text object; merge fields typed by name work; an empty merge field by itself on its line leaves no blank line, on screen or on paper; « Calcul »'s result type is not stored (🔸) |
 | Guides, Objects pane, format painter, object style copy | 🟡 | View › Objects, Rulers, Guides; Edit, Format menus | Objects pane works; guides dragged from the rulers are saved with the layout, View › Guides › Show Guides; Copy / Paste Object Style, Revert Style Changes and Format Painter (LAY-14); Snap to Guides and Dynamic Guides are on by default (LAY-14 v1.2); Dynamic Guides shows alignments and equal gaps and snaps to them (LAY-14 v1.4) |
 | Undo and redo in Layout mode | ✅ | Edit › Undo / Redo | |
 | Page margins and page breaks in Layout mode | ✅ | View › Page Breaks; Layouts › Layout Setup… › Printing | dotted lines at the printable width and at each printable height of the Print Setup page; Page Margins greyed as in FileMaker |
@@ -122,8 +122,8 @@ Bugs the journey found, fixed with it:
 | New, duplicate, delete records | ✅ | Records menu, status toolbar | |
 | Type, commit, revert, undo | ✅ | fields; Records › Commit / Revert; Edit › Undo | |
 | Related records in a portal (creation row, delete a row) | ✅ | portal rows; Records › Delete (Ctrl+E) | Tab stays in the row; lines are validated, committed and reverted with their record |
-| Pick from a value list (pop-up, drop-down, checkboxes…) | ✅ | the field's control; in a drop-down list's open list, typing, arrows, Return or a click pick a value and go to the next field; closed, it is typed in, with auto-complete if set; « Edit… » and « Other… » in Browse and Find mode | Table view's cells have no list; « also display second field » shows the first field only; conditional lists (related values only) follow the record or the portal row, also before the commit |
-| Form, list and table views | ✅ | View › View as …; status toolbar | Table view's column widths are kept for the session, not in the file |
+| Pick from a value list (pop-up, drop-down, checkboxes…) | ✅ | the field's control; in a drop-down list's open list, typing, arrows, Return or a click pick a value and go to the next field; closed, it is typed in, with auto-complete if set; « Edit… » and « Other… » in Browse and Find mode | « also display second field » shows the first field only; conditional lists (related values only) follow the record or the portal row, also before the commit |
+| Form, list and table views | ✅ | View › View as …; status toolbar | Table view reads its columns (which, their order, their widths) and its rows' height from the file; a width dragged is kept for the session |
 | Replace Field Contents, Find/Replace | ✅ | Records › Replace Field Contents…; Edit › Find/Replace (Browse, Find, Layout) | the script step opens the same dialog when « With dialog » is on, its own choice preselected; texts and options kept for the session; Layout mode finds text objects, replaces nothing, « Search across / within » greyed; in Find mode the dialog opens but searches nothing (not observed) |
 | Import records (file, folder, XML, ODBC) | 🟡 | File › Import Records (not in Find mode) | add, update matching (each field's menu) and replace into the current table, any other table of the file or a table of another file that can be written, or add into « New Table » (named after the source, a field per column, its occurrence and layout; full access only); another FileMaker file's containers come with their files (not those kept outside it); another file's tables are greyed when that file is closed or read-only; `.xls` is refused, only `.xlsx` is read; an Excel file of several sheets has a menu to choose one |
 | Export records | ✅ | File › Export Records… (Browse) | |
@@ -173,7 +173,7 @@ Bugs the journey found, fixed with it:
 | Capability | Status | Where in the UI | Gap |
 |------------|:------:|-----------------|-----|
 | Several windows: new, hide, show, tile, cascade, pick | ✅ | Window menu | Bring All to Front does nothing (🔸 in APP-13) |
-| Preferences | ✅ | Edit › Preferences… | « Add newly defined fields to current layout » is stored only (APP-03 §5): new fields are placed with the Field tool |
+| Preferences | ✅ | Edit › Preferences… | |
 | French or English interface | ✅ | Edit › Preferences… › Language | |
 | Add-ons: install, create | ✅ | Tools › Add-ons…, Tools › Create Add-on… | |
 | Help pages, About box | 🟡 | Help menu, F1 | BaseCraft Help (F1), Product Documentation and Send Feedback open BaseCraft's repository pages; About BaseCraft shows the name, version, system and licence (closed with Escape or a click outside: it has no close button); Keyboard Shortcuts, Learning Resources and Check for Updates stay greyed (no page, no update check) |
@@ -257,15 +257,12 @@ the tests' file instead of the OS dialog; Browse mode's layout origin for the te
 
 Left (not bugs, or not fixed here):
 
-* « Add newly defined fields to current layout » is stored only (APP-03 §5).
 * The Portal tool's setup has no sort or filter (Format › Portal Setup… has them).
 * Manage Database's Options column shows no validation (only indexing, auto-enter).
 * Show All Records unsorts (FND-05 §2.4 says creation order); « sorting keeps after
   Show All » is not FileMaker's behaviour there.
-* Under system formats an impossible date (`30/2/1992`) is kept as typed, no alert
-  (as observed, V64–V69).
 * A pattern criterion matches whole words (`*e` finds words ending in e, FND-02).
-* Table view column widths are not kept in the file.
+* A Table view column's width is read from the file; dragged, it is not kept in it.
 * Sort / Export's source menu reads `Current Layout (“  Name ”)` with FileMaker
   French's spaces in English too; Export's « Output file character set: » is cut.
 * An empty portal creation row has no visual cue in Browse mode.

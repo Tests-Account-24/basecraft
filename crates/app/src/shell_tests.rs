@@ -81,12 +81,10 @@ fn criterion(h: &Harness<'_, App>) -> Vec<String> {
         .collect()
 }
 
-/// REC-07 §2.2: a script that waits inside Open Transaction: nothing of it
-/// is in the file, by itself nor by File › Save, until its Commit
-/// Transaction.
-#[test]
-fn an_open_transaction_is_not_saved() {
-    let (p, mut app) = on_disk("transaction");
+/// The Shop file on disk, a script waiting inside Open Transaction: Size
+/// was set to S and committed before it, to L in it.
+fn in_a_transaction(name: &str) -> (std::path::PathBuf, Harness<'static, App>) {
+    let (p, mut app) = on_disk(name);
     let d = app.doc.as_ref().unwrap();
     let names = script::text::Names {
         db: &d.db,
@@ -95,16 +93,20 @@ fn an_open_transaction_is_not_saved() {
     let o = d.db.occurrences.iter().find(|o| o.name == "Invoices");
     let to = o.unwrap().id;
     let field = d.db.table_of(to).unwrap().field_by_name("Size").unwrap().id;
-    let mut set = Step::new(id::SET_FIELD);
-    set.params = StepParams::SetField {
-        field: Some(fmp12::scripts::FieldRef {
-            to,
-            field,
-            repetition: 1,
-        }),
-        value: Some(names.compile("\"L\"").unwrap()),
-        repetition: None,
+    let set = |v: &str| {
+        let mut set = Step::new(id::SET_FIELD);
+        set.params = StepParams::SetField {
+            field: Some(fmp12::scripts::FieldRef {
+                to,
+                field,
+                repetition: 1,
+            }),
+            value: Some(names.compile(v).unwrap()),
+            repetition: None,
+        };
+        set
     };
+    let (small, large) = (set("\"S\""), set("\"L\""));
     let mut commit = Step::new(id::COMMIT);
     commit.params = StepParams::Commit {
         skip_validation: false,
@@ -117,8 +119,10 @@ fn an_open_transaction_is_not_saved() {
         id: 1,
         name: "S".into(),
         steps: vec![
+            small,
+            commit.clone(),
             Step::new(id::OPEN_TRANSACTION),
-            set,
+            large,
             commit,
             pause,
             Step::new(id::COMMIT_TRANSACTION),
@@ -129,6 +133,15 @@ fn an_open_transaction_is_not_saved() {
     h.state_mut().start_run(|e, h| e.start(h, 1, None));
     h.run_steps(4);
     assert!(h.state().active.is_some() && h.state().in_transaction());
+    (p, h)
+}
+
+/// REC-07 §2.2: a script that waits inside Open Transaction: nothing of it
+/// is in the file, by itself nor by File › Save, until its Commit
+/// Transaction.
+#[test]
+fn an_open_transaction_is_not_saved() {
+    let (p, mut h) = in_a_transaction("transaction");
     let a = h.state_mut();
     a.dirty = true;
     a.flush();
@@ -137,9 +150,24 @@ fn an_open_transaction_is_not_saved() {
     h.state_mut().save(&ctx);
     assert_eq!(size_in(&p), "M", "written by Save");
     assert!(h.state().error.is_some() && h.state().dirty);
+    h.state_mut().open_manage_database();
+    assert!(h.state().manage_db.is_none(), "its OK writes the file");
     h.state_mut().answer(script::Answer::Continue, 0.0);
     h.run_steps(4);
     assert_eq!(size_in(&p), "L", "committed");
+    let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}
+
+/// Quitting ends the script that waits inside a transaction, which is
+/// reverted (REC-07 §2.7); what was committed before it is saved.
+#[test]
+fn quitting_reverts_an_open_transaction() {
+    let (p, mut h) = in_a_transaction("quit");
+    assert!(h.state_mut().quit(), "nothing to ask");
+    let a = h.state();
+    assert!(!a.in_transaction() && a.active.is_none() && !a.dirty);
+    assert_eq!(size_in(&p), "S");
+    drop(h);
     let _ = std::fs::remove_dir_all(p.parent().unwrap());
 }
 
@@ -182,6 +210,8 @@ fn a_failed_write_is_tried_again() {
     h.run_steps(2);
     assert!(h.state().dirty && !h.state().write_failed);
     assert!(h.state().error.is_some(), "told");
+    let wait = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(wait <= WRITE_AGAIN, "tried again by itself: {wait:?}");
     assert_eq!(size_in(&p), "M");
     std::fs::remove_dir(&tmp).unwrap();
     retype(&mut h, 2, "L");
@@ -273,6 +303,27 @@ fn undo_in_a_global_opens_no_record() {
     assert!(!held(&h), "until the field is left");
 }
 
+/// The same in Table view: typing in a global stamps no record.
+#[test]
+fn a_global_in_table_view_opens_no_record() {
+    let mut app = shop_app();
+    let (tid, _) = third_field(&mut app, |f| f.storage.global = true);
+    let d = app.doc.as_mut().unwrap();
+    let mut by = fmp12::schema_edit::FieldSpec::new("By", fmp12::schema::DataType::Text);
+    by.auto_enter.stamp = Some(fmp12::schema::AutoStamp::ModificationAccountName);
+    d.db.add_field(&mut d.file, tid, &by).unwrap();
+    app.set_view(View::Table);
+    let mut h = run(app);
+    let record = |h: &Harness<'_, App>| {
+        let d = h.state().doc.as_ref().unwrap();
+        d.db.table(tid).unwrap().records[0].clone()
+    };
+    let was = format!("{:?}", record(&h));
+    retype(&mut h, 2, "x");
+    assert!(h.state().editing.is_none());
+    assert_eq!(format!("{:?}", record(&h)), was);
+}
+
 /// A shortcut acts with its own modifiers only, and as its menu item:
 /// greyed, it does nothing.
 #[test]
@@ -306,6 +357,19 @@ fn shortcuts_have_their_modifiers_exactly() {
     retype(&mut h, 2, "M");
     press(&mut h, CTRL, Key::E);
     assert_eq!(criterion(&h), ["M"], "Ctrl+E");
+}
+
+/// On a Mac, Control and Command together are the system's (⌃⌘F: full
+/// screen).
+#[test]
+fn a_macs_control_and_command_are_no_shortcut() {
+    let mut h = run(shop_app());
+    h.ctx.set_os(egui::os::OperatingSystem::Mac);
+    let command = M::MAC_CMD | M::COMMAND;
+    press(&mut h, command | M::CTRL, Key::F);
+    assert!(h.state().mode() == Mode::Browse);
+    press(&mut h, command, Key::F);
+    assert!(h.state().mode() == Mode::Find);
 }
 
 /// Ctrl+J with every record found keeps the sort: Show All is greyed.
@@ -542,6 +606,14 @@ fn an_emptied_found_set_is_unsorted() {
     app.omit_record();
     assert!(app.found(o).is_empty());
     assert!(!app.sorted.get(&o).copied().unwrap_or(false));
+    // Omit Multiple too.
+    let mut h = run(shop_app());
+    h.state_mut().sorted.insert(o, true);
+    h.state_mut().ask_omit_multiple();
+    h.run_steps(2);
+    press(&mut h, M::NONE, Key::Enter);
+    assert!(h.state_mut().found(o).is_empty());
+    assert!(!h.state().sorted.get(&o).copied().unwrap_or(false));
 }
 
 /// A copy asked to open once saved: refused by a validation, it is neither

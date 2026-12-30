@@ -249,8 +249,8 @@ pub(crate) struct Controls {
     /// open, and the segment edited (from 0).
     pub(crate) bar: Option<(u64, usize)>,
     /// VIS-77: the slide control whose « Configuration du panneau à
-    /// volets » is open, and the panel shown (from 0).
-    pub(crate) slide: Option<(u64, usize)>,
+    /// volets » is open.
+    pub(crate) slide: Option<u64>,
     /// *Définir…* of a panel's calculation: (object, its dialog).
     panel_calc: Option<(u64, CalcEdit)>,
 }
@@ -440,7 +440,7 @@ impl Designer {
     pub fn open_slide_setup(&mut self) {
         if let Some(id) = self.one_selected(&[kind::SLIDE_CONTROL]) {
             self.open_panel(None, None);
-            self.controls.slide = Some((id, 0));
+            self.controls.slide = Some(id);
         }
     }
 
@@ -522,6 +522,7 @@ impl Designer {
         let Some(last) = panels.last().and_then(|p| self.object(*p)).cloned() else {
             return;
         };
+        let front = self.front_of(c);
         self.touch("slide_panels");
         for _ in panels.len()..n {
             self.add_child(
@@ -545,6 +546,13 @@ impl Designer {
             {
                 o.active_child = panels.first().copied();
             }
+        }
+        // LAY-D6 R3: the front one removed, the new last one shows.
+        let left = self.slide_panels(c);
+        if let (Some(f), Some(&last)) = (front, left.last())
+            && !left.contains(&f)
+        {
+            self.bring_front(c, last);
         }
     }
 
@@ -616,6 +624,14 @@ impl Designer {
                     .filter(|p| !kept.contains(p))
                     .flat_map(|p| subtree(&self.layout, *p))
                     .collect();
+                // LAY-D6 R2: the front tab deleted, the next one shows;
+                // after the last, the first.
+                let front = self.front_of(c);
+                if let Some(i) = old.iter().position(|p| Some(*p) == front)
+                    && let Some(&next) = (old[i..].iter().chain(&old)).find(|p| kept.contains(p))
+                {
+                    self.fronts.insert(c, next);
+                }
                 self.layout.objects.retain(|o| !gone.contains(&o.id));
                 let (w, h) = (d.rect.right - d.rect.left, d.rect.bottom - d.rect.top);
                 let mut ids = Vec::new();
@@ -885,6 +901,7 @@ impl Designer {
                             {
                                 ui.label(format!("{} {file}", t("From:")));
                                 let n = script
+                                    .filter(|_| perf.is_some_and(|s| s.script_source().is_none()))
                                     .and_then(|x| self.extra.scripts.iter().find(|s| s.0 == x))
                                     .map_or("?", |s| s.1.as_str());
                                 ui.label(n);
@@ -1301,15 +1318,18 @@ impl Designer {
     fn slide_panel(&mut self, ctx: &egui::Context, doc: &Doc) {
         use crate::chrome::rgb;
         use crate::wpf::{self, at};
-        let Some((sc, at_)) = self.controls.slide else {
+        let Some(sc) = self.controls.slide else {
             return;
         };
-        let n = self.slide_panels(sc).len();
+        let panels = self.slide_panels(sc);
+        let n = panels.len();
         if n == 0 {
             self.controls.slide = None;
             return;
         }
-        let shown = at_.min(n - 1);
+        let front = self.front_of(sc);
+        let at_front = panels.iter().position(|p| Some(*p) == front);
+        let shown = at_front.unwrap_or(0);
         let mut to = shown;
         let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
         let theme = theme.as_deref();
@@ -1481,9 +1501,12 @@ impl Designer {
                 }
             },
         );
-        if open {
-            self.controls.slide = Some((sc, to));
-        } else {
+        if to != shown
+            && let Some(&p) = self.slide_panels(sc).get(to)
+        {
+            self.bring_front(sc, p);
+        }
+        if !open {
             self.controls.slide = None;
             self.extra.calcs.remove(&(sc, "dot_size"));
         }
@@ -2888,13 +2911,13 @@ mod tests {
         assert_eq!(d.slide_panels(sc).len(), 3);
         assert!(d.controls.button.is_none() && d.controls.tabs.is_none());
         assert!(d.dialog.is_none() && d.parts_ui.is_none());
-        assert_eq!(d.controls.slide, Some((sc, 0)));
+        assert_eq!(d.controls.slide, Some(sc));
         h.run_steps(3);
         h.get_by_label(t("Slide Control Setup"));
         h.get_by_label(t("Next panel")).click();
         h.run_steps(3);
-        assert_eq!(ds_ref(&h).controls.slide, Some((sc, 1)));
         let d = ds_ref(&h);
+        assert_eq!(d.front_of(sc), Some(d.slide_panels(sc)[1]));
         assert!(d.can_slide_setup());
         ds(&mut h).set_slide_panels(sc, 4);
         assert_eq!(ds_ref(&h).slide_panels(sc).len(), 4);

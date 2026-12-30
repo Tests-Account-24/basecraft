@@ -895,11 +895,11 @@ fn in_other_files(doomed: &[(u32, usize, u32)]) -> bool {
 }
 
 impl App {
-    /// Fields of the current layout's table on the layout, in the layout's
+    /// The fields of the layout's own record on the layout, in the layout's
     /// tab order (APP-12 §2.3), then the others in layout order (top to
     /// bottom, left to right): what Find/Replace searches.
     fn layout_fields(&self) -> Vec<u32> {
-        let (Some(d), Some(t)) = (self.doc.as_ref(), self.table()) else {
+        let (Some(d), Some(own)) = (self.doc.as_ref(), self.occ()) else {
             return Vec::new();
         };
         let Some(l) = d.layouts.get(self.layout) else {
@@ -913,7 +913,7 @@ impl App {
                 let (to, f, _) = o.field?;
                 let b = l.absolute(o);
                 let tab = l.tab_order.iter().position(|x| *x == o.id);
-                (d.db.table_of((to & 0xFFF) as u32)?.id == t).then_some((
+                ((to & 0xFFF) as u32 == own.0).then_some((
                     tab.unwrap_or(usize::MAX),
                     b.top,
                     b.left,
@@ -1064,6 +1064,20 @@ impl App {
                 self.m8.lines.push(l);
             }
         }
+    }
+
+    /// The related records made and not committed, by the user or by a
+    /// script that ended: portals show them whatever their filter.
+    pub(crate) fn publish_made(&mut self) {
+        let mut made: Vec<(u32, u32)> = (self.m8.lines.iter())
+            .filter(|l| l.2.is_none())
+            .map(|l| (l.0, l.1))
+            .collect();
+        let Some(d) = self.doc.as_mut() else { return };
+        if let Some(e) = &self.engine {
+            made.extend(e.related_made(&d.db));
+        }
+        d.db.windows.made = made;
     }
 
     /// The related records open with the layout's: table, index, added.
@@ -1258,6 +1272,8 @@ impl App {
         let chain = d.db.chain(t, records).unwrap_or_default();
         let text = if code == engine::TABLES_MISSING {
             crate::external_ui::missing_tables()
+        } else if code == engine::NO_CRITERION {
+            crate::external_ui::no_criterion()
         } else if records.iter().all(own) && in_other_files(&chain) {
             crate::external_ui::chain_denied()
         } else {
@@ -1433,6 +1449,7 @@ impl App {
         let mut pos = self.current.get(&o).copied().unwrap_or(0);
         engine::omit(self.found(o), &mut pos, n)?;
         self.current.insert(o, pos);
+        self.unsort_empty(o);
         Ok(())
     }
 
@@ -3198,7 +3215,15 @@ impl App {
         };
         let mut fields = self.layout_fields();
         if st.current_field {
-            fields = self.focused_own_field().into_iter().collect();
+            // APP-D2 R7: without an active field nothing is searched.
+            if self.focused_field().is_none() {
+                self.messages
+                    .push((String::new(), no_active_field().into()));
+                return;
+            }
+            // ponytail: a related field is not searched.
+            let own = self.focused_own_field();
+            fields.retain(|f| Some(*f) == own);
         }
         let pos = self.current.get(&o).copied().unwrap_or(0);
         let found = self.found(o).clone();
@@ -3233,10 +3258,31 @@ impl App {
             ));
             return;
         }
+        if matches!(act, 1 | 2)
+            && let Some(&r) = target.as_ref().and_then(|h| records.get(h.pos))
+            && self.open_elsewhere(t0, r)
+        {
+            return;
+        }
+        // APP-D2 R14: Replace All leaves the records another window has open.
+        let held = match act {
+            3 => self.held_elsewhere(t0, &records),
+            _ => Vec::new(),
+        };
         let Some(d) = self.doc.as_mut() else { return };
         let db = &mut d.db;
         if act == 3 {
-            let n = engine::replace::replace_all(db, t0, &records, &fields, &st.q);
+            let free: Vec<usize> = (records.iter().copied())
+                .filter(|r| !held.contains(r))
+                .collect();
+            let hits = engine::replace::hits(db, t0, &held, &fields, &st.q);
+            let locked: std::collections::BTreeSet<usize> = hits.iter().map(|h| h.pos).collect();
+            let fixed = engine::replace::prohibited_hits(db, t0, &free, &fields, &st.q);
+            let n = engine::replace::replace_all(db, t0, &free, &fields, &st.q);
+            if !locked.is_empty() || fixed > 0 {
+                let msg = replace_all_skipped(locked.len(), fixed);
+                self.messages.push((String::new(), msg));
+            }
             self.dirty |= n > 0;
             st.status = if i18n::french() {
                 format!("{n} occurrence(s) remplacée(s).")
@@ -3328,6 +3374,21 @@ impl App {
                 current,
                 choice,
             } => return self.replace_step_ui(ctx, *field, current, choice),
+            Ask::ReplaceAll {
+                q,
+                current_only,
+                current_field,
+                dir,
+            } => {
+                let st = FindDialog {
+                    q: q.clone(),
+                    current_only: *current_only,
+                    current_field: *current_field,
+                    dir: *dir,
+                    ..FindDialog::new()
+                };
+                confirm_alert(ctx, "step_replace_all", &replace_all_question(&st), "OK")?
+            }
         };
         Some(if yes {
             Answer::Continue
@@ -3468,6 +3529,11 @@ définitivement le contenu de la rubrique \"{name}\"?"
             } else {
                 format!("Replace with: \"{value}\"")
             };
+            // REC-D4 R13: a text or number field only.
+            let numbered = db.zip(st.field).is_none_or(|(d, (to, f))| {
+                let t = d.table_of(to).map_or(0, |t| t.id);
+                engine::replace::takes_serials(d, t, f)
+            });
             if wpf::radio(ui, o, 13.0, 89.0, &current, st.kind == 0, true) {
                 st.kind = 0;
             }
@@ -3478,11 +3544,11 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 115.0,
                 t("Replace with serial numbers:"),
                 st.kind == 1,
-                true,
+                numbered,
             ) {
                 st.kind = 1;
             }
-            let serial = st.kind == 1;
+            let serial = st.kind == 1 && numbered;
             let ink = if serial { INK } else { INK_OFF };
             for (y, label, v) in [
                 (139.0, t("Initial value:"), &mut st.initial),
@@ -3594,6 +3660,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
                     return;
                 };
                 let (to, found) = (o.0, self.found(o).clone());
+                let sort: Vec<u32> = self.sort_of(o).iter().map(|k| k.0).collect();
                 let Some(d) = self.doc.as_ref() else { return };
                 let Some(tb) = d.db.table_of(fto).map(|t| t.id) else {
                     return;
@@ -3622,7 +3689,12 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 let auto = st.auto_enter;
                 let replace = |db: &mut engine::Database| {
                     let f = (fto, engine::rep_key(field, st.rep));
-                    engine::replace::replace_from_layout(db, to, &records, f, &with, auto)
+                    let found = engine::FoundSet {
+                        table: db.table_of(to).map_or(0, |t| t.id),
+                        records: &found,
+                        sort: &sort,
+                    };
+                    engine::replace::replace_from_layout(db, to, found, &records, f, &with, auto)
                 };
                 let mut done = Ok(0);
                 if fmp12::graph::external_source(tb).is_some() {
@@ -4973,6 +5045,29 @@ pub(crate) fn save_bytes(
     true
 }
 
+/// APP-D2 R7: « Current field » with no active field (905).
+fn no_active_field() -> &'static str {
+    if i18n::french() {
+        "L'option Rechercher et remplacer “Rubrique active” requiert la sélection d'une rubrique."
+    } else {
+        "The Find/Replace option “Current field” requires a field to be selected."
+    }
+}
+
+/// APP-D2 R19: what Replace All left alone, `records` in use elsewhere and
+/// matches in `fields` that cannot be modified. 🔸 The English text.
+fn replace_all_skipped(records: usize, fields: usize) -> String {
+    if i18n::french() {
+        format!(
+            "Certaines rubriques et/ou certains enregistrements n'ont pu être modifiés, car ils étaient utilisés par d'autres personnes, ils n'étaient pas modifiables ou vos autorisations d'accès ne vous permettent pas de les changer.\n\n{records} enregistrements ont été ignorés.\n{fields} rubriques ont été ignorées."
+        )
+    } else {
+        format!(
+            "Some fields and/or records could not be changed because they were in use by others, were not modifiable, or your access privileges do not allow you to change them.\n\n{records} records were skipped.\n{fields} fields were skipped."
+        )
+    }
+}
+
 /// APP-12 v1.1 §2.5: the Replace All question, its options line repeating
 /// the dialog's choices (search within, across, the layout, the
 /// direction). 🔸 Only the defaults and the French text were seen.
@@ -5011,6 +5106,9 @@ fn replace_all_question(st: &FindDialog) -> String {
         )
     }
 }
+
+#[cfg(test)]
+mod u02_tests;
 
 #[cfg(test)]
 mod tests {

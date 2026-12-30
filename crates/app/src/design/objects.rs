@@ -1389,6 +1389,7 @@ impl Designer {
         if let Some(x) = self.object_mut(p) {
             x.popover = Some(b);
         }
+        self.place_inside(b);
         // APP-09 v1.1 §2.5: the button selected, its setup panel open.
         self.sel = [b].into();
         self.open_panel(Some(b), None);
@@ -1426,7 +1427,7 @@ impl Designer {
         self.sel = [sc].into();
         // VIS-77: its setup panel opens at once.
         self.open_panel(None, None);
-        self.controls.slide = Some((sc, 0));
+        self.controls.slide = Some(sc);
     }
 
     /// Insert › Button Bar: three segments without actions (Button Setup
@@ -1544,7 +1545,7 @@ impl Designer {
 
     /// Whether Layout mode shows `o`: on a front tab, in no hidden popover.
     pub(super) fn shown(&self, l: &ly::Layout, o: &LayoutObject) -> bool {
-        super::visible(l, o) && !self.in_hidden_popover(l, o)
+        super::visible(l, &self.fronts, o) && !self.in_hidden_popover(l, o)
     }
 
     /// §2.10 (B32): a click at `p` on the × of the popover there hides it;
@@ -2748,7 +2749,11 @@ impl Designer {
                 ui.horizontal(|ui| {
                     ui.label(super::controls_ui::t("Panels"));
                     crate::chrome::named(
-                        ui.add(egui::DragValue::new(&mut n).range(1..=20)),
+                        ui.add(
+                            egui::DragValue::new(&mut n)
+                                .range(1..=20)
+                                .clamp_existing_to_range(false),
+                        ),
                         super::controls_ui::t("Panels"),
                     );
                 });
@@ -2772,6 +2777,7 @@ impl Designer {
                             ui.add(
                                 egui::DragValue::new(&mut size)
                                     .range(2.0..=40.0)
+                                    .clamp_existing_to_range(false)
                                     .suffix(" pt"),
                             ),
                             tr("Navigation dot size"),
@@ -2919,6 +2925,7 @@ impl Designer {
                     .objects
                     .iter_mut()
                     .filter(|x| ids.contains(&x.id))
+                    .filter(|x| x.kind == kind::FIELD && x.format.is_none())
                 {
                     x.format = Some(Format::new_default());
                 }
@@ -2935,7 +2942,8 @@ impl Designer {
                 .iter_mut()
                 .filter(|x| ids.contains(&x.id) && x.kind == kind::FIELD)
             {
-                x.format = Some(f.clone());
+                let own = x.format.get_or_insert_with(Format::new_default);
+                take_changes(own, &before, &f);
             }
         }
     }
@@ -3079,7 +3087,11 @@ impl Designer {
         ui.horizontal(|ui| {
             ui.label(tr("Icon size"));
             crate::chrome::named(
-                ui.add(egui::DragValue::new(&mut i.size).range(4..=256)),
+                ui.add(
+                    egui::DragValue::new(&mut i.size)
+                        .range(4..=256)
+                        .clamp_existing_to_range(false),
+                ),
                 tr("Icon size"),
             );
         });
@@ -4076,6 +4088,56 @@ impl Designer {
     }
 }
 
+/// Gives `own` the settings that differ between `was` and `now`; its others
+/// stay as they are.
+fn take_changes(own: &mut Format, was: &Format, now: &Format) {
+    macro_rules! take {
+        ($($at:tt)*) => {
+            if was.fmt.$($at)* != now.fmt.$($at)* {
+                own.fmt.$($at)* = now.fmt.$($at)*.clone();
+            }
+        };
+    }
+    take!(number.style);
+    take!(number.decimals);
+    take!(number.hide_zero);
+    take!(number.thousands);
+    take!(number.system_separators);
+    take!(number.thousands_sep);
+    take!(number.decimal_sep);
+    take!(number.negative);
+    take!(number.notation);
+    take!(number.symbol);
+    take!(number.negative_color);
+    take!(number.color);
+    take!(number.true_label);
+    take!(number.false_label);
+    take!(date);
+    take!(date_opts.day_lead);
+    take!(date_opts.month_lead);
+    take!(date_opts.separator);
+    for k in 0..was.fmt.date_opts.elements.len() {
+        take!(date_opts.elements[k]);
+    }
+    for k in 0..was.fmt.date_opts.separators.len() {
+        take!(date_opts.separators[k]);
+    }
+    take!(time.style);
+    take!(time.twelve_hour);
+    take!(time.am);
+    take!(time.pm);
+    take!(time.hour_lead);
+    take!(time.minsec_lead);
+    take!(time.separator);
+    if let (Some(a), Some(b)) = (was.graphic, now.graphic)
+        && a != b
+    {
+        // Each bit is a setting of its own.
+        let changed = a ^ b;
+        own.graphic = Some(own.graphic.unwrap_or(a) & !changed | b & changed);
+    }
+}
+
 /// Number, date, time and graphic formats of a field object (LAY-03 §2.8).
 fn format_editor(ui: &mut egui::Ui, doc: &Doc, f: &mut Format) {
     let loc = &doc.db.locale;
@@ -4098,7 +4160,11 @@ fn format_editor(ui: &mut egui::Ui, doc: &Doc, f: &mut Format) {
                         let mut d = n.decimals.unwrap_or(2);
                         ui.checkbox(&mut on, tr("Fixed number of decimal digits"));
                         crate::chrome::named(
-                            ui.add(egui::DragValue::new(&mut d).range(0..=15)),
+                            ui.add(
+                                egui::DragValue::new(&mut d)
+                                    .range(0..=15)
+                                    .clamp_existing_to_range(false),
+                            ),
                             tr("Decimal places"),
                         );
                         n.decimals = on.then_some(d);
@@ -4306,11 +4372,16 @@ fn format_editor(ui: &mut egui::Ui, doc: &Doc, f: &mut Format) {
     });
     if let Some(g) = f.graphic.as_mut() {
         ui.horizontal(|ui| {
-            // ponytail: the graphic format values are kept and edited as
-            // FileMaker's numbers; their scaling meaning is not decoded.
+            // ponytail: LAY-D4 R3's bits (01 reduce, 02 enlarge, 04
+            // proportions, 08 to 80 the alignment) edited as one number;
+            // check boxes when FileMaker's own settings are drawn.
             ui.label(tr("Graphic format"));
             crate::chrome::named(
-                ui.add(egui::DragValue::new(g).range(0..=7)),
+                ui.add(
+                    egui::DragValue::new(g)
+                        .range(0..=0xFF)
+                        .clamp_existing_to_range(false),
+                ),
                 tr("Graphic format"),
             );
         });
@@ -4346,6 +4417,7 @@ pub(super) fn paint(
     doc: &Doc,
     pictures: &crate::svg::Pictures<'_>,
     l: &Layout,
+    fronts: &BTreeMap<u64, u64>,
     o: &LayoutObject,
     lk: &Look,
     r: Rect,
@@ -4394,9 +4466,11 @@ pub(super) fn paint(
         kind::SLIDE_CONTROL => {
             lk.paint_box(painter, r);
             painter.rect_stroke(r, 0.0, thin, StrokeKind::Inside);
-            let n = l.objects.iter().filter(|x| x.parent == Some(o.id)).count();
             if o.flags & ly::slide::NO_DOTS == 0 {
-                crate::objects::dots(painter, lk, r, n, 0);
+                let front = crate::objects::front_panel(l, o, fronts);
+                let ps = l.objects.iter().filter(|x| x.parent == Some(o.id));
+                let at = ps.clone().position(|p| Some(p.id) == front).unwrap_or(0);
+                crate::objects::dots(painter, lk, r, ps.count(), at);
             }
         }
         kind::BUTTON_BAR => {
@@ -5227,7 +5301,18 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(Default::default(), |ui| {
             let p = ui.ctx().layer_painter(egui::LayerId::background());
-            assert!(paint(&p, &d, &[], l, &o, &Look::default(), r, 0, 0));
+            assert!(paint(
+                &p,
+                &d,
+                &[],
+                l,
+                &BTreeMap::new(),
+                &o,
+                &Look::default(),
+                r,
+                0,
+                0
+            ));
         });
         out.textures_delta.clear();
         let text = out

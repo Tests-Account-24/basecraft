@@ -756,6 +756,7 @@ fn field_steps() {
     let (_, o) = go(&mut h, steps);
     assert_eq!(o.result.to_text(), "Paris");
     // Insert from Index: the user picks a value of the field's index.
+    with_fields(&mut h);
     let mut e = Engine::new(vec![script(
         1,
         vec![rawf(sid::INSERT_FROM_INDEX, NAME, &[], 0x1000)],

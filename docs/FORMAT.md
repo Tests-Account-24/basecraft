@@ -254,7 +254,7 @@ Every catalog follows the same pattern:
 | `[T].[8]` | values of the table's global fields, keyed like a record's (§13) | ✅ |
 | `[T].[5].[R].[F]` | long value of field F: key 0 = sizes, keys 1…n = chunks (§13) | ✅ |
 | `[T].[13]` | set of record ids (§13) | ✅ |
-| `[TO].[7]` | per-table-occurrence record list cache (`D0 hi lo` element, §13) | 🔍 |
+| `[TO].[7]` | per-table-occurrence record list (`D0 hi lo` element): the records last found, their sort order, the current one (§13) | ✅ read |
 | `[node].[16]` | long name split over keys 1…n when it does not fit inline | ✅ |
 
 ## 5. Field definitions ✅
@@ -504,7 +504,8 @@ value list (length-prefixed, empty if none: a custom order), order byte
 **Find requests**: `[6].[6]` key 0 = count (`01 02`); request *r* is
 `[6].[6].[r]`, with key 0 (empty, op `00 00`) when it omits, and one
 byte-string key per criterion: `00 | TO ref | 01 field` → criterion text.
-`[6].[5]` holds a value not decoded (`01`, `00000006`).
+`[6].[5]` is the set of the requests' numbers, in the form of a record
+set: one request is an empty key `01`, two are key 0 = `00000006`.
 
 Strings in parameter key 1 follow the record-value rule (§13): inline
 when one byte per UTF-16 unit and at most 1000 bytes, else in
@@ -519,7 +520,7 @@ More option bits, from steps FileMaker 26 wrote: `0x1` an inline field
 Set Variable, Show Custom Dialog), `0x8` an inline layout, `0x2` set by
 FileMaker 26 on every Go to Layout (older templates: `0x8` alone).
 Show Custom Dialog writes the commit flag `[131 + i]` k3 only for the
-buttons it has. A new Perform Find writes `[6].[5]` key 0 = `00000006`.
+buttons it has.
 
 ### Writing (`fmp12::scripts_save`) ✅ (existing scripts)
 
@@ -860,10 +861,15 @@ or order as stored, the format from the extension, the character set
 converted (Windows, DOS and Mac read and written as Latin-1).
 
 The path list ([128] key 130, `script::files::decode_path_list`): a u32
-count, then per path a u8-prefixed kind (`file`; empty for a variable
-such as `$path`) and a u16-prefixed path (`out.txt`): only the two
-strings are XOR 0x5A, the counts are plain (FileMaker 26 writes
-`00000001 04 <file> 0005 <a.txt>` for `file:a.txt`). FileMaker writes
+count, then per path a kind (`file`; empty for a variable such as `$path`)
+after its length, the folder and the file name, each after its number of
+characters. In the folder U+E000 stands for `/` and U+E001 for `..`. The
+three texts are SCSU, XOR 0x5A, the counts are plain (FileMaker 26 writes
+`00000001 04 <file> 00 05 <a.txt>` for `file:a.txt`, and folder
+`<E001><E000>ds<E000>` for `file:../ds/dsx.fmp12`). 🔸 From 128 characters
+a count takes 2 bytes, `8000` + the number. BaseCraft 0.1.4 and earlier
+wrote the folder in the name, in UTF-8 after a 2-byte length: still read.
+FileMaker writes
 key 130 with a one-byte key (`06 82 len`): spelled `0E 00 02` (the 2-byte
 form of key 134) the export shows an empty path list.
 
@@ -1288,9 +1294,9 @@ such a file (`<<TO::Field>>` there) and FileMaker's display.
   | 70–149 | custom date texts: before the first element, between, after (5 × 16 bytes) |
   | 150–151 | time options: `0x1` hours, `0x2` minutes, `0x4` seconds, `0x8` the system's format (shown as entered; FileMaker's default `0x8F`), `0x80` formatted. Custom times are 12-hour with the AM/PM texts; minutes without hours count from midnight; seconds take the number format's fixed decimals |
   | 152, 153, 154 | time numeral style; hour style and minutes/seconds style: 0 none, 1 leading zero, 2 leading space |
-  | 156–157 | time separator |
+  | 156–157 | time separator (BaseCraft up to 0.1.4 wrote `:` one byte early, `00 3A` at 155–156 followed by `00` or `3A`: read as `:`) |
   | 158–173, 174–189, 190–205 | AM, PM and 24-hour suffix texts |
-  | 210–211 | container (graphic) format (🔍 values 0–7, FileMaker's default 5; scaling not decoded) |
+  | 210–211 | container (graphic) format, bits: `0x1` reduce, `0x2` enlarge, `0x4` keep the proportions, `0x8` / `0x20` left / right (neither: centred), `0x10` / `0x80` top / bottom (neither: centred); FileMaker's default 5 |
 
   Timestamps take the date format only with a custom time format.
 
@@ -1334,8 +1340,17 @@ such a file (`<<TO::Field>>` there) and FileMaker's display.
   `a69_url.svg` is used by two buttons of one group and counts 1); the
   writer changes it by the change in uses since the file was opened (at
   least 1 while one object uses it, 0 when none does: the entry stays).
-* `[4].[5].[L].[13]` holds a second copy of parts, objects and indexes
-  (meaning not settled; left as is).
+* `[4].[5].[L].[13]` is the layout's Table view, a layout of its own:
+  parts, objects and indexes as above (`Layout::table`; read, never
+  written). Its header part (type 1) is the column headings, its body
+  (type 4) one row, each as high as it shows. Each column is a field
+  object as wide as the column, from left to right; the object without a
+  field (0, 0), 16 points wide, is the « + » column. Two bits of a
+  column's flags (field 3) come from « Modify Table View »: `0x1000` when
+  the column is hidden (it keeps its bounds, and the next one starts where
+  it does), `0x2000` when it was added there, its field not being on the
+  form. Found by widening, hiding and adding a column in FileMaker Pro
+  26.0.1 (macOS) and comparing the files before and after.
 * `[4].[1].[7].[L]` repeats the layout's name (key 16) and a message whose
   field 2 is its table occurrence (field 3 the menu set); keys 240 and
   241 repeat the layout's (below), key 48 = number of layout script
@@ -1394,8 +1409,8 @@ agree). `fmp12::layouts::setup`.
   OnLayoutKeystroke, OnLayoutEnter, OnLayoutExit, OnLayoutSizeChange,
   OnModeEnter, OnModeExit, OnViewChange, OnGestureTap,
   OnExternalCommandReceived; Preview is greyed out for OnRecordLoad.
-* Not decoded: Table View Properties (grid, parts, column headers, row
-  height; the XML `<GridStyle>` and `<TableView>`), "Reset Quick Find".
+* Not decoded: Table View Properties (grid, parts, column headers, custom
+  row height; the XML `<GridStyle>` and `<TableView>`), "Reset Quick Find".
 
 ### Charts (`fmp12::charts`) ✅ read, 🔸 edited
 
@@ -1647,7 +1662,9 @@ CSS (local reference only, never copied here).
   `[23]` = manifest metadata as protobuf of string pairs (chart palette,
   layout-builder constants, named-style display names):
   repeated 1 = `{1: group, repeated 2: {1: key, 2: value}}`, the display
-  names in the group `namedstyles`.
+  names in the group `namedstyles`; `kVerticalFieldSpacing` in the group
+  `layoutbuilder` = the points between two fields added one under the other
+  (2 in Enlightened, 4 in Enlightened Touch).
 * `[4].[5].[L]` key 11 = `01 n`: the layout uses theme *n*.
 * `[25].[5].[id]`: font catalog, ids from 128. Key 16 = family
   ("arial,sans-serif", "Helvetica Neue"), key 3 = face name ("HelveticaNeue-Bold").
@@ -2112,12 +2129,40 @@ nothing in the file tells the formats of those values: it is read as en-US.
 * `[T].[13]` = the set of live record ids, in the **id-set** form below.
 * `[3].[16].[5].[T]` key 251 (u32) grows when the table's records change,
   about once per transaction or session (1→2→3→4, then +39 for 38 new
-  records). BaseCraft adds 1 per save.
-* `[TO].[7]` (TO element `D0 hi lo`): key 0 `01 02`; `.[1]` key 3 = last
-  record id again, an empty node `.[1].[80 0B 80 02 + u32 counter 251]`,
-  key FF empty; `.[2]` key 3 `01 00`. FileMaker refreshes it itself: a file
-  whose cache is stale opens with the right records and FileMaker rewrites
-  it on the next change. BaseCraft leaves it alone.
+  records). BaseCraft adds 1 per save, more where a list below is ahead.
+* `[TO].[7]` (TO element `D0 hi lo`): what the occurrence last showed. Key 0
+  `01 02`; in `.[1]`:
+  * `.[5]` = the ids of the records found, in the **id-set** form below; no
+    key when every record showed;
+  * key 2 = 1 when they were sorted, 2 when a value of the sort changed
+    since ("Semi-sorted"), 0 or absent when not;
+  * key 3 = the id of the current record, written as in `[T]` key 0
+    (`01 00` or `FF`: none);
+  * key 10 = the last sort order, a u32 count then entries as in the Sort
+    Records step; it stays once the records are unsorted. The count's second
+    byte holds the dialog's check boxes: `01` "Keep records in sorted order"
+    off, `02` "sort blank records last" on;
+  * `.[8]` = the order of the sorted records 🔍;
+  * key 255, empty, when every record showed; no id and no key 255: none did;
+  * `.[254]` key T (u32) = the table's change counter (key 251 above) when
+    the list was written. The two are equal in thirteen files saved by
+    FileMaker Pro 26, also after a record was added, changed or deleted; in
+    one of FileMaker Pro 17 the list's is one ahead.
+
+  `.[2]` (key 3 `01 00`) looks like the same for Find mode's requests 🔍.
+
+  Seen in FileMaker Pro 26.0.1 on a Mac: it opens a file on this list, an old
+  one too (a record another program added since is hidden until Show All
+  Records). It rewrites the list only when something else in the file changed.
+
+  BaseCraft opens a file on the list as well (`fmp12::graph::record_lists`,
+  sorting again by key 10 once a window shows the occurrence), but does not
+  write it, except that an occurrence given another table loses it. So it
+  shows only the records found while the table is as FileMaker left it, and
+  every record once the table's change counter is ahead of the list's. As a
+  list can be ahead, a save by BaseCraft raises the table's counter past
+  those of all its lists. The sort order and the current record hide nothing,
+  and are followed either way.
 
 **Id sets** (REC-01 v1.2 §2.3, REC-03a §2.2; also the postings of an
 index): any number of entries, in key order, never overlapping. Each is

@@ -397,6 +397,9 @@ pub struct Theme {
     /// The named styles' displayed names, by style key (LAY-04 v1.6
     /// §2.11: the name shown is the theme's, 5.4 of an object a copy).
     pub names: BTreeMap<String, String>,
+    /// The points between two fields one under the other
+    /// ([`fmstore::themes::field_spacing`]; 0 for BaseCraft's own themes).
+    pub field_spacing: f64,
 }
 
 /// Layout `l`'s theme with the style changes and names the layout holds
@@ -597,6 +600,7 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
                 styles,
                 names,
                 fonts: fonts.clone(),
+                field_spacing: fmstore::themes::field_spacing(&blob(23)).unwrap_or(0.0),
                 ..t
             }
         })

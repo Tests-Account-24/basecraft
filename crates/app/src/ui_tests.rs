@@ -2877,6 +2877,52 @@ fn print_setup_dialog() {
     assert!(setup(&h).landscape);
 }
 
+/// A file that stores no page setup prints on the usual paper of the
+/// computer's region, which Print Setup shows; one that stores its own
+/// keeps it.
+#[test]
+fn a_file_without_a_page_setup_has_the_regions_paper() {
+    use crate::script_ui::PrintChoice;
+    let printed = |file: &[u8]| {
+        let mut app = App::default();
+        app.open("Clients".into(), file.to_vec());
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        clients(&mut h);
+        h.state_mut().open_page_setup();
+        let shown = h.state_mut().steps_ui.page_setup.take().unwrap();
+        h.state_mut().steps_ui.print_dialog = Some(PrintChoice::default());
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        let (path, _) = h.state().steps_ui.printed.clone().expect("printed");
+        let b = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let at = b.windows(9).position(|w| w == b"/MediaBox").unwrap();
+        let page = b[at..].split(|c| *c == b']').next().unwrap();
+        let page = String::from_utf8_lossy(page);
+        format!("{} {}", shown.name(false), page.trim())
+    };
+    let new = shop_app().doc.unwrap().file.bytes().to_vec();
+    let mut a4 = new.clone();
+    let lay = fmstore::update::Layout::default();
+    fmstore::file_options::write_page_setup(&mut a4, (595.0, 842.0), false, lay).unwrap();
+    let letter = "Letter /MediaBox [ 0 0 612 792";
+    let is_a4 = "A4 /MediaBox [ 0 0 595 842";
+    // Not told the region, as every other test here.
+    assert_eq!(printed(&new), is_a4);
+    for (region, usual) in [
+        (Some("US"), letter),
+        (Some("FR"), is_a4),
+        (Some("MX"), letter),
+        (None, is_a4),
+    ] {
+        print::set_region(region);
+        assert_eq!(printed(&new), usual, "{region:?}");
+        assert_eq!(printed(&a4), is_a4, "{region:?}");
+    }
+}
+
 /// PRN-02 v1.5 §2.1b: Print's stored page setup (value `87`, cut in
 /// 1000-byte pieces) is its job's only; Print Setup's becomes the file's,
 /// or fills the dialog, where Annuler leaves the file's alone.
@@ -6874,10 +6920,8 @@ fn report_with_a_script_needs_script_access() {
             def: design::report::ReportDef {
                 to,
                 fields: vec![d],
-                categories: Vec::new(),
-                sort: Vec::new(),
-                header: [0; 3],
                 script: named.then(|| "Print R".to_string()),
+                ..Default::default()
             },
         }));
         assert_eq!(app.error, None);

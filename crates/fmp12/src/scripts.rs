@@ -110,6 +110,8 @@ pub mod opt {
     /// Enter Find/Browse Mode: pause; Perform Find/Sort/Enter Find Mode: restore.
     pub const PAUSE: u32 = 0x100_0000;
     pub const RESTORE: u32 = 0x200_0000;
+    /// The step's data source is in node key `20` (SCR-D8 R18).
+    pub const OTHER_FILE: u32 = 0x10;
     /// Script Debugger: a breakpoint on a script's step, record byte 25
     /// bit `10` (SCR-02 v1.3.1 §2.6.1; 🔸 seen on Go to Record only). No
     /// known step has an option there. In [`Step::breakpoint`](super::Step),
@@ -453,6 +455,20 @@ impl Step {
         }
     }
 
+    /// The data source of the script a step runs, when it is in another
+    /// file: node key `20` (SCH-D6 R8, REC-D5 R5; `01 00` is this file).
+    pub fn script_source(&self) -> Option<u32> {
+        let v = self.raw_params.get(&[], 0x20)?;
+        fmstore::tables::parse_id_value(&v).filter(|&id| id != 0)
+    }
+
+    /// Makes the step name a script of this file, picked by the user:
+    /// no data source any more, nor the option that says there is one.
+    pub fn use_own_script(&mut self) {
+        self.raw_params.kv.remove(&(Vec::new(), 0x20));
+        self.options &= !opt::OTHER_FILE;
+    }
+
     /// The field the step names, with the repetition of bytes 18–19.
     pub fn inline_field(&self) -> Option<FieldRef> {
         let fmstore::scripts::ObjRef::Field(f) = self.reference()? else {
@@ -666,12 +682,12 @@ pub fn find_requests(p: &RawParams) -> Vec<FindRequest> {
     out.into_values().collect()
 }
 
-/// Sort specification (step key `0A`, SCR-15 §2.2): u32 count, then the
-/// stored sort entries, read by `fmstore` (FND-04 §2.9).
+/// Sort specification (step key `0A`, SCR-15 §2.2): u16 options, u16
+/// count (FND-D2 R1), then the stored sort entries, read by `fmstore` (FND-04 §2.9).
 pub(crate) fn sort_spec(b: &[u8]) -> Vec<SortKey> {
     let mut r = b.get(4..).unwrap_or_default();
     let mut out = Vec::new();
-    for _ in 0..be(b.get(..4).unwrap_or_default()) {
+    for _ in 0..be(b.get(2..4).unwrap_or_default()) {
         let Some((e, rest)) = fmstore::scripts::SortEntry::take(r) else {
             break;
         };
