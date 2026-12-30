@@ -1190,6 +1190,11 @@ pub fn recover(source: &str, file: &[u8], opts: &Options) -> Result<(Vec<u8>, Re
     if Header::parse(file).is_err() {
         return fail(lines, AS_IS_FAILED, not_fm, false);
     }
+    // STO-D3 R2: what an older or a later format holds is not known.
+    if let Err(e) = crate::header::check_format(file) {
+        let code = e.format_error().unwrap_or(AS_IS_FAILED);
+        return fail(lines, code, e.alert(source), false);
+    }
     let mut skipped = Skipped::default();
     let (mut m, kept, pages): (Items, Vec<Kept>, usize) = match opts.mode {
         Mode::Logical => match crate::tables::items(file).ok().filter(|_| tree_sound(file)) {
@@ -1254,6 +1259,14 @@ pub fn recover(source: &str, file: &[u8], opts: &Options) -> Result<(Vec<u8>, Re
         raw_file(file, &kept)
     };
     let compacted = raw.is_none();
+    // 🔸 Lost with its page: FileMaker refuses a file without the format
+    // number (STO-D3 R2, 805), so a rebuilt one gets it again. Pages kept
+    // as they are (every option off) take nothing new.
+    let number = ItemKey::value(vec![vec![2], vec![5]]);
+    if compacted && opts.mode != Mode::AsIs && !m.contains_key(&number) {
+        m.insert(ItemKey::marker(vec![vec![2]]), Vec::new());
+        m.insert(number, crate::header::FORMAT.to_be_bytes().to_vec());
+    }
     let Some(out) = raw.or_else(|| compact(file, m)) else {
         return fail(lines, AS_IS_FAILED, not_fm, false);
     };

@@ -373,6 +373,14 @@ const TEXTS: &[(&str, &str)] = &[
         "“{}” ne peut être ouvert car il est endommagé. Utilisez la commande Récupérer pour récupérer le fichier.",
         "“{}” cannot be opened because it is damaged. Use the Recover command to recover the file.",
     ),
+    (
+        "“{}” a été créé par la version {} de FileMaker et ne peut pas être ouvert par cette version. Utilisez la version {} pour afficher ce fichier.",
+        "“{}” was created by version {} of FileMaker and cannot be opened by this version. Use version {} to view this file.",
+    ),
+    (
+        "Le fichier “{}” n'a pu être ouvert car il doit être converti dans cette version de FileMaker Pro.",
+        "“{}” could not be opened because it is in an older format: convert it in FileMaker Pro first.",
+    ),
     // Check Consistency and Recover (STO-06): what they show.
     (
         "Le contrôle de cohérence n'a détecté aucun problème.",

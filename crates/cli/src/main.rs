@@ -115,6 +115,15 @@ impl Doc {
                 .unwrap_or_default();
             return Err(fmstore::session::damaged_alert(&name));
         }
+        // FileMaker calls a file without its format number damaged (STO-D3
+        // R2); an older or a later one is refused below.
+        if !fmp12::ear::is_encrypted(&bytes)
+            && fmstore::header::Header::open(&bytes).is_ok()
+            && fmstore::header::format_number(&bytes).is_none()
+        {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            return Err(fmstore::session::damaged_alert(&name));
+        }
         let file = if fmp12::ear::is_encrypted(&bytes) {
             let pw = encryption_password(path, fmp12::ear::hint(&bytes))?;
             fmp12::File::from_encrypted_bytes(bytes, &pw)
