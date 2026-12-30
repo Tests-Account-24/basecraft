@@ -987,7 +987,7 @@ fn the_current_record_comes_back_into_sight() {
 /// `bytes` whose layout `l` of occurrence `to` keeps a table for Table view
 /// as FileMaker does, as a layout of its own in the layout's node `13`: the
 /// heights of its headings and of a row, a field, a width and its own flags
-/// per column.
+/// per column, and after them the « + », without a field.
 fn with_table(
     mut bytes: Vec<u8>,
     (l, to): (u32, u32),
@@ -1005,7 +1005,7 @@ fn with_table(
     let parts = parts.map(|(kind, top, height)| fl::Part::new(kind, top, height));
     fl::set_parts(&mut bytes, own, &parts, who, s).unwrap();
     let mut left = 0.0;
-    for &(f, width, flags) in columns {
+    for &(f, width, flags) in columns.iter().chain(&[(0, 16.0, 0)]) {
         let b = fl::Bounds {
             top: head,
             left,
@@ -1013,7 +1013,7 @@ fn with_table(
             right: left + width,
         };
         let field = fmstore::scripts::FieldRef {
-            occurrence: to,
+            occurrence: if f == 0 { 0 } else { to },
             field: f,
         };
         let mut column = fl::field_record(b, field, 0, None);
@@ -1030,11 +1030,44 @@ fn with_table(
     let (own, under) = (node(own), [node(l), vec![vec![13]]].concat());
     let items = fmstore::tree::scan_items(&bytes).unwrap();
     let moved = items.into_iter().filter_map(|(mut k, v)| {
-        k.full = [&under[..], k.full.strip_prefix(&own[..])?].concat();
+        let table = k.full.strip_prefix(&own[..])?;
+        // Without what only a layout has: its settings, its theme...
+        let list = table.first().map_or(1, |k| k[0]);
+        let kept = [1, 3, 5, 7, 10, 21].contains(&list);
+        k.full = kept.then(|| [&under[..], table].concat())?;
         Some((k, Some(v)))
     });
+    // FileMaker's have an empty list of names too.
+    let names = fmstore::tree::ItemKey::marker([&under[..], &[vec![8]]].concat());
+    let moved = moved.chain([(names, Some(vec![]))]);
     fmstore::update::commit(&mut bytes, &moved.collect(), s).unwrap();
     bytes
+}
+
+/// A file with two records and `fields` on its layout, and that layout.
+fn on_a_form(fields: impl Fn(Ids) -> Vec<u32>) -> (Vec<u8>, Ids, u32) {
+    let (mut app, i) = big(2, 0);
+    for (f, x) in fields(i).into_iter().zip([0.0, 110.0, 220.0]) {
+        place(&mut app, (i.big.1, f), x);
+    }
+    let (at, d) = (app.layout, app.doc.as_mut().unwrap());
+    d.db.set_values(i.big.0, 0, &[(i.amount, "42".into())]);
+    let l = d.layouts[at].clone();
+    let id = l.id;
+    *d.db.layouts.iter_mut().find(|x| x.id == id).unwrap() = l;
+    crate::design::write_layouts(d).unwrap();
+    (d.db.save(&d.file).unwrap(), i, id)
+}
+
+/// `bytes` opened, its layout `l` in Table view.
+fn opened_on(bytes: Vec<u8>, l: u32) -> Harness<'static, App> {
+    let mut app = App::default();
+    app.open("Big".into(), bytes);
+    let of = &app.doc.as_ref().unwrap().layouts;
+    app.layout = of.iter().position(|x| x.id == l).unwrap();
+    let mut h = shown_as(app, View::Table);
+    h.run_steps(2);
+    h
 }
 
 /// Table view's columns and rows have the order and the sizes the file
@@ -1044,32 +1077,16 @@ fn with_table(
 #[test]
 fn table_view_has_the_files_sizes() {
     use fmstore::layouts::{ADDED_COLUMN, HIDDEN_COLUMN};
-    let (mut app, i) = big(2, 0);
-    place(&mut app, (i.big.1, i.name), 0.0);
-    place(&mut app, (i.big.1, i.amount), 110.0);
-    let (at, d) = (app.layout, app.doc.as_mut().unwrap());
-    d.db.set_values(i.big.0, 0, &[(i.amount, "42".into())]);
-    let l = d.layouts[at].clone();
-    *d.db.layouts.iter_mut().find(|x| x.id == l.id).unwrap() = l.clone();
-    crate::design::write_layouts(d).unwrap();
-    let bytes = d.db.save(&d.file).unwrap();
+    let (bytes, i, l) = on_a_form(|i| vec![i.name, i.amount]);
     let kept = |sum| {
         let columns = [
             (i.amount, 40.0, 0),
             (i.total, 90.0, sum),
             (i.name, 200.0, 0),
         ];
-        with_table(bytes.clone(), (l.id, i.big.1), (30.0, 16.0), &columns)
+        with_table(bytes.clone(), (l, i.big.1), (30.0, 16.0), &columns)
     };
-    let opened = |bytes: Vec<u8>| {
-        let mut app = App::default();
-        app.open("Big".into(), bytes);
-        let of = &app.doc.as_ref().unwrap().layouts;
-        app.layout = of.iter().position(|x| x.id == l.id).unwrap();
-        let mut h = shown_as(app, View::Table);
-        h.run_steps(2);
-        h
-    };
+    let opened = |bytes| opened_on(bytes, l);
     let title = |h: &Harness<'_, App>, n| h.get_by_label(n).rect();
     // From the first row's Amount to its Name, and to the second row.
     let steps = |h: &Harness<'_, App>| {
@@ -1091,7 +1108,7 @@ fn table_view_has_the_files_sizes() {
     assert_eq!(steps(&h), [40.0, 16.0]);
     // The hidden one, once added: in its place, with its width.
     assert!(h.query_by_label("Sum").is_none());
-    h.state_mut().views.added.insert(l.id, vec![i.total]);
+    h.state_mut().views.added.insert(l, vec![i.total]);
     h.run_steps(2);
     let sum = title(&h, "Sum");
     assert_eq!(
@@ -1111,15 +1128,227 @@ fn table_view_has_the_files_sizes() {
     });
     assert_eq!(cut.count(), 0);
 
-    let key = fmstore::tables::key_number(l.id).unwrap();
-    let block = fmstore::tree::ItemKey::value(vec![vec![4], vec![5], key, vec![13], vec![7]]);
-    let mut damaged = kept;
-    fmstore::update::put(&mut damaged, block, vec![0xFF; 3], Default::default()).unwrap();
-    let h = opened(damaged);
+    let h = opened(in_table(kept, l, &[7], vec![0xFF; 3]));
     let (name, amount) = (title(&h, "Name"), title(&h, "Amount"));
     assert_eq!(name.size(), egui::vec2(120.0, 25.0));
     assert_eq!((amount.left(), amount.width()), (name.right(), 75.0));
     assert_eq!(steps(&h), [-120.0, 22.0]);
+}
+
+/// `bytes` with `value` at `key` in the table kept for layout `l`.
+fn in_table(mut bytes: Vec<u8>, l: u32, key: &[u8], value: Vec<u8>) -> Vec<u8> {
+    let node = [vec![4], vec![5], fmstore::tables::key_number(l).unwrap()];
+    let key = key.iter().map(|k| vec![*k]);
+    let key = node.into_iter().chain([vec![13]]).chain(key).collect();
+    let key = fmstore::tree::ItemKey::value(key);
+    fmstore::update::put(&mut bytes, key, value, Default::default()).unwrap();
+    bytes
+}
+
+/// A form of Name, Amount and Sum, the file keeping a table of them.
+fn tabled() -> (Vec<u8>, Ids, u32) {
+    let (bytes, i, l) = on_a_form(|i| vec![i.name, i.amount, i.total]);
+    let columns = [(i.name, 100.0, 0), (i.amount, 60.0, 0), (i.total, 80.0, 0)];
+    let bytes = with_table(bytes, (l, i.big.1), (30.0, 16.0), &columns);
+    (bytes, i, l)
+}
+
+/// The columns on screen, from left to right, and their widths.
+fn columns(h: &Harness<'_, App>) -> Vec<(&'static str, f32)> {
+    let rect = |n| Some((n, h.query_by_label(n)?.rect()));
+    let mut all: Vec<_> = ["Name", "Amount", "Sum"]
+        .into_iter()
+        .filter_map(rect)
+        .collect();
+    all.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+    all.into_iter().map(|(n, r)| (n, r.width())).collect()
+}
+
+/// Makes Name 40 wider, puts Sum in front of it and hides Amount, as the
+/// mouse does; the columns then.
+fn change_columns(h: &mut Harness<'_, App>) -> Vec<(&'static str, f32)> {
+    use crate::design_kittests::drag_with;
+    let rect = |h: &Harness<'_, App>, n| h.get_by_label(n).rect();
+    let edge = rect(h, "Name").right_center();
+    let to = edge + egui::vec2(40.0, 0.0);
+    drag_with(h, edge, to, egui::Modifiers::NONE);
+    let (sum, name) = (rect(h, "Sum").center(), rect(h, "Name").left_center());
+    let to = name + egui::vec2(5.0, 0.0);
+    drag_with(h, sum, to, egui::Modifiers::NONE);
+    h.get_by_label("Amount").click_secondary();
+    h.run_steps(2);
+    h.get_by_label(views::tv("Hide Field")).click();
+    h.run_steps(2);
+    columns(h)
+}
+
+/// Whether layout `l` says that its table has an order of its own.
+fn own_order(h: &Harness<'_, App>, l: u32) -> bool {
+    let all = &h.state().doc.as_ref().unwrap().layouts;
+    let l = all.iter().find(|x| x.id == l).unwrap();
+    l.options & fmp12::layouts::setup::TABLE_ORDER != 0
+}
+
+/// The bytes Save writes.
+fn saved(h: &Harness<'_, App>) -> Vec<u8> {
+    crate::saved_bytes(h.state().doc.as_ref().unwrap(), None).unwrap()
+}
+
+/// A column widened, moved or hidden in Table view is so in the file, which
+/// opens with it; shown again, it is in its place, with its width.
+#[test]
+fn table_view_keeps_its_columns() {
+    let (bytes, _, l) = tabled();
+    let mut h = opened_on(bytes, l);
+    let was = [("Name", 100.0), ("Amount", 60.0), ("Sum", 80.0)];
+    assert_eq!(columns(&h), was);
+    // A press on an edge changes nothing.
+    let edge = h.get_by_label("Name").rect().right_center();
+    crate::design_kittests::click_at(&mut h, edge);
+    assert!(!h.state().dirty);
+    // Their order is marked as the table's own once one is moved.
+    let to = edge + egui::vec2(10.0, 0.0);
+    crate::design_kittests::drag_with(&mut h, edge, to, egui::Modifiers::NONE);
+    assert!(h.state().dirty && !own_order(&h, l));
+    let now = [("Sum", 80.0), ("Name", 150.0)];
+    assert_eq!(change_columns(&mut h), now);
+    let mut h = opened_on(saved(&h), l);
+    assert_eq!(columns(&h), now);
+    assert!(own_order(&h, l));
+    h.get_by_label("Name").click_secondary();
+    h.run_steps(2);
+    h.get_by_label(views::tv("Add Field")).click();
+    h.run_steps(2);
+    h.get_by_label("Amount").click();
+    h.run_steps(2);
+    let now = [("Sum", 80.0), ("Name", 150.0), ("Amount", 60.0)];
+    assert_eq!(columns(&h), now);
+    let h = opened_on(saved(&h), l);
+    assert_eq!(columns(&h), now);
+}
+
+/// Layout mode, with changes made before Table view's to undo, keeps the
+/// columns as Table view left them.
+#[test]
+fn layout_mode_keeps_table_views_columns() {
+    let (bytes, _, l) = tabled();
+    let mut h = opened_on(bytes, l);
+    let edit = |h: &mut Harness<'_, App>, change: fn(&mut design::Designer)| {
+        let a = h.state_mut();
+        a.enter_layout();
+        let (ds, d) = (a.designer.as_mut().unwrap(), a.doc.as_mut().unwrap());
+        change(ds);
+        ds.apply(d);
+        a.dirty = true;
+        a.finish_layout(design::Then::Exit);
+        h.run_steps(3);
+    };
+    edit(&mut h, |ds| ds.add_part(part::FOOTER, None));
+    let parts = |h: &Harness<'_, App>| {
+        h.state().doc.as_ref().unwrap().layouts[h.state().layout]
+            .parts
+            .len()
+    };
+    assert_eq!(parts(&h), 2);
+    let now = change_columns(&mut h);
+    edit(&mut h, |ds| ds.undo());
+    assert_eq!((parts(&h), columns(&h)), (1, now.clone()));
+    let h = opened_on(saved(&h), l);
+    assert!(columns(&h) == now && own_order(&h, l));
+}
+
+/// Where the file cannot keep them, the columns are as the user puts them
+/// until it closes, and nothing in the file changes: a layout without a
+/// table, a table of a form BaseCraft does not know, a read-only file, an
+/// account that may not change layouts.
+#[test]
+fn columns_the_file_does_not_keep() {
+    let (plain, ..) = on_a_form(|i| vec![i.name, i.amount, i.total]);
+    let (bytes, _, l) = tabled();
+    let unknown = in_table(bytes.clone(), l, &[9], vec![1]);
+    type Change = fn(&mut App);
+    let cases: [(Vec<u8>, Change); 4] = [
+        (plain, |_| {}),
+        (unknown, |_| {}),
+        (bytes.clone(), |a| {
+            a.doc.as_mut().unwrap().db.access.read_only = true
+        }),
+        (bytes, |a| crate::ui_tests::restrict(a, |_| {})),
+    ];
+    for (n, (bytes, change)) in cases.into_iter().enumerate() {
+        let mut h = opened_on(bytes, l);
+        change(h.state_mut());
+        h.run_steps(2);
+        let was = saved(&h);
+        let widths = columns(&h);
+        let width = |n| widths.iter().find(|c| c.0 == n).unwrap().1;
+        let now = [("Sum", width("Sum")), ("Name", width("Name") + 40.0)];
+        assert_eq!(change_columns(&mut h), now, "case {n}");
+        assert!(!h.state().dirty && saved(&h) == was, "case {n}");
+    }
+}
+
+/// The table in the file has the columns given, its lists in step with
+/// them as FileMaker writes them, and the rest as it was: with the columns
+/// it had, it is the same again. One BaseCraft does not know stays as it is.
+#[test]
+fn a_tables_columns_in_the_file() {
+    use fmstore::layouts as fl;
+    use fmstore::tree::{ItemKey, ItemKind};
+    let (bytes, i, l) = tabled();
+    let who = fmstore::tables::Author {
+        user: "User",
+        account: "Admin",
+    };
+    let set = |bytes: &[u8], columns: &[fl::TableColumn]| {
+        let mut out = bytes.to_vec();
+        fl::set_table_columns(&mut out, l, columns, who, Default::default()).unwrap();
+        out
+    };
+    let key = |n| fmstore::tables::key_number(n).unwrap();
+    let layout = [vec![4], vec![5], key(l)];
+    // The table's items, or the others but the layout's last change (`FC`,
+    // how often, `FC01` and `FC02`, by whom).
+    let items = |bytes: &[u8], table: bool| -> BTreeMap<ItemKey, Vec<u8>> {
+        let list = |k: &ItemKey| Some(k.full.strip_prefix(&layout[..])?.first()?[0]);
+        let all = fmstore::tree::scan_items(bytes).unwrap().into_iter();
+        let all = all.filter(|(k, _)| (list(k) == Some(13)) == table);
+        all.filter(|(k, _)| list(k) != Some(0xFC)).collect()
+    };
+    let was = fl::table_columns(&bytes, l).unwrap().unwrap();
+    let mut now = vec![was[2], was[0], was[1]];
+    now[1].width = 140.0;
+    now[2].hidden = true;
+    let changed = set(&bytes, &now);
+    assert_eq!(fl::table_columns(&changed, l).unwrap(), Some(now));
+    // Where each column starts: Sum, Name, then the « + », Amount being the
+    // third in the stacking order.
+    let table = items(&changed, true);
+    let list = |n: u8| {
+        let of = table.iter().filter(|(k, _)| k.kind == ItemKind::Value);
+        let of = of.filter(move |(k, _)| k.full[4] == [n]);
+        of.map(|(k, v)| (k.full[5..].to_vec(), v.clone()))
+    };
+    let starts: Vec<_> = list(10).map(|(k, _)| k[0].clone()).collect();
+    let start = |left: u16, n: u16| [30, left, n].map(u16::to_be_bytes).concat();
+    assert_eq!(starts, [start(0, 0), start(80, 1), start(220, 3)]);
+    let tabs: Vec<_> = list(21).map(|(_, v)| v).collect();
+    let spatial: Vec<_> = list(10).map(|(_, v)| v).collect();
+    assert_eq!((tabs.len(), &tabs), (3, &spatial));
+    let fields: Vec<_> = list(1).map(|(k, _)| k[1].clone()).collect();
+    assert_eq!(fields, [key(0), key(i.name), key(i.total)]);
+    assert!(items(&changed, false) == items(&bytes, false));
+    assert!(items(&set(&changed, &was), true) == items(&bytes, true));
+
+    for odd in [
+        in_table(bytes.clone(), l, &[7], vec![0xFF; 3]),
+        in_table(bytes, l, &[9], vec![1]),
+    ] {
+        assert_eq!(fl::table_columns(&odd, l).unwrap(), None);
+        let mut hide = was.clone();
+        hide[0].hidden = true;
+        assert!(set(&odd, &hide) == odd);
+    }
 }
 
 /// Table view's headings stay in place while the rows scroll under them:
