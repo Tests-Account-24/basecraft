@@ -2,6 +2,8 @@
 //! four names from a text calculation, four values from a stored number
 //! calculation, one per line (CHT-02 §2.7, CAL-02 §2.4).
 
+#![allow(clippy::unwrap_used)]
+
 use engine::Database;
 use fmp12::File;
 use fmp12::schema::DataType;
