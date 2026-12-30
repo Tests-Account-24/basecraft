@@ -381,9 +381,14 @@ impl App {
         self.layout = cur
             .and_then(|id| d.layouts.iter().position(|l| l.id == id))
             .unwrap_or(self.layout.min(n.saturating_sub(1)));
-        if let Some(ds) = self.designer.take() {
+        if let Some(mut ds) = self.designer.take() {
+            let (id, fronts) = (ds.layout.id, std::mem::take(&mut ds.fronts));
             let h = ds.into_history();
-            self.designer = Some(design::Designer::new(d, self.layout).with_history(Some(h)));
+            let mut ds = design::Designer::new(d, self.layout).with_history(Some(h));
+            if ds.layout.id == id {
+                ds.fronts = fronts;
+            }
+            self.designer = Some(ds);
         }
         self.dirty = true;
         Ok(select)

@@ -1389,6 +1389,7 @@ impl Designer {
         if let Some(x) = self.object_mut(p) {
             x.popover = Some(b);
         }
+        self.place_inside(b);
         // APP-09 v1.1 §2.5: the button selected, its setup panel open.
         self.sel = [b].into();
         self.open_panel(Some(b), None);
@@ -1426,7 +1427,7 @@ impl Designer {
         self.sel = [sc].into();
         // VIS-77: its setup panel opens at once.
         self.open_panel(None, None);
-        self.controls.slide = Some((sc, 0));
+        self.controls.slide = Some(sc);
     }
 
     /// Insert › Button Bar: three segments without actions (Button Setup
@@ -1544,7 +1545,7 @@ impl Designer {
 
     /// Whether Layout mode shows `o`: on a front tab, in no hidden popover.
     pub(super) fn shown(&self, l: &ly::Layout, o: &LayoutObject) -> bool {
-        super::visible(l, o) && !self.in_hidden_popover(l, o)
+        super::visible(l, &self.fronts, o) && !self.in_hidden_popover(l, o)
     }
 
     /// §2.10 (B32): a click at `p` on the × of the popover there hides it;
@@ -4346,6 +4347,7 @@ pub(super) fn paint(
     doc: &Doc,
     pictures: &crate::svg::Pictures<'_>,
     l: &Layout,
+    fronts: &BTreeMap<u64, u64>,
     o: &LayoutObject,
     lk: &Look,
     r: Rect,
@@ -4394,9 +4396,11 @@ pub(super) fn paint(
         kind::SLIDE_CONTROL => {
             lk.paint_box(painter, r);
             painter.rect_stroke(r, 0.0, thin, StrokeKind::Inside);
-            let n = l.objects.iter().filter(|x| x.parent == Some(o.id)).count();
             if o.flags & ly::slide::NO_DOTS == 0 {
-                crate::objects::dots(painter, lk, r, n, 0);
+                let front = crate::objects::front_panel(l, o, fronts);
+                let ps = l.objects.iter().filter(|x| x.parent == Some(o.id));
+                let at = ps.clone().position(|p| Some(p.id) == front).unwrap_or(0);
+                crate::objects::dots(painter, lk, r, ps.count(), at);
             }
         }
         kind::BUTTON_BAR => {
@@ -5227,7 +5231,18 @@ pub(crate) mod tests {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(Default::default(), |ui| {
             let p = ui.ctx().layer_painter(egui::LayerId::background());
-            assert!(paint(&p, &d, &[], l, &o, &Look::default(), r, 0, 0));
+            assert!(paint(
+                &p,
+                &d,
+                &[],
+                l,
+                &BTreeMap::new(),
+                &o,
+                &Look::default(),
+                r,
+                0,
+                0
+            ));
         });
         out.textures_delta.clear();
         let text = out
