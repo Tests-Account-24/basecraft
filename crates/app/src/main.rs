@@ -2841,6 +2841,19 @@ impl App {
         }
     }
 
+    /// The window has the row `of` in sight ([`windows::Row`]): gives the
+    /// one it had. A click on a row counts, which does not scroll: the row
+    /// drawn in this frame was the one before.
+    fn row_in_sight(&self, ctx: &egui::Context, of: windows::RowOf) -> Option<windows::RowOf> {
+        let id = windows::body_scroll_id(self.wins.file, &self.front_name()).with("row");
+        windows::Row::take(ctx);
+        ctx.data_mut(|d| {
+            let last = d.get_temp(id);
+            d.insert_temp(id, of);
+            last
+        })
+    }
+
     /// The first field of the current layout's tab order, 0 without one.
     fn first_field(&self) -> Option<u64> {
         let l = self.doc.as_ref()?.layouts.get(self.layout)?;
@@ -3140,6 +3153,7 @@ impl App {
         // List view: the current record's band highlighted, with
         // FileMaker's dark bar on its left; a click selects a record.
         let mut clicked_row = None;
+        let mut pressed = None;
         if list && bh > 0.0 && !body_y.is_empty() {
             let band = |i: usize| {
                 Rect::from_min_size(
@@ -3148,6 +3162,14 @@ impl App {
                 )
             };
             let cur = band(pos);
+            if let Some(&rec) = found.get(pos) {
+                let row = windows::Row {
+                    of: (self.layout, view, rec, pos),
+                    y: [cur.top(), cur.bottom()].map(|y| y - resp.rect.top()),
+                    covered: [free.top() - window.top(), window.bottom() - free.bottom()],
+                };
+                row.drawn(ui.ctx());
+            }
             painter.rect_filled(cur, 0.0, chrome::rgb(0xEBF2F9));
             // Layout Setup › "Show current record indicator in List view":
             // a black bar filling the left margin.
@@ -3177,6 +3199,7 @@ impl App {
             {
                 let y = (p.y - origin.y) as f64;
                 clicked_row = body_y.iter().position(|t| y >= *t && y < t + bh);
+                pressed = clicked_row.and_then(|i| Some((i, *found.get(i)?)));
             }
         }
         // The bodies' and the bands' borders, over the highlight.
@@ -4100,6 +4123,9 @@ impl App {
         }
         doc.db.windows.drawn.clear();
         if let Some(i) = clicked_row.filter(|i| *i != pos) {
+            if let Some((_, rec)) = pressed.filter(|p| p.0 == i) {
+                self.row_in_sight(ui.ctx(), (self.layout, view, rec, i));
+            }
             self.go_to(i);
         }
         if let Some((tc, p)) = clicked_tab {
@@ -7424,13 +7450,17 @@ impl App {
             let me = self.front_name();
             let seen = windows::body_scroll_id(self.wins.file, &me);
             let mut area = area;
-            if let Some(i) = self.wins.scroll.iter().position(|(n, _)| *n == me) {
+            let mut to = ctx.data_mut(|d| d.remove_temp::<f32>(seen.with("to")));
+            let step = self.wins.scroll.iter().position(|(n, _)| *n == me);
+            if let Some(i) = step {
                 let op = self.wins.scroll.remove(i).1;
                 let [o, p, c] = ctx.data(|d| d.get_temp(seen)).unwrap_or([0.0; 3]);
-                if let Some(to) = fmstore::runtime::windowsteps::scroll(op, o, p, c) {
-                    area = area.vertical_scroll_offset(to as f32);
-                }
+                let y = fmstore::runtime::windowsteps::scroll(op, o, p, c);
+                to = y.map(|y| y as f32).or(to);
                 ctx.request_repaint();
+            }
+            if let Some(to) = to {
+                area = area.vertical_scroll_offset(to);
             }
             let out = area
                 .auto_shrink(false)
@@ -7449,6 +7479,17 @@ impl App {
             ]
             .map(f64::from);
             ctx.data_mut(|d| d.insert_temp(seen, now));
+            // List and Table view: a record made current comes into sight,
+            // unless a script has just scrolled the window.
+            if let Some(row) = windows::Row::take(&ctx) {
+                let last = self.row_in_sight(&ctx, row.of);
+                let [o, p, _] = now.map(|x| x as f32);
+                let to = row.in_sight(o, p, self.zoom_scale());
+                if last != Some(row.of) && step.is_none() && to != o {
+                    ctx.data_mut(|d| d.insert_temp(seen.with("to"), to));
+                    ctx.request_repaint();
+                }
+            }
             self.take_lines(ui.ctx());
             self.take_refusal(ui.ctx());
             // Typing into a global opens no record (REC-02 §2.2).
