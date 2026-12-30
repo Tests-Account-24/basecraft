@@ -800,6 +800,24 @@ pub fn set_cells(w: f64, h: f64, pitch: f64, text_widths: &[f64]) -> Vec<(usize,
     out
 }
 
+/// Where a container field `w` × `h` points shows a file that is no picture,
+/// from its corner: its icon (left, top, side) and its name's box. The icon
+/// stands above the name, or beside it in a field too low for both, such as
+/// Table view's (FileMaker Pro 26.0.1: 60 and 22 or 17 points high; 🔸 from
+/// which height).
+pub fn file_places(w: f64, h: f64, font_size: f64) -> ([f64; 3], Rect) {
+    if h >= 3.0 * font_size {
+        let side = (h * 0.5).clamp(10.0, 32.0);
+        return ([(w - side) / 2.0, 2.0, side], (0.0, h / 2.0, w, h / 2.0));
+    }
+    let side = (h - 4.0).clamp(8.0, 16.0);
+    let left = side + 2.0;
+    (
+        [2.0, (h - side) / 2.0, side],
+        (left, 0.0, (w - left).max(0.0), h),
+    )
+}
+
 /// The symbols of layout text (Claris, "Inserting the date, page number,
 /// or other variable onto a layout"): `{{Name}}` shows `Get ( Name )`
 /// (`{{PageNumber}}`, `{{PageCount}}`, `{{CurrentDate}}`, `{{CurrentTime}}`,
@@ -1503,9 +1521,8 @@ impl Out {
         }
         // The screen's icon, a page with a folded corner (its font is not in
         // every build of this crate).
-        let side = (h * 0.5).clamp(10.0, 32.0);
-        let (ix, iy) = (x + (w - side) / 2.0, y + 2.0);
-        let at = |(px, py): (f64, f64)| (ix + px * side, iy + py * side);
+        let ([ix, iy, side], n) = file_places(w, h, f64::from(lk.font_size));
+        let at = |(px, py): (f64, f64)| (x + ix + px * side, y + iy + py * side);
         let stroke = Stroke {
             width: side / 16.0,
             rgb: [90.0 / 255.0; 3],
@@ -1526,7 +1543,7 @@ impl Out {
         } else {
             fmp12::containers::ref_name(&c.path)
         };
-        self.text_wrapped(lk, (x, y + h / 2.0, w, h / 2.0), name, Wrap::Field);
+        self.text_wrapped(lk, (x + n.0, y + n.1, n.2, n.3), name, Wrap::Field);
     }
 
     /// A shadow or gradient of the box `r`, made once per look and size.
