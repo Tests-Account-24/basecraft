@@ -1085,7 +1085,7 @@ fn text_inputs(h: &Harness<'_, App>) -> Vec<egui::Pos2> {
     v
 }
 
-fn click_at(h: &mut Harness<'_, App>, at: egui::Pos2) {
+pub(crate) fn click_at(h: &mut Harness<'_, App>, at: egui::Pos2) {
     let button = |pressed| egui::Event::PointerButton {
         pos: at,
         button: egui::PointerButton::Primary,

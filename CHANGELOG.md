@@ -8,6 +8,10 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- In Table View, a click on a cell opens the field's drop-down list or pop-up menu. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#14).
+- A concealed field shows eight bullets, however long its text, on screen and on paper. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#13).
 - **In Table View, typing in the cell of a picture or file removed it, without a message.**
   The cell now takes no typing and names the file. Thank you to
   [@rhaksw](https://github.com/rhaksw) (#12).

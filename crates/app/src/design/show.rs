@@ -162,7 +162,7 @@ impl View {
             (s, None)
         });
         if crate::controls::concealed(o) {
-            return Some(Sample::Text("\u{2022}".repeat(s.chars().count()), color));
+            return Some(Sample::Text(crate::controls::bullets(&s).into(), color));
         }
         Some(Sample::Text(s, color))
     }
@@ -449,7 +449,7 @@ mod tests {
             "Ada",
             "M",
             "?",
-            "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}",
+            "\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}",
         ] {
             assert!(shows(&h, s), "{s}: {:?}", texts(&h));
         }

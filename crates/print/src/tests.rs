@@ -2729,7 +2729,7 @@ fn part_borders_print() {
     assert_eq!(lines, [(36.0 + 60.0 - 1.0, 498.0, 2.0, [1.0, 0.0, 0.0])]);
 }
 
-/// A concealed field prints bullets, in the body and in a portal's rows.
+/// A concealed field prints eight bullets, in the body and in a portal's rows.
 #[test]
 fn concealed_fields_print_bullets() {
     let mut db = db(&PEOPLE[..1]);
@@ -2744,7 +2744,8 @@ fn concealed_fields_print_bullets() {
     body_only(&mut db, 60.0, vec![o, portal, row]);
     let (_, v) = print_records(&db, &[0]);
     assert!(!v.contains("Ada"));
-    assert_eq!(v.matches("(\u{2022}\u{2022}\u{2022}) Tj").count(), 2);
+    let dots = format!("({}) Tj", "\u{2022}".repeat(8));
+    assert_eq!(v.matches(&dots).count(), 2);
 }
 
 /// What a hidden object holds does not print either: a portal's rows, a
