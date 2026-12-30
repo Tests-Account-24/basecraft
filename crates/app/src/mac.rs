@@ -8,7 +8,8 @@
 //! before the app has launched: a file that starts BaseCraft comes before
 //! its first window.
 //!
-//! And the menus, in the Mac's menu bar ([`menus`]).
+//! And the menus, in the Mac's menu bar ([`menus`]), and its spelling checker
+//! ([`Spelling`]).
 
 use crate::menus::{Act, Menu, Node};
 
@@ -21,10 +22,11 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationTerminateReply as Reply,
     NSApplicationWillFinishLaunchingNotification, NSControlStateValueOn, NSEvent,
-    NSEventModifierFlags as Held, NSMenu, NSMenuDelegate, NSMenuItem,
+    NSEventModifierFlags as Held, NSMenu, NSMenuDelegate, NSMenuItem, NSSpellChecker,
 };
-use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSString, NSURL};
+use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSRange, NSString, NSURL};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::ptr::NonNull;
 
@@ -387,10 +389,84 @@ extern "C-unwind" fn open_urls(_: &AnyObject, _: Sel, _: &AnyObject, urls: &NSAr
     });
 }
 
+/// The Mac's spelling checker as a main dictionary, in the language the Mac
+/// spells in. Given a language it checks one word against that one alone:
+/// left to choose, it knows a word of any language the user reads.
+pub(crate) struct Spelling {
+    language: Retained<NSString>,
+    /// The words asked about: a field being edited asks again each frame.
+    known: RefCell<HashMap<String, bool>>,
+}
+
+impl Spelling {
+    pub(crate) fn new() -> Self {
+        Self::of(&NSSpellChecker::sharedSpellChecker().language())
+    }
+
+    fn of(language: &NSString) -> Self {
+        Self {
+            language: language.into(),
+            known: RefCell::default(),
+        }
+    }
+}
+
+impl fmstore::spelling::Dictionary for Spelling {
+    fn contains(&self, word: &str) -> bool {
+        if let Some(known) = self.known.borrow().get(word) {
+            return *known;
+        }
+        let checker = NSSpellChecker::sharedSpellChecker();
+        // SAFETY: the last argument, where the number of words would go, may
+        // be null.
+        let wrong = unsafe {
+            checker.checkSpellingOfString_startingAt_language_wrap_inSpellDocumentWithTag_wordCount(
+                &NSString::from_str(word),
+                0,
+                Some(&self.language),
+                false,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        let known = wrong.length == 0;
+        self.known.borrow_mut().insert(word.to_string(), known);
+        known
+    }
+
+    fn suggest(&self, word: &str) -> Vec<String> {
+        let text = NSString::from_str(word);
+        let all = NSRange::new(0, text.length());
+        NSSpellChecker::sharedSpellChecker()
+            .guessesForWordRange_inString_language_inSpellDocumentWithTag(
+                all,
+                &text,
+                Some(&self.language),
+                0,
+            )
+            .map(|g| g.iter().map(|w| w.to_string()).collect())
+            .unwrap_or_default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use objc2::runtime::NSObject;
+
+    /// The Mac knows the words of the language asked for, and only those, and
+    /// has others to offer for a misspelt one.
+    #[test]
+    fn the_macs_spelling_checker_as_a_dictionary() {
+        use fmstore::spelling::Dictionary;
+        let of = |language| Spelling::of(&NSString::from_str(language));
+        let (en, fr) = (of("en"), of("fr"));
+        let known = |d: &Spelling| ["address", "adress", "teh", "maison"].map(|w| d.contains(w));
+        assert_eq!(known(&en), [true, false, false, false]);
+        assert_eq!(known(&en), [true, false, false, false], "asked again");
+        assert_eq!(known(&fr), [false, false, false, true]);
+        assert!(en.suggest("adress").contains(&"address".to_string()));
+    }
 
     /// Quit ends the app at once when all is saved. Otherwise the app stays
     /// and its window is asked to close.
