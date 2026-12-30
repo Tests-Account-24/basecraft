@@ -119,7 +119,9 @@ impl Carry<'_> {
         Some((occ, self.found(f)?))
     }
 
-    /// A stored formula; one naming what is missing, as a comment.
+    /// A stored formula; one naming what is missing, as a comment. So is a
+    /// renumbered one whose executable form cannot be derived (a plug-in's
+    /// function): no file has that form, and the save would be refused.
     fn tokens(&self, t: &[u8]) -> Vec<u8> {
         let function = |id| {
             let list = |n: &FileNames| -> List {
@@ -128,12 +130,19 @@ impl Carry<'_> {
             };
             self.found(find(&list(&self.from.fields), &list(&self.to.fields), id))
         };
-        if let Some(t) = fmp12::calc::renumber(t, &|o, f| self.field_of(o, f), &function) {
-            return t;
+        if let Some(new) = fmp12::calc::renumber(t, &|o, f| self.field_of(o, f), &function)
+            && (new == t || fmp12::calc::compiled(&new).is_ok())
+        {
+            return new;
         }
         let mut text = script::xmlcopy::calc_text(t, &self.from.fields)
             .replace("*/", "* /")
             .replace("/*", "/ *");
+        // No text to keep (a plug-in's function): the message says so.
+        if text.is_empty() {
+            text.push('?');
+            self.missing.borrow_mut().insert(text.clone());
+        }
         // Not to open a comment with the `*/` that follows.
         if text.ends_with('/') {
             text.push(' ');

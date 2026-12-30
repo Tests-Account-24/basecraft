@@ -897,7 +897,7 @@ pub(crate) mod tests {
         copy_layout(&ds, d, None);
         let xml = snippet(None).unwrap();
         assert!(xml.contains("<TextObj flags=\"8\">"), "{xml}");
-        assert!(xml.contains("S {{NuméroPage}}"), "{xml}");
+        assert!(xml.contains("S {{PageNumber}}"), "{xml}");
         // Saved: 7.1 as pasted.
         let f = fmp12::File::from_bytes(layout_bytes(&ds, d).unwrap()).unwrap();
         let saved = fmp12::layouts::layouts(&f)

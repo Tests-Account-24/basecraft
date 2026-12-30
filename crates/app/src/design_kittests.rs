@@ -3450,9 +3450,6 @@ fn layout_mode_shows_the_tab_clicked() {
     let get = |os: &[fmp12::layouts::LayoutObject], id: u64| {
         os.iter().find(|o| o.id == id).unwrap().clone()
     };
-    // The default tab as the file gives it back before any click.
-    // (`fmp12` reads the first of the control's field 6, not its 13.5.)
-    let default = get(&objects(&h), tc).active_child;
     browse_tab(&h, "Two").click();
     h.run_steps(3);
     toggle_layout_mode(&mut h);
@@ -3504,7 +3501,11 @@ fn layout_mode_shows_the_tab_clicked() {
     let ds = designer(&h);
     assert_eq!(get(&ds.layout.objects, tc).active_child, Some(panels[0]));
     let back = objects(&h);
-    assert_eq!(get(&back, tc).active_child, default, "the default tab");
+    assert_eq!(
+        get(&back, tc).active_child,
+        Some(panels[0]),
+        "the default tab"
+    );
     let moved = get(&back, on[1]);
     assert_eq!((moved.bounds.left, moved.bounds.top), (left, top));
     assert_eq!(moved.parent, Some(panels[1]));

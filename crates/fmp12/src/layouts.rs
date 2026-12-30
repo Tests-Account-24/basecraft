@@ -1324,8 +1324,9 @@ struct Extra {
     /// Style runs of a text object: `.[1].[255]` key → bytes.
     runs: BTreeMap<u32, Vec<(u32, Vec<u8>)>>,
     /// Tooltip (`.[3]`), accessibility title and help (`.[4]`, `.[5]`),
-    /// placeholder (`.[6]`) and entry calculation (`.[146]`) token streams: (object, sub-node) → key 5.
-    calcs: BTreeMap<(u32, u32), Vec<u8>>,
+    /// placeholder (`.[6]`) and entry calculation (`.[146]`) token streams:
+    /// (object, sub-node, key 5 or 6).
+    calcs: BTreeMap<(u32, u32, u32), Vec<u8>>,
     /// Button step parameters: `[4].[5].[L].[5].[obj].[17]`.
     actions: BTreeMap<u32, crate::scripts::RawParams>,
     /// LAY-14 §2.5: key `16` (hex), the guides.
@@ -1364,13 +1365,19 @@ fn extras(file: &File) -> Result<BTreeMap<u32, Extra>, Error> {
                         .texts
                         .insert(*obj, crate::text(data));
                 }
-                [4, 5, l, 5, obj, sub @ (3..=6 | 146)] if *key == 5 => {
+                [4, 5, l, 5, obj, sub @ (3..=6 | 146)] if matches!(key, 5 | 6) => {
                     raw.entry(*l)
                         .or_default()
                         .calcs
-                        .entry((*obj, *sub))
+                        .entry((*obj, *sub, *key))
                         .or_default()
                         .extend_from_slice(data);
+                }
+                // Long: cut, key 0 its length (STO-03b §2.7).
+                [4, 5, l, 5, obj, sub @ (3..=6 | 146), form @ (5 | 6)] if *key >= 1 => {
+                    let calcs = &mut raw.entry(*l).or_default().calcs;
+                    let v = calcs.entry((*obj, *sub, *form)).or_default();
+                    v.extend_from_slice(data);
                 }
                 [4, 5, l, 5, obj, 1, 255] if matches!(key, 1 | 2) => {
                     let runs = raw.entry(*l).or_default().runs.entry(*obj).or_default();
@@ -1423,8 +1430,17 @@ fn part_of(id: u32, p: &fmstore::layouts::Part) -> Part {
 fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
     let id = o.id;
     let r = &o.record;
-    let calc = |sub: u32| x.and_then(|x| x.calcs.get(&(id, sub))).cloned();
-    let src = |c: &Option<fmstore::scripts::Calc>| c.as_ref().map(|c| c.source.clone());
+    let calc = |sub: u32| {
+        let form = |key| x?.calcs.get(&(id, sub, key));
+        let source = form(5)?;
+        crate::save::keep_exec(source, form(6).map_or(&[], |v| v));
+        Some(source.clone())
+    };
+    let source = |c: &fmstore::scripts::Calc| {
+        crate::save::keep_exec(&c.source, &c.exec);
+        c.source.clone()
+    };
+    let src = |c: &Option<fmstore::scripts::Calc>| c.as_ref().map(source);
     let f8 = sub(o, 8);
     let external = sub(o, 11).map(|x| (x.uint(1).unwrap_or(0), x.uint(3).unwrap_or(0)));
     let portal = r.block(15).map(|p| {
@@ -1481,7 +1497,13 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
         },
         name: o.name.clone().unwrap_or_default(),
         parent: None,
-        active_child: r.int(6),
+        // LAY-02 §2.9: a tab control's front panel is 13.5.
+        active_child: r
+            .block(13)
+            .filter(|_| o.kind == fmstore::layouts::OBJ_TAB_CONTROL)
+            .and_then(|t| t.int(5))
+            .filter(|f| o.children.iter().any(|c| u64::from(*c) == *f))
+            .or(r.int(6)),
         display: f8.as_ref().and_then(|f| f.uint(5)).unwrap_or(0),
         value_list: f8.as_ref().and_then(|f| f.uint(6)).map(|v| v as u32),
         // LAY-02 v1.13 §2.11: a field object without 8.1 has the defaults.
@@ -1522,7 +1544,7 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
         placeholder: calc(6),
         entry_calc: calc(146),
         hide: src(&o.hide),
-        text_calcs: o.text_calcs.iter().map(|c| c.source.clone()).collect(),
+        text_calcs: o.text_calcs.iter().map(source).collect(),
         format: o.format.as_deref().and_then(crate::formats::Format::parse),
         conditions: o
             .conditions
@@ -1568,6 +1590,14 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
     let cat = fmstore::layouts::read_layout_catalog(file.bytes())
         .map_err(|e| Error::Layout(format!("layouts: {e:?}")))?;
     let mut extra = extras(file)?;
+    for c in cat
+        .triggers
+        .values()
+        .flatten()
+        .filter_map(|t| t.param.as_ref())
+    {
+        crate::save::keep_exec(&c.source, &c.exec);
+    }
     let (mut triggers, mut object_triggers) = crate::triggers::split(cat.triggers);
     let mut out: Vec<Layout> = Vec::new();
     for (id, e) in &cat.entries {
@@ -1635,9 +1665,12 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
         }
         objects.retain(|o| !gone.contains(&o.id));
         // A container's list (field 6) is its contents back to front, as
-        // the stacking order is: siblings go front first.
+        // the stacking order is: siblings go front first. Panels and
+        // segments ([`in_order`]) are first to last in both. Tabs go by
+        // their place (14.2), the same order but in the files of BaseCraft
+        // 0.1.4 and before, which listed them last to first.
         if !stacking.is_empty() {
-            let at: BTreeMap<u64, usize> = objs
+            let at: BTreeMap<u64, i64> = objs
                 .iter()
                 .flat_map(|l| &l.objects)
                 .flat_map(|o| {
@@ -1647,11 +1680,15 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
                             fmstore::layouts::Value::Int(c) => Some(*c),
                             _ => None,
                         })
-                        .enumerate()
-                        .map(|(i, c)| (c, i))
+                        .zip(1..)
+                        .map(|(c, i)| (c, if in_order(o.kind) { i } else { -i }))
                 })
                 .collect();
-            objects.sort_by_key(|o| std::cmp::Reverse(at.get(&o.id).map_or(0, |i| i + 1)));
+            objects.sort_by_key(|o| {
+                let tab = o.tab.filter(|_| o.kind == kind::TAB_PANEL);
+                let i = at.get(&o.id).copied().unwrap_or(0);
+                (tab.map_or(i, |t| i64::from(t.0)), i)
+            });
         }
         let objects = front_to_back(objects, &stacking);
         let held = |k: u32| -> Vec<u8> {
@@ -1768,8 +1805,18 @@ fn step_msg(old: MsgBuf, s: &crate::scripts::Step) -> MsgBuf {
     m
 }
 
+/// Whether what a container of kind `kind` lists in field 6 is in reading
+/// order (LAY-02 §2.8: a tab or slide control's panels, a button bar's
+/// segments), not back to front.
+pub fn in_order(kind: u64) -> bool {
+    matches!(
+        kind,
+        kind::TAB_CONTROL | kind::SLIDE_CONTROL | kind::BUTTON_BAR
+    )
+}
+
 /// Field-object message (object field 8): `{2 {1 TO, 2 field, 3 repetition},
-/// 5 display, 6 value list}`.
+/// 3 repetitions shown, 5 display, 6 value list}`.
 fn field_msg(old: MsgBuf, o: &LayoutObject) -> MsgBuf {
     let mut m = old;
     if let Some((to, field, rep)) = o.field {
@@ -1781,6 +1828,9 @@ fn field_msg(old: MsgBuf, o: &LayoutObject) -> MsgBuf {
     }
     if o.field_flags != 0 {
         m.set(1, Field::Varint(o.field_flags));
+    }
+    if o.repetitions != 0 {
+        m.set(3, Field::Varint(o.repetitions));
     }
     if let Some(v) = o.input_method {
         m.set(4, Field::Varint(v));
@@ -1809,20 +1859,35 @@ fn set_repeated(m: &mut MsgBuf, field: u32, values: &[u64]) {
     }
 }
 
-/// Tab control field 13.5 (the front panel, XML `default`): kept when it
-/// is still one of `panels`, else the first.
-fn set_front_panel(m: &mut MsgBuf, panels: &[u64]) {
+/// The ids a record's field 6 lists.
+fn listed(m: &MsgBuf) -> Vec<u64> {
+    let ids = m.0.iter().filter_map(|f| match f {
+        (6, Field::Varint(c)) => Some(*c),
+        _ => None,
+    });
+    ids.collect()
+}
+
+/// Tab control field 13.5 (the front panel, XML `default`): `front` when it
+/// is one of `panels`, else kept when it still is, else the first. Returns
+/// whether it changed.
+fn set_front_panel(m: &mut MsgBuf, panels: &[u64], front: Option<u64>) -> bool {
     let mut t = m.msg(13);
     let cur = match t.get(5) {
         Some(Field::Varint(v)) => Some(*v),
         _ => None,
     };
-    if cur.is_none_or(|c| !panels.contains(&c))
-        && let Some(first) = panels.first()
-    {
-        t.set(5, Field::Varint(*first));
-        m.set_msg(13, &t);
+    let own = |c: &u64| panels.contains(c);
+    let want = front.filter(own).or(cur.filter(own));
+    let Some(want) = want.or(panels.first().copied()) else {
+        return false;
+    };
+    if cur == Some(want) {
+        return false;
     }
+    t.set(5, Field::Varint(want));
+    m.set_msg(13, &t);
+    true
 }
 
 /// Portal message (object field 15): `{1: 0, 2 TO, 3 options, 5 first row,
@@ -1870,10 +1935,12 @@ pub fn patch_object(
     }
     if let Some(c) = children {
         set_repeated(&mut m, 6, c);
-        if new.kind == 11 {
-            set_front_panel(&mut m, c);
-        }
         changed = true;
+    }
+    if new.kind == kind::TAB_CONTROL && (children.is_some() || new.active_child != old.active_child)
+    {
+        let panels = listed(&m);
+        changed |= set_front_panel(&mut m, &panels, new.active_child);
     }
     if new.tab != old.tab
         && let Some((x, w)) = new.tab
@@ -1912,6 +1979,7 @@ pub fn patch_object(
             o.field_flags,
             o.input_method,
             o.keyboard,
+            o.repetitions,
         )
     };
     if f8(new) != f8(old) {
@@ -2002,15 +2070,13 @@ fn set_merge_bit(m: &mut MsgBuf, o: &LayoutObject) -> bool {
         Some(Field::Varint(v)) => *v,
         _ => 2,
     };
-    let calc = if o.text_calcs.is_empty() {
-        0
-    } else {
-        fmstore::layouts::TEXT_CALC
-    };
+    let calc = fmstore::layouts::TEXT_CALC;
+    let text = o.text.as_deref().unwrap_or_default();
     let want = match o.text_flags {
         Some(f) => f,
-        None if o.live_text() => cur | 8 | calc,
-        None => cur & !8,
+        None if !o.text_calcs.is_empty() => cur | 8 | calc,
+        None if fmstore::merge::has_stored_placeholder(text) => cur & !calc | 8,
+        None => cur & !(8 | calc),
     };
     if t.get(1).is_some() && want == cur {
         return false;
@@ -2139,21 +2205,9 @@ pub fn new_object(proto: Option<&[u8]>, o: &LayoutObject, children: &[u64]) -> V
     m.remove(15);
     m.set(1, Field::Varint(o.kind));
     m.set(2, Field::Varint(o.id));
-    // LAY-06 v1.7: bit 00400000 (selected when saved) is the object's
-    // own, never the prototype's.
-    let sel = fmstore::layouts::SELECTED_AT_SAVE;
-    if o.options & !sel != 0 {
-        m.set(3, Field::Varint(effective_options(o)));
-    } else {
-        let base = match m.get(3) {
-            Some(Field::Varint(v)) => *v,
-            _ => effective_options(&LayoutObject {
-                options: anchor::LEFT | anchor::TOP,
-                ..o.clone()
-            }),
-        };
-        m.set(3, Field::Varint(base & !sel | o.options & sel));
-    }
+    // Its own, never the prototype's: without any anchor the object is
+    // centred (LAY-06 §2.4).
+    m.set(3, Field::Varint(effective_options(o)));
     let b = bounds_msg(m.msg(4), &o.bounds);
     m.set_msg(4, &b);
     if o.style_raw.is_empty() {
@@ -2177,7 +2231,11 @@ pub fn new_object(proto: Option<&[u8]>, o: &LayoutObject, children: &[u64]) -> V
                 (8, Field::Varint(1)),
             ]);
         }
-        let f = field_msg(f, o);
+        let mut f = field_msg(f, o);
+        if o.repetitions == 0 {
+            // Not given: one (LAY-13 §2), never the prototype's.
+            f.set(3, Field::Varint(1));
+        }
         m.set_msg(8, &f);
     } else {
         m.remove(8);
@@ -2214,7 +2272,7 @@ pub fn new_object(proto: Option<&[u8]>, o: &LayoutObject, children: &[u64]) -> V
     if o.kind == 11 {
         // The front panel must be one of its own: FileMaker does not draw a
         // tab control whose front panel is missing.
-        set_front_panel(&mut m, children);
+        set_front_panel(&mut m, children, o.active_child);
     }
     if o.kind == 12 {
         // Tab panel: {1: 1, 2 tab offset, 3 tab width, 4: 0}, filled in by
@@ -2275,7 +2333,7 @@ pub fn new_object(proto: Option<&[u8]>, o: &LayoutObject, children: &[u64]) -> V
 /// changed ([`patch_object`]), in their stored order; the stacking order
 /// (field 1) in `new`'s list order ([`front_to_back`]); the other fields
 /// as they are. Unchanged objects keep their bytes, so
-/// `encode_objects(b, l, l) == b`.
+/// `encode_objects(b, l, l) == b` (but for tabs listed backwards).
 pub fn encode_objects(blob: &[u8], old: &Layout, new: &Layout) -> Vec<u8> {
     let top = MsgBuf::parse(blob).unwrap_or_default();
     let raws: BTreeMap<u64, &[u8]> = top
@@ -2287,14 +2345,15 @@ pub fn encode_objects(blob: &[u8], old: &Layout, new: &Layout) -> Vec<u8> {
         })
         .collect();
     let olds: BTreeMap<u64, &LayoutObject> = old.objects.iter().map(|o| (o.id, o)).collect();
-    // A container's contents back to front (field 6), as [`layouts`] reads them.
-    let children = |l: &Layout, id: u64| -> Vec<u64> {
-        l.objects
-            .iter()
-            .rev()
-            .filter(|c| c.parent == Some(id))
-            .map(|c| c.id)
-            .collect()
+    // A container's contents (field 6), as [`layouts`] reads them: panels
+    // and segments in order, others back to front.
+    let children = |l: &Layout, o: &LayoutObject| -> Vec<u64> {
+        let inside = l.objects.iter().filter(|c| c.parent == Some(o.id));
+        let mut v: Vec<u64> = inside.map(|c| c.id).collect();
+        if !in_order(o.kind) {
+            v.reverse();
+        }
+        v
     };
     let news: BTreeMap<u64, &LayoutObject> = new.objects.iter().map(|o| (o.id, o)).collect();
     let record_id = |v: &Field| match v {
@@ -2339,8 +2398,14 @@ pub fn encode_objects(blob: &[u8], old: &Layout, new: &Layout) -> Vec<u8> {
                 else {
                     continue;
                 };
-                let kids = children(new, o.id);
-                let changed = (kids != children(old, o.id)).then_some(kids.as_slice());
+                let kids = children(new, o);
+                // Tabs: against the record's own list, which 0.1.4 and
+                // before wrote backwards ([`layouts`]).
+                let was = match o.kind {
+                    kind::TAB_CONTROL => listed(&MsgBuf::parse(raw).unwrap_or_default()),
+                    _ => children(old, prev),
+                };
+                let changed = (kids != was).then_some(kids.as_slice());
                 out.0
                     .push((2, Field::Bytes(patch_object(raw, prev, o, changed))));
             }
