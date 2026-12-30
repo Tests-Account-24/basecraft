@@ -3558,7 +3558,7 @@ fn a_line_above_its_cell_is_written() {
     let (out, page) = print_records(&db, &[0, 1]);
     let tops: Vec<f64> = blocks(&out).iter().map(|b| b.1.top).collect();
     assert!(tops.len() == 2 && tops.iter().all(|t| *t < 0.0), "{tops:?}");
-    assert_eq!(page.matches("BT").count(), 2);
+    assert_eq!(page.matches("(Label) Tj").count(), 2);
 }
 
 /// A font as tall as its line keeps its first baseline at or below the box's
