@@ -3,7 +3,8 @@
 //!
 //! - The main dictionary is a word list chosen at run time (Select
 //!   Dictionaries, kept in the preferences); BaseCraft ships none. Without
-//!   one, only the user dictionary is consulted and the dialogs say so.
+//!   one, only the user dictionary is consulted, the dialogs say so, and no
+//!   word is underlined.
 //! - The user dictionary is `User.upr` in BaseCraft's own settings folder
 //!   (`prefs::dir`), never FileMaker's. *Enregistrer* and the User
 //!   Dictionary dialog's OK write it at once (FileMaker waits for quit).
@@ -136,8 +137,10 @@ pub(crate) fn learn_word(word: &str) -> Result<(), String> {
     })
 }
 
+/// Whether questionable words are underlined: not without a main dictionary,
+/// which would leave every word questionable.
 pub fn underline_on() -> bool {
-    UNDERLINE.with(|u| u.get())
+    UNDERLINE.with(|u| u.get()) && has_main()
 }
 
 /// A layouter for a field's editor: the field's font and colour, the
@@ -1695,6 +1698,35 @@ monde
         assert_eq!(on(h.state()), before.map(|b| !b));
         set_main(Some(WordList::parse("bonjour\n")));
         assert_eq!(questionable("Bonjour zqx"), vec![(8..11)]);
+    }
+
+    /// A word being typed that no dictionary knows is underlined. Without a
+    /// main dictionary that would be every word, so none is.
+    #[test]
+    fn typed_words_are_underlined_with_a_main_dictionary() {
+        for (main, want) in [(Some("bonjour\n"), vec!["zqx"]), (None, vec![])] {
+            set_main(main.map(WordList::parse));
+            // A new file has the option on.
+            let mut h = harness_for(crate::ui_tests::shop_app());
+            h.run_steps(3);
+            crate::ui_tests::retype(&mut h, 1, "Bonjour zqx");
+            h.run_steps(2);
+            let mut found = Vec::new();
+            for s in &h.output().shapes {
+                let egui::Shape::Text(t) = &s.shape else {
+                    continue;
+                };
+                let job = &t.galley.job;
+                for x in &job.sections {
+                    if !x.format.underline.is_empty() {
+                        let word = x.byte_range.start.0..x.byte_range.end.0;
+                        found.push(job.text[word].to_string());
+                    }
+                }
+            }
+            assert_eq!(found, want, "main dictionary: {main:?}");
+        }
+        set_main(None);
     }
 
     /// APP-02 vectors through File Options' OK: each change alone from the

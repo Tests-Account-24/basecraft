@@ -2504,6 +2504,13 @@ pub fn part_block(
     b
 }
 
+/// The style of a new part of `kind`: its type alone, so the theme's own
+/// look for that part shows.
+pub fn new_part_style(kind: u64) -> Vec<u8> {
+    use fmstore::layouts::{Block, Value};
+    Block(vec![(3, Value::Int(u64::from(part_style_type(kind))))]).encode()
+}
+
 /// The block of a new part: LAY-01's fields 1–5 (`fmstore::layouts::Part::new`
 /// with its options), the sort field, then 🔸 BaseCraft's style fields as
 /// FileMaker writes them (10 = the style, 11 = the alternate-row style).
@@ -2518,7 +2525,7 @@ pub fn new_part_block(p: &Part) -> fmstore::layouts::Block {
         b.set(6, Value::Bytes(break_field_bytes(to, f)));
     }
     let style = if p.style_raw.is_empty() {
-        Block(vec![(3, Value::Int(ty))]).encode()
+        new_part_style(p.kind)
     } else {
         p.style_raw.clone()
     };
@@ -2563,6 +2570,12 @@ mod option_bit_tests {
         };
         let raw = new_part_block(&title);
         assert_eq!(raw.int(1), Some(0));
+        // The style a new part shows in Layout mode is the one it is saved with.
+        let styled = Part {
+            style_raw: super::new_part_style(title.kind),
+            ..title.clone()
+        };
+        assert_eq!(new_part_block(&styled), raw);
         let footer = Part {
             kind: part::TITLE_FOOTER,
             options: 320,

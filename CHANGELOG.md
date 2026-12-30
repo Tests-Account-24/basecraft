@@ -50,6 +50,13 @@ All notable changes to BaseCraft are listed here. The format follows
 - Two windows no longer overwrite each other's changes to the same layout.
 - Changing one data format of several fields at once keeps their other settings.
 - The time separator of a field is stored where FileMaker reads it.
+- Without a main dictionary, words are no longer all underlined as misspelled. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#52).
+- Ctrl+P (Command-P on a Mac) opens Print. Thank you to [@rhaksw](https://github.com/rhaksw) (#53).
+- In Layout mode, a selection box takes every object it touches, and with Ctrl (Command on a Mac) only
+  those it encloses. Thank you to [@rhaksw](https://github.com/rhaksw) (#54).
+- In Layout mode, a new part has its theme's color at once. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#55).
 - The lists of the fields that depend on a field are written where FileMaker reads them. For a field made
   with 0.1.4 or earlier, they are put right when its options are changed.
 - References to fields and value lists numbered 128 or more, in relationships, lookups, summaries and
