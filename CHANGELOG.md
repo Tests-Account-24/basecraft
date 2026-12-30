@@ -15,6 +15,10 @@ All notable changes to BaseCraft are listed here. The format follows
   panel instead of showing on every tab.
 - Going to another layout, or leaving Layout mode, shows the default tabs again; a tab control could
   come up empty.
+- Saving a record is faster in a table with a word index that holds no words: only that index is
+  built, not all of them. Thank you to [@rhaksw](https://github.com/rhaksw) (#20).
+- In Table View, a field placed twice on the layout shows what the copy in front shows: bullets only
+  if that one is concealed. Thank you to [@rhaksw](https://github.com/rhaksw) (#21).
 - List View and Table View scroll to the record made current. Thank you to
   [@rhaksw](https://github.com/rhaksw) (#19).
 - Table View shows the pictures in container fields. Thank you to
