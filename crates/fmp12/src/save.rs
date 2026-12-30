@@ -1873,7 +1873,10 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             }
             let any = old.table_occurrence != new.table_occurrence
                 || old.menu_set != new.menu_set
-                || header && (old.columns != new.columns || old.margins != new.margins);
+                || header
+                    && (old.columns != new.columns
+                        || old.column_width != new.column_width
+                        || old.margins != new.margins);
             if key != 2 || !any {
                 continue;
             }
@@ -1886,6 +1889,9 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             }
             if old.menu_set != new.menu_set {
                 m.set(3, Varint(new.menu_set));
+            }
+            if header && old.column_width != new.column_width {
+                m.set(10, F64(new.column_width));
             }
             if header && old.columns != new.columns {
                 m.set(11, Varint(new.columns));

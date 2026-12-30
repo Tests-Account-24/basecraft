@@ -747,6 +747,9 @@ pub struct Layout {
     pub menu_set: u64,
     /// Printing: number of columns (header field 11).
     pub columns: u64,
+    /// Printing: how wide a column is, in points (header field 10, LAY-11
+    /// §2.4); 0: not set.
+    pub column_width: f64,
     /// Printing: fixed page margins in points (header field 12): top,
     /// left (inside with facing pages), bottom, right (outside).
     pub margins: [f64; 4],
@@ -819,9 +822,9 @@ pub mod setup {
     /// "Facing pages" (with fixed margins).
     pub const FACING_PAGES: u64 = 0x80;
     /// "Print in n columns".
-    pub const COLUMNS: u64 = 0x100;
+    pub const COLUMNS: u64 = fmstore::labels::F1_COLUMNS;
     /// Columns "Down" (else "Across first").
-    pub const COLUMNS_DOWN: u64 = 0x400;
+    pub const COLUMNS_DOWN: u64 = fmstore::labels::F1_VERTICAL;
     /// "Enable Quick Find" off.
     pub const NO_QUICK_FIND: u64 = 0x8000;
     /// "Show current record indicator in List view" off.
@@ -1723,6 +1726,7 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
             flags: e.f0,
             menu_set: header.uint(3).unwrap_or(0),
             columns: header.uint(11).unwrap_or(2),
+            column_width: header.f64(10).unwrap_or(0.0),
             margins: [1, 2, 3, 4].map(|f| margins.f64(f).unwrap_or(36.0)),
             triggers: triggers.remove(&id).unwrap_or_default(),
         });

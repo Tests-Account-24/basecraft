@@ -1047,6 +1047,7 @@ fn prn01_v16_cut() {
                 wrap: true,
             })],
             cut: None,
+            starts: at >= 0.0,
         }],
     };
     let bytes = ok(write_pdf(
@@ -1143,6 +1144,7 @@ fn prn01_v17_line_across_the_cut() {
                     },
                     shapes: vec![text(10.0 - x.from, &l), text(16.0 - x.from, &g)],
                     cut: (x.clip > x.height).then_some(x.y + x.height),
+                    starts: x.from == 0.0,
                 })
                 .collect(),
         })

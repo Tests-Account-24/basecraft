@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{self, Stroke};
 use engine::Order;
-use fmp12::layouts::{Bounds, Layout, LayoutObject, Part, field_flags, kind, part};
+use fmp12::layouts::{Bounds, Layout, LayoutObject, Part, field_flags, kind, part, setup};
 use fmp12::schema::DataType;
 use fmp12::theme::{self, Length, ObjectStyle, PropsExt, Rgba, Unit, Value, prop};
 
@@ -167,6 +167,8 @@ pub(crate) fn paper_rows(layout: &Layout) -> Layout {
             row(part::BODY, HEAD, ROW, line(2)),
         ],
         objects: Vec::new(),
+        // Its rows are as wide as the page, not in the layout's columns.
+        options: layout.options & !setup::COLUMNS,
         ..layout.clone()
     }
 }

@@ -212,13 +212,15 @@ pub struct Page {
 }
 
 /// LAY-11 §2.2, §2.4: how wide the cell of a body is when `layout` prints
-/// in columns, which start at the left margin; `None`: it does not.
-// ponytail: the width stored (field 10: a label's, `J8159` 189) is not in
-// `Layout`; the one FileMaker computes when columns are turned on instead.
+/// in columns, which start at the left margin; `None`: it does not. The
+/// width stored (a label's, the gap after it included), else, as FileMaker
+/// computes it when columns are turned on, an equal share of the page's.
 fn cell_width(layout: &Layout, paper: &Paper) -> Option<f64> {
     let on = layout.options & fmstore::labels::F1_COLUMNS != 0;
+    // (A damaged file's may be anything; a layout is 32 000 points at most.)
+    let stored = Some(layout.column_width).filter(|w| *w > 0.0 && *w <= 32_000.0);
     let width = paper.right() - paper.margins[3];
-    on.then(|| width / layout.columns.max(1) as f64)
+    on.then(|| stored.unwrap_or(width / layout.columns.max(1) as f64))
 }
 
 fn layout_to(l: &Layout) -> u32 {
@@ -669,6 +671,10 @@ impl Ctx<'_> {
                         self.db.related(from, row, ft).first().copied()
                     };
                     match (self.db.table_of(ft), row) {
+                        // The table's, related record or not.
+                        (Some(t), _) if t.is_global(f) => {
+                            self.db.shown_value(t.id, 0, f, rep, None)
+                        }
                         (Some(t), Some(r)) => self.db.shown_value(t.id, r, f, rep, None),
                         _ => return Ok(None),
                     }
@@ -1069,6 +1075,7 @@ impl Out {
                 bounds: b,
                 shapes: Vec::new(),
                 cut: None,
+                starts: true,
             });
         }
     }
@@ -1321,7 +1328,9 @@ impl Out {
             [first, ..] => {
                 let (a, d) = self.metrics(first);
                 let lead = ((first.2 * fp::LEADING - a - d) / 2.0).max(0.0);
-                (block, (a + lead).round() - a)
+                // (Never above the box: PRN-01 PR14 puts a line on the page
+                // that holds its top.)
+                (block, (a + lead).round().max(a) - a)
             }
             [] => return,
         };
@@ -2317,10 +2326,9 @@ fn draw_band(
     if grouped {
         let width = cell.unwrap_or(f64::MAX).min(paper.right() - ox);
         out.group(bounds((ox, oy, width.max(0.0), band.clip)));
-        if band.clip > band.height
-            && let Some(g) = out.pages.last_mut().and_then(|p| p.groups.last_mut())
-        {
-            g.cut = Some(oy + band.height);
+        if let Some(g) = out.pages.last_mut().and_then(|p| p.groups.last_mut()) {
+            g.starts = band.from == 0.0;
+            g.cut = (band.clip > band.height).then_some(oy + band.height);
         }
     }
     let dy = mt + band.y - p.top - band.from - oy;

@@ -27,16 +27,22 @@
 //! returned in [`WizardLayout::font_size`]. Fields 9, 13–17 are not
 //! written.
 //!
-//! **Sizes (§2.5).** Lengths cm → pt at 72 per inch, except the
-//! label height, at [`LABEL_HEIGHT_UNITS_PER_INCH`] = 96 as observed (🔸
-//! a wizard defect; set 72 for true sizes). The page is A4,
+//! **Sizes.** Lengths cm → pt at 72 per inch. The page is A4,
 //! [`PAGE_WIDTH`] = 595 pt (🔸 the file's page setup is not modelled).
 //!
 //! **Label layout (v1.4 §2.4.2):**
-//! - column width = the label width, truncated (E16, E17); `J8159`'s own
-//!   is [`J8159_COLUMN`];
-//! - header 27, body = label height at 96 per inch (2,54 cm → 96);
-//! - object = (27, 6, 27 + body, column − 9): inset 6 left, 9 right;
+//! - column width = the label width, truncated (E16, E17), that of the
+//!   whole row being rounded first (LAY-D12 R17, 🔸); `J8159`'s own is
+//!   [`J8159_COLUMN`];
+//! - body = the label height, rounded: 72 for 1 inch, as FileMaker 26 makes
+//!   for labels of 198 × 72 pt (Avery 5160). §2.5's 96 per inch explained
+//!   `J8159`'s [`J8159_BODY`], whose label is 3,39 cm high (LAY-D12 R16);
+//! - header = the body less the page's top strip, [`DEFAULT_MARGIN`], none
+//!   when nothing is left (LAY-D12 R20, 🔸; it leaves room for the nine
+//!   rows of 72 pt FileMaker prints on US Letter); `J8159`'s is [`HEADER`];
+//! - the text is centred down the label (seen in FileMaker 26 on the same
+//!   labels; 🔸 `J8159`'s was not looked at);
+//! - object = (header, 6, header + body, column − 9): inset 6 left, 9 right;
 //! - fixed margins (E18): top / bottom exact, left / right rounded;
 //!   `J8159`'s own are [`J8159_MARGINS`]; without fixed margins, 12 all
 //!   round as stored for `ENV`;
@@ -47,21 +53,21 @@
 //! envelope size is not known).
 
 use crate::layouts::{
-    Block, Bounds, NewKind, NewObject, PART_BODY, PART_HEADER, Part, Place, Value, add_object,
-    create_layout, edit_f1, read_layouts, set_layout_props, set_parts, text_record,
+    Block, Bounds, NewKind, NewObject, PART_BODY, PART_HEADER, Part, Place, Prop, Value,
+    add_object, create_layout, edit_f1, read_layouts, set_layout_props, set_parts, text_record,
 };
 use crate::scripts::ScriptError;
 use crate::tables::Author;
+use crate::themes::{ObjectStyle, PROP_VERTICAL_ALIGN};
 use crate::update::Layout as Storage;
 
 /// Points per inch, for widths and margins.
 pub const PT_PER_INCH: f64 = 72.0;
-/// 🔸 §2.5: the label wizard converts the label height at 96 per inch
-/// (2,54 cm → 96 pt), not 72. Kept to match FileMaker's layouts.
-pub const LABEL_HEIGHT_UNITS_PER_INCH: f64 = 96.0;
 /// §2.4.2: the column width `J8159` stores: its label is just under 190 pt
 /// wide, which the dialog shows as 6,703 cm.
 pub const J8159_COLUMN: f64 = 189.0;
+/// §2.2: the height of `J8159`'s body.
+pub const J8159_BODY: f64 = 96.0;
 /// §2.4.2: `J8159`'s own margins, in pt; the dialog shows 0,42 cm for all.
 pub const J8159_MARGINS: Margins = Margins {
     top: 12.0,
@@ -75,7 +81,7 @@ pub const PAGE_WIDTH: f64 = 595.0;
 pub const DEFAULT_MARGIN: f64 = 12.0;
 /// Field 11 when columns are unchecked (§2.4).
 pub const DEFAULT_COLUMNS: u32 = 2;
-/// The label header height (§2.2).
+/// `J8159`'s header height (§2.2).
 pub const HEADER: f64 = 27.0;
 /// The text object's font size (§2.2, §2.3); not stored.
 pub const FONT_SIZE: f64 = 16.0;
@@ -253,8 +259,8 @@ pub struct Plan {
     pub stored: StoredPrint,
 }
 
-fn pt(cm: f64, per_inch: f64) -> f64 {
-    cm / 2.54 * per_inch
+fn pt(cm: f64) -> f64 {
+    cm / 2.54 * PT_PER_INCH
 }
 
 /// The wizard's *Contenu*: returns become CR, the rest is kept as typed.
@@ -263,37 +269,43 @@ pub fn merge_text(content: &str) -> String {
 }
 
 fn parts(header: f64, body: f64) -> Vec<Part> {
-    vec![
-        Part::new(PART_HEADER, 0.0, header),
-        Part::new(PART_BODY, header, body),
-    ]
+    let mut parts = vec![Part::new(PART_BODY, header, body)];
+    if header > 0.0 {
+        parts.insert(0, Part::new(PART_HEADER, 0.0, header));
+    }
+    parts
 }
 
 /// The label layout of `format` (module notes).
 pub fn label_plan(format: &LabelFormat) -> Plan {
-    // (A whole number of points may come out just under itself.)
-    let col = (pt(format.width, PT_PER_INCH) + 1e-6).trunc();
-    let body = pt(format.height, LABEL_HEIGHT_UNITS_PER_INCH).round();
-    // A standard format's width and margins are its own data (§2.4.2).
+    let per_row = f64::from(format.per_row.max(1));
+    let col = ((pt(format.width) * per_row).round() / per_row).trunc();
+    // A standard format's sizes are its own data (§2.4.2).
     let own = format.reference == LabelFormat::J8159.reference;
+    let (header, body) = if own {
+        (HEADER, J8159_BODY)
+    } else {
+        let h = pt(format.height).round();
+        ((h - DEFAULT_MARGIN).max(0.0), h)
+    };
     let fixed = format.margins.map(|m| {
         if own {
             return J8159_MARGINS;
         }
         Margins {
-            top: pt(m.top, PT_PER_INCH),
-            bottom: pt(m.bottom, PT_PER_INCH),
-            left: pt(m.left, PT_PER_INCH).round(),
-            right: pt(m.right, PT_PER_INCH).round(),
+            top: pt(m.top),
+            bottom: pt(m.bottom),
+            left: pt(m.left).round(),
+            right: pt(m.right).round(),
         }
     });
     let margins = fixed.unwrap_or(Margins::all(DEFAULT_MARGIN));
     Plan {
-        parts: parts(HEADER, body),
+        parts: parts(header, body),
         bounds: Bounds {
-            top: HEADER,
+            top: header,
             left: INSET_LEFT,
-            bottom: HEADER + body,
+            bottom: header + body,
             right: col - INSET_RIGHT,
         },
         print: PrintSettings {
@@ -361,11 +373,18 @@ fn make(
     // (🔸 the envelope's flags were not read).
     let flags = crate::layouts::text_flags_for(&text) | crate::layouts::TEXT_WRAP;
     crate::layouts::set_text_flags(&mut record, flags);
+    if plan.print.columns.is_some()
+        && let Some(mut style) = ObjectStyle::of(&record)
+    {
+        style.local.insert(PROP_VERTICAL_ALIGN, Prop::Int(1));
+        record.set(5, Value::Bytes(style.encode().encode()));
+    }
     let obj = NewObject {
         text: Some(text),
         ..record.into()
     };
-    let object = add_object(file, id, obj, Place::Part(2), who, storage)?;
+    let body = Place::Part(plan.parts.len() as u32);
+    let object = add_object(file, id, obj, body, who, storage)?;
     Ok(WizardLayout {
         id,
         object,
@@ -501,7 +520,8 @@ pub fn set_print_flags(
 /// (pt, written even with the fixed-margin box off) and field 10 = the
 /// column width: with columns on, the existing field 10 when not 0 (v1.3,
 /// E15: the wizard's 189 survives *OK*), else ([`PAGE_WIDTH`] − left −
-/// right) / `count` (A4, 2 columns, 12 pt: 285,5); 0 with columns off.
+/// right) / `count` (A4, 2 columns, 12 pt: 285,5), the page's own margins
+/// ([`DEFAULT_MARGIN`]) without fixed ones; 0 with columns off.
 pub fn set_print_setup(
     file: &mut Vec<u8>,
     id: u32,
@@ -524,7 +544,12 @@ pub fn set_print_setup(
     } else if old > 0.0 {
         old
     } else {
-        (PAGE_WIDTH - margins.left - margins.right) / f64::from(count)
+        // (A new layout still holds 36 pt margins nobody uses.)
+        let sides = match flags.fixed_margins {
+            true => margins.left + margins.right,
+            false => 2.0 * DEFAULT_MARGIN,
+        };
+        (PAGE_WIDTH - sides) / f64::from(count)
     };
     let fields = StoredPrint {
         layout_width: 0.0,

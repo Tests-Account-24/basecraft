@@ -131,6 +131,8 @@ pub const PROP_RADIUS: u64 = 32;
 /// Property 613, always present in 5.1: the object's rotation in tenths
 /// of a degree, 0 when not rotated (LAY-02 v1.7, LAY-06 v1.6 §2.5).
 pub const PROP_ROTATION: u64 = 613;
+/// The vertical alignment: 0 top, 1 centre, 2 bottom.
+pub const PROP_VERTICAL_ALIGN: u64 = 611;
 
 /// v1.2 §2.6: the parts (5.1 sub-field 1) of a field object, with their
 /// CSS names.

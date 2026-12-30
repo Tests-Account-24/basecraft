@@ -3475,3 +3475,146 @@ fn between_reads_its_second_value_by_type() {
     assert!(!holds(Time, early, "10:30:00", at("Time ( 23 ; 0 ; 0 )")));
     assert!(holds(Text, "\"a\"", "10", calc::Value::text("a")) == ("a" <= "10"));
 }
+
+/// Avery 5160 on US Letter, as FileMaker 26 prints it for 40 people: three
+/// columns of nine, down first, 198 points apart (header field 10), labels
+/// of 72 points with the address in the middle.
+#[test]
+fn avery_5160_labels() {
+    use fmstore::labels::{F1_COLUMNS, F1_VERTICAL, LabelFormat, label_plan};
+    let names: Vec<String> = (1..=40).map(|i| format!("Name{i}")).collect();
+    let rows: Vec<_> = names.iter().map(|n| (n.as_str(), "Rome", "1")).collect();
+    let mut db = db(&rows);
+    let plan = label_plan(&LabelFormat::custom(3, 6.985, 2.54, None));
+    let mut o = obj(1, 0.0, 0.0, None, Some("<<Name>>\r<<City>>"));
+    let b = plan.bounds;
+    o.bounds = Bounds {
+        top: b.top,
+        left: b.left,
+        bottom: b.bottom,
+        right: b.right,
+    };
+    let centre = Some(fmp12::theme::Value::Enum(1));
+    o.style_raw = fmp12::theme::with_local_prop(
+        &o.style_raw,
+        fmp12::theme::SELF,
+        fmp12::theme::NORMAL,
+        fmp12::theme::prop::VERTICAL_ALIGN,
+        centre.as_ref(),
+    );
+    let l = &mut db.layouts[0];
+    let parts = plan.parts.iter();
+    l.parts = parts
+        .map(|p| part(p.kind().unwrap(), p.top().unwrap(), p.height().unwrap()))
+        .collect();
+    l.objects = vec![o];
+    l.width = plan.stored.layout_width;
+    l.options |= F1_COLUMNS | F1_VERTICAL;
+    l.columns = plan.stored.columns.into();
+    l.column_width = plan.stored.column_width;
+    let paper = Paper::letter().with_margins(12.0);
+    let found: Vec<usize> = (0..40).collect();
+    let print = PrintOptions::default();
+    let (out, _, n) = drawn(&db, &Charts::new(), 1, &found, &[], &paper, &print).unwrap();
+    assert_eq!(n, 2);
+    let mut seen = 0;
+    for page in &out.pages {
+        let labels = page.groups.iter().filter(|g| !g.shapes.is_empty());
+        for (i, g) in labels.enumerate() {
+            let at = |k: usize| k as f64;
+            let (x, y) = (12.0 + 198.0 * at(i / 9), 72.0 + 72.0 * at(i % 9));
+            assert_eq!((g.bounds.left, g.bounds.top), (x, y), "label {i}");
+            assert_eq!(g.bounds.bottom - g.bounds.top, 72.0);
+            // The last column ends at the printable area's edge.
+            assert_eq!(g.bounds.right, (x + 198.0).min(600.0));
+            let lines = g.shapes.iter().filter_map(|s| match s {
+                Shape::Block(b) => Some((b.runs[0].text.as_str(), b.bounds.top)),
+                _ => None,
+            });
+            let lines: Vec<_> = lines.collect();
+            assert_eq!([lines[0].0, lines[1].0], [&names[seen], "Rome"]);
+            let middle = (lines[0].1 + lines[1].1 + 15.0) / 2.0;
+            assert!((middle - 36.0).abs() < 2.0, "{lines:?}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 40, "each once");
+}
+
+/// A line centred in a box lower than it begins above the box: at the top of
+/// a label or of a cut body it is still written.
+#[test]
+fn a_line_above_its_cell_is_written() {
+    let mut db = db(&PEOPLE);
+    let mut o = obj(1, 0.0, 0.0, None, Some("Label"));
+    o.kind = 14;
+    o.bounds.bottom = 8.0;
+    body_only(&mut db, 72.0, vec![o]);
+    let l = &mut db.layouts[0];
+    (l.columns, l.column_width) = (2, 200.0);
+    l.options |= fmstore::labels::F1_COLUMNS;
+    let (out, page) = print_records(&db, &[0, 1]);
+    let tops: Vec<f64> = blocks(&out).iter().map(|b| b.1.top).collect();
+    assert!(tops.len() == 2 && tops.iter().all(|t| *t < 0.0), "{tops:?}");
+    assert_eq!(page.matches("BT").count(), 2);
+}
+
+/// A font as tall as its line keeps its first baseline at or below the box's
+/// top, so that no line goes to the page before its own (PRN-01 PR14).
+#[test]
+fn several_lines_never_start_above_their_box() {
+    let mut out = Out::default();
+    out.page(&Paper::letter());
+    let lk = Look {
+        padding: [0.0; 4],
+        valign: 0,
+        ..Default::default()
+    };
+    out.text(&lk, (0.0, 0.0, 200.0, 100.0), "x");
+    for f in &mut out.fonts {
+        (f.ascent, f.descent) = (1.03, 0.3);
+    }
+    out.pages.clear();
+    out.page(&Paper::letter());
+    for size in 8..40 {
+        let lk = Look {
+            font_size: size as f32,
+            ..lk.clone()
+        };
+        out.text(&lk, (0.0, 0.0, 200.0, 900.0), "one\rtwo");
+    }
+    let tops = blocks(&out).into_iter().map(|b| b.1.top);
+    assert!(tops.clone().count() == 64 && tops.clone().all(|t| t >= 0.0));
+}
+
+/// LAY-11 §2.4: damaged column settings lose no record and end.
+#[test]
+fn damaged_columns_print() {
+    let mut db = db(&PEOPLE);
+    let o = obj(1, 0.0, 0.0, Some(NAME), None);
+    body_only(&mut db, 300.0, vec![o]);
+    db.layouts[0].options |= fmstore::labels::F1_COLUMNS;
+    for vertical in [0, fmstore::labels::F1_VERTICAL] {
+        db.layouts[0].options |= vertical;
+        for (n, width) in [
+            (0, 0.0),
+            (1, f64::NAN),
+            (3, -1.0),
+            (3, f64::INFINITY),
+            (3, 1e300),
+            (u64::MAX, 0.0),
+        ] {
+            (db.layouts[0].columns, db.layouts[0].column_width) = (n, width);
+            for h in [0.0, 300.0, 5000.0] {
+                db.layouts[0].parts[0].height = h;
+                let pages = paginate(&db, &db.layouts[0], &[0, 1, 2, 3, 4], &[], &Paper::letter());
+                let bands = pages.iter().flat_map(|p| &p.bands);
+                let mut records: Vec<_> = bands.filter_map(|b| b.record).collect();
+                records.dedup();
+                assert_eq!(records, [0, 1, 2, 3, 4], "{n} {width} {h}");
+                let (_, page) = print_records(&db, &[0, 1, 2, 3, 4]);
+                assert!(!page.contains("inf") && !page.contains("NaN"));
+            }
+        }
+    }
+}

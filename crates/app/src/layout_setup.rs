@@ -690,6 +690,11 @@ pub fn apply(to: &mut Layout, from: &Layout) -> bool {
         to.options = from.options;
         to.flags = from.flags;
         to.menu_set = from.menu_set;
+        if to.columns != from.columns {
+            // 🔸 Computed again for another number of columns, which the old
+            // width could put past the page.
+            to.column_width = 0.0;
+        }
         to.columns = from.columns;
         to.margins = from.margins;
         to.triggers.clone_from(&from.triggers);
@@ -1024,6 +1029,13 @@ mod tests {
         b.margins = [1.0, 2.0, 3.0, 4.0];
         assert!(apply(&mut a, &b));
         assert_eq!(a, b);
+        // Another number of columns shares the page again.
+        a.column_width = 189.0;
+        assert!(!apply(&mut a, &b));
+        assert_eq!(a.column_width, 189.0);
+        b.columns = 4;
+        assert!(apply(&mut a, &b));
+        assert_eq!(a.column_width, 0.0);
     }
 
     /// Field frames on the active record only; plain fields on the other
