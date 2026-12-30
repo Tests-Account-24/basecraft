@@ -382,31 +382,23 @@ fn show_all_greyed_keeps_the_sort() {
     assert_eq!(h.state().sorted.get(&o), Some(&true));
 }
 
-/// APP-01 §2.3: Layout mode's shortcuts are its menus'.
+/// Layout mode leaves the arrows to a text box that has the keyboard, and
+/// every shortcut to Set Tab Order while it is open.
 #[test]
-fn layout_mode_has_its_menus_shortcuts() {
+fn layout_mode_leaves_keys_to_what_is_open() {
     let mut h = run(shop_app());
     press(&mut h, CTRL, Key::L);
-    assert!(h.state().mode() == Mode::Layout);
-    let locked = |h: &Harness<'_, App>| {
-        let ds = h.state().designer.as_ref().unwrap();
-        let o = ds.layout.objects.iter().find(|o| o.id == 100);
-        o.unwrap().options & fmp12::layouts::LOCKED != 0
-    };
-    h.state_mut().designer.as_mut().unwrap().select_all();
-    press(&mut h, alt(), Key::L);
-    assert!(h.state().mode() == Mode::Layout, "Ctrl+Alt+L");
-    assert!(locked(&h), "Lock");
-    press(&mut h, alt() | M::SHIFT, Key::L);
-    assert!(!locked(&h), "Unlock");
-    let grid = |h: &Harness<'_, App>| h.state().designer.as_ref().unwrap().show_grid;
-    let was = grid(&h);
-    press(&mut h, alt(), Key::Y);
-    assert_ne!(grid(&h), was, "Grid");
-    press(&mut h, alt() | M::SHIFT, Key::F);
-    assert!(h.query_by_label("Find/Replace").is_none(), "Bring Forward");
-    // The arrows are a text box's while it has the keyboard.
-    let at = h.state().layout;
+    let layout = |h: &Harness<'_, App>| (h.state().mode() == Mode::Layout, h.state().layout);
+    let was = layout(&h);
+    assert!(was.0);
+    h.state_mut().designer.as_mut().unwrap().open_tab_order();
+    h.run_steps(2);
+    for k in [Key::L, Key::B, Key::ArrowUp, Key::ArrowDown] {
+        press(&mut h, CTRL, k);
+        assert_eq!(layout(&h), was, "{k:?} in Set Tab Order");
+    }
+    press(&mut h, M::NONE, Key::Escape);
+    assert!(!h.state().designer.as_ref().unwrap().asking());
     let on = |b: &egui_kittest::Node<'_>| !b.accesskit_node().is_disabled();
     h.get_all_by_role(egui::accesskit::Role::TextInput)
         .rfind(on)
@@ -416,12 +408,13 @@ fn layout_mode_has_its_menus_shortcuts() {
     assert!(h.ctx.memory(|m| m.focused()).is_some());
     for k in [Key::ArrowUp, Key::ArrowDown] {
         press(&mut h, CTRL, k);
-        let asked = h.state().designer.as_ref().is_none_or(|d| d.ask.is_some());
-        assert!(h.state().layout == at && !asked, "{k:?} in a text box");
+        assert_eq!(layout(&h), was, "{k:?} in a text box");
     }
     press(&mut h, CTRL, Key::L);
-    let asked = h.state().designer.as_ref().is_none_or(|d| d.ask.is_some());
-    assert!(asked, "Ctrl+L leaves Layout mode");
+    assert!(!layout(&h).0, "Ctrl+L leaves Layout mode");
+    press(&mut h, CTRL, Key::L);
+    press(&mut h, CTRL, Key::W);
+    assert!(h.state().doc.is_none(), "Ctrl+W closes from Layout mode");
 }
 
 /// APP-01's French annexes: `$` and `*` of a French keyboard, which egui

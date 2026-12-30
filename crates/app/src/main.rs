@@ -7719,8 +7719,9 @@ impl App {
 
     /// Keyboard shortcuts of a window (FileMaker 26 on Windows).
     fn window_keys(&mut self, ctx: &egui::Context) {
-        // SCH-08 v1.6 §2.10: a custom menu item's own shortcut first.
-        if self.custom_menu_keys(ctx) {
+        // SCH-08 v1.6 §2.10: a custom menu item's own shortcut first. Then
+        // Layout mode's.
+        if self.custom_menu_keys(ctx) || self.layout_menu_keys(ctx) {
             return;
         }
         self.drop_refused_keys(ctx);
