@@ -312,6 +312,9 @@ fn list_window(ctx: &egui::Context, l: Listed) {
     });
 }
 
+/// Our wording.
+const LAYOUT_ELSEWHERE: &str = "This layout cannot be modified in this window because it has unsaved changes in a different window. Save or revert them there first.";
+
 impl App {
     /// The front window's name.
     pub fn front_name(&self) -> String {
@@ -494,8 +497,7 @@ impl App {
         // A script run leaves Layout mode, so the window is made here as
         // the New Window step makes it. ponytail: the new window's layout
         // is the one saved in the file, without the source window's
-        // unsaved changes (🔸 in APP-13 §5); saving one window's layout
-        // then the other's keeps the last.
+        // unsaved changes (🔸 in APP-13 §5); see [`Self::share_layouts`].
         let (Some(front), Some(d)) = (self.whole_window(), self.doc.as_ref()) else {
             return;
         };
@@ -534,6 +536,37 @@ impl App {
         self.wins.adjust = Some((w.name.clone(), script::Adjust::Maximize));
         self.win = w;
         self.mode = Some(Mode::Layout);
+    }
+
+    /// APP-D6 R9: one window at a time changes a layout. A change made in
+    /// the front window while a window behind has unsaved changes of the same
+    /// layout is refused, with an alert; the windows behind without changes
+    /// show the layout as it was last saved. So no window saves over what
+    /// another one did. ponytail: FileMaker (deduced) also refuses once the
+    /// other window has saved, until it leaves the layout; here the change is
+    /// then accepted, on the layout as saved.
+    pub(crate) fn share_layouts(&mut self) {
+        let Some(d) = self.doc.as_ref() else { return };
+        let open: Vec<&String> = (self.engine.iter().flat_map(|e| &e.windows))
+            .map(|w| &w.name)
+            .collect();
+        let mut held = false;
+        for (name, x) in &mut self.wins.extras {
+            let Some(ds) = x.designer.as_mut().filter(|_| open.contains(&name)) else {
+                continue;
+            };
+            if ds.changed() {
+                let id = ds.layout.id;
+                held |= self.designer.as_ref().is_some_and(|f| f.layout.id == id);
+            } else if ds.outdated(d) {
+                ds.start_over(d);
+            }
+        }
+        if let Some(ds) = self.designer.as_mut().filter(|ds| held && ds.changed()) {
+            ds.start_over(d);
+            let msg = crate::tr(LAYOUT_ELSEWHERE).to_string();
+            self.messages.push((String::new(), msg));
+        }
     }
 
     /// Whether window `name` was hidden with Window › Hide Window.

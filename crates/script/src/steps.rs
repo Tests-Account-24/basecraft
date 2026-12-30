@@ -1338,6 +1338,9 @@ impl Engine {
         let copy = db.duplicate_record(table, r);
         let copy = copy.ok_or(error::RECORD_MISSING)?;
         self.open.push((table, copy, None));
+        let made = db.table(table).and_then(|t| t.records.get(copy));
+        let made = made.map(|x| (table, x.id));
+        db.windows.made.extend(made);
         self.lock(host, table, copy).map_err(u32::from)?;
         let rows = self.active_portal_rows(host)?;
         if let Some(i) = rows.rows.iter().position(|&x| x == copy) {

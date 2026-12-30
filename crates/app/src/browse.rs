@@ -890,8 +890,11 @@ impl App {
             self.m5.clip = Some(c);
         }
         // Install OnTimer Script: the script runs every interval while
-        // no other script runs (as FileMaker, it waits for idle).
+        // no other script runs (as FileMaker, it waits for idle). Never in
+        // Layout mode, whose unsaved changes a script would apply (SCR-D5
+        // R3): due meanwhile, it runs once the mode is left.
         match self.engine.as_ref().and_then(|e| e.timer.clone()) {
+            Some(_) if self.mode() == crate::Mode::Layout => {}
             Some(tm) => {
                 let now = ctx.input(|i| i.time);
                 let since = *self.m5.timer_at.get_or_insert(now);

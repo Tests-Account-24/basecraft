@@ -1066,6 +1066,20 @@ impl App {
         }
     }
 
+    /// The related records made and not committed, by the user or by a
+    /// script that ended: portals show them whatever their filter.
+    pub(crate) fn publish_made(&mut self) {
+        let mut made: Vec<(u32, u32)> = (self.m8.lines.iter())
+            .filter(|l| l.2.is_none())
+            .map(|l| (l.0, l.1))
+            .collect();
+        let Some(d) = self.doc.as_mut() else { return };
+        if let Some(e) = &self.engine {
+            made.extend(e.related_made(&d.db));
+        }
+        d.db.windows.made = made;
+    }
+
     /// The related records open with the layout's: table, index, added.
     pub(crate) fn open_lines(&self) -> Vec<(u32, usize, bool)> {
         let Some(d) = self.doc.as_ref() else {

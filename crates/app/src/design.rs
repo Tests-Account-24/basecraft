@@ -1240,6 +1240,22 @@ impl Designer {
         }
     }
 
+    /// The layout as it is stored now, without the changes made here.
+    pub fn start_over(&mut self, doc: &Doc) {
+        let Some(i) = doc.layouts.iter().position(|l| l.id == self.layout.id) else {
+            return;
+        };
+        let new = Designer::new(doc, i);
+        let old = std::mem::replace(self, new);
+        (self.fronts, self.tab, self.extra_tab) = (old.fronts, old.tab, old.extra_tab);
+    }
+
+    /// Whether the layout is no longer stored as this window last had it.
+    pub fn outdated(&self, doc: &Doc) -> bool {
+        let mut all = doc.layouts.iter();
+        all.any(|l| l.id == self.layout.id && *l != self.saved)
+    }
+
     /// The file was written: the ids of its objects now.
     pub fn note_file_ids(&mut self, doc: &Doc) {
         self.file_ids = file_ids(doc, self.layout.id);
@@ -4098,7 +4114,11 @@ impl Designer {
                     ui.label(tr("Layout width"));
                     let mut w = self.layout.width;
                     if crate::chrome::named(
-                        ui.add(egui::DragValue::new(&mut w).range(1.0..=32000.0)),
+                        ui.add(
+                            egui::DragValue::new(&mut w)
+                                .range(1.0..=32000.0)
+                                .clamp_existing_to_range(false),
+                        ),
                         tr("Layout width"),
                     )
                     .changed()
@@ -4136,6 +4156,7 @@ impl Designer {
                 ui.add(
                     egui::DragValue::new(&mut h)
                         .range(1.0..=10000.0)
+                        .clamp_existing_to_range(false)
                         .suffix(" pt"),
                 ),
                 tr("Height"),
@@ -4446,6 +4467,7 @@ impl Designer {
                     ui.add(
                         egui::DragValue::new(&mut sz)
                             .range(4.0..=500.0)
+                            .clamp_existing_to_range(false)
                             .suffix(" pt"),
                     ),
                     tr("Size"),
@@ -5319,12 +5341,20 @@ impl Designer {
         ui.horizontal(|ui| {
             ui.label(tr("Initial row"));
             crate::chrome::named(
-                ui.add(egui::DragValue::new(&mut f).range(1..=1000)),
+                ui.add(
+                    egui::DragValue::new(&mut f)
+                        .range(1..=1000)
+                        .clamp_existing_to_range(false),
+                ),
                 tr("Initial row"),
             );
             ui.label(tr("Number of rows"));
             crate::chrome::named(
-                ui.add(egui::DragValue::new(&mut r).range(1..=1000)),
+                ui.add(
+                    egui::DragValue::new(&mut r)
+                        .range(1..=1000)
+                        .clamp_existing_to_range(false),
+                ),
                 tr("Number of rows"),
             );
         });

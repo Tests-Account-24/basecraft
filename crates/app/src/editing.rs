@@ -427,9 +427,12 @@ impl App {
         let window = self.win.id;
         let typed = |at| ctx.data(|d| d.get_temp::<bool>(crate::modified_id(at)).is_some());
         // Its editor told that it was left.
-        self.edits
-            .typing
-            .take_if(|x| x.window == window && x.left.is_none() && !typed(x.at));
+        let left =
+            (self.edits.typing).take_if(|x| x.window == window && x.left.is_none() && !typed(x.at));
+        if left.is_some() {
+            // Its object may be hidden now.
+            ctx.request_repaint();
+        }
         if self.mode() == Mode::Browse
             && let Some(f) = last_focus(ctx).filter(|f| ctx.memory(|m| m.has_focus(f.id)))
             && let Some(at) = f.record
@@ -457,6 +460,14 @@ impl App {
         if self.edits.typing.as_ref().is_some_and(hidden) && self.typed_reads() {
             self.leave_once();
         }
+    }
+
+    /// The object typed in and its row, until its editor told that it was
+    /// left.
+    pub(crate) fn typed_in(&self, ctx: &egui::Context) -> Option<(u64, crate::RowKey)> {
+        let mut x = self.edits.typing.iter();
+        let x = x.find(|x| x.window == self.win.id && x.left.is_none())?;
+        crate::object_row(ctx, x.edit)
     }
 
     /// [`Self::leave_field`] for what is looked at in each frame: a trigger
