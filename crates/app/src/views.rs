@@ -626,17 +626,19 @@ impl App {
         let mut rows: Vec<usize> =
             (at(clip.top())..(at(clip.bottom()) + 1).min(found.len())).collect();
         let focus = ui.memory(|m| m.focused());
-        let entered = focus.and_then(|id| {
+        let entered = {
             let cell = |rec: usize| {
                 cols.iter().any(|f| {
                     let cell = ui.scope_id().with(("cell", rec, *f));
                     let file = container::id(ui, (t, rec, *f, 1));
-                    cell == id || controls::pop_button(cell) == id || file == id
+                    let ids = [cell, controls::pop_button(cell), file];
+                    // (An open menu has the focus itself.)
+                    focus.is_some_and(|id| ids.contains(&id)) || controls::pop_open(ui.ctx(), cell)
                 })
             };
             // The entered row is the current one, found without a search.
             (found.get(cur).is_some_and(|r| cell(*r))).then_some(cur)
-        });
+        };
         if let Some(i) = entered.filter(|i| !rows.contains(i)) {
             rows.push(i);
             rows.sort_unstable();
@@ -675,6 +677,9 @@ impl App {
                 clicked_row = Some(i);
                 pressed = true;
             }
+            // Lists and menus show their arrow in the row being edited only
+            // (FileMaker Pro 26).
+            let arrows = entered == Some(i);
             let mut x = row.left() + MARGIN;
             for (k, &f) in cols.iter().enumerate() {
                 let w = widths[k];
@@ -767,7 +772,7 @@ impl App {
                         Default::default()
                     };
                     let was = d.db.field_text(t, rec, f, 1);
-                    let arrow = o.field_flags & field_flags::ARROW != 0;
+                    let arrow = arrows && o.field_flags & field_flags::ARROW != 0;
                     let at = (edit_id, cell, arrow, open);
                     let (r, pick) = controls::pop_up(ui, lk, at, (&items, &was), &more.0);
                     if r.gained_focus() {
@@ -884,7 +889,7 @@ impl App {
                         Some((ty, loc)) if held.is_some() => crate::system_form(v, *ty, loc),
                         _ => v.clone(),
                     };
-                    let at = (edit_id, cell, more.1);
+                    let at = (edit_id, cell, more.1, arrows);
                     let (list, keys) = ((list, *auto && !prohibited), (&keys[..], lang));
                     let of = ((t, rec, f), &mut *s);
                     let (other, _) = crate::after_drop_down(
