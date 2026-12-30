@@ -849,6 +849,15 @@ impl App {
             let mut v: Vec<_> = i.events.iter().map(|e| pressed_keys(e, board)).collect();
             v.retain(|k| !k.is_empty());
             v.dedup();
+            // In Layout mode, a text box with the keyboard keeps its arrows.
+            if board.typing && self.mode() == Mode::Layout {
+                let arrow = |k: &String| {
+                    ["Up", "Down", "Left", "Right"]
+                        .iter()
+                        .any(|a| k.ends_with(a))
+                };
+                v.retain(|k| !k.iter().any(arrow));
+            }
             v
         });
         for hit in hits {

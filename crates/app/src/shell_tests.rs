@@ -405,6 +405,18 @@ fn layout_mode_has_its_menus_shortcuts() {
     assert_ne!(grid(&h), was, "Grid");
     press(&mut h, alt() | M::SHIFT, Key::F);
     assert!(h.query_by_label("Find/Replace").is_none(), "Bring Forward");
+    // The arrows are a text box's while it has the keyboard.
+    let at = h.state().layout;
+    let boxes = h.get_all_by_role(egui::accesskit::Role::TextInput);
+    let on = |b: &egui_kittest::Node<'_>| !b.accesskit_node().is_disabled();
+    boxes.filter(on).last().unwrap().focus();
+    h.run_steps(2);
+    assert!(h.ctx.memory(|m| m.focused()).is_some());
+    for k in [Key::ArrowUp, Key::ArrowDown] {
+        press(&mut h, CTRL, k);
+        let asked = h.state().designer.as_ref().is_none_or(|d| d.ask.is_some());
+        assert!(h.state().layout == at && !asked, "{k:?} in a text box");
+    }
     press(&mut h, CTRL, Key::L);
     let asked = h.state().designer.as_ref().is_none_or(|d| d.ask.is_some());
     assert!(asked, "Ctrl+L leaves Layout mode");
