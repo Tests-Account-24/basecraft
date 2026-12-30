@@ -8,6 +8,9 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- **In Table View, typing in the cell of a picture or file removed it, without a message.**
+  The cell now takes no typing and names the file. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#12).
 - In Table View, a concealed field shows bullets instead of its text, for screen readers too.
   Thank you to [@rhaksw](https://github.com/rhaksw) (#11).
 - The report assistant puts each total under the column it totals, as FileMaker does. Thank you to
