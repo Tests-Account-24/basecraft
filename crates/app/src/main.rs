@@ -2805,9 +2805,12 @@ impl App {
         // LAY-02 §2.9, LAY-D6 R30: Browse mode shows the default panels.
         self.tabs.clear();
         match then {
-            design::Then::Exit => {
+            design::Then::Exit | design::Then::Close => {
                 self.edits.layout = self.designer.take().map(|ds| ds.into_history());
                 self.mode = Some(Mode::Browse);
+                if then == design::Then::Close {
+                    self.close_window();
+                }
             }
             // APP-01 §2.3: the same layout and record; Preview at page 1.
             design::Then::Find | design::Then::Preview => {

@@ -5287,6 +5287,90 @@ fn closing_a_new_file_asks() {
     assert!(h.state().doc.is_none());
 }
 
+/// FileMaker 26: File › Close in Layout mode asks about a changed layout,
+/// then closes the window, and the file with its last one. Cancel stays in
+/// Layout mode.
+#[test]
+fn closing_in_layout_mode_closes_the_window() {
+    let (dir, p, _) = shop_on_disk("layout_close");
+    let invoices = || {
+        let mut app = App::default();
+        app.open_path(&p);
+        let d = app.doc.as_ref().unwrap();
+        app.layout = d.layouts.iter().position(|l| l.name == "Invoices").unwrap();
+        app
+    };
+    // In Layout mode, the first object moved by `dx`.
+    let open = |dx: f64| {
+        let mut app = invoices();
+        app.enter_layout();
+        let ds = app.designer.as_mut().unwrap();
+        ds.select([ds.layout.objects[0].id]);
+        ds.nudge(dx, 0.0);
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        h
+    };
+    let close = |h: &mut Harness<'_, App>, answer: Option<&'static str>| {
+        // (Each window has a menu bar of its own.)
+        if h.state().window_names().len() == 1 && h.state().others.is_empty() {
+            menu(h, "File", "Close");
+        } else {
+            h.state_mut().close_window();
+            h.run_steps(3);
+        }
+        assert_eq!(
+            h.query_by_label(i18n::save_layout_question()).is_some(),
+            answer.is_some()
+        );
+        if let Some(answer) = answer {
+            h.get_by_label(tr(answer)).click();
+            h.run_steps(3);
+        }
+    };
+    // Where the object is in the file.
+    let left = || {
+        let app = invoices();
+        let l = &app.doc.as_ref().unwrap().layouts[app.layout];
+        l.objects[0].bounds.left
+    };
+    let was = left();
+    let mut h = open(0.0);
+    close(&mut h, None);
+    assert!(h.state().doc.is_none(), "nothing changed: closed at once");
+    let mut h = open(7.0);
+    close(&mut h, Some("Cancel"));
+    assert_eq!(h.state().mode(), Mode::Layout);
+    close(&mut h, Some("No"));
+    assert!(h.state().doc.is_none());
+    assert_eq!(left(), was);
+    let mut h = open(7.0);
+    close(&mut h, Some("Save"));
+    assert!(h.state().doc.is_none());
+    assert_eq!(left(), was + 7.0);
+
+    // As in Browse mode: the file's other window stays, …
+    let mut h = open(0.0);
+    h.state_mut().new_window();
+    h.run_steps(3);
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select([ds.layout.objects[0].id]);
+    ds.nudge(7.0, 0.0);
+    let other = h.state().window_names()[1].clone();
+    close(&mut h, Some("No"));
+    assert_eq!(h.state().window_names(), [other]);
+    // … and another file takes the place of the one closed.
+    let bytes = fmp12::schema_edit::new_file("Other").unwrap();
+    h.state_mut().open_more("Other".into(), bytes);
+    h.run_steps(3);
+    assert_eq!(h.state().mode(), Mode::Layout);
+    close(&mut h, None);
+    assert_eq!(h.state().doc.as_ref().unwrap().name, "Other");
+    assert!(h.state().others.is_empty());
+    drop(h);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A read-only file is not overwritten: the commit's write fails, and
 /// File › Close asks instead of dropping the edit.
 #[test]
