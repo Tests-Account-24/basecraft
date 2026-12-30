@@ -8,6 +8,8 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- In Table View, a concealed field shows bullets instead of its text, for screen readers too.
+  Thank you to [@rhaksw](https://github.com/rhaksw) (#11).
 - The report assistant puts each total under the column it totals, as FileMaker does. Thank you to
   [@rhaksw](https://github.com/rhaksw) (#10).
 - **A text with a style and a curly quote, a euro sign or another character outside
