@@ -1661,6 +1661,34 @@ fn double_click_field_and_group_member() {
     assert_eq!(designer(&h).selection(), vec![102]);
 }
 
+/// Claris help, « Layout mode keyboard shortcuts »: a selection box takes
+/// every object it touches, with Ctrl (Command on a Mac) only those it
+/// encloses, with Shift what was selected too.
+#[test]
+fn a_selection_box_takes_what_it_touches() {
+    use egui::Modifiers as M;
+    let mut h = layout_mode();
+    let o = designer(&h).canvas_origin;
+    let row = {
+        let all = &designer(&h).layout.objects;
+        all.iter().find(|o| o.id == 100).unwrap().bounds.top as f32
+    };
+    // The fields are 120 wide at 10, 140 and 270: the box goes around the
+    // last one and over the right end of the one before.
+    let from = o + egui::vec2(420.0, row + 40.0);
+    let to = o + egui::vec2(200.0, row - 5.0);
+    let mut pick = |m: M| {
+        drag_with(&mut h, from, to, m);
+        designer(&h).selection()
+    };
+    assert_eq!(pick(M::NONE), [101, 102]);
+    assert_eq!(pick(M::COMMAND), [102]);
+    drag_canvas(&mut h, (5.0, row + 40.0), (30.0, row + 10.0));
+    assert_eq!(designer(&h).selection(), [100]);
+    drag_with(&mut h, from, to, M::SHIFT);
+    assert_eq!(designer(&h).selection(), [100, 101, 102]);
+}
+
 /// Book A10: Always lock layout tools keeps the tool after drawing; so
 /// does a double-click on the tool.
 #[test]

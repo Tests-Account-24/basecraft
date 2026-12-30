@@ -279,6 +279,8 @@ enum Drag {
         start: Pos2,
         now: Pos2,
         add: bool,
+        /// Only what the box encloses, not all it touches.
+        whole: bool,
     },
     Create {
         start: Pos2,
@@ -2211,6 +2213,7 @@ impl Designer {
                     start: p,
                     now: p,
                     add: shift,
+                    whole: false,
                 });
             }
         }
@@ -2428,7 +2431,12 @@ impl Designer {
                     self.layout.guides.remove(i);
                 }
             }
-            Some(Drag::Marquee { start, now, add }) => {
+            Some(Drag::Marquee {
+                start,
+                now,
+                add,
+                whole,
+            }) => {
                 let m = Rect::from_two_pos(start, now);
                 if m.area() < 4.0 {
                     return;
@@ -2440,7 +2448,14 @@ impl Designer {
                     .filter(|o| {
                         !matches!(o.kind, kind::TAB_PANEL | kind::SLIDE_PANEL) && self.shown(l, o)
                     })
-                    .filter(|o| m.contains_rect(rect_of(&l.absolute(o))))
+                    .filter(|o| {
+                        let r = rect_of(&l.absolute(o));
+                        if whole {
+                            m.contains_rect(r)
+                        } else {
+                            m.intersects(r)
+                        }
+                    })
                     .map(|o| self.outer_group(o.id))
                     .collect();
                 if !add {
@@ -3866,6 +3881,12 @@ impl Designer {
                 let m = ui.input(|i| i.modifiers);
                 let dup = resp.drag_started() && (m.alt || m.command);
                 self.press(to_layout(p), shift, dup, p.x < o0.x && r.is_none(), r);
+                // Claris help, « Layout mode keyboard shortcuts »: a
+                // selection box takes what it touches, with Ctrl (Command
+                // on a Mac) only what it encloses.
+                if let Some(Drag::Marquee { whole, .. }) = &mut self.drag {
+                    *whole = m.command;
+                }
             }
         }
         if resp.dragged()
