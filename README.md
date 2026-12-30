@@ -24,7 +24,7 @@
   <img alt="Agent-drivable over MCP and CLI" src="https://img.shields.io/badge/agents-MCP%20%C2%B7%20CLI-8a5cc2?style=flat-square">
   <br>
   <a href="https://github.com/ripleyXLR8/basecraft/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ripleyXLR8/basecraft/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="#progress-to-10"><img alt="Progress to 1.0" src="https://img.shields.io/badge/progress%20to%201.0-88%25-orange?style=flat-square"></a>
+  <a href="#progress-to-10"><img alt="Progress to 1.0" src="https://img.shields.io/badge/progress%20to%201.0-80%25-orange?style=flat-square"></a>
 </p>
 
 <p align="center">
@@ -70,16 +70,19 @@ Early development. See **[PROGRESS.md](PROGRESS.md)** for the live feature matri
 
 ## Progress to 1.0
 
-**Estimated overall progress: ~88 %** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░) · revised 2026-12-28
+**Estimated overall progress: ~80 %** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░) · revised 2026-12-30
 
-This is a weighted estimate over the milestones that make up version 1.0 (a
-faithful single-user FileMaker Pro). Server hosting (M9) is excluded. The
-earlier figure (~96 %) counted features as done once they worked; this one is
-anchored on the measured coverage below and leaves room for what has never
-been compared with FileMaker Pro (look of layouts, print output, data engine
-edge cases). Details live in [PROGRESS.md](PROGRESS.md).
+Version 1.0 means a faithful single-user FileMaker Pro; server hosting (M9) is
+excluded. The figure counts behaviour, not features: of about 8,700 written
+rules on how FileMaker Pro behaves, BaseCraft follows about 80 % exactly or with
+a minor difference, and about 70 % exactly. Every rule counts the same, common
+or rare, and some still have to be confirmed in FileMaker Pro.
 
-| Milestone | Weight | Done | Basis |
+The earlier figure (88 %) counted the features present. BaseCraft did not go
+backwards: the measure is stricter. The table below still gives the features,
+by milestone. Details live in [PROGRESS.md](PROGRESS.md).
+
+| Milestone | Weight | Features present | Basis |
 |-----------|-------:|-----:|-------|
 | M0 Bootstrap | 2 | 100 % | |
 | M1 Read `.fmp12` | 15 | 95 % | schema, scripts, layouts checked against FileMaker's XML on 66 templates |
