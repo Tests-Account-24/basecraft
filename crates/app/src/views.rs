@@ -543,6 +543,15 @@ impl App {
         let mut clicked_row = None;
         let mut dirty = false;
         let row_w = MARGIN + total_w;
+        let paint = |ui: &egui::Ui, cell: egui::Rect, v: &str, font: egui::FontId| {
+            let g = ui
+                .painter()
+                .layout_no_wrap(v.to_owned(), font, rgb(0x282828));
+            let at = egui::pos2(cell.left() + 2.0, cell.center().y - g.size().y / 2.0);
+            ui.painter()
+                .with_clip_rect(cell)
+                .galley(at, g, rgb(0x282828));
+        };
         let cell_text = |ui: &egui::Ui, cell: egui::Rect, v: &str, title: &str, f: u32| {
             let (family, font, size) = field_look(Some(f));
             let r = ui.interact(
@@ -567,13 +576,7 @@ impl App {
             } else {
                 crate::fonts::note(ui.ctx(), r.id, &family, size);
             }
-            let g = ui
-                .painter()
-                .layout_no_wrap(v.to_owned(), font, rgb(0x282828));
-            let at = egui::pos2(cell.left() + 2.0, cell.center().y - g.size().y / 2.0);
-            ui.painter()
-                .with_clip_rect(cell)
-                .galley(at, g, rgb(0x282828));
+            paint(ui, cell, v, font);
             r
         };
         // The rows in sight, and the one whose cell has the focus (egui
@@ -647,7 +650,7 @@ impl App {
                     };
                     let mut v = d.db.plain_text(&v);
                     if hidden[k] {
-                        v = print::objects::bullets(&v);
+                        v = crate::controls::bullets(&v).into();
                     }
                     let r = cell_text(ui, cell, &v, &name, f);
                     // APP-10 C15, as in the other views: a calculation has
@@ -702,6 +705,13 @@ impl App {
                     Some(x) => x,
                     None => s,
                 };
+                // Not entered, a concealed text does not tell its length.
+                let dots = hidden[k] && !focused;
+                let color = if dots {
+                    egui::Color32::TRANSPARENT
+                } else {
+                    rgb(0x282828)
+                };
                 let r = ui.put(
                     cell,
                     egui::TextEdit::singleline(buf)
@@ -710,10 +720,13 @@ impl App {
                         .frame(egui::Frame::NONE)
                         .margin(egui::Margin::symmetric(2, 0))
                         .align(egui::Align2::LEFT_CENTER)
-                        .font(font)
-                        .text_color(rgb(0x282828))
+                        .font(font.clone())
+                        .text_color(color)
                         .min_size(cell.size()),
                 );
+                if dots {
+                    paint(ui, cell, crate::controls::bullets(s), font);
+                }
                 // APP-10 §2.1: the field's menu, as in the other views.
                 context::after_editor(ui, &r, before);
                 let focus = crate::toolbar::Focus {
@@ -782,7 +795,7 @@ impl App {
                     .and_then(|r| {
                         let v = d.db.shown_value(d.db.table_of(*to)?.id, *r, *f, 1, None);
                         let text = |v| match (rel_hidden[k], d.db.plain_text(&v)) {
-                            (true, s) => print::objects::bullets(&s),
+                            (true, s) => crate::controls::bullets(&s).into(),
                             (false, s) => s,
                         };
                         Some(v.map_or(tr(engine::NO_ACCESS_TEXT).into(), text))

@@ -590,7 +590,7 @@ mod tests {
     fn concealed_in_body_and_rows() {
         let texts = texts(&preview(2));
         let n = |s: &str| texts.iter().filter(|t| *t == s).count();
-        assert_eq!((n("\u{2022}".repeat(7).as_str()), n("hunter2")), (6, 0));
+        assert_eq!((n("\u{2022}".repeat(8).as_str()), n("hunter2")), (6, 0));
     }
 
     /// A hidden group's field, a hidden portal's rows and a hidden chart
