@@ -3478,6 +3478,7 @@ impl Designer {
                 top,
                 height: h,
                 break_field,
+                style_raw: fmp12::layouts::new_part_style(kind),
                 ..Default::default()
             },
         );
