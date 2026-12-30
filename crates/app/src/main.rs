@@ -3033,9 +3033,12 @@ impl App {
         // LAY-02 §2.9, LAY-D6 R30: Browse mode shows the default panels.
         self.tabs.clear();
         match then {
-            design::Then::Exit => {
+            design::Then::Exit | design::Then::Close => {
                 self.edits.layout = self.designer.take().map(|ds| ds.into_history());
                 self.mode = Some(Mode::Browse);
+                if then == design::Then::Close {
+                    self.close_window();
+                }
             }
             // APP-01 §2.3: the same layout and record; Preview at page 1.
             design::Then::Find | design::Then::Preview => {
@@ -3053,6 +3056,8 @@ impl App {
                 self.show_layout(i);
                 self.designer = self.doc.as_ref().map(|d| design::Designer::new(d, i));
             }
+            // The same layout, as it was last saved.
+            design::Then::Revert => self.finish_layout(design::Then::Switch(self.layout)),
             // Layouts menu: written to the file (unsaved edits of the
             // current layout were saved or dropped by the question before).
             design::Then::Op(op) => {
@@ -3720,7 +3725,7 @@ impl App {
         // The field being edited, which stays shown until it is left.
         let held = edited.filter(|_| browse).map(|f| {
             let o = by_id.get(&f.0).map(|&i| &layout.objects[i]);
-            let chain = o.into_iter().chain(o.map(&ancestors).unwrap_or_default());
+            let chain = o.into_iter().chain(o.map(ancestors).unwrap_or_default());
             Held {
                 row: f.1,
                 chain: chain.map(|x| (x.id, x.kind)).collect(),
@@ -4607,6 +4612,27 @@ impl App {
             return;
         }
         let Some(then) = ds.ask.clone() else { return };
+        if then == design::Then::Revert {
+            // FileMaker 26's question. 🔸 Return presses No.
+            let hit = wpf::alert(
+                ctx,
+                "revert_layout",
+                [367.0, 131.0],
+                (i18n::revert_layout_question(), [61.0, 41.0]),
+                None,
+                &[
+                    (tr("No"), [218.0, 99.0, 70.0, 22.0]),
+                    (tr("Yes"), [296.0, 99.0, 60.0, 22.0]),
+                ],
+            );
+            if hit.is_some() {
+                ds.ask = None;
+            }
+            if hit == Some(1) {
+                self.finish_layout(then);
+            }
+            return;
+        }
         // VIS-58: 511 × 131 px, Non on the left, the check box above.
         let silent = egui::Id::NULL.with("save_layout_silently");
         let mut on = ctx.data(|x| x.get_temp(silent)).unwrap_or(false);

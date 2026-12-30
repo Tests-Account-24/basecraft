@@ -12,6 +12,8 @@ All notable changes to BaseCraft are listed here. The format follows
   [@rhaksw](https://github.com/rhaksw) (#47).
 - On a Mac, the Finder opens `.fmp12` files in BaseCraft, with Open With or a drop on its icon in the Dock.
   Thank you to [@rhaksw](https://github.com/rhaksw) (#41).
+- On a Mac, words are checked with the Mac's own spelling checker until a word list is chosen. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#70).
 
 ### Fixed
 
@@ -57,6 +59,15 @@ All notable changes to BaseCraft are listed here. The format follows
   those it encloses. Thank you to [@rhaksw](https://github.com/rhaksw) (#54).
 - In Layout mode, a new part has its theme's color at once. Thank you to
   [@rhaksw](https://github.com/rhaksw) (#55).
+- In Layout mode, File › Close closes the file. Thank you to [@rhaksw](https://github.com/rhaksw) (#67).
+- Revert Layout asks whether to discard the changes; it asked to save them. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#68).
+- In Layout mode, Shift keeps a drag straight, and on a Mac, Command drags without snapping. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#69).
+- Table View keeps the order, the widths and the hidden columns in the file, and a column is moved by dragging
+  its heading. Thank you to [@rhaksw](https://github.com/rhaksw) (#71).
+- The Inspector's position and size boxes work on all the objects selected. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#74).
 - The lists of the fields that depend on a field are written where FileMaker reads them. For a field made
   with 0.1.4 or earlier, they are put right when its options are changed.
 - References to fields and value lists numbered 128 or more, in relationships, lookups, summaries and

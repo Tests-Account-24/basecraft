@@ -1458,7 +1458,12 @@ fn app07_portal_setup() {
 }
 
 /// A mouse drag from `a` to `b` (screen) with `m` held.
-fn drag_with(h: &mut Harness<'_, App>, a: egui::Pos2, b: egui::Pos2, m: egui::Modifiers) {
+pub(crate) fn drag_with(
+    h: &mut Harness<'_, App>,
+    a: egui::Pos2,
+    b: egui::Pos2,
+    m: egui::Modifiers,
+) {
     let button = |pos, pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -1598,12 +1603,18 @@ fn fields_tab_drag_onto_layout() {
     assert_eq!(steps.0, Some(Action::New));
 }
 
-/// Book A6: an Alt-drag (or Ctrl-drag) of a field drags a copy; the
-/// original stays (one « Nouveau » step).
+/// Book A6: an Alt-drag (or Ctrl-drag, but not Command on a Mac) of a field
+/// drags a copy; the original stays (one « Nouveau » step).
 #[test]
 fn alt_drag_duplicates() {
-    for m in [egui::Modifiers::ALT, egui::Modifiers::COMMAND] {
+    use egui::os::OperatingSystem as Os;
+    for (os, m) in [
+        (Os::Windows, egui::Modifiers::ALT),
+        (Os::Windows, egui::Modifiers::COMMAND),
+        (Os::Mac, egui::Modifiers::ALT),
+    ] {
         let mut h = layout_mode();
+        h.ctx.set_os(os);
         let b = designer(&h)
             .layout
             .objects
@@ -1626,6 +1637,66 @@ fn alt_drag_duplicates() {
         assert_eq!((c.field, c.bounds.top - b.top), (orig.field, 60.0));
         let steps = h.state_mut().designer.as_mut().unwrap().undo_steps();
         assert_eq!(steps.0, Some(Action::New));
+    }
+}
+
+/// Claris help, « Moving objects »: with Shift a drag goes straight across
+/// or straight down; the object under the pointer goes with it whether it
+/// was selected or not, and only a click takes it out of the selection.
+#[test]
+fn shift_drags_straight() {
+    use egui::Modifiers as M;
+    let mut h = layout_mode();
+    let o = designer(&h).canvas_origin;
+    let at = |h: &Harness<'_, App>, id: u64| {
+        let o = designer(h).layout.objects.iter().find(|o| o.id == id);
+        let b = &o.unwrap().bounds;
+        (b.left, b.top)
+    };
+    let row = at(&h, 100).1;
+    let on = |left: f32, top: f64| o + egui::vec2(left + 20.0, top as f32 + 10.0);
+    // Selected before the drag, mostly down.
+    click_with(&mut h, on(10.0, row), M::NONE);
+    let from = on(10.0, row);
+    drag_with(&mut h, from, from + egui::vec2(16.0, 60.0), M::SHIFT);
+    assert_eq!(at(&h, 100), (10.0, row + 60.0));
+    assert_eq!(designer(&h).selection(), [100]);
+    // Added by the press of the drag, mostly across: both move.
+    let from = on(270.0, row);
+    drag_with(&mut h, from, from + egui::vec2(60.0, 16.0), M::SHIFT);
+    assert_eq!(designer(&h).selection(), [100, 102]);
+    assert_eq!(at(&h, 102), (330.0, row));
+    assert_eq!(at(&h, 100), (70.0, row + 60.0));
+    click_with(&mut h, on(330.0, row), M::SHIFT);
+    assert_eq!(designer(&h).selection(), [100]);
+}
+
+/// Claris help, « Moving objects »: on a Mac, Command drags an object, or
+/// its handle, past what it would snap to, and makes no copy.
+#[test]
+fn command_drags_without_snapping_on_a_mac() {
+    use egui::Modifiers as M;
+    let command = M::MAC_CMD | M::COMMAND;
+    for (m, left, right) in [(M::NONE, 150.0, 270.0), (command, 144.0, 276.0)] {
+        let mut h = layout_mode();
+        h.ctx.set_os(egui::os::OperatingSystem::Mac);
+        let o = designer(&h).canvas_origin;
+        let n = designer(&h).layout.objects.len();
+        let bounds = |h: &Harness<'_, App>| {
+            let o = designer(h).layout.objects.iter().find(|o| o.id == 101);
+            o.unwrap().bounds.clone()
+        };
+        let row = bounds(&h).top as f32;
+        // Its right edge comes 6 points from the left edge of the next field.
+        let from = o + egui::vec2(160.0, row + 10.0);
+        drag_with(&mut h, from, from + egui::vec2(4.0, 60.0), m);
+        assert_eq!(bounds(&h).left, left, "{m:?}: moved");
+        assert_eq!(designer(&h).layout.objects.len(), n, "{m:?}: a copy");
+        h.state_mut().designer.as_mut().unwrap().undo();
+        h.run_steps(1);
+        let from = o + egui::vec2(260.0, row + 11.0);
+        drag_with(&mut h, from, from + egui::vec2(16.0, 0.0), m);
+        assert_eq!(bounds(&h).right, right, "{m:?}: resized");
     }
 }
 
@@ -1756,6 +1827,82 @@ fn locked_tools_stay() {
     p.extra.remove("lock_tools");
     crate::prefs::set(p);
     assert_eq!(tool, design::Tool::Rect, "Always lock layout tools");
+}
+
+/// FileMaker 26: for several objects, the Inspector's position boxes show
+/// the rectangle around them, grey where an object has another number. A
+/// number typed, even the one shown, goes to each object, and a side's moves
+/// it without resizing it. Tab alone changes nothing.
+#[test]
+fn position_boxes_of_several_objects() {
+    let mut h = layout_mode();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    // A column of three fields: the second is wider, the third higher.
+    for (id, width, height) in [(100, 120.0, 22.0), (101, 160.0, 22.0), (102, 120.0, 40.0)] {
+        let o = ds.layout.objects.iter_mut().find(|o| o.id == id).unwrap();
+        let b = &mut o.bounds;
+        b.top += 50.0 * (id - 100) as f64;
+        (b.left, b.right, b.bottom) = (10.0, 10.0 + width, b.top + height);
+    }
+    ds.select([100, 101, 102]);
+    h.run_steps(2);
+    // The box's number, and whether it is grey.
+    let shown = |h: &Harness<'_, App>, name: &'static str| {
+        let r = chart_box(h, tr(name));
+        let mut texts = all_shapes(h).into_iter().filter_map(|s| match s {
+            egui::Shape::Text(t) if r.contains(t.visual_bounding_rect().center()) => Some(t),
+            _ => None,
+        });
+        let t = texts.next_back().unwrap();
+        let grey = t.galley.job.sections[0].format.color == chrome::TEXT_OFF;
+        (t.galley.text().to_owned(), grey)
+    };
+    // Each object's left, top, width and height.
+    let boxes = |h: &Harness<'_, App>| {
+        [100, 101, 102].map(|id| {
+            let l = &designer(h).layout;
+            let b = &l.objects.iter().find(|o| o.id == id).unwrap().bounds;
+            [b.left, b.top, b.right - b.left, b.bottom - b.top]
+        })
+    };
+    let was = boxes(&h);
+    assert_eq!(shown(&h, "Left"), ("10".into(), false));
+    assert_eq!(shown(&h, "Width"), ("160".into(), true));
+    assert_eq!(shown(&h, "Height"), ("140".into(), true));
+    let at = chart_box(&h, tr("Width")).center();
+    type_at(&mut h, at, "");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert_eq!(boxes(&h), was);
+    for (name, v) in [("Width", "160"), ("Height", "30")] {
+        retype(&mut h, tr(name), v);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+    }
+    let resized = was.map(|[left, top, ..]| [left, top, 160.0, 30.0]);
+    assert_eq!(boxes(&h), resized);
+    assert_eq!(shown(&h, "Width"), ("160".into(), false));
+    assert_eq!(shown(&h, "Height"), ("130".into(), true));
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.undo();
+    assert_eq!(boxes(&h), was, "one step");
+    for (name, v) in [("Right", "300"), ("Bottom", "200")] {
+        retype(&mut h, tr(name), v);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+    }
+    let moved = was.map(|[.., w, high]| [300.0 - w, 200.0 - high, w, high]);
+    assert_eq!(boxes(&h), moved);
+    // A locked object stays as it is.
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select([102]);
+    ds.set_locked(true);
+    ds.select([100, 101, 102]);
+    h.run_steps(2);
+    retype(&mut h, tr("Width"), "90");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(boxes(&h).map(|b| b[2]), [90.0, 90.0, 120.0]);
 }
 
 /// LAY-04 v1.2: [`styled_layout`] « Fresh » in [`shop_app`].
@@ -3110,11 +3257,9 @@ fn lay04_rename_style() {
         assert!(!designer(h).changed());
     };
     assert!(designer(&h).theme_dirty());
-    let ds = h.state_mut().designer.as_mut().unwrap();
-    let i = ds.index;
-    ds.ask = Some(design::Then::Switch(i));
+    h.state_mut().designer.as_mut().unwrap().ask = Some(design::Then::Revert);
     h.run_steps(3);
-    h.get_by_label(tr("No")).click();
+    h.get_by_label(tr("Yes")).click();
     h.run_steps(3);
     undone(&h);
     styles_of(&mut h, ids[0]);
@@ -3164,6 +3309,43 @@ fn lay04_rename_style() {
     assert!(stored_layout(&out, lid).names_raw.is_empty());
     assert_eq!(name4(&out, lid, ids[0]), "StR");
     assert_eq!(name4(&out, other, there[0]), "Alpha");
+}
+
+/// FileMaker 26: Layouts › Revert Layout… asks whether to discard the
+/// changes. No, Return (🔸) and Escape keep them; Yes undoes them and stays
+/// in Layout mode.
+#[test]
+fn revert_layout_asks_to_discard() {
+    let mut h = layout_mode();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select([100]);
+    ds.nudge(5.0, 0.0);
+    for (answer, kept) in [
+        ("No", true),
+        ("Return", true),
+        ("Escape", true),
+        ("Yes", false),
+    ] {
+        h.get_by_label(tr("Layouts")).click();
+        h.run_steps(2);
+        h.get_by_label_contains(if i18n::french() {
+            "Rétablir modèle"
+        } else {
+            "Revert Layout"
+        })
+        .click();
+        h.run_steps(3);
+        h.get_by_label(i18n::revert_layout_question());
+        match answer {
+            "Return" => h.key_press(egui::Key::Enter),
+            "Escape" => h.key_press(egui::Key::Escape),
+            _ => h.get_by_label(tr(answer)).click(),
+        }
+        h.run_steps(3);
+        assert!(h.query_by_label(i18n::revert_layout_question()).is_none());
+        assert_eq!(designer(&h).changed(), kept, "{answer}");
+    }
+    assert_eq!(h.state().mode(), Mode::Layout);
 }
 
 /// *Enreg. sous nv thème…* gives the new theme what the layout holds; the

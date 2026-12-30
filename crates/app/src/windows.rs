@@ -657,8 +657,9 @@ impl App {
                 return;
             }
         }
+        // FileMaker 26: a changed layout is asked about first.
         if self.designer.is_some() && name == self.front_name() {
-            self.leave_layout(design::Then::Exit);
+            self.leave_layout(design::Then::Close);
             return;
         }
         let n = name.to_string();

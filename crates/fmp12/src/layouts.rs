@@ -769,9 +769,12 @@ pub struct Table {
     pub heights: Option<(f64, f64)>,
 }
 
-/// A column of a [`Table`].
+/// A column of a [`Table`]. [`crate::save::save_layouts`] writes its place,
+/// its width and whether it is hidden.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Column {
+    /// Its object in the table.
+    pub id: u32,
     /// Its occurrence and field.
     pub field: (u32, u32),
     pub width: f64,
@@ -849,6 +852,10 @@ pub mod setup {
     pub const COLUMNS_DOWN: u64 = fmstore::labels::F1_VERTICAL;
     /// "Enable Quick Find" off.
     pub const NO_QUICK_FIND: u64 = 0x8000;
+    /// Table view's columns were put in an order of their own. Without it
+    /// FileMaker goes back to the fields' order on the form when "Modify
+    /// Table View" adds a column.
+    pub const TABLE_ORDER: u64 = 0x0400_0000;
     /// "Show current record indicator in List view" off.
     pub const NO_RECORD_INDICATOR: u64 = 0x1000_0000;
     /// [`super::Layout::flags`]: a folder of the layout list.
@@ -864,6 +871,12 @@ impl Layout {
     /// A folder or a folder end of the layout list.
     pub fn is_folder(&self) -> bool {
         self.flags & (setup::FOLDER | setup::FOLDER_END) != 0
+    }
+
+    /// Takes the Table view of `now`, the same layout as the file has it.
+    pub fn take_table(&mut self, now: &Self) {
+        self.table.clone_from(&now.table);
+        self.options |= now.options & setup::TABLE_ORDER;
     }
 
     /// A separator of the layout list: `-` without parts (LAY-01 §2.1).
@@ -1614,6 +1627,7 @@ fn table_of(t: &fmstore::layouts::TableView) -> Table {
     let column = |o: &fmstore::layouts::Object| {
         let (f, b) = (o.field?.field, o.bounds?);
         let column = Column {
+            id: o.id,
             field: (f.occurrence & 0xFFF, f.field),
             width: size(b.right - b.left).filter(|_| f.field != 0)?,
             hidden: o.flags & fmstore::layouts::HIDDEN_COLUMN != 0,
@@ -1621,7 +1635,12 @@ fn table_of(t: &fmstore::layouts::TableView) -> Table {
         };
         Some((b.left, column))
     };
-    let mut columns: Vec<_> = t.objects.objects.iter().filter_map(column).collect();
+    let all = t
+        .objects
+        .stacking
+        .iter()
+        .filter_map(|id| t.objects.get(*id));
+    let mut columns: Vec<_> = all.filter_map(column).collect();
     // (A hidden one starts where the next one does.)
     columns.sort_by(|a, b| a.0.total_cmp(&b.0).then(b.1.hidden.cmp(&a.1.hidden)));
     let high = |kind| {

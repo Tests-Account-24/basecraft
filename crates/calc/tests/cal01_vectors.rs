@@ -14,8 +14,9 @@ const TABLES: [&str; 4] = [
 /// Refused when the text is read as a new formula, which is how the spec
 /// ran every row; a stored formula was checked at entry.
 const AT_ENTRY: [&str; 2] = ["EV15", "WH04"];
-/// `Random`: cal12.rs checks properties of these.
-const RANDOM: [&str; 3] = ["RN04", "RN05", "RN07"];
+/// `Random`: cal12.rs checks these with a fixed seed; with real draws, one
+/// in some hundred runs has a number of too few digits (RN06).
+const RANDOM: [&str; 4] = ["RN04", "RN05", "RN06", "RN07"];
 
 /// The visible text, with the tables' marks for return, line feed and tab;
 /// a lone surrogate shows as `�`.

@@ -230,11 +230,15 @@ pub enum NewKind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Then {
     Exit,
+    /// File › Close: to Browse mode, then the window closes.
+    Close,
     /// APP-01 §2.3: to Find or Preview mode, the same layout.
     Find,
     Preview,
     Switch(usize),
     Op(LayoutOp),
+    /// Layouts › Revert Layout…, which has a question of its own.
+    Revert,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -263,6 +267,9 @@ enum Drag {
         member: Option<u64>,
         /// The selection before an Alt-drag's copies took its place.
         sel: BTreeSet<u64>,
+        /// The selected object under a press with Shift: a click (no move)
+        /// takes it out of the selection.
+        out: Option<u64>,
     },
     Resize {
         id: u64,
@@ -689,6 +696,10 @@ pub struct Designer {
     pub dynamic_guides: bool,
     /// LAY-14 v1.4 §2.10: the press has moved far enough to be a drag.
     dragging: bool,
+    /// Shift held: the drag moves straight across or straight down.
+    straight: bool,
+    /// Command held on a Mac: the drag snaps to nothing.
+    no_snap: bool,
     /// LAY-14 §2.6: View › Page Breaks (off by default).
     pub show_page_breaks: bool,
     /// LAY-14 v1.3 §2.9: page breaks, rulers and grid as last written to
@@ -1106,6 +1117,8 @@ impl Designer {
             snap_guides: true,
             dynamic_guides: true,
             dragging: false,
+            straight: false,
+            no_snap: false,
             show_page_breaks: view[0],
             kept_view: view,
             style_clip: None,
@@ -1212,6 +1225,8 @@ impl Designer {
             return;
         };
         self.index = i;
+        // Its table is changed in Table View, maybe in another window.
+        self.layout.take_table(&doc.layouts[i]);
         doc.layouts[i] = self.layout.clone();
         doc.triggers.layouts.insert(l, self.layout.triggers.clone());
         doc.triggers.objects.retain(|k, _| k.0 != l);
@@ -1466,8 +1481,8 @@ impl Designer {
     }
 
     /// Takes back the history kept for this layout. The name and the
-    /// catalog flags Manage Layouts changed since are no step of it: its
-    /// whole-layout states take them.
+    /// catalog flags Manage Layouts changed since are no step of it, nor
+    /// are Table View's columns: its whole-layout states take them.
     pub fn with_history(mut self, kept: Option<KeptUndo>) -> Self {
         if let Some((was, mut h)) = kept.filter(|(l, _)| l.id == self.layout.id) {
             for s in h.states_mut().flatten() {
@@ -1478,6 +1493,7 @@ impl Designer {
                 if l.flags == was.flags {
                     l.flags = self.layout.flags;
                 }
+                l.take_table(&self.layout);
             }
             self.history = h;
         }
@@ -2197,10 +2213,9 @@ impl Designer {
                 {
                     self.place = Some(p);
                 }
+                let out = Some(id).filter(|i| shift && self.sel.contains(i));
                 if shift {
-                    if !self.sel.remove(&id) {
-                        self.sel.insert(id);
-                    }
+                    self.sel.insert(id);
                 } else if !self.sel.contains(&id) {
                     self.sel = BTreeSet::from([id]);
                 }
@@ -2218,6 +2233,7 @@ impl Designer {
                     before: Box::new(before),
                     member,
                     sel,
+                    out,
                 });
             }
             None => {
@@ -2305,6 +2321,13 @@ impl Designer {
         match &self.drag {
             Some(Drag::Move { start, orig, .. }) => {
                 let d = (p - *start).round();
+                // Straight across or straight down with Shift.
+                let across = d.x.abs() >= d.y.abs();
+                let straight = |d: (f64, f64)| match (self.straight, across) {
+                    (false, _) => d,
+                    (true, true) => (d.0, 0.0),
+                    (true, false) => (0.0, d.1),
+                };
                 let mut l = orig.clone();
                 // Snap the selection's bounding box.
                 let bb = union(
@@ -2313,13 +2336,14 @@ impl Designer {
                         .filter(|o| movable.contains(&o.id))
                         .map(|o| l.absolute(o)),
                 );
-                let (dx, dy) = match bb {
+                let to = straight((d.x as f64, d.y as f64));
+                let (dx, dy) = match bb.filter(|_| !self.no_snap) {
                     Some(b) => {
                         let others =
                             dynamic::targets(&l, &self.fronts, &(&movable | &self.controls.hidden));
-                        self.snapped(&b, &others, d.x as f64, d.y as f64)
+                        straight(self.snapped(&b, &others, to.0, to.1))
                     }
-                    None => (d.x as f64, d.y as f64),
+                    None => to,
                 };
                 for o in l.objects.iter_mut().filter(|o| movable.contains(&o.id)) {
                     shift(&mut o.bounds, dx, dy);
@@ -2343,10 +2367,14 @@ impl Designer {
                 let mut b = abs;
                 let moved = dynamic::handle_moves(handle);
                 let [[left, _, right], [top, _, bottom]] = moved;
-                let (x, y) = self.snap_point(
+                let to = (
                     if left { b.left } else { b.right } + d.x as f64,
                     if top { b.top } else { b.bottom } + d.y as f64,
                 );
+                let (x, y) = match self.no_snap {
+                    true => to,
+                    false => self.snap_point(to.0, to.1),
+                };
                 let set = |b: &Bounds, x: f64, y: f64| Bounds {
                     left: if left { x } else { b.left },
                     right: if right { x } else { b.right },
@@ -2358,7 +2386,10 @@ impl Designer {
                     &self.fronts,
                     &(&BTreeSet::from([id]) | &self.controls.hidden),
                 );
-                let (gx, gy) = self.dynamic_snap(&set(&b, x, y), &others, moved);
+                let (gx, gy) = match self.no_snap {
+                    true => (0.0, 0.0),
+                    false => self.dynamic_snap(&set(&b, x, y), &others, moved),
+                };
                 let (x, y) = (x + gx, y + gy);
                 if left {
                     b.left = x.min(b.right - 1.0);
@@ -2418,11 +2449,22 @@ impl Designer {
     fn drop_drag(&mut self) {
         match self.drag.take() {
             // Not moved far enough: a click, an Alt-drag's copies go.
-            Some(Drag::Move { before, sel, .. }) if !self.dragging && *before != self.layout => {
+            Some(Drag::Move {
+                before, sel, out, ..
+            }) if !self.dragging && *before != self.layout => {
                 self.layout = *before;
                 self.sel = sel;
+                self.sel.retain(|i| Some(*i) != out);
             }
-            Some(Drag::Move { before, member, .. }) => {
+            Some(Drag::Move {
+                before,
+                member,
+                out,
+                ..
+            }) => {
+                if !self.dragging {
+                    self.sel.retain(|i| Some(*i) != out);
+                }
                 if let Some(m) = member.filter(|_| !self.dragging) {
                     self.sel = BTreeSet::from([m]);
                     self.member_pick = true;
@@ -3896,7 +3938,9 @@ impl Designer {
                     None
                 };
                 let m = ui.input(|i| i.modifiers);
-                let dup = resp.drag_started() && (m.alt || m.command);
+                // Not Command on a Mac, which drags without snapping.
+                let mac = ui.ctx().os().is_mac();
+                let dup = resp.drag_started() && (m.alt || m.command && !mac);
                 self.press(to_layout(p), shift, dup, p.x < o0.x && r.is_none(), r);
                 // Claris help, « Layout mode keyboard shortcuts »: a
                 // selection box takes what it touches, with Ctrl (Command
@@ -3916,6 +3960,9 @@ impl Designer {
                 from.is_none_or(|o| o.distance(p) * ui.ctx().zoom_factor() > dynamic::DRAG_START);
             let waits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Resize { .. }));
             if self.dragging || far || !waits {
+                // Claris help, « Moving objects ».
+                self.straight = shift;
+                self.no_snap = ui.ctx().os().is_mac() && ui.input(|i| i.modifiers.command);
                 self.drag_to(to_layout(p));
             }
         }

@@ -1346,6 +1346,158 @@ pub fn set_layout_width(
     })
 }
 
+/// A column of a [`TableView`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TableColumn {
+    /// Its object.
+    pub id: u32,
+    pub width: f64,
+    pub hidden: bool,
+}
+
+/// The columns of layout `id`'s [`TableView`], left to right, the hidden
+/// ones too. `None`: it has none, or not in the form [`set_table_columns`]
+/// writes.
+pub fn table_columns(file: &[u8], id: u32) -> Result<Option<Vec<TableColumn>>, ScriptError> {
+    let at = join(&entry_path(id)?, &[&[TABLE]]);
+    let m = crate::tables::items_under(file, &at)?;
+    Ok(known_columns(&m, &at))
+}
+
+/// Gives the [`table_columns`] of layout `id` the order, the widths and the
+/// hidden ones of `columns`, and leaves the rest of its [`TableView`] as it
+/// is; all of it when they are not the same columns or it has none.
+pub fn set_table_columns(
+    file: &mut Vec<u8>,
+    id: u32,
+    columns: &[TableColumn],
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    // (Not `edit_layout`, which reads all the records too.)
+    let before = crate::tables::items_under(file, &base())?;
+    let e = entry_path(id)?;
+    let at = join(&e, &[&[TABLE]]);
+    let ids = |c: &[TableColumn]| c.iter().map(|c| c.id).collect::<BTreeSet<_>>();
+    let own = known_columns(&before, &at);
+    if own.is_none_or(|own| own.len() != columns.len() || ids(&own) != ids(columns)) {
+        return Ok(());
+    }
+    let mut m = before.clone();
+    lay_columns(&mut m, &at, columns)?;
+    if m != before {
+        touch(&mut m, &e, who)?;
+    }
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(())
+}
+
+/// The columns of the table at `at` when [`lay_columns`] writes them as
+/// they are there: not when it has lines, as with a summary's part, nor
+/// without its « + », nor with lists of another kind.
+fn known_columns(m: &Items, at: &[Key]) -> Option<Vec<TableColumn>> {
+    let lists = [FIELD_INDEX, PARTS, PER_OBJECT, OBJECTS, SPATIAL, TAB_ORDER];
+    // (FileMaker's tables have an empty `08`, the names, too.)
+    let known = |k: &ItemKey| {
+        let list = k.full.get(at.len()).filter(|_| k.kind == ItemKind::Value);
+        list.is_none_or(|k| lists.iter().any(|x| k[..] == [*x]))
+    };
+    if !crate::tables::under(m, at).all(|(k, _)| known(k)) {
+        return None;
+    }
+    let objs = objects_of(m, at).ok()?;
+    let columns = objs.stacking.iter().map(|&id| {
+        let o = objs.get(id).filter(|o| o.field.is_some())?;
+        let b = o.bounds?;
+        Some(TableColumn {
+            id,
+            width: b.right - b.left,
+            hidden: o.flags & HIDDEN_COLUMN != 0,
+        })
+    });
+    let mut columns: Vec<_> = columns.collect::<Option<_>>()?;
+    // The « + ».
+    columns.pop()?;
+    let node = |m: &Items| -> Items {
+        let all = crate::tables::under(m, at);
+        all.map(|(k, v)| (k.clone(), v.clone())).collect()
+    };
+    let before = node(m);
+    let mut again = before.clone();
+    lay_columns(&mut again, at, &columns).ok()?;
+    (node(&again) == before).then_some(columns)
+}
+
+/// Lays `columns` out from left to right in the table at `at`, with its
+/// « + » after them. A hidden one keeps its width, the next one starts where
+/// it does, and it is in the stacking order only.
+fn lay_columns(m: &mut Items, at: &[Key], columns: &[TableColumn]) -> Result<(), ScriptError> {
+    let none = || malformed("table columns");
+    let LayoutObjects {
+        mut block,
+        stacking,
+        objects,
+        ..
+    } = objects_of(m, at)?;
+    let records = block.0.iter().enumerate().filter(|f| f.1.0 == 2);
+    let places: BTreeMap<u32, (usize, &Object)> = (records.map(|f| f.0).zip(&objects))
+        .map(|(i, o)| (o.id, (i, o)))
+        .collect();
+    let plus = stacking.last().and_then(|id| places.get(id)).map(|p| p.1);
+    // (It has no field: 0.)
+    let plus = plus.filter(|o| o.field.is_some_and(|f| f.field.field == 0));
+    let (plus, b) = plus.and_then(|o| Some((o, o.bounds?))).ok_or_else(none)?;
+    let plus = TableColumn {
+        id: plus.id,
+        width: b.right - b.left,
+        hidden: false,
+    };
+    let columns = || columns.iter().chain([&plus]);
+    for list in [FIELD_INDEX, SPATIAL] {
+        remove_under(m, &join(at, &[&[list]]));
+    }
+    let (mut left, mut shown) = (0.0, vec![]);
+    for (i, c) in (1..).zip(columns()) {
+        let (slot, o) = places.get(&c.id).ok_or_else(none)?;
+        let field = o.field.ok_or_else(none)?.field;
+        let (_, Value::Bytes(record)) = &mut block.0[*slot] else {
+            return Err(none());
+        };
+        let mut r = Block::decode(record).ok_or_else(none)?;
+        let mut b = r.block(4).ok_or_else(none)?;
+        b.set(2, Value::Float(left));
+        b.set(4, Value::Float(left + c.width));
+        r.set(4, nested(&b));
+        let hidden = if c.hidden { HIDDEN_COLUMN } else { 0 };
+        r.set(3, Value::Int(o.flags & !HIDDEN_COLUMN | hidden));
+        *record = r.encode();
+        if c.hidden {
+            continue;
+        }
+        let (to, f) = (knum(field.occurrence)?, knum(field.field)?);
+        let index = join(at, &[&[FIELD_INDEX], &to, &f, &knum(c.id)?]);
+        insert_empty(m, index, vec![]);
+        // Here by its place in the stacking order, not by its id.
+        let key = spatial_key(bounds_of(&b).ok_or_else(none)?, i);
+        insert_empty(m, join(at, &[&[SPATIAL], &key]), index_ref(c.id)?);
+        shown.push(c.id);
+        left += c.width;
+    }
+    let order = block.0.iter_mut().filter(|f| f.0 == 1);
+    for (f, c) in order.zip(columns()) {
+        f.1 = Value::Int(c.id.into());
+    }
+    write_object_bytes(m, at, &block.encode())?;
+    let parts = parts_of(m, at)?.unwrap_or_default();
+    let body = parts.iter().position(|p| p.kind() == Some(PART_BODY));
+    write_part_list(m, at, body.ok_or_else(none)?, &shown)?;
+    remove_under(m, &join(at, &[&[TAB_ORDER]]));
+    for (pos, id) in (1..).zip(shown) {
+        put_tab_entry(m, at, pos, id, false)?;
+    }
+    Ok(())
+}
+
 /// Sets `fields` of layout `id`'s property block (`02`) in the entry,
 /// keeping the others (LAY-11 v1.1 §2.4: 8, 10, 11, 12).
 pub fn set_layout_props(
