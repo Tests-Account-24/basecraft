@@ -660,6 +660,10 @@ To work today on a file hosted by FileMaker Server, use [Remote files](#remote-f
 The sector and byte-code layer is based on the public notes of
 [fmptools](https://github.com/evanmiller/fmptools) (MIT) by Evan Miller.
 
+A big thank you to [@rhaksw](https://github.com/rhaksw), BaseCraft's first code
+contributor: report assistant totals, group totals in List view, Table View on
+paper, and careful bug reports.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
