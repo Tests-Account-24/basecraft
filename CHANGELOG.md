@@ -6,6 +6,24 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- In Table View, a click on a cell opens the field's drop-down list or pop-up menu. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#14).
+- A concealed field shows eight bullets, however long its text, on screen and on paper. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#13).
+- **In Table View, typing in the cell of a picture or file removed it, without a message.**
+  The cell now takes no typing and names the file. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#12).
+- In Table View, a concealed field shows bullets instead of its text, for screen readers too.
+  Thank you to [@rhaksw](https://github.com/rhaksw) (#11).
+- The report assistant puts each total under the column it totals, as FileMaker does. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#10).
+- **A text with a style and a curly quote, a euro sign or another character outside
+  the Latin alphabets, saved by FileMaker, showed as an empty field.**
+- In Table View, Preview, Print and Save as PDF show the table, with its headings on
+  every page, instead of the layout's form (#8, thanks to @rhaksw).
+
 ## [0.1.3] - 2026-12-30
 
 ### Added

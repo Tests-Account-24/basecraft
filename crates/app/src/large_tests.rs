@@ -124,6 +124,20 @@ fn drawn(h: &Harness<'_, App>) -> Vec<(String, egui::Pos2)> {
     texts.collect()
 }
 
+/// The texts to be seen: not an editor's while it is not entered.
+fn seen(h: &Harness<'_, App>) -> Vec<(String, egui::Pos2)> {
+    let clear = |t: &egui::Galley| {
+        let mut parts = t.job.sections.iter();
+        parts.all(|s| s.format.color == Color32::TRANSPARENT)
+    };
+    let shapes = h.output().shapes.iter();
+    let texts = shapes.filter_map(|c| match &c.shape {
+        egui::Shape::Text(t) if !clear(&t.galley) => Some((t.galley.text().to_string(), t.pos)),
+        _ => None,
+    });
+    texts.collect()
+}
+
 /// The `Name`s drawn.
 fn names(h: &Harness<'_, App>) -> Vec<String> {
     let texts = drawn(h).into_iter().map(|t| t.0);
@@ -405,6 +419,254 @@ fn a_kept_portal_follows_the_variables() {
     }
 }
 
+/// Table view on paper, in Preview and in the PDF: the columns' titles on
+/// every page and a row per record, the columns in their places on screen
+/// (one hidden, one widened, a portal's field of another table last).
+#[test]
+fn table_view_prints_its_table() {
+    let (mut app, i) = big(50, 1);
+    for (f, x) in [(i.name, 0.0), (i.amount, 110.0), (i.total, 220.0)] {
+        place(&mut app, (i.big.1, f), x);
+    }
+    place(&mut app, (i.small.1, i.owner), 330.0);
+    let mut h = shown_as(app, View::Table);
+    h.set_size(egui::vec2(1000.0, 1000.0));
+    h.run_steps(2);
+    h.get_by_label("Sum").click_secondary();
+    h.run_steps(2);
+    h.get_by_label(views::tv("Hide Field")).click();
+    h.run_steps(2);
+    let edge = h.get_by_label("Name").rect().right_center();
+    for (dx, pressed) in [(0.0, Some(true)), (40.0, None), (40.0, Some(false))] {
+        let pos = edge + egui::vec2(dx, 0.0);
+        h.event(egui::Event::PointerMoved(pos));
+        if let Some(pressed) = pressed {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.run_steps(1);
+    }
+    // The first row's values, from the first one's left.
+    let row = |h: &Harness<'_, App>| -> Vec<(String, f32)> {
+        let texts = drawn(h);
+        let first = texts.iter().find(|t| t.0 == "r0").unwrap().1;
+        let same = |t: &&(String, egui::Pos2)| (t.1.y - first.y).abs() < 3.0;
+        let from = |t: &(String, egui::Pos2)| (t.0.clone(), t.1.x - first.x);
+        texts.iter().filter(same).map(from).collect()
+    };
+    let screen = row(&h);
+    assert_eq!(screen.len(), 3, "{screen:?}");
+    assert!((screen[1].1 - 160.0).abs() < 3.0, "{screen:?}");
+
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    assert_eq!(h.state().pages, 2);
+    let paper = row(&h);
+    let near = |(a, b): (&(String, f32), &(String, f32))| a.0 == b.0 && (a.1 - b.1).abs() < 4.0;
+    assert_eq!(paper.len(), 3, "{paper:?}");
+    assert!(
+        paper.iter().zip(&screen).all(near),
+        "{paper:?} for {screen:?}"
+    );
+    let mut rows = Vec::new();
+    for page in 0..2 {
+        h.state_mut().page = page;
+        h.run_steps(3);
+        let titles = drawn(&h).into_iter().map(|t| t.0);
+        let titles = titles.filter(|t| ["Name", "Amount", "Sum", "::Owner"].contains(&&**t));
+        let titles: Vec<String> = titles.collect();
+        assert_eq!(titles, ["Name", "Amount", "::Owner"], "page {page}");
+        rows.extend(names(&h));
+    }
+    rows.dedup(); // r0 is its Owner too.
+    assert_eq!(rows, (0..50).map(|n| format!("r{n}")).collect::<Vec<_>>());
+
+    let pdf = h.state_mut().pdf_bytes_as(None, &Default::default());
+    let text = fmstore::pdf::text::text(&pdf.unwrap());
+    let titles = "Name Amount ::Owner";
+    let (titles, rows): (Vec<&str>, Vec<&str>) = text.split('\r').partition(|l| *l == titles);
+    assert_eq!(titles.len(), 2, "{text:?}");
+    let want = (0..50).map(|n| format!("r{n} 1{}", if n == 0 { " r0" } else { "" }));
+    assert_eq!(rows, want.collect::<Vec<_>>());
+}
+
+/// A printed cell holds one line, cut at its right edge as on screen: a
+/// number too long for it does not look like a shorter one.
+#[test]
+fn a_printed_cell_holds_one_line() {
+    let (mut app, i) = big(1, 0);
+    place(&mut app, (i.big.1, i.name), 0.0);
+    place(&mut app, (i.big.1, i.amount), 110.0);
+    let long = "12345678901234567890";
+    let values = [(i.name, "two\rlines".into()), (i.amount, long.into())];
+    let db = &mut app.doc.as_mut().unwrap().db;
+    db.set_values(i.big.0, 0, &values);
+    app.mode = Some(Mode::Preview);
+    let mut h = shown_as(app, View::Table);
+    h.run_steps(3);
+    let texts: Vec<String> = drawn(&h).into_iter().map(|t| t.0).collect();
+    let cells = ["two lines", long].map(|c| texts.iter().any(|t| t == c));
+    assert_eq!(cells, [true; 2], "{texts:?}");
+    let pdf = h.state_mut().pdf_bytes_as(None, &Default::default());
+    let text = fmstore::pdf::text::text(&pdf.unwrap());
+    assert_eq!(text, format!("Name Amount\rtwo lines {long}"));
+}
+
+/// A concealed field's column prints as bullets, a portal's field's too;
+/// one of the same id in another table does not.
+#[test]
+fn a_printed_table_conceals() {
+    use fmp12::layouts::field_flags::CONCEALED;
+    let (mut app, i) = big(1, 1);
+    assert_eq!(i.name, i.owner);
+    place(&mut app, (i.big.1, i.name), 0.0);
+    place(&mut app, (i.big.1, i.amount), 110.0).field_flags = CONCEALED;
+    place(&mut app, (i.small.1, i.owner), 220.0).field_flags = CONCEALED;
+    app.mode = Some(Mode::Preview);
+    let mut h = shown_as(app, View::Table);
+    h.run_steps(3);
+    let texts: Vec<String> = drawn(&h).into_iter().map(|t| t.0).collect();
+    let at = texts.iter().position(|t| t == "::Owner").unwrap();
+    let dots = "\u{2022}".repeat(8);
+    assert_eq!(texts[at + 1..], ["r0", &dots, &dots]);
+    let pdf = h.state_mut().pdf_bytes_as(None, &Default::default());
+    let text = fmstore::pdf::text::text(&pdf.unwrap());
+    assert_eq!(text, format!("Name Amount ::Owner\rr0 {dots} {dots}"));
+}
+
+/// A concealed field's column shows bullets on the screen: a cell typed in,
+/// a summary and a portal's fields, but not `<No Access>`; a field of the
+/// same id in another table shows its text. Screen readers are told no more.
+#[test]
+fn a_tables_cells_conceal() {
+    use fmp12::layouts::field_flags::CONCEALED;
+    use fmp12::security::{NO_ACCESS, RecordAccess, TableAccess};
+    let (mut app, i) = big(1, 1);
+    assert_eq!(i.name, i.owner);
+    let d = app.doc.as_mut().unwrap();
+    let pay = FieldSpec::new("Pay", DataType::Text);
+    let pay = (d.db.add_field(&mut d.file, i.small.0, &pay)).unwrap();
+    d.db.set_values(i.big.0, 0, &[(i.amount, "4217".into())]);
+    d.db.set_values(i.small.0, 0, &[(pay, "42 a day".into())]);
+    place(&mut app, (i.big.1, i.name), 0.0);
+    let hidden = [
+        (i.big.1, i.amount),
+        (i.big.1, i.total),
+        (i.small.1, i.owner),
+        (i.small.1, pay),
+    ];
+    for (n, f) in hidden.into_iter().enumerate() {
+        place(&mut app, f, 110.0 * (n + 1) as f64).field_flags = CONCEALED;
+    }
+    let mut h = shown_as(app, View::Table);
+    h.run_steps(3);
+    let row = |h: &Harness<'_, App>| -> Vec<String> {
+        let texts = seen(h).into_iter().map(|t| t.0);
+        let row = texts.skip_while(|t| t != "::Pay").skip(1);
+        row.filter(|t| t != "+").collect()
+    };
+    let told = |h: &Harness<'_, App>| {
+        let all = h.root().children_recursive();
+        let mut all = all.filter_map(|n| n.accesskit_node().value());
+        all.any(|v| v.contains("42"))
+    };
+    let dots = |n| "\u{2022}".repeat(n);
+    assert_eq!(row(&h), ["r0", &dots(8), &dots(8), &dots(8), &dots(8)]);
+    assert!(!told(&h));
+
+    h.get_by_role(Role::PasswordInput).focus();
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("42".into()));
+    h.run_steps(3);
+    assert_eq!(row(&h)[1], dots(2));
+    assert!(!told(&h));
+    let db = &h.state().doc.as_ref().unwrap().db;
+    assert_eq!(db.field_text(i.big.0, 0, i.amount, 1), "42");
+
+    crate::ui_tests::restrict(h.state_mut(), |s| {
+        let mut a = TableAccess {
+            access: RecordAccess::ALL,
+            ..Default::default()
+        };
+        a.fields.insert(pay, NO_ACCESS);
+        s.tables.insert(i.small.0, a);
+    });
+    h.run_steps(3);
+    assert_eq!(row(&h)[3..], [dots(8), tr(engine::NO_ACCESS_TEXT).into()]);
+}
+
+/// A concealed field shows eight bullets however long its text is, and none
+/// when it is empty; while it is typed in, one for each character.
+#[test]
+fn a_concealed_field_does_not_tell_its_length() {
+    use fmp12::layouts::field_flags::CONCEALED;
+    // How many bullets each field shows, from the left, and the first's place.
+    let dots = |h: &Harness<'_, App>| {
+        let mut dots = seen(h);
+        dots.retain(|t| !t.0.is_empty() && t.0.chars().all(|c| c == '\u{2022}'));
+        dots.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        let counts: Vec<_> = dots.iter().map(|t| t.0.chars().count()).collect();
+        (counts, dots[0].1)
+    };
+    for view in [View::Form, View::List, View::Table] {
+        let (mut app, i) = big(1, 0);
+        let d = app.doc.as_mut().unwrap();
+        let [long, empty] = ["Long", "Empty"].map(|n| {
+            let f = FieldSpec::new(n, DataType::Text);
+            (d.db.add_field(&mut d.file, i.big.0, &f)).unwrap()
+        });
+        d.db.set_values(i.big.0, 0, &[(long, "twelve signs".into())]);
+        let fields = [i.amount, long, empty, i.total];
+        for (n, f) in fields.into_iter().enumerate() {
+            place(&mut app, (i.big.1, f), 110.0 * n as f64).field_flags = CONCEALED;
+        }
+        let mut h = shown_as(app, view);
+        h.run_steps(3);
+        let (shown, at) = dots(&h);
+        assert_eq!(shown, [8, 8, 8], "{view:?}");
+        // A click on the last bullet, past the end of the text.
+        crate::design_kittests::click_at(&mut h, at + egui::vec2(40.0, 6.0));
+        h.event(egui::Event::Text("7".into()));
+        h.run_steps(3);
+        assert_eq!(dots(&h).0, [2, 8, 8], "{view:?}, typed in");
+        let db = &h.state().doc.as_ref().unwrap().db;
+        assert_eq!(db.field_text(i.big.0, 0, i.amount, 1), "17", "{view:?}");
+        h.state_mut().mode = Some(Mode::Preview);
+        h.run_steps(3);
+        assert_eq!(dots(&h).0, [8, 8, 8], "{view:?}, in Preview");
+    }
+}
+
+/// Enter Preview Mode counts the pages Preview shows: in Table view the
+/// table's, not the layout's.
+#[test]
+fn a_script_counts_a_tables_pages() {
+    use fmp12::scripts::{Step, StepParams, id};
+    let (mut app, i) = big(50, 0);
+    place(&mut app, (i.big.1, i.name), 10.0);
+    let at = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    d.layouts[at].parts[0].height = 300.0;
+    d.db.layouts.clone_from(&d.layouts);
+    let mut h = shown_as(app, View::Form);
+    for (view, pages) in [(View::Form, 25), (View::Table, 2)] {
+        h.state_mut().mode = Some(Mode::Browse);
+        h.state_mut().view = view;
+        h.run_steps(2);
+        let mut step = Step::new(id::ENTER_PREVIEW_MODE);
+        step.params = StepParams::Mode { pause: false };
+        h.state_mut().start_run(move |e, x| e.start_step(x, &step));
+        assert_eq!(h.state().pages, pages, "{view:?}, by the script");
+        h.run_steps(2);
+        assert_eq!(h.state().pages, pages, "{view:?}, by Preview");
+    }
+}
+
 /// Preview lays its pages out once.
 #[test]
 fn preview_lays_the_pages_out_once() {
@@ -433,6 +695,11 @@ fn preview_lays_the_pages_out_once() {
     h.state_mut().found.insert(o, (0..100).collect());
     h.run_steps(2);
     assert!(h.state().pages < pages);
+    // Table view's rows too, once.
+    h.state_mut().found.insert(o, (0..4000).collect());
+    h.state_mut().view = View::Table;
+    let work = idle(&mut h);
+    assert!(h.state().pages > 100 && work < 200, "{work}");
 }
 
 /// Merge fields, conditional formats and GetSummary calculations on a

@@ -2910,7 +2910,14 @@ impl App {
         };
         let layout = layout;
         if mode == Mode::Preview {
-            self.pages = preview::draw(ui, doc, &layout, &found, &sort, self.page);
+            let table = view == View::Table;
+            let layout = if table {
+                self.table_on_paper(t, &layout)
+            } else {
+                layout
+            };
+            let Some(doc) = self.doc.as_ref() else { return };
+            self.pages = preview::draw(ui, doc, &layout, table, &found, &sort, self.page);
             self.page = self.page.min(self.pages.saturating_sub(1));
             return;
         }
@@ -4592,6 +4599,9 @@ impl script::Host for AppHost<'_> {
         let Some(l) = self.db.layouts.iter().find(|l| l.id == w.layout) else {
             return 1;
         };
+        // (The columns make no difference to the count.)
+        let table = (w.view == View::Table).then(|| views::paper_rows(l));
+        let l = table.as_ref().unwrap_or(l);
         let sort: Vec<(u32, engine::Order)> = w
             .sort
             .iter()
@@ -5268,6 +5278,68 @@ fn drop_items(
     (doc.drop_items(edit, list, open || auto), auto && !open)
 }
 
+/// After the editor `r` of a drop-down list in Browse mode (`at`, `keys` and
+/// `more`: see [`controls::drop_list`]), on the text `s` of the value `of`:
+/// the typing completed with `list` if `auto` (LAY-15 §2.5), and the value
+/// picked in it, which leaves the field (§2.4), each as the editor writes it
+/// (`form`). `was`: the text and the selection before. A pick is refused in
+/// a field not modifiable (`prohibited`), and changes none that is only
+/// selected (`fixed`). Whether the text changed, and whether by a pick.
+#[allow(clippy::too_many_arguments)]
+fn after_drop_down(
+    ui: &mut egui::Ui,
+    r: &egui::Response,
+    at: (egui::Id, Rect, u64),
+    (list, auto): (&memo::Items, bool),
+    keys: (&[egui::Event], calc::collate::Language),
+    more: &[controls::Ask],
+    (of, s): ((u32, usize, u32), &mut String),
+    was: (String, (usize, usize)),
+    form: impl Fn(&String) -> String,
+    (prohibited, fixed): (bool, bool),
+) -> (bool, bool) {
+    let edit = at.0;
+    let mut changed = false;
+    // Left, it takes the completion too.
+    if r.lost_focus()
+        && let Some(v) = controls::take_completed(ui.ctx(), edit, s)
+        && v != *s
+    {
+        *s = v;
+        changed = true;
+    }
+    if auto
+        && r.changed()
+        && let Some(done) = controls::completion(ui, edit, list, s, &form)
+    {
+        let typed = s.chars().count();
+        s.clone_from(&done.0);
+        controls::completed(ui.ctx(), edit, typed, done);
+    }
+    let v = match controls::drop_list(ui, r, at, (list, s.as_str()), keys, more) {
+        Some(controls::Pick::Value(v)) => form(&v),
+        Some(controls::Pick::Ask(a)) => {
+            ask(ui.ctx(), edit, a, s);
+            return (changed, false);
+        }
+        None => return (changed, false),
+    };
+    if v != *s && prohibited {
+        ui.data_mut(|d| d.insert_temp(edit.with("refocus"), true));
+        editing::refuse(ui.ctx(), Some(edit));
+        return (changed, false);
+    }
+    let picked = v != *s && !fixed;
+    if picked {
+        *s = v;
+        set_cursor(ui.ctx(), edit, s.chars().count());
+        let after = (s.clone(), editing::selection(ui.ctx(), edit));
+        editing::record(ui.ctx(), of, was, after);
+    }
+    controls::leave(ui.ctx(), edit);
+    (changed || picked, picked)
+}
+
 fn edit_values_id(id: egui::Id) -> egui::Id {
     id.with("edit_values")
 }
@@ -5798,8 +5870,7 @@ fn draw_field(
             }
             let value = drawn_value(doc, c, o, (t, rec, field, rep));
             if controls::concealed(o) {
-                let n = value.to_text().chars().count();
-                text(painter, &"\u{2022}".repeat(n), lk);
+                text(painter, controls::bullets(&value.to_text()), lk);
                 return;
             }
             match objects::formatted(doc, o, &value, doc.db.stored_rep(t, rec, field, rep)) {
@@ -6045,12 +6116,12 @@ fn draw_field(
                             None => {
                                 let concealed = controls::concealed(o);
                                 if !focused {
-                                    let bullets = "\u{2022}".repeat(s.chars().count());
                                     match styled.as_ref().filter(|st| !concealed && st.text == *s) {
                                         Some(st) => lk.paint_value(painter, r, st),
-                                        None => {
-                                            text(painter, if concealed { &bullets } else { s }, lk)
+                                        None if concealed => {
+                                            text(painter, controls::bullets(s), lk)
                                         }
+                                        None => text(painter, s, lk),
                                     }
                                 }
                                 // APP-11: while typing, the runs as they are.
@@ -6160,51 +6231,21 @@ fn draw_field(
                             _ => v.clone(),
                         };
                         if let Some(list) = &dropped {
-                            // Left, it takes the completion too.
-                            if r.lost_focus()
-                                && let Some(v) = controls::take_completed(ui.ctx(), edit_id, s)
-                                && v != *s
-                            {
-                                *s = v;
-                                changed = true;
-                            }
-                            if auto
-                                && r.changed()
-                                && let Some(done) = controls::completion(ui, edit_id, list, s, form)
-                            {
-                                let typed = s.chars().count();
-                                s.clone_from(&done.0);
-                                controls::completed(ui.ctx(), edit_id, typed, done);
-                            }
-                            let at = (edit_id, inner, o.field_flags);
-                            let keys = (&keys[..], lang);
-                            let pick =
-                                controls::drop_list(ui, &r, at, (list, s.as_str()), keys, &more);
-                            let mut pick = match pick {
-                                Some(controls::Pick::Ask(a)) => {
-                                    ask(ui.ctx(), ask_id, a, s);
-                                    None
-                                }
-                                Some(controls::Pick::Value(v)) => Some(v),
-                                None => None,
-                            };
-                            if let Some(v) = &mut pick {
-                                *v = form(v);
-                            }
-                            if pick.as_ref().is_some_and(|v| v != s) && prohibited {
-                                ui.data_mut(|d| d.insert_temp(edit_id.with("refocus"), true));
-                                editing::refuse(ui.ctx(), Some(edit_id));
-                            } else if let Some(v) = pick {
-                                if v != *s && entry != FieldEntry::Selectable {
-                                    *s = v;
-                                    changed = true;
-                                    events.push((o.id, event::OBJECT_MODIFY));
-                                    set_cursor(ui.ctx(), edit_id, s.chars().count());
-                                    let after = (s.clone(), editing::selection(ui.ctx(), edit_id));
-                                    let was = (boxed.clone(), sel);
-                                    editing::record(ui.ctx(), (t, rec, key), was, after);
-                                }
-                                controls::leave(ui.ctx(), edit_id);
+                            let (other, picked) = after_drop_down(
+                                ui,
+                                &r,
+                                (edit_id, inner, o.field_flags),
+                                (list, auto),
+                                (&keys[..], lang),
+                                &more,
+                                ((t, rec, key), s),
+                                (boxed.clone(), sel),
+                                form,
+                                (prohibited, entry == FieldEntry::Selectable),
+                            );
+                            changed |= other;
+                            if picked {
+                                events.push((o.id, event::OBJECT_MODIFY));
                             }
                         }
                         // Drop-down calendar: the icon (Inspector "Include

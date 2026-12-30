@@ -8,12 +8,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{self, Stroke};
 use engine::Order;
-use fmp12::layouts::Layout;
+use fmp12::layouts::{Bounds, Layout, LayoutObject, Part, field_flags, kind, part};
+use fmp12::schema::DataType;
+use fmp12::theme::{self, Length, ObjectStyle, PropsExt, Rgba, Unit, Value, prop};
 
 use crate::chrome::{self, rgb};
 use crate::look::Look;
 use crate::menus::context;
-use crate::{App, i18n, tr};
+use crate::{App, Doc, controls, i18n, tr};
 
 pub fn tv(key: &'static str) -> &'static str {
     if !i18n::french() {
@@ -55,6 +57,145 @@ const PLUS: f32 = 16.0;
 /// What a click in the header does, once the table is drawn.
 type Action = Box<dyn FnOnce(&mut App)>;
 
+/// FileMaker's default widths: 75 for numbers, 120 for the rest.
+fn default_width(num: bool) -> f32 {
+    if num { 75.0 } else { 120.0 }
+}
+
+impl State {
+    /// The width of field `f`'s column on layout `lid`.
+    fn width(&self, lid: u32, f: u32, num: bool) -> f32 {
+        let dragged = self.widths.get(&(lid, f)).copied();
+        dragged.unwrap_or(default_width(num))
+    }
+}
+
+/// The layout object, by its place, that gives a column its font: field
+/// `f`'s, else the first field's.
+fn column_object(layout: &Layout, f: Option<u32>) -> Option<usize> {
+    let first = |f: Option<u32>| {
+        layout
+            .objects
+            .iter()
+            .position(|o| o.kind == 1 && f.is_none_or(|f| o.field.is_some_and(|x| x.1 as u32 == f)))
+    };
+    first(f).or_else(|| first(None))
+}
+
+/// Whether a layout's object shows `field` (occurrence, field) of its table.
+fn shows(d: &Doc, field: (u32, u32)) -> impl Fn(&LayoutObject) -> bool {
+    // (Two tables' fields can have the same id.)
+    let of = |(to, f): (u32, u32)| (d.db.table_of(to).map(|x| x.id), f);
+    move |o| {
+        let own = |x: (u64, u64, u64)| of(((x.0 & 0xFFF) as u32, x.1 as u32));
+        o.field.is_some_and(|x| own(x) == of(field))
+    }
+}
+
+/// Whether `layout` conceals `field`: its column then shows bullets too.
+fn concealed(d: &Doc, layout: &Layout, field: (u32, u32)) -> bool {
+    let shows = shows(d, field);
+    (layout.objects.iter()).any(|o| shows(o) && controls::concealed(o))
+}
+
+/// `field` on `layout` where it is a drop-down list or a pop-up menu, as its
+/// column then is too (LAY-15): the object, and its value list.
+fn column_list<'a>(
+    d: &Doc,
+    layout: &'a Layout,
+    field: (u32, u32),
+) -> Option<(&'a LayoutObject, u32)> {
+    let shows = shows(d, field);
+    let o = layout.objects.iter().find(|o| shows(o))?;
+    matches!(o.display, 1 | 2).then_some((o, o.value_list?))
+}
+
+/// The portals' fields of other tables than `t`: (occurrence, field,
+/// title), and the widths of their columns.
+fn related_columns(d: &Doc, t: u32, layout: &Layout) -> (Vec<(u32, u32, String)>, Vec<f32>) {
+    let mut related: Vec<(u32, u32, String)> = Vec::new();
+    let mut widths = Vec::new();
+    let mut fields: Vec<_> = layout.objects.iter().filter(|o| o.kind == 1).collect();
+    fields.sort_by(|a, b| {
+        let (a, b) = (layout.absolute(a), layout.absolute(b));
+        a.left.total_cmp(&b.left).then(a.top.total_cmp(&b.top))
+    });
+    for o in fields {
+        let Some((to, f, _)) = o.field else { continue };
+        let to = (to & 0xFFF) as u32;
+        let Some(rt) = d.db.table_of(to).filter(|x| x.id != t) else {
+            continue;
+        };
+        let Some(field) = rt.fields.iter().find(|x| x.id == f as u32) else {
+            continue;
+        };
+        if !related.iter().any(|r| r.0 == to && r.1 == f as u32) {
+            related.push((to, f as u32, format!("::{}", field.name)));
+            widths.push(default_width(field.data_type == DataType::Number));
+        }
+    }
+    (related, widths)
+}
+
+/// `layout` in Table view on paper, without its columns: the row of their
+/// titles, on every page, and a row per record. 🔸 Not observed in
+/// FileMaker: the titles on every page (a leading grand summary would print
+/// them once), the columns past the paper's width cut like a wide layout's,
+/// and the layout's own header and footer left out, as on screen.
+pub(crate) fn paper_rows(layout: &Layout) -> Layout {
+    let line = |side| paper_line(side).to_vec();
+    let fill = (theme::SELF, prop::BACKGROUND_COLOR, ink(0xE1E1E1));
+    let row = |kind, top: f32, height: f32, rules: Vec<Rule>| Part {
+        kind,
+        top: top.into(),
+        height: height.into(),
+        style_raw: paper_style(&rules),
+        ..Default::default()
+    };
+    Layout {
+        width: 0.0,
+        parts: vec![
+            row(
+                part::HEADER,
+                0.0,
+                HEAD,
+                [line(0), line(2), vec![fill]].concat(),
+            ),
+            row(part::BODY, HEAD, ROW, line(2)),
+        ],
+        objects: Vec::new(),
+        ..layout.clone()
+    }
+}
+
+/// A style's element, property and value.
+type Rule = (u32, u32, Value);
+
+/// A style of `rules` alone, whatever the theme.
+fn paper_style(rules: &[Rule]) -> Vec<u8> {
+    rules.iter().fold(Vec::new(), |s, (element, p, v)| {
+        theme::with_local_prop(&s, *element, theme::NORMAL, *p, Some(v))
+    })
+}
+
+/// The table's line on a side: 0 top, 1 right, 2 bottom, 3 left.
+fn paper_line(side: u32) -> [Rule; 2] {
+    [
+        (theme::SELF, prop::BORDER_WIDTH + side, points(1.0)),
+        (theme::SELF, prop::BORDER_COLOR + side, ink(0xBABABA)),
+    ]
+}
+
+fn points(value: f64) -> Value {
+    let unit = Unit::Pt;
+    Value::Length(Length { value, unit })
+}
+
+fn ink(hex: u32) -> Value {
+    let [_, r, g, b] = hex.to_be_bytes().map(|c| f32::from(c) / 255.0);
+    Value::Color(Rgba { r, g, b, a: 1.0 })
+}
+
 impl App {
     /// The table view's columns: the layout's fields of its table, left
     /// to right, then the fields added, without the hidden ones.
@@ -82,6 +223,95 @@ impl App {
         let mut seen = BTreeSet::new();
         v.retain(|f| seen.insert(*f) && !self.views.hidden.contains(&(layout.id, *f)));
         v
+    }
+
+    /// `layout` as Preview, Print and PDF lay it out in Table view: the
+    /// table's columns, in their widths and fonts, on [`paper_rows`]. A cell
+    /// shows its value as entered, on one line.
+    pub(crate) fn table_on_paper(&self, t: u32, layout: &Layout) -> Layout {
+        let mut paper = paper_rows(layout);
+        let Some(d) = self.doc.as_ref() else {
+            return paper;
+        };
+        let own = self.table_columns(t, layout).into_iter().map(|f| {
+            let field = d.db.table(t).and_then(|x| x.field(f));
+            let num = field.is_some_and(|x| x.data_type == DataType::Number);
+            let title = field.map(|x| x.name.clone()).unwrap_or_default();
+            let to = (layout.table_occurrence & 0xFFF) as u32;
+            ((to, f, title), self.views.width(layout.id, f, num))
+        });
+        let (related, widths) = related_columns(d, t, layout);
+        let theme = theme::of_layout(&d.db.themes, layout);
+        for ((to, f, title), width) in own.chain(related.into_iter().zip(widths)) {
+            let like = column_object(layout, Some(f)).and_then(|i| layout.objects.get(i));
+            let look = like.zip(theme.as_deref()).map(|(o, th)| {
+                let style = ObjectStyle::parse(&o.style_raw);
+                [theme::SELF, theme::TEXT].map(|e| th.resolve(&style, e, theme::NORMAL))
+            });
+            let [look, text] = look.unwrap_or_default();
+            let size = (look.length(prop::FONT_SIZE)).map_or(12.0, |x| x.pt(12.0, 12.0));
+            let mut font = vec![
+                (theme::SELF, prop::FONT_SIZE, points(size)),
+                (theme::SELF, prop::COLOR, ink(0x282828)),
+            ];
+            let family = text.get(&prop::FONT_FAMILY);
+            if let Some(v) = family.or(look.get(&prop::FONT_FAMILY)) {
+                font.push((theme::SELF, prop::FONT_FAMILY, v.clone()));
+            }
+            font.extend(paper_line(1));
+            if paper.width == 0.0 {
+                font.extend(paper_line(3));
+            }
+            let (left, right) = (paper.width, paper.width + f64::from(width));
+            paper.width = right;
+            let mut cell = |p: usize, own: &[Rule], o: LayoutObject| {
+                let (top, height) = (paper.parts[p].top, paper.parts[p].height);
+                paper.objects.push(LayoutObject {
+                    id: paper.objects.len() as u64 + 1,
+                    bounds: Bounds {
+                        top,
+                        left,
+                        bottom: top + height,
+                        right,
+                    },
+                    style_raw: paper_style(&[&font, own].concat()),
+                    ..o
+                });
+            };
+            // The title's words that fit on one line, in the middle.
+            let gap = (f64::from(HEAD) - fmstore::pdf::LEADING * size) / 2.0;
+            let room = |side| {
+                let gap = points(gap.max(0.0));
+                (theme::INNER_BORDER, prop::PADDING + side, gap)
+            };
+            let centre = (theme::SELF, prop::TEXT_ALIGN, Value::Enum(2));
+            let title = LayoutObject {
+                kind: kind::TEXT,
+                text: Some(title),
+                text_flags: Some(fmstore::layouts::TEXT_WRAP),
+                ..Default::default()
+            };
+            cell(0, &[centre, room(0), room(2)], title);
+            // (A portal's column has no list on the screen either.)
+            let own = to == (layout.table_occurrence & 0xFFF) as u32;
+            let list = column_list(d, layout, (to, f)).filter(|_| own);
+            let value = LayoutObject {
+                kind: kind::FIELD,
+                field: Some((0x104000 | u64::from(to), u64::from(f), 1)),
+                field_flags: match concealed(d, layout, (to, f)) {
+                    true => field_flags::CONCEALED,
+                    false => 0,
+                },
+                display: list.map_or(0, |(o, _)| o.display),
+                value_list: list.map(|(_, vl)| vl),
+                format: Some(fmp12::formats::Format::new_default()),
+                ..Default::default()
+            };
+            cell(1, &[], value);
+        }
+        // Painted from the last to the first: read from left to right.
+        paper.objects.reverse();
+        paper
     }
 
     /// Records › Sort by a column header (ascending, then descending).
@@ -142,18 +372,7 @@ impl App {
                 (f.id, (f.name.clone(), read, num))
             })
             .collect();
-        // The font and ink of a field's layout object (else the first
-        // field's), for its column.
-        let look = |f: Option<u32>| {
-            let i = layout
-                .objects
-                .iter()
-                .position(|o| {
-                    o.kind == 1 && f.is_none_or(|f| o.field.is_some_and(|x| x.1 as u32 == f))
-                })
-                .or_else(|| layout.objects.iter().position(|o| o.kind == 1));
-            i.and_then(|i| looks.get(i))
-        };
+        let look = |f: Option<u32>| column_object(layout, f).and_then(|i| looks.get(i));
         let field_look = |f: Option<u32>| {
             let lk = look(f);
             let family = lk
@@ -167,42 +386,14 @@ impl App {
             (family, egui::FontId::new(size, ff), size)
         };
         let layout_to = (layout.table_occurrence & 0xFFF) as u32;
-        // The portals' fields of other tables: (occurrence, field, title).
-        let mut related: Vec<(u32, u32, String)> = Vec::new();
-        let mut fields: Vec<_> = layout.objects.iter().filter(|o| o.kind == 1).collect();
-        fields.sort_by(|a, b| {
-            let (a, b) = (layout.absolute(a), layout.absolute(b));
-            a.left.total_cmp(&b.left).then(a.top.total_cmp(&b.top))
-        });
-        for o in fields {
-            let Some((to, f, _)) = o.field else { continue };
-            let to = (to & 0xFFF) as u32;
-            let Some(rt) = d.db.table_of(to).filter(|x| x.id != t) else {
-                continue;
-            };
-            let Some(field) = rt.fields.iter().find(|x| x.id == f as u32) else {
-                continue;
-            };
-            if !related.iter().any(|r| r.0 == to && r.1 == f as u32) {
-                related.push((to, f as u32, format!("::{}", field.name)));
-            }
-        }
-        let rel_num: Vec<bool> = related
-            .iter()
-            .map(|(to, f, _)| {
-                d.db.table_of(*to)
-                    .and_then(|x| x.fields.iter().find(|y| y.id == *f))
-                    .is_some_and(|y| y.data_type == fmp12::schema::DataType::Number)
-            })
+        let (related, rel_widths) = related_columns(d, t, layout);
+        let hides = |to: u32, f: u32| concealed(d, layout, (to, f));
+        let hidden: Vec<bool> = cols.iter().map(|f| hides(layout_to, *f)).collect();
+        let rel_hidden: Vec<bool> = related.iter().map(|r| hides(r.0, r.1)).collect();
+        let num = |f: &u32| names.get(f).is_some_and(|n| n.2);
+        let widths: Vec<f32> = (cols.iter())
+            .map(|f| self.views.width(lid, *f, num(f)))
             .collect();
-        // FileMaker's default widths: 75 for numbers, 120 for the rest.
-        let default = |num: bool| if num { 75.0 } else { 120.0 };
-        let width = |s: &State, f: u32| {
-            let num = names.get(&f).is_some_and(|n| n.2);
-            s.widths.get(&(lid, f)).copied().unwrap_or(default(num))
-        };
-        let widths: Vec<f32> = cols.iter().map(|f| width(&self.views, *f)).collect();
-        let rel_widths: Vec<f32> = rel_num.iter().map(|n| default(*n)).collect();
         let total_w = widths.iter().sum::<f32>() + rel_widths.iter().sum::<f32>();
         let mut action: Option<Action> = None;
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -372,9 +563,26 @@ impl App {
         let infos: Vec<_> = (cols.iter())
             .map(|f| context::field_info(&d.db, layout_to, *f))
             .collect();
+        let lists: Vec<_> = (cols.iter())
+            .map(|f| column_list(d, layout, (layout_to, *f)))
+            .collect();
+        let lang = crate::file_language(d);
+        // LAY-15 §2.4: after a pick, the next cell, as Tab goes.
+        if controls::leaving(ui.ctx()).is_some() {
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::Next));
+        }
         let mut clicked_row = None;
         let mut dirty = false;
         let row_w = MARGIN + total_w;
+        let paint = |ui: &egui::Ui, cell: egui::Rect, v: &str, font: egui::FontId| {
+            let g = ui
+                .painter()
+                .layout_no_wrap(v.to_owned(), font, rgb(0x282828));
+            let at = egui::pos2(cell.left() + 2.0, cell.center().y - g.size().y / 2.0);
+            ui.painter()
+                .with_clip_rect(cell)
+                .galley(at, g, rgb(0x282828));
+        };
         let cell_text = |ui: &egui::Ui, cell: egui::Rect, v: &str, title: &str, f: u32| {
             let (family, font, size) = field_look(Some(f));
             let r = ui.interact(
@@ -399,13 +607,7 @@ impl App {
             } else {
                 crate::fonts::note(ui.ctx(), r.id, &family, size);
             }
-            let g = ui
-                .painter()
-                .layout_no_wrap(v.to_owned(), font, rgb(0x282828));
-            let at = egui::pos2(cell.left() + 2.0, cell.center().y - g.size().y / 2.0);
-            ui.painter()
-                .with_clip_rect(cell)
-                .galley(at, g, rgb(0x282828));
+            paint(ui, cell, v, font);
             r
         };
         // The rows in sight, and the one whose cell has the focus (egui
@@ -417,8 +619,10 @@ impl App {
         let focus = ui.memory(|m| m.focused());
         let entered = focus.and_then(|id| {
             let cell = |rec: usize| {
-                cols.iter()
-                    .any(|f| ui.scope_id().with(("cell", rec, *f)) == id)
+                cols.iter().any(|f| {
+                    let cell = ui.scope_id().with(("cell", rec, *f));
+                    cell == id || controls::pop_button(cell) == id
+                })
             };
             // The entered row is the current one, found without a search.
             (found.get(cur).is_some_and(|r| cell(*r))).then_some(cur)
@@ -465,7 +669,11 @@ impl App {
                     cell_text(ui, cell, tr(engine::NO_ACCESS_TEXT), &name, f);
                     continue;
                 }
-                if is_calc || !d.db.can_edit_field(t, rec, f) {
+                // No text goes into a container: it would take the place of
+                // its picture or file.
+                let container = (d.db.table(t).and_then(|x| x.field(f)))
+                    .is_some_and(|x| x.data_type == fmp12::schema::DataType::Container);
+                if is_calc || container || !d.db.can_edit_field(t, rec, f) {
                     // As the window sees it: summaries over the found set.
                     let fs = engine::FoundSet {
                         table: t,
@@ -477,7 +685,10 @@ impl App {
                     } else {
                         d.db.value_in(t, rec, f, 1, Some(fs))
                     };
-                    let v = d.db.plain_text(&v);
+                    let mut v = d.db.plain_text(&v);
+                    if hidden[k] {
+                        v = crate::controls::bullets(&v).into();
+                    }
                     let r = cell_text(ui, cell, &v, &name, f);
                     // APP-10 C15, as in the other views: a calculation has
                     // the field's menu, a summary none.
@@ -499,8 +710,58 @@ impl App {
                 let edit_id = ui.scope_id().with(("cell", rec, f));
                 let refusing = crate::refusing(ui, edit_id);
                 let prohibited = d.db.entry_prohibited(t, f);
-                let container = (d.db.table(t).and_then(|x| x.field(f)))
-                    .is_some_and(|x| x.data_type == fmp12::schema::DataType::Container);
+                let more = lists[k].map(|(o, _)| {
+                    let more = crate::list_more(ui.ctx(), d, o, edit_id, &mut dirty);
+                    (more, o.field_flags)
+                });
+                let more = more.unwrap_or_default();
+                // LAY-15 §2.7: a pop-up menu fills its cell.
+                if let Some((o, vl)) = lists[k].filter(|(o, _)| o.display == 2)
+                    && let Some(lk) = look(Some(f))
+                {
+                    let open = controls::pop_open(ui.ctx(), edit_id);
+                    let items = if open || d.db.shows_second_only(vl) {
+                        d.list_items(vl, Some((layout_to, rec)))
+                    } else {
+                        Default::default()
+                    };
+                    let was = d.db.field_text(t, rec, f, 1);
+                    let arrow = o.field_flags & field_flags::ARROW != 0;
+                    let at = (edit_id, cell, arrow, open);
+                    let (r, pick) = controls::pop_up(ui, lk, at, (&items, &was), &more.0);
+                    if r.gained_focus() {
+                        clicked_row = Some(i);
+                    }
+                    let other = controls::dialog(ui.ctx(), edit_id, controls::Ask::Other, "");
+                    let mut v = other.map(|v| controls::with_other(2, &was, &items.0, &v));
+                    match pick {
+                        Some(controls::Pick::Value(x)) => v = Some(x),
+                        Some(controls::Pick::Ask(a)) => crate::ask(ui.ctx(), edit_id, a, &was),
+                        None => {}
+                    }
+                    if v.is_some() && prohibited {
+                        crate::editing::refuse(ui.ctx(), None);
+                    } else if let Some(v) = v
+                        && let Some(tb) = d.db.table_mut(t, rec)
+                        && let Some(s) = tb.raw_edit(rec, f)
+                    {
+                        *s = v;
+                        tb.changed_at(rec, f);
+                        crate::typed(ui.ctx(), t, &mut dirty);
+                        d.db.touch(t, rec);
+                        let read = !calc::functions::use_system_formats().0;
+                        let edit = (edit_id, None, Some(was), sys_loc.as_ref());
+                        let state = (true, true, read, false);
+                        crate::commit_entry(ui.ctx(), &mut d.db, (t, rec, f), state, edit);
+                    }
+                    continue;
+                }
+                // A drop-down list is typed in, its list under it.
+                let drop = lists[k].filter(|(o, _)| o.display == 1).map(|(o, vl)| {
+                    let list = (vl, Some((layout_to, rec)));
+                    crate::drop_items(ui, d, o, edit_id, list)
+                });
+                let keys = controls::drop_keys(ui, edit_id);
                 let Some(s) = d.db.table_mut(t, rec).and_then(|x| x.raw_edit(rec, f)) else {
                     continue;
                 };
@@ -524,6 +785,10 @@ impl App {
                     .then_some(sys_loc.as_ref())
                     .flatten()
                     .map(|(ty, loc)| crate::system_form(s, *ty, loc));
+                // Showing only its second field, a list names the value there.
+                if let Some((list, _)) = drop.as_ref().filter(|_| !focused) {
+                    form = list.1.get(&*s).cloned().or(form);
+                }
                 let copy = form.clone().unwrap_or_else(|| s.clone());
                 let mut ro = copy.as_str();
                 let buf: &mut dyn egui::TextBuffer = match &mut form {
@@ -531,17 +796,28 @@ impl App {
                     Some(x) => x,
                     None => s,
                 };
+                // Not entered, a concealed text does not tell its length.
+                let dots = hidden[k] && !focused;
+                let color = if dots {
+                    egui::Color32::TRANSPARENT
+                } else {
+                    rgb(0x282828)
+                };
                 let r = ui.put(
                     cell,
                     egui::TextEdit::singleline(buf)
                         .id(edit_id)
+                        .password(hidden[k])
                         .frame(egui::Frame::NONE)
                         .margin(egui::Margin::symmetric(2, 0))
                         .align(egui::Align2::LEFT_CENTER)
-                        .font(font)
-                        .text_color(rgb(0x282828))
+                        .font(font.clone())
+                        .text_color(color)
                         .min_size(cell.size()),
                 );
+                if dots {
+                    paint(ui, cell, crate::controls::bullets(s), font);
+                }
                 // APP-10 §2.1: the field's menu, as in the other views.
                 context::after_editor(ui, &r, before);
                 let focus = crate::toolbar::Focus {
@@ -549,21 +825,41 @@ impl App {
                     record: Some((t, rec, f)),
                     find: None,
                 };
-                // (No text goes into a container: not the toolbar's field.)
-                if !container {
-                    let info = infos.get(k).and_then(Option::as_ref);
-                    context::offer_field(&r, focus, f, info, size);
-                    if r.has_focus() {
-                        crate::toolbar::set_focus(ui.ctx(), focus);
-                        if let Some(lk) = look(Some(f)) {
-                            crate::textstyle::remember(ui.ctx(), edit_id, lk);
-                        }
+                let info = infos.get(k).and_then(Option::as_ref);
+                context::offer_field(&r, focus, f, info, size);
+                if r.has_focus() {
+                    crate::toolbar::set_focus(ui.ctx(), focus);
+                    if let Some(lk) = look(Some(f)) {
+                        crate::textstyle::remember(ui.ctx(), edit_id, lk);
                     }
                 }
                 crate::fonts::note(ui.ctx(), r.id, &family, size);
                 // (egui says so of a read-only text too.)
                 let mut changed = r.changed() && !prohibited;
-                if changed && !container {
+                let typed = changed;
+                if let Some((list, auto)) = &drop {
+                    let form = |v: &String| match &sys_loc {
+                        Some((ty, loc)) if held.is_some() => crate::system_form(v, *ty, loc),
+                        _ => v.clone(),
+                    };
+                    let at = (edit_id, cell, more.1);
+                    let (list, keys) = ((list, *auto && !prohibited), (&keys[..], lang));
+                    let of = ((t, rec, f), &mut *s);
+                    let (other, _) = crate::after_drop_down(
+                        ui,
+                        &r,
+                        at,
+                        list,
+                        keys,
+                        &more.0,
+                        of,
+                        typed_from.clone(),
+                        form,
+                        (prohibited, false),
+                    );
+                    changed |= other;
+                }
+                if typed {
                     let after = (s.clone(), crate::editing::selection(ui.ctx(), edit_id));
                     crate::editing::record(ui.ctx(), (t, rec, f), typed_from, after);
                 }
@@ -609,7 +905,10 @@ impl App {
                     .first()
                     .and_then(|r| {
                         let v = d.db.shown_value(d.db.table_of(*to)?.id, *r, *f, 1, None);
-                        let text = |v| d.db.plain_text(&v);
+                        let text = |v| match (rel_hidden[k], d.db.plain_text(&v)) {
+                            (true, s) => crate::controls::bullets(&s).into(),
+                            (false, s) => s,
+                        };
                         Some(v.map_or(tr(engine::NO_ACCESS_TEXT).into(), text))
                     })
                     .unwrap_or_default();

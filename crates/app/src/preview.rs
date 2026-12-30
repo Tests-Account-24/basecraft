@@ -96,21 +96,23 @@ fn page_setup(setup: print::PageSetup, layout: &Layout, margins: [f64; 4]) -> pr
     })
 }
 
-/// Draws page `page` of the preview and returns the page count.
+/// Draws page `page` of the preview and returns the page count. `table`:
+/// `layout` is Table view's, from [`crate::App::table_on_paper`].
 pub fn draw(
     ui: &mut egui::Ui,
     doc: &Doc,
     layout: &Layout,
+    table: bool,
     found: &[usize],
     sort: &[(u32, engine::Order)],
     page: usize,
 ) -> usize {
     let paper = paper(doc.page_setup, layout);
-    let table = doc
+    let t = doc
         .db
         .table_of((layout.table_occurrence & 0xFFF) as u32)
         .map_or(0, |t| t.id);
-    let shown = doc.shown(table, found, sort);
+    let shown = doc.shown(t, found, sort);
     let pages = shown.pages(&doc.db, layout, &paper);
     let at = page.min(pages.len().saturating_sub(1));
     let Some(p) = pages.get(at) else {
@@ -192,6 +194,7 @@ pub fn draw(
         let print = print::PrintOptions {
             references: Some(&crate::container::references(doc)),
             tr,
+            table: table.then_some(layout),
             ..Default::default()
         };
         print::preview(
@@ -294,7 +297,7 @@ mod tests {
         });
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            super::draw(ui, d, &l, &[0], &[], 0);
+            super::draw(ui, d, &l, false, &[0], &[], 0);
         });
         let texts: Vec<String> = out
             .shapes
@@ -348,7 +351,7 @@ mod tests {
         let d = app.doc.as_ref().unwrap();
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            super::draw(ui, d, &l, &[0], &[], 0);
+            super::draw(ui, d, &l, false, &[0], &[], 0);
         });
         let texts: Vec<String> = out
             .shapes
@@ -587,7 +590,7 @@ mod tests {
     fn concealed_in_body_and_rows() {
         let texts = texts(&preview(2));
         let n = |s: &str| texts.iter().filter(|t| *t == s).count();
-        assert_eq!((n("\u{2022}".repeat(7).as_str()), n("hunter2")), (6, 0));
+        assert_eq!((n("\u{2022}".repeat(8).as_str()), n("hunter2")), (6, 0));
     }
 
     /// A hidden group's field, a hidden portal's rows and a hidden chart

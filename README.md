@@ -24,7 +24,7 @@
   <img alt="Agent-drivable over MCP and CLI" src="https://img.shields.io/badge/agents-MCP%20%C2%B7%20CLI-8a5cc2?style=flat-square">
   <br>
   <a href="https://github.com/ripleyXLR8/basecraft/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ripleyXLR8/basecraft/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="#progress-to-10"><img alt="Progress to 1.0" src="https://img.shields.io/badge/progress%20to%201.0-88%25-orange?style=flat-square"></a>
+  <a href="#progress-to-10"><img alt="Progress to 1.0" src="https://img.shields.io/badge/progress%20to%201.0-80%25-orange?style=flat-square"></a>
 </p>
 
 <p align="center">
@@ -70,16 +70,19 @@ Early development. See **[PROGRESS.md](PROGRESS.md)** for the live feature matri
 
 ## Progress to 1.0
 
-**Estimated overall progress: ~88 %** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░) · revised 2026-12-28
+**Estimated overall progress: ~80 %** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░) · revised 2026-12-30
 
-This is a weighted estimate over the milestones that make up version 1.0 (a
-faithful single-user FileMaker Pro). Server hosting (M9) is excluded. The
-earlier figure (~96 %) counted features as done once they worked; this one is
-anchored on the measured coverage below and leaves room for what has never
-been compared with FileMaker Pro (look of layouts, print output, data engine
-edge cases). Details live in [PROGRESS.md](PROGRESS.md).
+Version 1.0 means a faithful single-user FileMaker Pro; server hosting (M9) is
+excluded. The figure counts behaviour, not features: of about 8,700 written
+rules on how FileMaker Pro behaves, BaseCraft follows about 80 % exactly or with
+a minor difference, and about 70 % exactly. Every rule counts the same, common
+or rare, and some still have to be confirmed in FileMaker Pro.
 
-| Milestone | Weight | Done | Basis |
+The earlier figure (88 %) counted the features present. BaseCraft did not go
+backwards: the measure is stricter. The table below still gives the features,
+by milestone. Details live in [PROGRESS.md](PROGRESS.md).
+
+| Milestone | Weight | Features present | Basis |
 |-----------|-------:|-----:|-------|
 | M0 Bootstrap | 2 | 100 % | |
 | M1 Read `.fmp12` | 15 | 95 % | schema, scripts, layouts checked against FileMaker's XML on 66 templates |
@@ -177,7 +180,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | LAY-06 / 09 Anchoring, tab order, merge fields | ✅ v1.0 (LAY-09 v1.5) | ✅ `fmstore` + `cal01` | 🟡 `fmp12` / `engine` / `print`: anchor bits, merge field references, numbered symbols, Insert › Page Number Symbol with nothing selected (a new `{{1015}}` text object), Tab skips hidden fields, the placeholder bit (7.1 = 8: merged and symbols replaced only with it; `<TextObj flags>` on copy and paste); v1.11 §2.6: objects move and stretch with the window in Browse and Find mode (List view: across only), in portals (more rows), groups and button bars too; not in panels |
 | IO-03 XML export and import | ✅ v1.2 | ✅ `fmstore` | 🟡 partial: `engine` FMPXMLRESULT export; XML import (app, Import Records step, CLI) reads FMPXMLRESULT with `fmstore::xmlimport` (717/718) |
 | IO-04 Import between FileMaker files | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: `script` Import Records reads a stored .fmp12 source (key `86`), containers with their files, option bits and map codes; per-field auto-enter options left |
-| PRN-01 Pagination and preview | ✅ v1.13 | ✅ `fmstore` | ✅ `print` (Print Setup saved in the file; preview and PDF pages through `fmstore::paginate`: fit rule, footers, summaries, page breaks, hide when printing, slide left (sliding up not applied); A4 PDF; Print dialog: found set, current record or blank record, first page number) |
+| PRN-01 Pagination and preview | ✅ v1.13 | ✅ `fmstore` | ✅ `print` (Print Setup saved in the file; preview and PDF pages through `fmstore::paginate`: fit rule, footers, summaries, page breaks, hide when printing, slide left (sliding up not applied); Table view's columns and rows; A4 PDF; Print dialog: found set, current record or blank record, first page number) |
 | LAY-07 Views and preview mode | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: stored views through `fmstore::layouts::Views`, View As cycling, preview pages in scripts (not `Get ( PageNumber )` after leaving Preview) |
 | IO-02 Excel export and import | ✅ v1.5.1 | ✅ `fmstore` | 🟡 partial: `engine` .xlsx export and import (sheet, title, subject and author options, layout columns; fields in portals included) |
 | CAL-32 Layout and window Get functions | ✅ v1.0 | ✅ `fmstore`, `cal01` | 🟡 partial: `script` window geometry, content size and window states through `cal01` (not PrinterName; CustomMenuSetName in scripts only) |
@@ -203,7 +206,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | IO-06 Folder import | ✅ v1.0.1 | ✅ `fmstore` | ✅ File › Import Records › Folder…, the Import Records step and `basecraft-cli import <folder>` list the folder with `fmstore::folderimport` |
 | LAY-11 Labels and envelopes | ✅ v1.3 | ✅ `fmstore` | ✅ yes: Layouts › New Layout/Report › Labels (J8159 or Other) and Envelopes; Layout Setup › Printing written through `set_print_setup` |
 | LAY-12 New Layout/Report and the Report assistant | ✅ v1.0 | ✅ `fmstore` | ✅ yes: the dialog's « Modèle n°N », device type rows (Continue greyed until a printer type is picked), Width / Height; the 8-screen Report assistant and its *Rubrique* picker; the report layout (header labels and date, one leading sub-summary per category, body, the parts of the subtotals and grand totals, List view) and its 3-step script with a stored sort; sub-summary bands before each group in List view and Preview when sorted by the break field. 🔸 not built: footer and other header items, run automatically, the printer report |
-| LAY-15 Drop-down lists and pop-up menus | ✅ v1.0 | — (UI) | ✅ yes: search in the open list, a pick goes to the next field, auto-complete, « Edit… » and « Other… » in Browse and Find mode, the options in the Inspector (no list in Table view cells) |
+| LAY-15 Drop-down lists and pop-up menus | ✅ v1.0 | — (UI) | ✅ yes: search in the open list, a pick goes to the next field, auto-complete, « Edit… » and « Other… » in Browse and Find mode, the options in the Inspector, in Table view's cells too |
 | APP-01 Standard windows and menus | ✅ v1.1 | — (UI) | 🟡 `app`: menu bar of each mode from one table (labels, order, separators, shortcuts, greyed not removed), checked against annexes A–D v1.1 (File › Manage, File › Récent); toolbar and layout bar per mode; items BaseCraft cannot do yet are greyed (`crates/app/tests/app01/known.tsv`) |
 | LOC-02 Languages | ✅ v1.0 | ✅ `fmlocale`, `fmstore` | 🟡 partial: new fields take the file locale's index language (application language not fed to `fmlocale`) |
 | LAY-10 Button icons | ✅ v1.1 | ✅ `fmstore` | ✅ yes: icon library and field 16 written through `fmstore`, segment edges, icons drawn from `svg_icon_paths`; `PLACEHOLDER_SVG` and the user's SVGs only |
@@ -656,6 +659,10 @@ To work today on a file hosted by FileMaker Server, use [Remote files](#remote-f
 
 The sector and byte-code layer is based on the public notes of
 [fmptools](https://github.com/evanmiller/fmptools) (MIT) by Evan Miller.
+
+A big thank you to [@rhaksw](https://github.com/rhaksw), BaseCraft's first code
+contributor: report assistant totals, group totals in List view, Table View on
+paper, and careful bug reports.
 
 ## License
 
