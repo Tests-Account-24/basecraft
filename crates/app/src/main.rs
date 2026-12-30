@@ -3495,7 +3495,7 @@ impl App {
         // The field being edited, which stays shown until it is left.
         let held = edited.filter(|_| browse).map(|f| {
             let o = by_id.get(&f.0).map(|&i| &layout.objects[i]);
-            let chain = o.into_iter().chain(o.map(&ancestors).unwrap_or_default());
+            let chain = o.into_iter().chain(o.map(ancestors).unwrap_or_default());
             Held {
                 row: f.1,
                 chain: chain.map(|x| (x.id, x.kind)).collect(),
