@@ -31,6 +31,9 @@ All notable changes to BaseCraft are listed here. The format follows
 - A stored calculation that BaseCraft cannot work out keeps the file's result when the record is saved.
 - Changing the sort order of a step keeps its other options.
 - The JSON functions keep whole numbers of 19 and 20 digits.
+- Script steps read and write paths with folders, such as `file:sub/list.csv`, as FileMaker does. They
+  were read as no path at all. Names with accents and data sources with long folders are right too.
+  Thank you to [@GuenterBorg](https://github.com/GuenterBorg).
 - PDF, TIFF, WebP and animated GIF files inserted by FileMaker are exported and copied as themselves, no
   longer as their preview. PDFs and rotated photos kept outside the file are read.
 - Saving or copying a file to another folder says which outside container files were left behind.

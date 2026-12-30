@@ -861,10 +861,15 @@ or order as stored, the format from the extension, the character set
 converted (Windows, DOS and Mac read and written as Latin-1).
 
 The path list ([128] key 130, `script::files::decode_path_list`): a u32
-count, then per path a u8-prefixed kind (`file`; empty for a variable
-such as `$path`) and a u16-prefixed path (`out.txt`): only the two
-strings are XOR 0x5A, the counts are plain (FileMaker 26 writes
-`00000001 04 <file> 0005 <a.txt>` for `file:a.txt`). FileMaker writes
+count, then per path a kind (`file`; empty for a variable such as `$path`)
+after its length, the folder and the file name, each after its number of
+characters. In the folder U+E000 stands for `/` and U+E001 for `..`. The
+three texts are SCSU, XOR 0x5A, the counts are plain (FileMaker 26 writes
+`00000001 04 <file> 00 05 <a.txt>` for `file:a.txt`, and folder
+`<E001><E000>ds<E000>` for `file:../ds/dsx.fmp12`). 🔸 From 128 characters
+a count takes 2 bytes, `8000` + the number. BaseCraft 0.1.4 and earlier
+wrote the folder in the name, in UTF-8 after a 2-byte length: still read.
+FileMaker writes
 key 130 with a one-byte key (`06 82 len`): spelled `0E 00 02` (the 2-byte
 form of key 134) the export shows an empty path list.
 
