@@ -846,7 +846,7 @@ fn a_changed_key_of_a_sort_not_kept_shows_in_sort_state() {
     assert_eq!(state(&mut h), "1");
 }
 
-fn wheel(h: &mut Harness<'_, App>, at: egui::Pos2, dy: f32) {
+pub(crate) fn wheel(h: &mut Harness<'_, App>, at: egui::Pos2, dy: f32) {
     h.event(egui::Event::PointerMoved(at));
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,

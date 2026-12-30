@@ -2974,19 +2974,29 @@ impl App {
         } else {
             0.0
         };
+        use fmp12::layouts::part::{BOTTOM_NAVIGATION, FOOTER, HEADER, TOP_NAVIGATION};
+        use fmp12::layouts::part::{TITLE_FOOTER, TITLE_HEADER};
+        // List view leaves out the title header and footer, which are for
+        // the first page: what follows moves up (FileMaker Pro 26.0.1).
+        let title =
+            |p: &&fmp12::layouts::Part| list && matches!(p.kind, TITLE_HEADER | TITLE_FOOTER);
+        let titles: Vec<_> = layout.parts.iter().filter(title).collect();
+        let title_h = |p: &&fmp12::layouts::Part| p.height;
+        let above: f64 = titles.iter().filter(|p| p.top < btop).map(title_h).sum();
         let height = layout
             .parts
             .iter()
             .map(|p| p.top + p.height)
             .fold(0.0, f64::max)
-            + extra;
+            + extra
+            - titles.iter().map(title_h).sum::<f64>();
         let resp = ui.allocate_response(
             Vec2::new(layout.width as f32 + margin, height as f32),
             egui::Sense::hover(),
         );
         // Not cut at the layout's edges: its objects move beyond them.
         let painter = ui.painter().clone();
-        let origin = resp.rect.min + Vec2::new(margin, 0.0);
+        let origin = resp.rect.min + Vec2::new(margin, -above as f32);
         // The journeys find the fields' boxes from it.
         #[cfg(test)]
         ui.ctx()
@@ -3023,36 +3033,36 @@ impl App {
         // Parts below the body move down by the extra list rows.
         let shift = |y: f64| if y >= btop + bh { y + extra } else { y };
         // The navigation parts stay at the window's top and bottom while
-        // the rest scrolls: each one's (top, bottom, kind, offset).
-        use fmp12::layouts::part::{BOTTOM_NAVIGATION, TOP_NAVIGATION};
-        let pins: Vec<(f64, f64, u64, f32)> = layout
-            .parts
-            .iter()
-            .filter(|_| live)
-            .filter_map(|p| {
-                let (a, b) = (shift(p.top) as f32, shift(p.top + p.height) as f32);
-                let dy = match p.kind {
-                    TOP_NAVIGATION => (window.top() - origin.y - a).max(0.0),
-                    BOTTOM_NAVIGATION => window.bottom() - origin.y - b,
-                    _ => return None,
-                };
-                Some((p.top, p.top + p.height, p.kind, dy))
-            })
-            .collect();
-        let pin = |y: f64| pins.iter().find(|x| y >= x.0 && y < x.1).map(|x| x.3);
+        // the rest scrolls, and in List view the header and the footer
+        // beside them (Claris, "Layout part types": at the top and at the
+        // bottom of every screen): each one's (top, bottom, offset).
+        let mut pins: Vec<(f64, f64, f32)> = Vec::new();
         // Everything else is cut at the pinned parts' edges.
         let mut free = window;
-        for &(a, b, k, dy) in &pins {
-            if k == TOP_NAVIGATION {
-                free.min.y = free.min.y.max(origin.y + shift(b) as f32 + dy);
-            } else {
-                free.max.y = free.max.y.min(origin.y + shift(a) as f32 + dy);
+        let stays = |p: &fmp12::layouts::Part, navigation, beside| {
+            live && (p.kind == navigation || list && p.kind == beside)
+        };
+        for p in &layout.parts {
+            if stays(p, TOP_NAVIGATION, HEADER) {
+                let y = origin.y + shift(p.top) as f32;
+                let dy = (free.top() - y).max(0.0);
+                free.min.y = y + dy + p.height as f32;
+                pins.push((p.top, p.top + p.height, dy));
             }
         }
+        for p in layout.parts.iter().rev() {
+            if stays(p, BOTTOM_NAVIGATION, FOOTER) {
+                let b = origin.y + shift(p.top + p.height) as f32;
+                let dy = free.bottom() - b;
+                free.max.y -= p.height as f32;
+                pins.push((p.top, p.top + p.height, dy));
+            }
+        }
+        let pin = |y: f64| pins.iter().find(|x| y >= x.0 && y < x.1).map(|x| x.2);
         let full = painter.with_clip_rect(window);
         let painter = painter.with_clip_rect(free);
         for (pi, p) in layout.parts.iter().enumerate() {
-            if flowed.contains(&pi) {
+            if flowed.contains(&pi) || title(&p) {
                 continue;
             }
             let pinned = pin(p.top);
@@ -3079,7 +3089,8 @@ impl App {
                 if let Some(c) = pl.background.or(pinned.map(|_| bg)).or(gradient) {
                     painter.rect_filled(r, 0.0, c);
                     pl.paint_under(painter, r, false);
-                    if pinned.is_some() && pl.background.is_some() {
+                    let navigation = matches!(p.kind, TOP_NAVIGATION | BOTTOM_NAVIGATION);
+                    if pinned.is_some() && navigation && pl.background.is_some() {
                         let r = Rect::from_x_y_ranges(beyond.clone(), r.y_range());
                         ui.painter().rect_filled(r, 0.0, c);
                     }
@@ -3364,6 +3375,10 @@ impl App {
                 .filter(|p| objects::popover_of(&layout, o) == Some(*p))
                 .and_then(|p| by_id.get(&p))
                 .map(|&i| &layout.objects[i]);
+            let within = |p: &&fmp12::layouts::Part| (p.top..p.top + p.height).contains(&home);
+            if over.is_none() && titles.iter().any(within) {
+                continue;
+            }
             let holder = anc.iter().find(|a| matches!(a.kind, 9 | 15));
             let inner = prow.is_some() && o.kind != 15 && holder.is_some_and(|a| a.kind == 9);
             let mut at = Vec2::ZERO;
@@ -7375,11 +7390,16 @@ impl App {
                 ui.colored_label(Color32::RED, e);
             }
             self.dirty_before = Some(std::mem::take(&mut self.dirty));
-            // Windows' scroll bar: 17 pt, always there (VIS-01 §3).
+            // Windows' scroll bar: 17 pt, always there (VIS-01 §3). No fade
+            // at the page's edges: it would cover what stays there.
             ui.spacing_mut().scroll = egui::style::ScrollStyle {
                 bar_width: 17.0,
                 bar_inner_margin: 0.0,
                 bar_outer_margin: 0.0,
+                fade: egui::style::ScrollFadeStyle {
+                    strength: 0.0,
+                    ..Default::default()
+                },
                 ..egui::style::ScrollStyle::solid()
             };
             let zoom = self.zoom_scale();
