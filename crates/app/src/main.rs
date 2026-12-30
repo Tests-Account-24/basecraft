@@ -264,7 +264,7 @@ struct App {
     /// A commit whose write failed for a cause that may pass (a file locked
     /// by a backup, a full disk): the data then, and when. Tried again at
     /// the next commit ([`App::flush`]).
-    write_missed: Option<(u64, std::time::Instant)>,
+    write_missed: Option<(u64, std::time::Duration)>,
     /// The file on disk while it is written to (STO-05).
     #[cfg(not(target_arch = "wasm32"))]
     disk: OnDisk,
@@ -1151,7 +1151,10 @@ impl App {
             d.map_or(0, |d| d.related_cache.fingerprint(&d.db))
         };
         let now = data(self);
-        if (self.write_missed).is_some_and(|(was, at)| was == now && at.elapsed() < WRITE_AGAIN) {
+        // (std's own clock panics on the web.)
+        let clock = calc::functions::unix_now();
+        let soon = |(was, at)| was == now && clock.abs_diff(at) < WRITE_AGAIN;
+        if self.write_missed.is_some_and(soon) {
             return;
         }
         let missed = self.write_missed.take().is_some();
@@ -1159,7 +1162,7 @@ impl App {
         self.write(false, None, CopyKind::Copy, true);
         if self.dirty {
             // Not written: Close will ask.
-            self.write_missed = Some((now, std::time::Instant::now()));
+            self.write_missed = Some((now, clock));
         } else {
             self.error = error;
         }
