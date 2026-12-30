@@ -1596,7 +1596,7 @@ impl Out {
                 }
             }
         } else {
-            self.file(&c.data)
+            self.file(c.picture())
         };
         if let Some(data) = file {
             let [t, ri, b, le] = lk.insets().map(f64::from);
@@ -2624,7 +2624,7 @@ fn content(
     if let Some(id) = o.picture
         && let Some(p) = ctx.db.pictures.get(&id)
     {
-        out.image(p.data(), r);
+        out.image(p.picture(), r);
     }
     if let Some(calc::Value::Container(c)) = value.filter(|v| !v.is_empty()) {
         return out.container(ctx, lk, r, c);

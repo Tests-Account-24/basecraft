@@ -7184,7 +7184,7 @@ fn paint_object(
                 .picture
                 .and_then(|id| pictures.iter().find_map(|m| m.get(&id)))
             {
-                crate::container::picture(painter, r, p.data(), true);
+                crate::container::picture(painter, r, p.picture(), true);
             }
         }
         kind::RECT if !boxed => {

@@ -115,6 +115,15 @@ impl Doc {
                 .unwrap_or_default();
             return Err(fmstore::session::damaged_alert(&name));
         }
+        // FileMaker calls a file without its format number damaged (STO-D3
+        // R2); an older or a later one is refused below.
+        if !fmp12::ear::is_encrypted(&bytes)
+            && fmstore::header::Header::open(&bytes).is_ok()
+            && fmstore::header::format_number(&bytes).is_none()
+        {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            return Err(fmstore::session::damaged_alert(&name));
+        }
         let file = if fmp12::ear::is_encrypted(&bytes) {
             let pw = encryption_password(path, fmp12::ear::hint(&bytes))?;
             fmp12::File::from_encrypted_bytes(bytes, &pw)
@@ -243,6 +252,17 @@ impl Doc {
         }
     }
 
+    /// The container files not read, which `out` in another folder does not
+    /// get ([`Database::containers_left_behind`]): a warning, and the list.
+    fn left_behind(&self, out: &str) -> Vec<String> {
+        let dir = std::path::Path::new(out).parent();
+        let left = dir.map_or(Vec::new(), |d| self.db.containers_left_behind(d));
+        for p in &left {
+            eprintln!("warning: {out}: container file not read, not in the new folder: {p}");
+        }
+        left
+    }
+
     /// Save a Copy As (STO-07, `fmstore::copies`): `kind` copy,
     /// compacted, clone or self-contained; the open file is unchanged.
     fn save_copy(&mut self, out: &str, kind: &str) -> Res<Json> {
@@ -268,14 +288,20 @@ impl Doc {
         }
         write_atomic(std::path::Path::new(out), &disk).map_err(|e| format!("{out}: {e}"))?;
         // A clone has no records, so no container data.
+        let mut left = Vec::new();
         if k != CopyKind::Clone
             && let Some(dir) = std::path::Path::new(out).parent()
         {
             self.db
                 .write_external_containers(dir)
                 .map_err(|e| format!("{out}: container files: {e}"))?;
+            left = self.left_behind(out);
         }
-        Ok(json!({ "saved": out, "kind": kind }))
+        let mut done = json!({ "saved": out, "kind": kind });
+        if !left.is_empty() {
+            done["containers_not_copied"] = json!(left);
+        }
+        Ok(done)
     }
 
     /// Save a Copy as XML (IO-07, `fmstore::xmlcopy`) to `out`; the open
@@ -359,7 +385,12 @@ impl Doc {
         }
         self.file = self.file.replaced(bytes).map_err(|e| e.to_string())?;
         self.db.accounts_saved();
-        Ok(json!({ "saved": out }))
+        let left = self.left_behind(out);
+        let mut done = json!({ "saved": out });
+        if !left.is_empty() {
+            done["containers_not_copied"] = json!(left);
+        }
+        Ok(done)
     }
 }
 

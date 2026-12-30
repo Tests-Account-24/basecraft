@@ -107,6 +107,8 @@ mod toolbar;
 mod trigger_tests;
 mod triggers;
 #[cfg(test)]
+mod u01_tests;
+#[cfg(test)]
 mod ui_tests;
 mod value_lists_ui;
 mod views;
@@ -550,6 +552,23 @@ impl Drop for OnDisk {
     }
 }
 
+/// The alert for `file`, a user's file named `file_name`, of a format that
+/// is not opened (STO-D3 R2: older, later, or no format number, which
+/// FileMaker calls damaged); `None` for the others, an encrypted file and
+/// one refused for something else included.
+fn format_alert(file_name: &str, file: &[u8]) -> Option<String> {
+    use fmstore::header::{Header, check_format, format_number};
+    if fmp12::ear::is_encrypted(file) || Header::open(file).is_err() {
+        return None;
+    }
+    let alert = match check_format(file) {
+        Err(e) => e.alert(file_name),
+        Ok(()) if format_number(file).is_none() => fmstore::session::damaged_alert(file_name),
+        Ok(()) => return None,
+    };
+    Some(fmstore::english::shown(&alert))
+}
+
 /// STO-05 v1.1 §2.4.2: a file left open (flag `00`, a crash) is checked
 /// when it is opened again (`fmstore::session::recover_at_open`): every
 /// page but page 0, nothing written to the file, the lines appended to
@@ -848,6 +867,13 @@ impl App {
                 let name = p
                     .file_stem()
                     .map_or("BaseCraft".into(), |s| s.to_string_lossy().into_owned());
+                // A file of another format is not read, nor held to be
+                // written (STO-D3 R2): said by its name, the file open stays.
+                let file_name = p.file_name().unwrap_or_default().to_string_lossy();
+                if let Some(alert) = format_alert(&file_name, &b) {
+                    self.messages.push((String::new(), alert));
+                    return;
+                }
                 let writable = std::fs::metadata(p).is_ok_and(|m| !m.permissions().readonly());
                 let (unclean, damaged) = unclean_check(p, &b);
                 // §2.4.2: a damaged file is not opened; one OK button.
@@ -885,6 +911,10 @@ impl App {
 
     fn open(&mut self, name: String, bytes: Vec<u8>) {
         let name = name.trim_end_matches(".fmp12").to_string();
+        if let Some(alert) = format_alert(&format!("{name}.fmp12"), &bytes) {
+            self.messages.push((String::new(), alert));
+            return;
+        }
         // Encryption at rest: the password dialog decrypts it (`security_ui.rs`).
         if fmp12::ear::is_encrypted(&bytes) {
             return self.ask_encryption_password(name, bytes);
@@ -1175,6 +1205,10 @@ impl App {
             }
         };
         let file_name = format!("{}.fmp12", d.name);
+        #[cfg(target_arch = "wasm32")]
+        let left_behind = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        let left_behind;
         #[cfg(not(target_arch = "wasm32"))]
         {
             let target = match (&d.path, as_copy, target) {
@@ -1212,6 +1246,14 @@ impl App {
                 });
                 return false;
             }
+            // A clone has no records, so no container to take along.
+            let left = match as_copy && kind == CopyKind::Clone {
+                true => Vec::new(),
+                false => copy_db
+                    .as_ref()
+                    .unwrap_or(&d.db)
+                    .containers_left_behind(dir),
+            };
             // Copies, new and encrypted files are always written whole.
             let whole = d.path.as_ref() != Some(&t) || d.file.is_encrypted();
             let r = match as_copy {
@@ -1238,6 +1280,7 @@ impl App {
                 d.path = Some(t);
                 self.write_failed = false;
             }
+            left_behind = (!left.is_empty()).then(|| containers_ui::left_behind(&left));
         }
         // In the browser, saving downloads the file.
         #[cfg(target_arch = "wasm32")]
@@ -1255,7 +1298,7 @@ impl App {
         }
         // A copy leaves the file's own changes to write.
         self.dirty &= as_copy;
-        self.error = None;
+        self.error = left_behind;
         true
     }
 
@@ -4945,7 +4988,7 @@ fn draw_object(
         display::draw(painter, o, lk, r, None, true);
     }
     if let Some(p) = o.picture.and_then(|id| doc.db.pictures.get(&id)) {
-        container::picture(painter, r, p.data(), true);
+        container::picture(painter, r, p.picture(), true);
     }
     if o.kind != 1 {
         return;

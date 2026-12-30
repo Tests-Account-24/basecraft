@@ -15,6 +15,7 @@
 //!   in `char`s (🔸 FileMaker may count UTF-16 units; same in the BMP).
 
 use std::ops::Range;
+use std::sync::{Mutex, PoisonError};
 
 use crate::stream::{EncodeError, FullKey, Key, SLICE_LEN, View, slice_at, slice_key};
 use crate::tree::{Item, ItemKey};
@@ -23,7 +24,8 @@ use crate::tree::{Item, ItemKey};
 pub const RUNS: u8 = 0xFF;
 /// Record length of a character style.
 pub const CHAR_LEN: usize = 13;
-/// Record length of a paragraph style.
+/// Record length of a paragraph style without tab stops (APP-D3 R5: 9 bytes
+/// more for each).
 pub const PARA_LEN: usize = 36;
 
 /// Mask bits of a character style (§2.3): which attributes it sets.
@@ -252,7 +254,8 @@ impl CharStyle {
 
 /// A 36-byte paragraph style record: mask at 0, line spacing (lines, an
 /// f32) at 14, alignment at 29, `01` at 35 (🔸 `00` in calculation copies),
-/// every other byte `00`.
+/// every other byte `00`. With tab stops (their count at 30), 31–34 hold
+/// not their size but a number that stands for them ([`TABS`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ParaStyle(pub [u8; PARA_LEN]);
 
@@ -296,6 +299,52 @@ pub struct Styled {
     pub paras: Vec<(u32, ParaStyle)>,
 }
 
+/// The tab stops of the paragraph styles read so far: what a record holds
+/// from byte 31 to before its last (their size, then them; APP-D3 R5). A
+/// [`ParaStyle`] has the index here, so that a style keeps its tab stops
+/// wherever it goes, and two styles are equal when theirs are.
+/// ponytail: never emptied; one entry for each different set of stops.
+static TABS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// A stored style record as its `N` bytes here; `None` when it is too
+/// short. APP-D3 R2: a character record without its last byte, the text
+/// direction, is read, and what follows it skipped.
+fn record_in<const N: usize>(rec: &[u8]) -> Option<[u8; N]> {
+    let mut out = [0; N];
+    if N == CHAR_LEN && rec.len() == CHAR_LEN - 1 {
+        out[..rec.len()].copy_from_slice(rec);
+        return Some(out);
+    }
+    out.copy_from_slice(rec.get(..N)?);
+    if N == PARA_LEN {
+        let (last, rest) = rec.split_last()?;
+        out[35] = *last;
+        if rec[30] != 0 {
+            let mut all = TABS.lock().unwrap_or_else(PoisonError::into_inner);
+            let i = all.iter().position(|t| *t == rest[31..]);
+            let i = i.unwrap_or_else(|| {
+                all.push(rest[31..].to_vec());
+                all.len() - 1
+            });
+            out[31..35].copy_from_slice(&u32::try_from(i).ok()?.to_be_bytes());
+        }
+    }
+    Some(out)
+}
+
+/// Inverse of [`record_in`].
+fn record_out(rec: &[u8]) -> Vec<u8> {
+    if rec.len() != PARA_LEN || rec[30] == 0 {
+        return rec.to_vec();
+    }
+    let i = u32::from_be_bytes([rec[31], rec[32], rec[33], rec[34]]);
+    let all = TABS.lock().unwrap_or_else(PoisonError::into_inner);
+    match all.get(i as usize) {
+        Some(t) => [&rec[..31], t, &rec[35..]].concat(),
+        None => rec.to_vec(),
+    }
+}
+
 /// A run table: R, R × (start, index), S, S × (count, length, record),
 /// styles in order of first use.
 pub fn encode_runs<const N: usize>(runs: &[(u32, [u8; N])]) -> Vec<u8> {
@@ -315,16 +364,18 @@ pub fn encode_runs<const N: usize>(runs: &[(u32, [u8; N])]) -> Vec<u8> {
     }
     v.extend((styles.len() as u32).to_be_bytes());
     for (s, n) in &styles {
+        let rec = record_out(s);
         v.extend(n.to_be_bytes());
-        v.extend((N as u32).to_be_bytes());
-        v.extend(s);
+        v.extend((rec.len() as u32).to_be_bytes());
+        v.extend(rec);
     }
     v
 }
 
-/// Inverse of [`encode_runs`]: `None` unless every record is `N` bytes,
-/// every index names one and nothing is left over. The use counts are
-/// not checked.
+/// Inverse of [`encode_runs`]: `None` unless every record reads
+/// ([`record_in`]), every index names one and nothing is left over. The use
+/// counts are not checked. APP-D3 R1: a run of index `FFFFFFFF` is
+/// skipped, and a table without styles has no runs.
 pub fn decode_runs<const N: usize>(b: &[u8]) -> Option<Vec<(u32, [u8; N])>> {
     fn take<'a, const K: usize>(r: &mut &'a [u8]) -> Option<&'a [u8; K]> {
         let (w, rest) = r.split_first_chunk::<K>()?;
@@ -341,16 +392,19 @@ pub fn decode_runs<const N: usize>(b: &[u8]) -> Option<Vec<(u32, [u8; N])>> {
     let mut styles = Vec::new();
     for _ in 0..s {
         let (_count, len) = (word(&mut r)?, word(&mut r)?);
-        if len as usize != N {
-            return None;
-        }
-        styles.push(*take::<N>(&mut r)?);
+        let (rec, rest) = r.split_at_checked(len as usize)?;
+        r = rest;
+        styles.push(record_in(rec)?);
     }
     if !r.is_empty() {
         return None;
     }
+    if styles.is_empty() {
+        return Some(Vec::new());
+    }
     pairs
         .into_iter()
+        .filter(|(_, i)| *i != u32::MAX)
         .map(|(c, i)| Some((c, *styles.get(i as usize)?)))
         .collect()
 }

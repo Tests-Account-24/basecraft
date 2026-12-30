@@ -289,7 +289,7 @@ fn f32_at(b: &[u8], i: usize) -> f32 {
         .map_or(0.0, |x| f32::from_be_bytes([x[0], x[1], x[2], x[3]]))
 }
 
-/// Field reference inside a join predicate: `len, 01, path-int field id`.
+/// Field reference inside a join predicate: `len, len of the path-int, path-int field id`.
 fn field_ref(b: &[u8]) -> Option<(u32, &[u8])> {
     let n = *b.first()? as usize;
     let r = b.get(1..1 + n)?;
@@ -308,10 +308,12 @@ pub fn parse_predicate(b: &[u8]) -> Option<Predicate> {
     })
 }
 
-/// Field reference `len 01 path-int`.
+/// Field reference: `02 01 07`, from 128 on `03 02 80 00`, the key's own
+/// length before it (SCR-01 §2.3.1, SCH-04 §2.1, and in formulas). 🔸 Not
+/// seen from 128 on in a relationship, a lookup, a summary or a validation.
 pub(crate) fn fref(f: u32) -> Vec<u8> {
     let e = crate::save::path_elem(f);
-    let mut v = vec![1 + e.len() as u8, 1];
+    let mut v = vec![1 + e.len() as u8, e.len() as u8];
     v.extend(e);
     v
 }
@@ -494,6 +496,18 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
             .collect()
+    }
+
+    /// The key's own length stands before it; the 1 BaseCraft wrote for a
+    /// 2-byte key up to 0.1.4 is still read.
+    #[test]
+    fn references_from_128_on() {
+        assert_eq!(fref(127), hex("02017f"));
+        assert_eq!(fref(128), hex("03028000"));
+        assert_eq!(fref(158), hex("0302801e"));
+        let p = parse_predicate(&hex("000301801e03028000")).unwrap();
+        assert_eq!((p.left_field, p.right_field), (158, 128));
+        assert_eq!(parse_predicate(&predicate_bytes(&p)).unwrap(), p);
     }
 
     #[test]

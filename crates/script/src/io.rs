@@ -951,7 +951,7 @@ impl Engine {
             name,
             data,
             path,
-            remote: String::new(),
+            ..Default::default()
         }))
     }
 

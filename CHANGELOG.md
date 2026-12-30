@@ -8,6 +8,19 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- PDF, TIFF, WebP and animated GIF files inserted by FileMaker are exported and copied as themselves, no
+  longer as their preview. PDFs and rotated photos kept outside the file are read.
+- Saving or copying a file to another folder says which outside container files were left behind.
+- A file from an older format (.fp7, or an early .fmp12) or from a later version of FileMaker is refused
+  with a clear message. BaseCraft opened it as a current file and rewrote it.
+- Styled text with tab stops is read, and keeps its styles and tab stops when the record is saved.
+- Record sets are cut where FileMaker cuts them; with some record numbers, FileMaker could miss records
+  or find too few.
+- Changing one option of a field no longer changes its other formulas and references.
+- The lists of the fields that depend on a field are written where FileMaker reads them. For a field made
+  with 0.1.4 or earlier, they are put right when its options are changed.
+- References to fields and value lists numbered 128 or more, in relationships, lookups, summaries and
+  validations, are written with their right length.
 - Formulas that name a field or a custom function numbered 128 or more are read from FileMaker's files
   and written as FileMaker writes them. Thank you to [@GuenterBorg](https://github.com/GuenterBorg) (#2).
 - The finds stored in script steps keep the numbers of their requests. Thank you to
