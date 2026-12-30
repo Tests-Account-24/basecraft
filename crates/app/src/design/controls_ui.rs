@@ -901,6 +901,7 @@ impl Designer {
                             {
                                 ui.label(format!("{} {file}", t("From:")));
                                 let n = script
+                                    .filter(|_| perf.is_some_and(|s| s.script_source().is_none()))
                                     .and_then(|x| self.extra.scripts.iter().find(|s| s.0 == x))
                                     .map_or("?", |s| s.1.as_str());
                                 ui.label(n);

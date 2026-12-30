@@ -79,6 +79,8 @@ pub mod error {
     pub const FIELD_MISSING: u32 = 102;
     pub const SCRIPT_MISSING: u32 = 104;
     pub const LAYOUT_MISSING: u32 = 105;
+    /// The field has no such repetition (SCR-D2 R15).
+    pub const REPETITION_MISSING: u32 = 111;
     /// Go to Object, Set Web Viewer: no object of that name (FileMaker 26).
     pub const OBJECT_MISSING: u32 = 116;
     /// Sort Records by a field of no access (FileMaker 26).
@@ -87,6 +89,16 @@ pub mod error {
     pub const NOT_A_PICTURE: u32 = 735;
     pub const NO_CRITERIA: u32 = 400;
     pub const NO_MATCH: u32 = 401;
+    /// Replace Field Contents: serial numbers or a calculation chosen but
+    /// not given, or serial numbers in a field that is neither text nor
+    /// number (ERR-D1 R26, REC-D4 R13).
+    pub const NOT_GIVEN: u32 = 406;
+    /// Perform Find/Replace in the current field: no field is active.
+    pub const NO_ACTIVE_FIELD: u32 = 905;
+    /// 🔸 Replace All left matches alone: in a record another window has
+    /// open, or in fields that cannot be modified (APP-D2 R19, medium).
+    pub const LOCKED_LEFT: u32 = 2036;
+    pub const FIELDS_LEFT: u32 = 2038;
     /// A dialog's text its date or timestamp field refuses.
     pub const NOT_A_DATE: u32 = 500;
 }
@@ -625,6 +637,14 @@ pub enum Ask {
         current: String,
         choice: ReplaceChoice,
     },
+    /// Perform Find/Replace, Replace All: what it replaces, in the current
+    /// record or field only, and the direction.
+    ReplaceAll {
+        q: FindReplace,
+        current_only: bool,
+        current_field: bool,
+        dir: Direction,
+    },
 }
 
 /// What Replace Field Contents puts in the field (SCR-13 v1.1 §2.1.1).
@@ -655,6 +675,13 @@ pub enum ReplaceHow {
 pub fn replace_question(field: &str, records: usize) -> String {
     format!(
         "Permanently replace the contents of the field \"{field}\" in the {records} records of the current found set?"
+    )
+}
+
+pub fn replace_all_question(q: &FindReplace) -> String {
+    format!(
+        "Do you want to permanently replace all occurrences of “{}” with “{}”?",
+        q.find, q.replace
     )
 }
 
@@ -1609,6 +1636,9 @@ pub struct Engine {
     /// Text of the last Cut, Copy, Copy Record (also given to
     /// [`Host::set_clipboard`]); Paste uses it when the host has none.
     pub clipboard: Option<String>,
+    /// The text [`Self::clipboard`] holds for a container that was copied:
+    /// its file's name, not to be pasted over another container's file.
+    container_copied: Option<String>,
     /// Open Transaction: the records as they were before it.
     transaction: Option<Transaction>,
     /// Runs started so far ([`Run::id`]).
@@ -1887,6 +1917,29 @@ pub(crate) fn may_insert(host: &mut dyn Host, f: FieldRef) -> Result<(), u32> {
     may_enter(host, f)
 }
 
+/// Whether `f` is a container field.
+pub(crate) fn is_container(host: &mut dyn Host, f: FieldRef) -> bool {
+    let t = host.db().table_of(f.to);
+    t.and_then(|t| t.field(f.field))
+        .is_some_and(|x| x.data_type == fmp12::schema::DataType::Container)
+}
+
+/// The field Insert Picture, File, PDF and Audio/Video fill, checked before
+/// the file is asked for: the step's own, on the layout (102), else the
+/// active one; a container (3, SCR-24 §2.4) that data entry may change.
+pub(crate) fn file_target(host: &mut dyn Host, s: &Step) -> Result<FieldRef, u32> {
+    let active = host.window().field;
+    let f = s.inline_field().or(active).ok_or(error::UNAVAILABLE)?;
+    if off_layout(host, f) {
+        return Err(error::FIELD_MISSING);
+    }
+    if !is_container(host, f) {
+        return Err(error::UNAVAILABLE);
+    }
+    may_enter(host, f)?;
+    Ok(f)
+}
+
 /// FileMaker 26: a sort by a field the account has no access to is 204 and
 /// changes nothing.
 fn may_sort(db: &Database, keys: impl IntoIterator<Item = FieldRef>) -> Result<(), u32> {
@@ -1906,6 +1959,13 @@ fn may_sort(db: &Database, keys: impl IntoIterator<Item = FieldRef>) -> Result<(
 /// transaction that fails or reverts: script ¶ step ¶ line (REC-07 v1.3).
 fn location(f: &Frame, s: &Step) -> String {
     format!("{}\r{}\r{}", f.name, s.name().unwrap_or_default(), f.pc + 1)
+}
+
+/// The number a step's calculation gives (CAL-02 §2.3): in the file's
+/// formats, a text's digits too; `None` for one without any.
+pub(crate) fn number(db: &Database, v: &Value) -> Option<f64> {
+    let _scope = calc::value::LocaleScope::enter(engine::format::elements(&db.locale));
+    v.to_num().map(|n| n.to_f64())
 }
 
 fn num(n: usize) -> Value {
@@ -1948,6 +2008,7 @@ impl Engine {
             last_visited: None,
             edits: FieldHistory::default(),
             clipboard: None,
+            container_copied: None,
             transaction: None,
             runs: 0,
             reverted: BTreeMap::new(),
@@ -2733,6 +2794,14 @@ impl Engine {
         } else if host.db().foreign(table).is_some() {
             // Truncate Table names a table of its own file.
             return Err(engine::RECORD_DENIED);
+        } else {
+            // SCR-D2 R1: with a record of the table open, in this window
+            // too (🔸 medium), nothing goes.
+            self.free(host, table, records)?;
+            let me = host.window().id;
+            if self.opened(me).iter().any(|o| o.0 == table) {
+                return Err(fmstore::transactions::RECORD_LOCKED.into());
+            }
         }
         host.db().access.denied = None;
         let gone = self.remove_records(host, table, records, cascade);
@@ -3462,7 +3531,7 @@ impl Engine {
         let key = engine::rep_key(f.field, rep);
         if choice.how == ReplaceHow::Calc {
             // Evaluated per record, with the script's variables.
-            let c = choice.calc.as_ref().ok_or(error::UNAVAILABLE)?;
+            let c = choice.calc.as_ref().ok_or(error::NOT_GIVEN)?;
             let full = db.access.elevated;
             let (mut i, mut done) = (0, Ok(()));
             for &(parent, r) in records {
@@ -3506,6 +3575,9 @@ impl Engine {
             return done;
         }
         if choice.how == ReplaceHow::Serial {
+            if !engine::replace::takes_serials(db, table, f.field) {
+                return Err(error::NOT_GIVEN);
+            }
             // SCR-13 §2.2 through fmstore::runtime::fieldsteps.
             let (values, next) =
                 fieldsteps::serials(&choice.initial, choice.increment, records.len());
@@ -3672,6 +3744,11 @@ impl Engine {
         }
         match (&s.params, s.id) {
             (_, id::COMMENT) => {}
+            // 🔸 A script of another file: its number there means nothing
+            // here (SCH-D6 R8). ponytail: that file's scripts are not run.
+            (StepParams::PerformScript { .. }, _) if s.script_source().is_some() => {
+                return Err(error::SCRIPT_MISSING);
+            }
             (StepParams::PerformScript { script, parameter }, _) => {
                 let p = self
                     .eval_opt(host, frame, parameter)?
@@ -3725,14 +3802,23 @@ impl Engine {
                 },
                 _,
             ) => {
+                let mut f = field.ok_or(error::FIELD_MISSING)?;
+                // SCR-D2 R13, R15: the formula counts only when the step has
+                // no fixed repetition; it comes before the value, cut to a
+                // whole number. One the field has not: 111, nothing written.
+                if f.repetition == 0
+                    && let Some(c) = repetition
+                {
+                    let v = self.eval(host, frame, c).ok();
+                    let n = v.and_then(|v| number(host.db(), &v)).unwrap_or(0.0);
+                    f.repetition = match n.trunc() {
+                        n if (1.0..=f64::from(u16::MAX)).contains(&n) => n as u16,
+                        _ => return Err(error::REPETITION_MISSING),
+                    };
+                }
                 let v = self
                     .eval_opt(host, frame, value)?
                     .unwrap_or_else(Value::empty);
-                let rep = self.repetition(host, frame, repetition)?;
-                let mut f = field.ok_or(error::FIELD_MISSING)?;
-                if repetition.is_some() {
-                    f.repetition = rep as u16;
-                }
                 self.set_field(host, f, v)?;
             }
             (
@@ -3822,8 +3908,8 @@ impl Engine {
                 self.set_field(host, f, v)?;
             }
             (StepParams::Other, id::REPLACE_FIELD_CONTENTS) => {
-                // Parameters (FORMAT.md §8): [129] k3 = with (2 serial
-                // numbers, 3 calculation, otherwise current contents),
+                // Parameters (FORMAT.md §8): [129] k3 = with (1 current
+                // contents, 2 serial numbers, 3 calculation),
                 // [128] calculation, [130] increment, [131] initial value,
                 // [132] update Entry Options, [133] use Entry Options,
                 // [134] perform auto-enter.
@@ -3850,6 +3936,9 @@ impl Engine {
                 }
                 let found = host.window().found.clone();
                 let choice = self.chosen.take();
+                // A step that does not say what to put there replaces
+                // nothing without its dialog (SCR-D2 §2.6).
+                let given = choice.is_some() || matches!(s.raw_params.byte(1), Some(1..=3));
                 let choice = choice.unwrap_or_else(|| replace_choice(s, field.as_ref()));
                 // SCR-13 v1.6: the menu command's dialog.
                 let dialog = s.options & io::NO_DIALOG == 0;
@@ -3864,6 +3953,9 @@ impl Engine {
                     if let Some(q) = self.confirm(dialog, &q, "Replace", ask) {
                         return Ok(q);
                     }
+                }
+                if !given {
+                    return Err(error::NOT_GIVEN);
                 }
                 let records = engine::replace::replaced_records(host.db(), to, &found, f.to);
                 if host.db().foreign(table).is_none() {
@@ -3882,8 +3974,13 @@ impl Engine {
                 // backward, 2 all) and replace calculation; [130] across
                 // the current record, [131] within the current field,
                 // [132] match case, [133] whole word. « Within: current
-                // field » searches the active field only; with no active
-                // field, every field of the layout (🔸).
+                // field » searches the active field only (905 without one,
+                // APP-D2 R7).
+                // R26: nothing in Preview mode. 🔸 In Find mode it works on
+                // the requests; that is not done, and no record changes.
+                if matches!(host.window().mode, Mode::Preview | Mode::Find) {
+                    return Err(error::UNAVAILABLE);
+                }
                 let active = host.window().field;
                 self.commit(host)?;
                 let p = &s.raw_params;
@@ -3907,7 +4004,8 @@ impl Engine {
                     _ => Direction::Forward,
                 };
                 let current_only = p.byte(2) == Some(1);
-                let (table, _, _) = Self::context(host);
+                let current_field = p.byte(3) == Some(1);
+                let (table, to, _) = Self::context(host);
                 let w = host.window().clone();
                 let records: Vec<usize> = if current_only {
                     w.found.get(w.current).copied().into_iter().collect()
@@ -3920,28 +4018,50 @@ impl Engine {
                         l.objects
                             .iter()
                             .filter(|o| o.kind == 1)
-                            .filter_map(|o| o.field.map(|x| x.1 as u32))
+                            // The record's own fields: a related one has a
+                            // number that means another field here.
+                            // ponytail: related fields are not searched.
+                            .filter_map(|o| o.field.filter(|x| (x.0 & 0xFFF) as u32 == to))
+                            .map(|x| x.1 as u32)
                             .collect()
                     })
                     .unwrap_or_default();
-                if let Some(f) = active.filter(|f| {
-                    p.byte(3) == Some(1) && db.table_of(f.to).map(|t| t.id) == Some(table)
-                }) {
+                if current_field {
+                    let f = active.ok_or(error::NO_ACTIVE_FIELD)?;
+                    // 🔸 A related field: not searched, so refused.
+                    if f.to != to {
+                        return Err(error::UNAVAILABLE);
+                    }
                     fields = vec![f.field];
-                }
-                // A layout without fields (or none): every field of the table.
-                if fields.is_empty() {
-                    fields = db
-                        .table(table)
-                        .map(|t| t.fields.iter().map(|f| f.id).collect())
-                        .unwrap_or_default();
                 }
                 let op = p.byte(0).unwrap_or(0);
                 if op != 0 && db.foreign(table).is_some() {
                     return Err(engine::FIELD_DENIED);
                 }
                 if op == 3 {
-                    engine::replace::replace_all(db, table, &records, &fields, &q);
+                    // « With dialog » is for Replace All only (APP-D2 R25).
+                    let ask = Ask::ReplaceAll {
+                        q: q.clone(),
+                        current_only,
+                        current_field,
+                        dir,
+                    };
+                    let dialog = s.options & io::NO_DIALOG == 0;
+                    let question = replace_all_question(&q);
+                    if let Some(x) = self.confirm(dialog, &question, "OK", ask) {
+                        return Ok(x);
+                    }
+                    let (free, held): (Vec<usize>, Vec<usize>) =
+                        (records.into_iter()).partition(|&r| self.free(host, table, &[r]).is_ok());
+                    let db = host.db();
+                    let left = engine::replace::prohibited_hits(db, table, &free, &fields, &q);
+                    engine::replace::replace_all(db, table, &free, &fields, &q);
+                    if !engine::replace::hits(db, table, &held, &fields, &q).is_empty() {
+                        return Err(error::LOCKED_LEFT);
+                    }
+                    if left > 0 {
+                        return Err(error::FIELDS_LEFT);
+                    }
                 } else {
                     let start = (w.current > 0 && !current_only).then(|| Hit {
                         pos: w.current - 1,
@@ -3952,8 +4072,10 @@ impl Engine {
                         .ok_or(error::RECORD_MISSING)?;
                     let mut go = hit.pos;
                     if op != 0 {
-                        engine::replace::replace_hit(db, table, &records, &q, &hit);
+                        self.free(host, table, &records[hit.pos..=hit.pos])?;
+                        engine::replace::replace_hit(host.db(), table, &records, &q, &hit);
                     }
+                    let db = host.db();
                     if op == 1 {
                         let after = Hit {
                             range: hit.range.start..hit.range.start + q.replace.len(),
@@ -4662,24 +4784,8 @@ impl Engine {
     /// A stored path is read with no dialog (stored as a reference with
     /// option `0x800`); otherwise the host asks for the file.
     fn container_step(&mut self, host: &mut dyn Host, frame: &Frame, s: &Step) -> Result<(), u32> {
-        // SCR-24 §2.4 (I01, I02): Insert Picture goes to the active field;
-        // none, or one that is not a container: 3, nothing changed.
-        let f = match s.inline_field() {
-            Some(f) => f,
-            None if s.id == INSERT_PICTURE => host.window().field.ok_or(error::UNAVAILABLE)?,
-            None => return Err(error::FIELD_MISSING),
-        };
-        if s.id == INSERT_PICTURE
-            && host
-                .db()
-                .table_of(f.to)
-                .and_then(|t| t.field(f.field))
-                .is_none_or(|x| x.data_type != fmp12::schema::DataType::Container)
-        {
-            return Err(error::UNAVAILABLE);
-        }
         if s.id != EXPORT_FIELD_CONTENTS {
-            may_enter(host, f)?;
+            let f = file_target(host, s)?;
             let file = match self.insert_stored(host, frame, s) {
                 Some(r) => {
                     let file = r?;
@@ -4708,6 +4814,7 @@ impl Engine {
             };
             return self.set_field(host, f, Value::Container(file));
         }
+        let f = s.inline_field().ok_or(error::FIELD_MISSING)?;
         let (t, r) = Self::field_record(host, f)?;
         let db = host.db();
         match db.value_rep(t, r, f.field, f.repetition.max(1) as u32) {
@@ -4805,6 +4912,11 @@ impl Engine {
             return Err(engine::RECORD_DENIED);
         }
         let old = self.field_value(host, f).unwrap_or_default();
+        // 🔸 A container's text is its file's name: no text joins it, which
+        // would lose the file.
+        if !select && !old.is_empty() && is_container(host, f) {
+            return Err(error::UNAVAILABLE);
+        }
         let len = u32::try_from(old.chars().count()).unwrap_or(u32::MAX);
         let w = host.window();
         let active = (w.field == Some(f)).then(|| {
@@ -4866,6 +4978,9 @@ impl Engine {
         {
             // REC-07 X09: a calculation cannot be set.
             return Err(fmstore::transactions::FIELD_NOT_MODIFIABLE.into());
+        }
+        if mode != Mode::Find && u32::from(f.repetition) > engine::repetitions(fd) {
+            return Err(error::REPETITION_MISSING);
         }
         if mode != Mode::Find && out_of_range {
             return Err(engine::Rule::Range.code());
@@ -5022,6 +5137,11 @@ impl Engine {
     ) -> Result<(), u32> {
         let before = self.field_value(host, f);
         self.set_field(host, f, v)?;
+        // ponytail: what a container held is not undone: its text here is
+        // its file's name. Keep the value itself to bring it back.
+        if is_container(host, f) {
+            return Ok(());
+        }
         let (Some(before), Some(key)) = (before, Self::field_key(host, f)) else {
             return Ok(());
         };

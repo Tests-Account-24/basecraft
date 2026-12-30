@@ -13,6 +13,22 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- **Deleting a record could delete every record of a table joined by a relationship without a match
+  criterion.** Such a relationship now relates no record, and the deletion is refused with a message.
+- Perform Script on a script of another file no longer runs this file's script with the same number. It
+  gives error 104.
+- Script steps refuse what they may not change, with FileMaker's error, where they overwrote it:
+  - Replace Field Contents puts serial numbers only in text and number fields.
+  - Set Field refuses a repetition the field does not have.
+  - Truncate Table needs full access, and no open record in the table.
+  - Insert Picture, File, PDF and Audio/Video need a container on the layout.
+- Find/Replace: Replace All asks first in a script, and leaves containers, records in use elsewhere and
+  fields that cannot be modified alone. "Current field" without an active field says so.
+- Script steps that cut, clear, paste or join text no longer lose the file of a container.
+- Global fields are read in calculations without a related record.
+- A stored calculation that BaseCraft cannot work out keeps the file's result when the record is saved.
+- Changing the sort order of a step keeps its other options.
+- The JSON functions keep whole numbers of 19 and 20 digits.
 - PDF, TIFF, WebP and animated GIF files inserted by FileMaker are exported and copied as themselves, no
   longer as their preview. PDFs and rotated photos kept outside the file are read.
 - Saving or copying a file to another folder says which outside container files were left behind.

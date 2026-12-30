@@ -458,6 +458,9 @@ fn denied(d: &mut Doc) -> Res<()> {
         Some(code @ engine::TABLES_MISSING) => Err(format!(
             "nothing was deleted: related records to delete are in another file, which this command does not open (error {code})"
         )),
+        Some(code @ engine::NO_CRITERION) => Err(format!(
+            "nothing was deleted: a relationship that deletes related records has no match criterion (error {code})"
+        )),
         Some(code) => Err(format!("{} (error {code})", engine::DENIED_MESSAGE)),
         None => Ok(()),
     }
@@ -1169,6 +1172,8 @@ mod tests {
         };
         s.rewrite();
         (s.id, s.options, s.params) = (id::REPLACE_FIELD_CONTENTS, 0, StepParams::Other);
+        // With the current contents.
+        s.raw_params.put(&[129], 3, vec![0, 0, 0, 1]);
         d.engine = Some(script::Engine::new(vec![Script {
             id: 1,
             name: "Same".into(),

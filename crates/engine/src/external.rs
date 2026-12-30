@@ -39,6 +39,10 @@ pub type ExternalFiles = BTreeMap<u32, Result<Arc<Database>, u32>>;
 /// that is missing (SCH-05 §2.10, X45).
 pub const TABLES_MISSING: u32 = 110;
 
+/// 🔸 The error of a deletion that a relationship without any match
+/// criterion would spread to related records (DEL-D1 R7, medium).
+pub const NO_CRITERION: u32 = 103;
+
 /// The further files a cascading delete reached (SCH-05 §2.10): this file
 /// shows none of their tables, another file's relationships lead to them.
 /// Each is in [`Database::external`] under a key no data source here has,
@@ -61,6 +65,9 @@ pub(crate) enum Stop {
     /// The data source (file, source) was not looked for yet.
     Unopened(u32, u32),
     Missing,
+    /// A relationship that deletes has no match criterion: which records
+    /// are related is not known.
+    NoCriterion,
 }
 
 /// The table id here of table `table` of file `file` (0: this one).
@@ -168,6 +175,9 @@ impl<'a> Chains<'a> {
                         let Some(from) = last.get(&table_in(at, oa.base_table)) else {
                             continue;
                         };
+                        if rel.predicates.is_empty() {
+                            return Err(Stop::NoCriterion);
+                        }
                         let into = self.route(file, ob.source())?;
                         if self.unsure(rel, [(oa, at), (ob, into)]) {
                             return Err(Stop::Missing);
@@ -805,6 +815,15 @@ impl Database {
         self.occurrences.iter().all(|o| o.source() == 0)
     }
 
+    /// Whether nothing can refuse a deletion: full access, no other file,
+    /// and no relationship that deletes without a match criterion.
+    pub(crate) fn deletes_freely(&self) -> bool {
+        let deletes = |r: &Relationship| r.left_cascade_delete() || r.right_cascade_delete();
+        self.full_access()
+            && self.alone()
+            && !(self.relationships.iter()).any(|r| r.predicates.is_empty() && deletes(r))
+    }
+
     /// Whether a relationship deletes records of another file's table.
     pub fn deletes_further(&self) -> bool {
         let other = |id: u32| (self.occurrences.iter()).any(|o| o.id == id && o.source() != 0);
@@ -874,12 +893,16 @@ impl Database {
 
     /// The error of a deletion of `records` that are not all
     /// [`Self::deletable`]: [`TABLES_MISSING`] when a file their cascades
-    /// lead to is.
+    /// lead to is, [`NO_CRITERION`].
     pub fn delete_error(&self, table: u32, records: &[usize]) -> u32 {
         let can = |r: &usize| self.can(Action::Delete, table, Some(*r));
-        match records.iter().all(can) && self.chain(table, records).is_none() {
-            true => TABLES_MISSING,
-            false => RECORD_DENIED,
+        if !records.iter().all(can) {
+            return RECORD_DENIED;
+        }
+        match Chains::new(self).follow(table, records) {
+            Ok(_) => RECORD_DENIED,
+            Err(Stop::NoCriterion) => NO_CRITERION,
+            Err(_) => TABLES_MISSING,
         }
     }
 

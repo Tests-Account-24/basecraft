@@ -720,13 +720,17 @@ impl Step {
                 set_bit(&mut o, opt::RESTORE, *restore);
                 // Stored keys that read the same are kept as they are (a
                 // value-list key of FileMaker's templates holds `00`).
-                let same = p
-                    .get(&[], 10)
-                    .is_some_and(|b| crate::scripts::sort_spec(&b) == *keys);
+                let old = p.get(&[], 10);
+                let same = (old.as_ref()).is_some_and(|b| crate::scripts::sort_spec(b) == *keys);
                 if !same {
                     p.kv.remove(&(vec![], 10));
                     if !keys.is_empty() {
-                        p.put(&[], 10, crate::graph::sort_bytes(keys));
+                        let mut b = crate::graph::sort_bytes(keys);
+                        // The order's options stay (FND-D2 R1).
+                        if let Some(o) = old.as_ref().and_then(|o| o.get(..2)) {
+                            b[..2].copy_from_slice(o);
+                        }
+                        p.put(&[], 10, b);
                     }
                 }
             }

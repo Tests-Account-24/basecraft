@@ -1930,6 +1930,9 @@ impl Runtime {
                 }
                 0
             }
+            // 🔸 A script of another file is not run, nor one of this file in
+            // its place (SCH-D6 R8).
+            PERFORM_SCRIPT if step.source.is_some_and(|s| s != 0) => SCRIPT_MISSING,
             PERFORM_SCRIPT => {
                 let param = match self.eval(step, 0, calc) {
                     Some(Err(c)) => return Ok(Some(c)),

@@ -350,7 +350,8 @@ pub(crate) fn sort_bytes(keys: &[SortKey]) -> Vec<u8> {
 
 /// Reads a sort order at the start of `b`; returns it and the rest.
 pub(crate) fn parse_sort(b: &[u8]) -> Option<(Vec<SortKey>, &[u8])> {
-    let n = u32::from_be_bytes(b.get(..4)?.try_into().ok()?);
+    // Options first, then the count (FND-D2 R1).
+    let n = u16::from_be_bytes(b.get(2..4)?.try_into().ok()?);
     let mut rest = &b[4..];
     let mut keys = Vec::new();
     for _ in 0..n {
