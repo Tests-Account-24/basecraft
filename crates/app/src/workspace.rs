@@ -1594,7 +1594,7 @@ impl Workspace {
                 self.edited.insert(id);
             }
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Delete))
+        if delete_pressed(ui)
             && self.focus == 0
             && self.rename.is_none()
             && !ui.ctx().egui_wants_keyboard_input()
@@ -1915,7 +1915,7 @@ impl Workspace {
         {
             self.move_step(from, to);
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Delete))
+        if delete_pressed(ui)
             && self.focus == 1
             && !ui.ctx().egui_wants_keyboard_input()
             && let Some(i) = cur
@@ -4501,6 +4501,11 @@ fn field_picker(
         });
 }
 
+/// The Delete key, or Backspace: a Mac's large Delete key.
+fn delete_pressed(ui: &egui::Ui) -> bool {
+    ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
+}
+
 /// The tests' click on `item` of the workspace's own menu `menu`.
 #[cfg(test)]
 pub(crate) fn click_menu(
@@ -4608,6 +4613,30 @@ mod kittests {
         let db = &h.state().doc.as_ref().unwrap().db;
         let names = Names { db, scripts: &[] };
         c.map(|c| names.calc(c)).unwrap_or_default()
+    }
+
+    /// Delete and Backspace, a Mac's large Delete key, remove the chosen
+    /// step (Claris's help, the Script Workspace's shortcuts).
+    #[test]
+    fn delete_and_backspace_remove_a_step() {
+        let mut h = crate::ui_tests::harness_for(crate::ui_tests::shop_app());
+        h.run_steps(3);
+        h.state_mut().open_workspace();
+        h.run_steps(3);
+        h.get_by_label(tr("New Script")).click();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        let ws = &mut h.state_mut().workspace;
+        ws.add_step(id::BEEP);
+        ws.add_step(id::BEEP);
+        ws.focus = 1;
+        h.run_steps(2);
+        for (key, left) in [(egui::Key::Backspace, 1), (egui::Key::Delete, 0)] {
+            h.key_press(key);
+            h.run_steps(2);
+            assert_eq!(steps(&h, tr("New Script")).len(), left, "{key:?}");
+        }
     }
 
     /// VIS-07 v1.2: 26, 41 and 54 cells.
