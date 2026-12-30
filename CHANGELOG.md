@@ -65,6 +65,12 @@ All notable changes to BaseCraft are listed here. The format follows
   FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#35).
 - **On a Mac, Command-Q and the other ways of quitting lost what was not saved.** They now save or ask
   first. Thank you to [@rhaksw](https://github.com/rhaksw) (#34).
+- In Table View, Find Mode stays a table, with a row for each find request. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#43).
+- In Form View, New Record enters a container that is first in the tab order. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#45).
+- On a Mac, the small remove buttons of the Script Workspace show a cross, not an empty box. Thank you
+  to [@rhaksw](https://github.com/rhaksw) (#44), also for the calculation tests on a Mac (#42).
 - In Table View, New Record puts the cursor in the first column that can be typed in; what was typed went
   nowhere. Thank you to [@rhaksw](https://github.com/rhaksw) (#38).
 - In Table View, a field's checkboxes, radio buttons and drop-down calendar work in its column. Thank

@@ -10,11 +10,9 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-      # A failure on macOS does not cancel the others.
+      # A failure on one system does not cancel the others.
       fail-fast: false
     runs-on: ${{ matrix.os }}
-    # Not run on macOS before 2026-12-29: remove once it has passed.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'

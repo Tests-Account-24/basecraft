@@ -2,7 +2,8 @@
 //! one row per record; columns resized by dragging their right edge,
 //! sorted by a click on their header (again: descending), fields added or
 //! hidden from the header's menu, an optional total row; the current
-//! record highlighted. Rows off screen are not drawn.
+//! record highlighted. Rows off screen are not drawn. In Find mode, one
+//! row per request.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +16,7 @@ use fmp12::theme::{self, Length, ObjectStyle, PropsExt, Rgba, Unit, Value, prop}
 use crate::chrome::{self, rgb};
 use crate::look::Look;
 use crate::menus::context;
-use crate::{App, Doc, container, controls, i18n, tr};
+use crate::{App, Doc, DrawCtx, Mode, container, controls, i18n, tr};
 
 pub fn tv(key: &'static str) -> &'static str {
     if !i18n::french() {
@@ -104,6 +105,21 @@ fn table_fields(d: &Doc, layout: &Layout) -> Vec<(u32, u32)> {
 fn heights(layout: &Layout) -> (f32, f32) {
     let kept = layout.table.heights;
     kept.map_or(HEIGHTS, |(head, row)| (head as f32, row as f32))
+}
+
+/// An empty row of the table, `size`d, the `current` one's margin lighter.
+fn paint_row(ui: &mut egui::Ui, size: egui::Vec2, current: bool) -> egui::Rect {
+    let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let p = ui.painter();
+    let margin = egui::Rect::from_min_size(row.min, egui::vec2(MARGIN, size.y));
+    p.rect_filled(row, 0.0, rgb(0xF9F9F9));
+    p.rect_filled(margin, 0.0, rgb(if current { 0xE6E6E6 } else { 0xBFBFBF }));
+    p.hline(
+        row.x_range(),
+        row.bottom() - 0.5,
+        Stroke::new(1.0, rgb(0xBABABA)),
+    );
+    row
 }
 
 /// The layout object, by its place, that gives a column its font: field
@@ -373,11 +389,148 @@ impl App {
         self.views.sorted_by = None;
     }
 
+    /// Find mode's rows (FileMaker Pro 26.0.1): one for each request, its
+    /// `cells` (occurrence and field, width) typed in as in the other views.
+    /// The row entered is the current request.
+    fn request_rows(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: u32,
+        layout: &Layout,
+        looks: &[Look],
+        cells: &[((u32, u32), f32)],
+    ) {
+        let globals = self.engine.as_ref().map(|e| e.session.globals.clone());
+        let globals = globals.unwrap_or_default();
+        let Some(d) = self.doc.as_mut() else { return };
+        // LAY-15 §2.4: after a pick, the next cell, as Tab goes.
+        if controls::leaving(ui.ctx()).is_some() {
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::Next));
+        }
+        // Each column's field as the layout shows it, in a cell's look.
+        let columns: Vec<(LayoutObject, Look, f32)> = (cells.iter())
+            .map(|&((to, f), width)| {
+                let own = LayoutObject {
+                    kind: kind::FIELD,
+                    field: Some((to.into(), f.into(), 1)),
+                    field_flags: field_flags::FO_DEFAULT,
+                    ..Default::default()
+                };
+                let font = column_object(layout, Some(f)).and_then(|i| looks.get(i));
+                let look = Look {
+                    color: rgb(0x282828),
+                    padding: [0.0, 2.0, 0.0, 2.0],
+                    font_size: font.map_or(12.0, |l| l.font_size),
+                    family: font.and_then(|l| l.family.clone()),
+                    fonts: font.map(|l| l.fonts.clone()).unwrap_or_default(),
+                    ..Default::default()
+                };
+                (
+                    front(d, layout, (to, f)).cloned().unwrap_or(own),
+                    look,
+                    width,
+                )
+            })
+            .collect();
+        let layout_to = (layout.table_occurrence & 0xFFF) as u32;
+        let c = DrawCtx {
+            table: t,
+            mode: Mode::Find,
+            frames: false,
+            plain: false,
+            record: None,
+            at: (t, layout_to, None),
+            current: false,
+            globals: &globals,
+            drafts: &Default::default(),
+            layout_to,
+            found: engine::FoundSet {
+                table: t,
+                records: &[],
+                sort: &[],
+            },
+            sort: &[],
+            level: None,
+            cell: true,
+        };
+        let wide = MARGIN + cells.iter().map(|x| x.1).sum::<f32>();
+        let size = egui::vec2(wide, heights(layout).1);
+        // The insertion point asked for goes to the current request's row.
+        let asked = crate::find_focus_id();
+        let mut focus = ui.data_mut(|d| d.remove_temp::<u64>(asked));
+        let mut entered = None;
+        let mut rows = Vec::new();
+        for i in 0..self.requests.len().max(self.req + 1) {
+            let current = i == self.req;
+            let request = match self.requests.get_mut(i) {
+                Some(r) if !current => &mut r.0,
+                _ => &mut self.request,
+            };
+            let row = paint_row(ui, size, current);
+            if ui.input(|x| x.pointer.any_pressed()) && ui.rect_contains_pointer(row) {
+                entered = Some(i);
+            }
+            if current && let Some(o) = focus.take() {
+                ui.data_mut(|d| d.insert_temp(asked, o));
+            }
+            // (Of its own, not to push the next row.)
+            let own = egui::UiBuilder::new().id_salt(("request", i)).max_rect(row);
+            let own = &mut ui.new_child(own);
+            let painter = own.painter().clone();
+            let mut x = row.left() + MARGIN;
+            for (o, look, width) in &columns {
+                let cell =
+                    egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(*width, size.y));
+                x += width;
+                painter.vline(
+                    cell.right() - 0.5,
+                    cell.y_range(),
+                    Stroke::new(1.0, rgb(0xBABABA)),
+                );
+                let Some((to, f, _)) = o.field else { continue };
+                let (to, f) = ((to & 0xFFF) as u32, f as u32);
+                let Some(table) = d.db.table_of(to).map(|x| x.id) else {
+                    continue;
+                };
+                let key = script::criterion_key(&d.db, layout_to, to, f);
+                let id = own.scope_id().with(("find", o.id, key));
+                rows.push((i, [id, controls::pop_button(id)]));
+                crate::draw_field(
+                    own,
+                    &painter,
+                    d,
+                    &c,
+                    o,
+                    look,
+                    cell,
+                    (table, None, f, 1),
+                    request,
+                    &mut self.dirty,
+                    &mut Vec::new(),
+                );
+            }
+            if current {
+                focus = ui.data_mut(|d| d.remove_temp(asked));
+            }
+        }
+        if let Some(o) = focus {
+            ui.data_mut(|d| d.insert_temp(asked, o));
+        }
+        let focused = ui.memory(|m| m.focused());
+        let has = |r: &&(usize, [egui::Id; 2])| focused.is_some_and(|f| r.1.contains(&f));
+        let entered = entered.or(rows.iter().find(has).map(|r| r.0));
+        if let Some(i) = entered.filter(|i| *i != self.req) {
+            self.switch_request(i);
+            self.find_focus = None;
+        }
+    }
+
     /// Table view (VIS-33): a header of the column titles, rows in the
     /// field's font after a 23 pt margin, both as high as the file says (25
     /// and 22 pt by default), a « + » to create a field, the related fields
     /// of the layout's portals (« ::Montant », the first related record's
-    /// value) and a dark row that adds a record.
+    /// value) and a dark row that adds a record. In Find mode, the titles
+    /// alone over [`App::request_rows`].
     pub fn table_view(
         &mut self,
         ui: &mut egui::Ui,
@@ -387,6 +540,7 @@ impl App {
         looks: &[Look],
     ) {
         let lid = layout.id;
+        let find = self.mode() == Mode::Find;
         let cols = self.table_columns(t, layout);
         let occ = self.occ();
         let cur = occ.and_then(|o| self.current.get(&o).copied()).unwrap_or(0);
@@ -490,6 +644,10 @@ impl App {
                 _ => "",
             };
             let r = title(ui, cell, &format!("{name}{arrow}"), Some(f), (0, f));
+            if find {
+                x += w;
+                continue;
+            }
             if r.clicked() {
                 let o = match self.views.sorted_by {
                     Some((sf, Order::Ascending)) if sf == f && sorted => Order::Descending,
@@ -563,6 +721,15 @@ impl App {
             title(ui, cell, name, Some(*f), (1, k as u32));
             x += rel_widths[k];
         }
+        // What the header covers is neither drawn nor clicked.
+        let below = window.with_min_y(hdr.bottom().min(window.bottom()));
+        if find {
+            ui.set_clip_rect(below);
+            let own = cols.iter().map(|f| (layout_to, *f)).zip(widths);
+            let related = related.iter().map(|r| (r.0, r.1)).zip(rel_widths);
+            let cells: Vec<_> = own.chain(related).collect();
+            return self.request_rows(ui, t, layout, looks, &cells);
+        }
         // « + »: Manage Database, to create a field.
         let plus = egui::Rect::from_min_size(egui::pos2(x, hdr.top()), egui::vec2(PLUS, head));
         let p = ui.painter();
@@ -583,8 +750,7 @@ impl App {
         if r.clicked() {
             action = Some(Box::new(|a: &mut App| a.open_manage_database()));
         }
-        // Rows: what the header covers is neither drawn nor clicked.
-        ui.set_clip_rect(window.with_min_y(hdr.bottom().min(window.bottom())));
+        ui.set_clip_rect(below);
         let last_sort = self.current_sort().to_vec();
         let sort_keys: Vec<u32> = last_sort.iter().map(|(f, _)| *f).collect();
         let Some(d) = self.doc.as_mut() else { return };
@@ -704,16 +870,7 @@ impl App {
             let rec = found[i];
             gap(ui, i - next);
             next = i + 1;
-            let (row, _) = ui.allocate_exact_size(egui::vec2(row_w, high), egui::Sense::hover());
-            let p = ui.painter();
-            let margin = egui::Rect::from_min_size(row.min, egui::vec2(MARGIN, high));
-            p.rect_filled(row, 0.0, rgb(0xF9F9F9));
-            p.rect_filled(margin, 0.0, rgb(if i == cur { 0xE6E6E6 } else { 0xBFBFBF }));
-            p.hline(
-                row.x_range(),
-                row.bottom() - 0.5,
-                Stroke::new(1.0, rgb(0xBABABA)),
-            );
+            let row = paint_row(ui, egui::vec2(row_w, high), i == cur);
             if ui.input(|x| x.pointer.any_pressed()) && ui.rect_contains_pointer(row) {
                 clicked_row = Some(i);
                 pressed = true;

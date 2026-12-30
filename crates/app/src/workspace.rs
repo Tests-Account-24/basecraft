@@ -2761,7 +2761,7 @@ impl StepEditor {
                                 SortOrder::Ascending
                             };
                         }
-                        if ui.small_button("\u{2715}").clicked() {
+                        if ui.small_button("\u{D7}").clicked() {
                             remove = Some(i);
                         }
                     });
@@ -4158,7 +4158,7 @@ fn target_ui(ui: &mut egui::Ui, st: &mut Step, doc: &Doc, var: bool) {
     ui.horizontal(|ui| {
         ui.label(tr("Field:"));
         field_picker(ui, "raw_field", doc, &mut f);
-        if f.is_some() && ui.small_button("\u{2715}").clicked() {
+        if f.is_some() && ui.small_button("\u{D7}").clicked() {
             f = None;
         }
         if var {
@@ -4400,7 +4400,7 @@ fn find_requests_ui(
         ui.horizontal(|ui| {
             ui.label(format!("{} {}", tr("Request"), r + 1));
             ui.checkbox(&mut q.omit, tr("Omit"));
-            if ui.small_button("\u{2715}").clicked() {
+            if ui.small_button("\u{D7}").clicked() {
                 remove = Some(r);
             }
         });
@@ -4414,7 +4414,7 @@ fn find_requests_ui(
                     *f = x;
                 }
                 ui.text_edit_singleline(t);
-                if ui.small_button("\u{2715}").clicked() {
+                if ui.small_button("\u{D7}").clicked() {
                     drop = Some(k);
                 }
             });

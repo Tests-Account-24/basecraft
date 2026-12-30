@@ -597,9 +597,9 @@ these files (`<v>` is the version), with a `SHA256SUMS.txt` to check them:
 
 This is an early test version: open copies of your files, never the originals.
 
-The tests run on Windows x64 and Linux x86_64. The arm64 and aarch64 packages are built
-but not tested; on macOS the tests are run without a pass being required, and the web
-version is only compiled.
+The tests run on Windows x64, Linux x86_64 and macOS (Apple silicon). The arm64 and
+aarch64 packages for Windows and Linux are built but not tested, and the web version is
+only compiled.
 
 The Windows installer and the macOS app add BaseCraft to « Open with » for `.fmp12`
 files and leave the program that opens them by a double-click as it is.
