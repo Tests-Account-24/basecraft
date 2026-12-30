@@ -6549,6 +6549,81 @@ impl Designer {
         self.sel = sel;
     }
 
+    /// APP-03 §5: fields just defined in Manage Database, one under the
+    /// other below the body's lowest object, which grows to hold them, each
+    /// with its label to its left. Places and widths as FileMaker Pro 26.0.1
+    /// gives them, on a narrower layout too; without a body, none.
+    pub(crate) fn add_new_fields(&mut self, doc: &Doc, fields: &[u32]) {
+        use fmp12::schema::DataType as Ty;
+        let l = &self.layout;
+        let Some(i) = l.parts.iter().position(|p| p.kind == part::BODY) else {
+            return;
+        };
+        let (top, end) = (l.parts[i].top, l.parts[i].top + l.parts[i].height);
+        let low = (l.objects.iter())
+            .filter(|o| o.parent.is_none() && (top..end).contains(&o.bounds.top))
+            .fold(top, |y, o| y.max(o.bounds.bottom));
+        let to = (l.table_occurrence & 0xFFF) as u32;
+        let theme = fmp12::theme::of_layout(&doc.db.themes, l);
+        let space = theme.map_or(0.0, |t| t.field_spacing);
+        let line = crate::display::one_line_height(&self.default_look(doc, 61));
+        let mut bottom = low;
+        let mut placed = Vec::new();
+        for f in fields {
+            let Some(x) = doc.db.table_of(to).and_then(|t| t.field(*f)) else {
+                continue;
+            };
+            let (w, h) = match x.data_type {
+                Ty::Container => (253.0, 125.0),
+                Ty::Timestamp => (241.0, line),
+                Ty::Date | Ty::Time => (121.0, line),
+                Ty::Number => (101.0, line),
+                _ => (253.0, line),
+            };
+            let rect = Bounds {
+                top: bottom + space,
+                left: 138.0,
+                bottom: bottom + space + h,
+                right: 138.0 + w,
+            };
+            bottom = rect.bottom;
+            placed.push((*f, rect));
+        }
+        if placed.is_empty() {
+            return;
+        }
+        self.end_text_edit();
+        self.checkpoint();
+        let sel = self.sel.clone();
+        if bottom > end {
+            resize_part(&mut self.layout, i, bottom - end);
+        }
+        let label = self.default_look(doc, 70);
+        for (f, rect) in placed {
+            // The label is one line, 5 points wider than its text, and ends
+            // 11 points before the field; a long one, under the field.
+            let ids = self.field_objects(doc, rect, to, f, true);
+            if let Some(o) = ids.first().and_then(|id| self.object_mut(*id)) {
+                let name = o.text.as_deref().unwrap_or_default();
+                let w = crate::display::one_line_width(&label, name).ceil() + 5.0;
+                o.bounds.left = (127.0 - w).max(0.0);
+                o.bounds.right = o.bounds.left + w;
+                let high = crate::display::one_line_height(&label);
+                o.bounds.bottom = o.bounds.bottom.min(o.bounds.top + high);
+                o.text_flags = Some(0);
+                let right = Some(theme::Value::Enum(3));
+                o.style_raw = theme::with_local_prop(
+                    &o.style_raw,
+                    theme::SELF,
+                    theme::NORMAL,
+                    prop::TEXT_ALIGN,
+                    right.as_ref(),
+                );
+            }
+        }
+        self.sel = sel;
+    }
+
     /// The look the layout's theme gives a new object of `object_type`.
     fn default_look(&self, doc: &Doc, object_type: u8) -> Look {
         let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);

@@ -312,6 +312,110 @@ fn list_and_table_views_draw_the_rows_in_sight() {
     }
 }
 
+/// In List view the header and the footer stay at the window's top and
+/// bottom while the records scroll between them: no row is drawn over
+/// them, and a click there is not on the row beneath. The title header and
+/// footer do not show. In Form view they all scroll with the layout.
+#[test]
+fn a_lists_header_and_footer_stay() {
+    for (view, body) in [(View::List, 24.0), (View::Form, 3000.0)] {
+        let (mut app, i) = big(200, 0);
+        let part = |kind, top, height| Part {
+            kind,
+            top,
+            height,
+            ..Default::default()
+        };
+        let foot = 50.0 + body;
+        app.doc.as_mut().unwrap().layouts[app.layout].parts = vec![
+            part(part::TITLE_HEADER, 0.0, 20.0),
+            part(part::HEADER, 20.0, 30.0),
+            part(part::BODY, 50.0, body),
+            part(part::FOOTER, foot, 26.0),
+            part(part::TITLE_FOOTER, foot + 26.0, 40.0),
+        ];
+        for (top, text) in [
+            (52.0, None),
+            (0.0, Some("First")),
+            (24.0, Some("Head")),
+            (foot + 3.0, Some("Foot")),
+            (foot + 40.0, Some("Last")),
+        ] {
+            let o = place(&mut app, (i.big.1, i.name), 10.0);
+            (o.bounds.top, o.bounds.bottom) = (top, top + 20.0);
+            if text.is_some() {
+                (o.kind, o.field) = (fmp12::layouts::kind::TEXT, None);
+                o.text = text.map(String::from);
+            }
+        }
+        let mut h = shown_as(app, view);
+        h.run_steps(3);
+        let y = |h: &Harness<'_, App>, s: &str| {
+            let at = drawn(h).into_iter().find(|t| t.0 == s);
+            at.map(|t| t.1.y)
+        };
+        let origin = egui::Id::NULL.with("bc_browse_origin");
+        let top: egui::Pos2 = h.ctx.data(|d| d.get_temp(origin)).unwrap();
+        // The header's.
+        let top = top + egui::vec2(0.0, 20.0);
+        let (head, foot) = (y(&h, "Head"), y(&h, "Foot"));
+        assert_eq!(y(&h, "First").is_some(), view == View::Form);
+        // Two rows and some: the third is cut by the header.
+        crate::entry_tests::wheel(&mut h, top + egui::vec2(40.0, 200.0), -55.0);
+        if view == View::Form {
+            assert_eq!(y(&h, "Head"), head.map(|y| y - 55.0));
+            continue;
+        }
+        let ends = (head, foot);
+        assert_eq!((y(&h, "Head"), y(&h, "Foot")), ends);
+        // At the window's top, not under the title header's place.
+        let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Head" => Some(t.pos.y - c.clip_rect.top()),
+            _ => None,
+        };
+        let under = h.output().shapes.iter().find_map(text).unwrap();
+        assert!((0.0..20.0).contains(&under), "{under}");
+        // Nor egui's fade at the edge of a scrolled page.
+        let header = egui::Rect::from_min_size(top, egui::vec2(300.0, 30.0));
+        let fades = |c: &egui::epaint::ClippedShape| {
+            matches!(c.shape, egui::Shape::Mesh(_))
+                && c.shape.visual_bounding_rect().intersects(header)
+        };
+        assert!(!h.output().shapes.iter().any(fades));
+        // The footer's top: `Foot` is 3 points under it, `Head` 4 under the
+        // header's.
+        let foot = foot.unwrap() - head.unwrap() + top.y + 1.0;
+        let rows: Vec<_> = (h.output().shapes.iter())
+            .filter(
+                |c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text().starts_with('r')),
+            )
+            .map(|c| c.clip_rect.intersect(c.shape.visual_bounding_rect()))
+            .filter(|r| r.is_positive())
+            .collect();
+        assert!(rows.len() > 10, "{rows:?}");
+        let between = |r: &egui::Rect| r.top() > top.y + 29.9 && r.bottom() < foot + 0.1;
+        assert!(rows.iter().all(between), "{rows:?}");
+        // Under the header is the third record's row.
+        let record = |h: &Harness<'_, App>| *h.state().current.values().next().unwrap();
+        crate::journey_tests::press(&mut h, top + egui::vec2(300.0, 20.0));
+        h.run_steps(2);
+        assert_eq!(record(&h), 0);
+        crate::journey_tests::press(&mut h, top + egui::vec2(300.0, 60.0));
+        h.run_steps(2);
+        assert_eq!(record(&h), 3);
+        // After the last record comes the footer, and no title footer.
+        crate::entry_tests::wheel(&mut h, top + egui::vec2(40.0, 200.0), -99999.0);
+        assert_eq!((y(&h, "Head"), y(&h, "Foot")), ends);
+        assert_eq!(y(&h, "Last"), None);
+        let last = |c: &egui::epaint::ClippedShape| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == "r199" => Some(t.pos.y),
+            _ => None,
+        };
+        let last = h.output().shapes.iter().find_map(last).unwrap();
+        assert!((0.0..24.0).contains(&(foot - last)), "{last}");
+    }
+}
+
 /// FND-06 §2.3: a summary field shows its value over the found set and
 /// takes no typing, in a form and in a table; it is not summed again on
 /// each frame.
