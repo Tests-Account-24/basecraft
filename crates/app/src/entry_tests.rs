@@ -3786,6 +3786,104 @@ fn a_list_of_second_values_in_table_view() {
     assert_eq!(values(&h, "Bills", "Id"), ["2", "2"]);
 }
 
+/// Insert › Picture and Export Field Contents work on a container of the
+/// current record: once a key or the toolbar makes another one current, on
+/// its container, as in FileMaker 26, not on the one last clicked. In
+/// another mode or layout, on none until one is clicked.
+#[test]
+fn insert_goes_on_with_the_current_record() {
+    let next: [fn(&mut Harness<'_, App>); 3] = [
+        |h| ctrl(h, Key::ArrowDown),
+        |h| ctrl(h, Key::N),
+        |h| real_click(h, tr("Next record")),
+    ];
+    for (view, next) in [View::Form, View::List, View::Table]
+        .iter()
+        .flat_map(|v| next.map(|n| (*v, n)))
+    {
+        let mut app = no_portal(bills(2, 0, 1));
+        let li = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+        let photo = FieldSpec::new("Photo", DataType::Container);
+        let photo = d.db.add_field(&mut d.file, b, &photo).unwrap();
+        let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 100);
+        o.unwrap().field.as_mut().unwrap().1 = u64::from(photo);
+        let other = d.layouts[li].clone();
+        d.layouts.push(other);
+        let mut h = run(app);
+        h.state_mut().set_view(view);
+        h.run_steps(4);
+        let first = container::shown(&h.ctx)[0];
+        press(&mut h, first.0.center());
+        h.run_steps(4);
+        assert_eq!(container::active(&h.ctx), Some(first.1), "{view:?}");
+        next(&mut h);
+        h.run_steps(4);
+        let r = h.state_mut().current_record().unwrap();
+        assert_ne!(r, first.1.1, "{view:?}");
+        let own = (b, r, photo, 1);
+        assert_eq!(container::active(&h.ctx), Some(own), "{view:?}");
+        // Clicked in the record left, which is current again then.
+        let shown = container::shown(&h.ctx);
+        if let Some(c) = shown.iter().find(|c| c.1 == first.1) {
+            press(&mut h, c.0.center());
+            h.run_steps(4);
+            assert_eq!(container::active(&h.ctx), Some(first.1), "{view:?}");
+        }
+
+        h.state_mut().mode = Some(Mode::Preview);
+        h.run_steps(4);
+        h.state_mut().mode = None;
+        h.run_steps(4);
+        assert_eq!(container::active(&h.ctx), None, "{view:?}");
+        let last = *container::shown(&h.ctx).last().unwrap();
+        press(&mut h, last.0.center());
+        h.run_steps(4);
+        assert_eq!(container::active(&h.ctx), Some(last.1), "{view:?}");
+        h.state_mut().layout += 1;
+        h.run_steps(4);
+        assert_eq!(container::active(&h.ctx), None, "{view:?}");
+    }
+}
+
+/// A container in a portal row belongs to a related record: Insert fills it
+/// once it is clicked, also when that click makes its row's record the
+/// current one, and no longer when a key has left that record.
+#[test]
+fn insert_fills_a_container_in_a_portal_row() {
+    let clicks: [fn(&mut Harness<'_, App>, egui::Pos2); 2] = [press, real_click_at];
+    for (view, click) in [View::Form, View::List]
+        .iter()
+        .flat_map(|v| clicks.map(|c| (*v, c)))
+    {
+        let mut app = bills(2, 2, 2);
+        let li = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        let lines = d.db.tables.iter().find(|t| t.name == "Lines").unwrap().id;
+        let photo = FieldSpec::new("Photo", DataType::Container);
+        let photo = d.db.add_field(&mut d.file, lines, &photo).unwrap();
+        let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 111);
+        o.unwrap().field.as_mut().unwrap().1 = u64::from(photo);
+        let mut h = run(app);
+        h.state_mut().set_view(view);
+        h.run_steps(4);
+        if view == View::List {
+            ctrl(&mut h, Key::ArrowDown);
+            assert_eq!(h.state_mut().current_record(), Some(1));
+        }
+        let (r, target) = container::shown(&h.ctx)[1];
+        assert_eq!(target, (lines, 1, photo, 1), "{view:?}");
+        click(&mut h, r.center());
+        h.run_steps(4);
+        assert_eq!(h.state_mut().current_record(), Some(0), "{view:?}");
+        assert_eq!(container::active(&h.ctx), Some(target), "{view:?}");
+        ctrl(&mut h, Key::ArrowDown);
+        assert_eq!(h.state_mut().current_record(), Some(1), "{view:?}");
+        assert_eq!(container::active(&h.ctx), None, "{view:?}");
+    }
+}
+
 /// A container's cell in Table view shows what it holds, as a form does:
 /// nothing typed takes its place, Tab goes on from it, no longer the one
 /// Insert fills, and a file dropped on it goes into that row's record.
@@ -5467,6 +5565,10 @@ fn every_kind() -> App {
 fn real_click(h: &mut Harness<'_, App>, label: &str) {
     let at = h.query_all_by_label(label).last();
     let at = at.unwrap_or_else(|| panic!("no {label}")).rect().center();
+    real_click_at(h, at);
+}
+
+fn real_click_at(h: &mut Harness<'_, App>, at: egui::Pos2) {
     h.event(egui::Event::PointerMoved(at));
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton {
