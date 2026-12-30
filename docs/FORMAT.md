@@ -504,7 +504,8 @@ value list (length-prefixed, empty if none: a custom order), order byte
 **Find requests**: `[6].[6]` key 0 = count (`01 02`); request *r* is
 `[6].[6].[r]`, with key 0 (empty, op `00 00`) when it omits, and one
 byte-string key per criterion: `00 | TO ref | 01 field` → criterion text.
-`[6].[5]` holds a value not decoded (`01`, `00000006`).
+`[6].[5]` is the set of the requests' numbers, in the form of a record
+set: one request is an empty key `01`, two are key 0 = `00000006`.
 
 Strings in parameter key 1 follow the record-value rule (§13): inline
 when one byte per UTF-16 unit and at most 1000 bytes, else in
@@ -519,7 +520,7 @@ More option bits, from steps FileMaker 26 wrote: `0x1` an inline field
 Set Variable, Show Custom Dialog), `0x8` an inline layout, `0x2` set by
 FileMaker 26 on every Go to Layout (older templates: `0x8` alone).
 Show Custom Dialog writes the commit flag `[131 + i]` k3 only for the
-buttons it has. A new Perform Find writes `[6].[5]` key 0 = `00000006`.
+buttons it has.
 
 ### Writing (`fmp12::scripts_save`) ✅ (existing scripts)
 

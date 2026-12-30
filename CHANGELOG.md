@@ -8,6 +8,10 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Formulas that name a field or a custom function numbered 128 or more are read from FileMaker's files
+  and written as FileMaker writes them. Thank you to [@GuenterBorg](https://github.com/GuenterBorg) (#2).
+- The finds stored in script steps keep the numbers of their requests. Thank you to
+  [@GuenterBorg](https://github.com/GuenterBorg) (#2).
 - Labels print where FileMaker prints them: the column width kept in the layout, down first, heights at
   72 points per inch, the address centred. Layouts set to print in columns do so in Preview, Print and
   PDF. Thank you to [@rhaksw](https://github.com/rhaksw) for measuring them in FileMaker.
