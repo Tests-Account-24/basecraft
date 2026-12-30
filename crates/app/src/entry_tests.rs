@@ -769,6 +769,97 @@ fn a_macs_keys_between_records() {
     assert_eq!(values(&h, "Bills", "Ville")[1], "A Nice!");
 }
 
+/// On a Mac, ⌘- and ⌘+ zoom the layout, as View › Zoom Out and Zoom In do,
+/// never the menus and the dialogs with it; with a field entered, ⌘- is
+/// today's date. ⌘, opens the preferences, ⌘M puts the window in the Dock
+/// and ⌥⌘M is Merge Field. The menus show these keys.
+#[test]
+fn a_macs_own_shortcuts() {
+    use egui::os::OperatingSystem::{Mac, Windows};
+    use egui::{ViewportCommand, ViewportId};
+    let mut h = run(bills(2, 0, 1));
+    h.ctx.set_os(Mac);
+    crate::menus::mac_zoom(&h.ctx);
+    let command = M::MAC_CMD | M::COMMAND;
+    let press = |h: &mut Harness<'_, App>, m: M, k: Key| {
+        h.key_press_modifiers(m, k);
+        h.run_steps(4);
+        (h.state().win.zoom, h.ctx.zoom_factor())
+    };
+    assert_eq!(press(&mut h, command, Key::Minus), (75, 1.0));
+    assert_eq!(press(&mut h, command | M::SHIFT, Key::Plus), (100, 1.0));
+    // As the numeric keypad gives it.
+    assert_eq!(press(&mut h, command, Key::Plus), (150, 1.0));
+    assert_eq!(press(&mut h, command, Key::Minus), (100, 1.0));
+    enter(&mut h, 101, 0);
+    press(&mut h, command, Key::A);
+    assert_eq!(press(&mut h, command, Key::Minus), (100, 1.0), "a date");
+    assert_eq!(press(&mut h, command | M::SHIFT, Key::Plus), (100, 1.0));
+    press(&mut h, M::NONE, Key::Tab);
+    let ville = &values(&h, "Bills", "Ville")[0];
+    assert!(ville.len() >= 8 && ville != "V2", "{ville}");
+
+    h.event(egui::Event::ModifiersChanged(command));
+    h.event(egui::Event::Key {
+        key: Key::M,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: command,
+    });
+    h.step();
+    // What the frame of the key itself asks of the system.
+    let asked = &h.output().viewport_output[&ViewportId::ROOT].commands;
+    assert!(asked.contains(&ViewportCommand::Minimized(true)));
+    h.event(egui::Event::ModifiersChanged(M::NONE));
+    h.run_steps(2);
+    press(&mut h, command, Key::Comma);
+    assert!(h.state().prefs.is_some());
+    // The dialog takes the keys: the whole window keeps its size.
+    assert_eq!(press(&mut h, command, Key::Minus), (100, 1.0));
+    press(&mut h, M::NONE, Key::Escape);
+    assert!(h.state().prefs.is_none());
+
+    press(&mut h, command, Key::L);
+    for (os, keys) in [
+        (Windows, ["", "Ctrl+M", "F3", "Shift+F3", ""]),
+        (Mac, ["⌘,", "⌥⌘M", "⇧⌘+", "⌘-", "⌘M"]),
+    ] {
+        h.ctx.set_os(os);
+        let ctx = h.ctx.clone();
+        let bar = h.state_mut().menu_bar_model(&ctx);
+        let all: Vec<_> = bar.iter().flat_map(|m| items(&m.items)).collect();
+        let shown = |l: &str| {
+            let i = all.iter().find(|i| i.label == l).unwrap();
+            crate::menus::shown_keys(&ctx, &i.keys)
+        };
+        let labels = [
+            "Preferences…",
+            "Merge Field…",
+            "Zoom In",
+            "Zoom Out",
+            "Minimize Window",
+        ];
+        assert_eq!(labels.map(shown), keys);
+    }
+    press(&mut h, command | M::ALT, Key::M);
+    assert!(sees(&h, tr("Specify Field")));
+}
+
+/// The items of a menu, with those of its submenus.
+fn items(nodes: &[crate::menus::Node]) -> Vec<&crate::menus::Item> {
+    use crate::menus::Node;
+    let mut all = Vec::new();
+    for n in nodes {
+        match n {
+            Node::Item(i) => all.push(i),
+            Node::Sub { items: n, .. } | Node::Dyn(n) => all.extend(items(n)),
+            Node::Sep => {}
+        }
+    }
+    all
+}
+
 /// FND-04 §2.1, §2.8: a sort keeps the current record; a changed key
 /// moves it to its place, still current; a new record waits for its
 /// commit.
