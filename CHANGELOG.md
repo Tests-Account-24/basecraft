@@ -8,6 +8,8 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- The report assistant puts each total under the column it totals, as FileMaker does. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#10).
 - **A text with a style and a curly quote, a euro sign or another character outside
   the Latin alphabets, saved by FileMaker, showed as an empty field.**
 - In Table View, Preview, Print and Save as PDF show the table, with its headings on
