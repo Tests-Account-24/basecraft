@@ -5283,6 +5283,11 @@ impl App {
         if !self.or_later(ok, Self::open_manage_database) {
             return;
         }
+        // The file OK writes would have the open transaction's records.
+        if self.in_transaction() {
+            self.error = Some(crate::i18n::transaction_open().into());
+            return;
+        }
         self.flush();
         let table = self.table();
         let dirty = self.dirty;

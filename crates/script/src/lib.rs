@@ -1437,6 +1437,15 @@ impl Run {
         st
     }
 
+    /// The file closes: the run ends where it waits, whatever it waits for,
+    /// and the block it left open is reverted (REC-07 v1.2 §2.7).
+    pub fn stop(&mut self, e: &mut Engine, host: &mut dyn Host) {
+        self.alerts.clear();
+        self.seen = None;
+        self.pending = Some(Pending::Break);
+        self.resume(e, host, Answer::Cancel);
+    }
+
     /// Runs to the end, answering dialogs with [`Host::dialog`] and
     /// continuing pauses.
     pub fn finish(mut self, e: &mut Engine, host: &mut dyn Host) -> Outcome {

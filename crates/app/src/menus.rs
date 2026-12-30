@@ -78,13 +78,122 @@ impl Offered {
     }
 }
 
-/// The first item of `nodes` with the shortcut `keys`.
-fn with_keys<'a>(nodes: &'a [Node], keys: &str) -> Option<&'a Item> {
-    nodes.iter().find_map(|n| match n {
-        Node::Item(i) => (i.keys == keys).then_some(i),
-        Sep => None,
-        Node::Sub { items, .. } | Node::Dyn(items) => with_keys(items, keys),
-    })
+/// The item of `nodes` with one of the shortcuts `pressed`
+/// ([`pressed_keys`]): the first enabled one, else the first.
+fn with_keys<'a>(nodes: &'a [Node], pressed: &[String]) -> Option<&'a Item> {
+    let mut first = None;
+    for n in nodes {
+        let found = match n {
+            Node::Item(i) if pressed.contains(&in_order(i.shortcut)) => Some(i),
+            Node::Item(_) | Sep => None,
+            Node::Sub { items, .. } | Node::Dyn(items) => with_keys(items, pressed),
+        };
+        match found {
+            Some(i) if i.on => return found,
+            _ => first = first.or(found),
+        }
+    }
+    first
+}
+
+/// An English shortcut with its modifiers in one order (the menus write
+/// `Alt+Ctrl+Y` as FileMaker does).
+fn in_order(k: &'static str) -> String {
+    let (mods, key) = k.rsplit_once('+').unwrap_or(("", k));
+    let on = ["Ctrl", "Alt", "Shift"].into_iter();
+    let mut s: String = on
+        .filter(|m| mods.split('+').any(|x| x == *m))
+        .map(|m| format!("{m}+"))
+        .collect();
+    s.push_str(key);
+    s
+}
+
+/// What [`pressed_keys`] has to know of the keyboard: whether it is a
+/// Mac's, and whether something has the focus.
+#[derive(Clone, Copy)]
+struct Keyboard {
+    mac: bool,
+    typing: bool,
+}
+
+impl Keyboard {
+    fn of(ctx: &egui::Context) -> Self {
+        Self {
+            mac: ctx.os().is_mac(),
+            typing: ctx.memory(|m| m.focused().is_some()),
+        }
+    }
+}
+
+/// The English shortcuts (as [`in_order`] writes them) that the key press
+/// `e` types, its modifiers exactly: Ctrl+Shift+L is not Ctrl+L. Empty for
+/// a key that types text. egui gives a key it has no name for by its place
+/// on a US keyboard, so FileMaker's `*`, `ù` and `$` are looked up there.
+///
+/// On a Mac Ctrl is Command, but for the record before or after: it is
+/// Control and the arrow, as in Claris's list of Mac shortcuts. Command and
+/// the arrow goes to an end of the text in a field, and to the record
+/// before or after with no field entered (BaseCraft's own, FileMaker
+/// scrolls the layout: macOS keeps Control and an arrow for Mission Control
+/// unless told otherwise).
+fn pressed_keys(e: &egui::Event, on: Keyboard) -> Vec<String> {
+    use egui::Key;
+    let egui::Event::Key {
+        key,
+        pressed: true,
+        modifiers: m,
+        ..
+    } = e
+    else {
+        return Vec::new();
+    };
+    let name = match key {
+        Key::ArrowUp => "Up",
+        Key::ArrowDown => "Down",
+        Key::ArrowLeft => "Left",
+        Key::ArrowRight => "Right",
+        Key::Equals => "=",
+        Key::Minus => "-",
+        Key::Semicolon => ";",
+        Key::Quote => "'",
+        Key::Period => ".",
+        Key::Comma => ",",
+        k => k.name(),
+    };
+    let function = name.len() > 1 && name.starts_with('F') && name[1..].parse::<u8>().is_ok();
+    let step = matches!(key, Key::ArrowUp | Key::ArrowDown) && !m.alt && !m.shift;
+    let ctrl = match on.mac {
+        true if m.ctrl => step && !m.command,
+        true if step => m.command && !on.typing,
+        _ => m.command,
+    };
+    if !ctrl && (!function || m.command || m.ctrl) {
+        return Vec::new();
+    }
+    let on = [(ctrl, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")];
+    let mods: String = on.iter().filter(|x| x.0).map(|x| x.1).collect();
+    let mut v = vec![format!("{mods}{name}")];
+    if ctrl && !m.alt {
+        let also = match (i18n::french(), key, m.shift) {
+            // A French keyboard's `$`, `*` and `ù` keys; `;` and `?` are
+            // the shifted `.` and `,`.
+            (true, Key::CloseBracket, false) => "Ctrl+-",
+            (true, Key::CloseBracket, true) => "Ctrl+Shift+$",
+            (true, Key::Backslash, false) => "Ctrl+*",
+            (true, Key::Backslash, true) => "Ctrl+'",
+            (true, Key::Quote, true) => "Ctrl+Shift+ù",
+            (true, Key::Semicolon, true) => "Ctrl+Shift+.",
+            (true, Key::Questionmark, true) => "Ctrl+Shift+,",
+            // 🔸 The same characters, or places, on a US one.
+            (false, Key::Num8, true) => "Ctrl+*",
+            (false, Key::Quote, true) => "Ctrl+Shift+ù",
+            (false, Key::Num4, true) => "Ctrl+Shift+$",
+            _ => return v,
+        };
+        v.push(also.into());
+    }
+    v
 }
 
 /// The items of `nodes`, the sub-menus' included.
@@ -131,6 +240,8 @@ pub struct Item {
     pub label: String,
     /// The shortcut, as shown after the label.
     pub keys: String,
+    /// Its English form ([`with_keys`]); none for a custom menu's item.
+    shortcut: &'static str,
     pub on: bool,
     pub checked: bool,
     pub(crate) act: Act,
@@ -464,7 +575,7 @@ pub(crate) fn mac_keys(shown: &str) -> String {
     let key = held.pop().unwrap_or_default();
     let symbol = SYMBOLS.iter().find(|s| key == keys(s.0));
     let key = symbol.map_or(key, |s| s.1);
-    // [`crate::toolbar::step_key`]: Control itself with these two.
+    // [`pressed_keys`]: Control itself with these two.
     let ctrl = match key {
         "↑" | "↓" if held == ["Ctrl"] => "⌃",
         _ => "⌘",
@@ -476,10 +587,11 @@ pub(crate) fn mac_keys(shown: &str) -> String {
     [on("Alt", "⌥"), on("Shift", "⇧"), on("Ctrl", ctrl), key].concat()
 }
 
-fn item(label: String, k: &str, on: bool, act: Act) -> Node {
+fn item(label: String, k: &'static str, on: bool, act: Act) -> Node {
     Node::Item(Item {
         label,
         keys: keys(k),
+        shortcut: k,
         on,
         checked: false,
         act,
@@ -487,12 +599,12 @@ fn item(label: String, k: &str, on: bool, act: Act) -> Node {
 }
 
 /// An item in French and English.
-fn it(fr: &str, en: &str, k: &str, on: bool, act: Act) -> Node {
+fn it(fr: &str, en: &str, k: &'static str, on: bool, act: Act) -> Node {
     item(l(fr, en), k, on, act)
 }
 
 /// An item BaseCraft cannot do yet: greyed.
-fn grey(fr: &str, en: &str, k: &str) -> Node {
+fn grey(fr: &str, en: &str, k: &'static str) -> Node {
     it(fr, en, k, false, Act::None)
 }
 
@@ -640,33 +752,6 @@ fn limit(menus: Menus, nodes: &mut [Node]) {
     }
 }
 
-/// The shortcut a key press makes, as the menus write it: with Ctrl, or F3.
-fn pressed_keys(e: &egui::Event) -> Option<String> {
-    use egui::{Event, Key};
-    let Event::Key {
-        key,
-        pressed: true,
-        modifiers: m,
-        ..
-    } = e
-    else {
-        return None;
-    };
-    let name = match key {
-        Key::ArrowUp => "Up",
-        Key::ArrowDown => "Down",
-        Key::ArrowLeft => "Left",
-        Key::ArrowRight => "Right",
-        Key::Equals => "=",
-        k => k.name(),
-    };
-    // On a Mac Control itself too with these two ([`shown_keys`]).
-    let ctrl = m.command || m.ctrl && matches!(key, Key::ArrowUp | Key::ArrowDown);
-    let on = [(ctrl, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")];
-    let mods: String = on.iter().filter(|x| x.0).map(|x| x.1).collect();
-    (ctrl || *key == Key::F3).then(|| format!("{mods}{name}"))
-}
-
 /// The commands of the View, Layouts and Arrange menus that have a shortcut
 /// of their own in Layout mode.
 fn layout_shortcut(a: &Act) -> bool {
@@ -763,15 +848,16 @@ impl App {
         };
         let o = self.menu_state.offered.as_ref();
         (name == "Share" || self.all_menus())
-            && o.is_none_or(|o| !matches!(act, Act::None) && o.has(&act, keys))
+            && o.is_none_or(|o| !matches!(act, Act::None) && o.has(&act, &self::keys(keys)))
     }
 
     /// The shortcuts of Print and of the View and Records (or Requests)
     /// menus' commands that the custom menu set leaves out do nothing. 🔸
     /// The file's and the edited field's own (Open, Close, Exit, Copy…) stay.
     pub(crate) fn drop_unoffered_keys(&mut self, ctx: &egui::Context) {
+        let board = Keyboard::of(ctx);
         if self.menu_set_now() <= fmstore::menus::STANDARD_SET
-            || !ctx.input(|i| i.events.iter().any(|e| pressed_keys(e).is_some()))
+            || !ctx.input(|i| i.events.iter().any(|e| !pressed_keys(e, board).is_empty()))
         {
             return;
         }
@@ -790,13 +876,91 @@ impl App {
         // The way back to Browse stays: no menu of the set may be there in
         // this mode, the standard ones included.
         let back = |a: &Act| matches!(a, Act::Mode(Mode::Browse));
-        let off = |keys: &str| {
-            with_keys(&own, keys).is_some_and(|i| !back(&i.act) && !o.has(&i.act, keys))
+        let off = |keys: &[String]| {
+            with_keys(&own, keys).is_some_and(|i| !back(&i.act) && !o.has(&i.act, &i.keys))
         };
-        ctx.input_mut(|i| {
-            i.events
-                .retain(|e| !pressed_keys(e).is_some_and(|keys| off(&keys)));
+        ctx.input_mut(|i| i.events.retain(|e| !off(&pressed_keys(e, board))));
+    }
+
+    /// The shortcuts shown in the standard menus of the mode (APP-01): each
+    /// runs its item, as a click does, and nothing where it is greyed. A
+    /// custom set's own keys and what it leaves out came before this.
+    /// `true` when it was Close: the window drawn may be another one now.
+    pub(crate) fn menu_keys(&mut self, ctx: &egui::Context) -> bool {
+        if self.designer.as_ref().is_some_and(|ds| ds.asking()) {
+            return false;
+        }
+        let board = Keyboard::of(ctx);
+        let hits: Vec<Vec<String>> = ctx.input(|i| {
+            let mut v: Vec<_> = i.events.iter().map(|e| pressed_keys(e, board)).collect();
+            v.retain(|k| !k.is_empty());
+            v.dedup();
+            v
         });
+        for hit in hits {
+            let bar = self.standard_bar(ctx);
+            let menus: Vec<Node> = bar.into_iter().map(|m| Node::Dyn(m.items)).collect();
+            let Some(i) = with_keys(&menus, &hit) else {
+                continue;
+            };
+            // [`Self::layout_menu_keys`] left it: a text box's arrow.
+            if self.mode() == Mode::Layout && layout_shortcut(&i.act) {
+                continue;
+            }
+            // The edited text's, and the layout objects' (`Designer::keys`).
+            if matches!(
+                i.act,
+                Act::Undo
+                    | Act::Redo
+                    | Act::Cut
+                    | Act::Copy
+                    | Act::Paste
+                    | Act::Clear
+                    | Act::SelectAll
+                    | Act::Duplicate
+            ) {
+                continue;
+            }
+            // Greyed or not, the key is the command's.
+            ctx.input_mut(|i| i.events.retain(|e| pressed_keys(e, board) != hit));
+            // While a script waits, its window takes no command of its own.
+            let waits = self.active.is_some()
+                && !matches!(
+                    i.act,
+                    Act::DebugGo(_)
+                        | Act::Debug(_)
+                        | Act::Open
+                        | Act::Launch(_)
+                        | Act::Remote(_)
+                        | Act::Exit
+                        | Act::Close
+                        | Act::Workspace
+                        | Act::ManageDatabase
+                        | Act::ManageLayouts
+                        | Act::Mode(Mode::Layout)
+                );
+            // At the first and the last record, the key still commits.
+            let ends = matches!(i.act, Act::Step { .. })
+                && self.mode() == Mode::Browse
+                && self.current_record().is_some();
+            if !(i.on || ends) || waits {
+                continue;
+            }
+            match &i.act {
+                // Back to Browse from Layout mode, by the same key.
+                Act::Mode(Mode::Layout) if self.mode() == Mode::Layout => {
+                    self.leave_layout(Then::Exit);
+                }
+                a => {
+                    let close = matches!(a, Act::Close);
+                    self.run_menu(ctx, a.clone());
+                    if close {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// APP-01 §2.3: a shortcut the menus show for a command of Layout mode
@@ -809,30 +973,27 @@ impl App {
             return false;
         }
         // The arrows are a text box's while it has the keyboard.
-        let typing = ctx.memory(|m| m.focused()).is_some();
+        let board = Keyboard::of(ctx);
         let arrow = |k: &str| {
             ["Up", "Down", "Left", "Right"]
                 .iter()
                 .any(|a| k.ends_with(a))
         };
         let pressed: Vec<(egui::Event, String)> = ctx.input(|i| {
-            let keys = |e: &egui::Event| Some((e.clone(), pressed_keys(e)?));
+            let keys =
+                |e: &egui::Event| Some((e.clone(), pressed_keys(e, board).into_iter().next()?));
             i.events.iter().filter_map(keys).collect()
         });
         if pressed.is_empty() {
             return false;
         }
-        // Some menus write Alt+Ctrl+Y, others Ctrl+Alt+S.
-        let sorted = |keys: &str| {
-            let mut v: Vec<String> = keys.split('+').map(str::to_string).collect();
-            v.sort();
-            v
-        };
         let bar = self.menu_bar_model(ctx);
         let all: Vec<&Item> = bar.iter().flat_map(|m| items(&m.items)).collect();
         let hit = pressed.iter().find_map(|(e, k)| {
-            let k = (!typing || !arrow(k)).then(|| sorted(&keys(k)))?;
-            let same: Vec<&&Item> = all.iter().filter(|i| sorted(&i.keys) == k).collect();
+            let k = (!board.typing || !arrow(k)).then_some(k)?;
+            let same: Vec<&&Item> = (all.iter())
+                .filter(|i| in_order(i.shortcut) == *k)
+                .collect();
             let i = (same.iter().find(|i| i.on))
                 .or_else(|| same.iter().find(|i| layout_shortcut(&i.act)))
                 .filter(|i| layout_shortcut(&i.act))?;
@@ -910,6 +1071,11 @@ impl App {
             }
             return bar;
         }
+        self.standard_bar(ctx)
+    }
+
+    /// The standard menu set of the mode (APP-01 §2.1).
+    fn standard_bar(&mut self, ctx: &egui::Context) -> Vec<Menu> {
         let mode = self.mode();
         let mut bar = vec![
             menu("Fichier", "File", self.file_menu()),
@@ -1183,7 +1349,11 @@ impl App {
             .unwrap_or_default()
             .replace("Maj+", "Shift+")
             .replace("Suppr", "Del");
-        item(x.name.clone(), &keys, on, act)
+        let mut n = item(x.name.clone(), "", on, act);
+        if let Node::Item(i) = &mut n {
+            i.keys = self::keys(&keys);
+        }
+        n
     }
 
     fn file_menu(&self) -> Vec<Node> {
@@ -1678,7 +1848,11 @@ impl App {
             .doc
             .iter()
             .flat_map(|d| d.layouts.iter().enumerate())
-            .filter(|(i, l)| *i == self.layout || l.flags & fmp12::layouts::setup::HIDDEN == 0)
+            .filter(|(i, l)| {
+                // Layout mode lists them all.
+                let shown = l.flags & fmp12::layouts::setup::HIDDEN == 0;
+                *i == self.layout || layout || shown
+            })
             .map(|(i, l)| {
                 checked(
                     item(l.name.clone(), "", true, Act::GoLayout(i)),
@@ -2119,7 +2293,7 @@ impl App {
             .and_then(|f| self.current_style(ctx, f))
             .or_else(|| layout.as_ref().map(|l| l.0.clone()));
         let on = cur.is_some();
-        let cmd = |fr: &str, en: &str, k: &str, c: bool, f: Fmt| {
+        let cmd = |fr: &str, en: &str, k: &'static str, c: bool, f: Fmt| {
             checked(it(fr, en, k, on, Act::Fmt(f)), c)
         };
         let is = |p: &dyn Fn(&crate::textstyle::Current) -> bool| cur.as_ref().is_some_and(p);
@@ -2173,7 +2347,7 @@ impl App {
         }
         // APP-11 v1.1 §2.6, LAY-04 v1.8 §2.12.1: every Style command acts
         // in Browse and Layout mode, checked afterwards.
-        let face = |fr: &str, en: &str, k: &str, a| {
+        let face = |fr: &str, en: &str, k: &'static str, a| {
             let c = is(&|c| c.has(a));
             checked(it(fr, en, k, on, Act::Fmt(Fmt::Face(a))), c)
         };
@@ -2426,7 +2600,8 @@ impl App {
                 "Enregistrer la recherche active…",
                 "Save Current Find…",
                 "",
-                on && self.can_save_find(),
+                // FND-08 §2.3: in Browse mode with no find yet too.
+                on && (self.mode() == Mode::Browse || self.can_save_find()),
                 Act::SaveFind,
             ),
             it(
@@ -2584,8 +2759,9 @@ impl App {
         };
         let any = browse && found > 0;
         let sorted = o.is_some_and(|o| self.sorted.get(&o) == Some(&true));
-        // APP-07 §2.2: a portal row selected greys New and Duplicate.
-        let row = self.m8.portal_row.is_some_and(|r| r.2 != 0);
+        // APP-07 §2.2: a portal row selected greys New and Duplicate; a
+        // field entered in the row doesn't.
+        let row = (self.m8.portal_row).is_some_and(|r| r.2 != 0 && self.m8.entered_row != Some(r));
         vec![
             it(
                 "Nouvel enregistrement",
@@ -2701,8 +2877,7 @@ impl App {
                 "Remplacer…",
                 "Replace Field Contents…",
                 "Ctrl+=",
-                // Without an active field the dialog asks which field.
-                browse,
+                browse && self.menu_state.field.is_some_and(|f| f.record.is_some()),
                 Act::Replace,
             ),
             it(
@@ -3127,7 +3302,7 @@ impl App {
         use crate::debugger::DebugCmd;
         use script::Stepping;
         let on = self.at_break();
-        let go = |fr: &str, en: &str, k: &str, how| it(fr, en, k, on, Act::DebugGo(how));
+        let go = |fr: &str, en: &str, k: &'static str, how| it(fr, en, k, on, Act::DebugGo(how));
         sub(
             "Commandes de débogage",
             "Debugging Controls",
@@ -3615,7 +3790,10 @@ impl App {
                 #[cfg(not(target_arch = "wasm32"))]
                 self.open_recover();
             }
-            Act::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            // Of the application, whichever window it is picked in.
+            Act::Exit => {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+            }
             Act::Undo => self.undo_redo(ctx, false),
             Act::Redo => self.undo_redo(ctx, true),
             Act::Copy if self.copy_record_on() => self.copy_record(),
@@ -3925,18 +4103,38 @@ impl App {
                 let name = format!("{} {}.fmp12", d.name, l("copie", "Copy"));
                 let Some(t) = crate::launch::save_file(
                     rfd::FileDialog::new()
+                        .set_title(l("Nom de la copie :", "Name of the copy:"))
                         .add_filter("FileMaker", &["fmp12"])
                         .set_file_name(&name),
                 ) else {
                     return;
                 };
-                self.save_to(ctx, true, Some(t.clone()), chosen, true);
-                if open && self.error.is_none() {
-                    self.open_path(&t);
-                }
+                self.save_copy_to(ctx, t, chosen, open);
                 return;
             }
             self.save_to(ctx, true, None, chosen, true);
+        }
+    }
+
+    /// The copy written at `t`, then opened if asked (`open`): all of it
+    /// once the open record is committed.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn save_copy_to(
+        &mut self,
+        ctx: &egui::Context,
+        t: std::path::PathBuf,
+        kind: CopyKind,
+        open: bool,
+    ) {
+        let (c, to) = (ctx.clone(), t.clone());
+        let ok = self.commit_record();
+        if !self.or_later(ok, move |a| a.save_copy_to(&c, to, kind, open)) {
+            return;
+        }
+        self.steps_ui.saved = None;
+        self.save_to(ctx, true, Some(t.clone()), kind, true);
+        if open && self.steps_ui.saved == Some(0) {
+            self.open_path(&t);
         }
     }
 }

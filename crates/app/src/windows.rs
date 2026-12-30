@@ -725,6 +725,7 @@ impl App {
             self.workspace.ask_close = true;
             return;
         }
+        self.end_transaction();
         self.flush();
         self.remote_flush();
         if self.dirty && self.doc.is_some() {
@@ -1307,6 +1308,7 @@ impl App {
         if !self.or_later(ok, |a| a.leaving.quit = true) {
             return false;
         }
+        self.end_transaction();
         self.flush();
         self.remote_flush();
         if self.dirty {

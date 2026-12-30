@@ -1449,6 +1449,7 @@ impl App {
         let mut pos = self.current.get(&o).copied().unwrap_or(0);
         engine::omit(self.found(o), &mut pos, n)?;
         self.current.insert(o, pos);
+        self.unsort_empty(o);
         Ok(())
     }
 
@@ -2846,50 +2847,6 @@ impl App {
         self.odbc_ui(ctx);
         self.export_ui(ctx);
         self.excel_ui(ctx);
-    }
-
-    /// Records menu shortcuts (Browse mode), in the window that has the keyboard.
-    pub(crate) fn record_keys(&mut self, ctx: &egui::Context) {
-        if self.doc.is_none() || self.active.is_some() {
-            return;
-        }
-        use egui::{Key, Modifiers as M};
-        let cs = M::COMMAND | M::SHIFT;
-        let ca = M::COMMAND | M::ALT;
-        let key = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        // APP-12 §2.1, APP-15 §2.5: the dialog in Browse, Find and Layout
-        // mode.
-        if self.mode() != Mode::Preview && key(cs, Key::F) {
-            self.open_find_replace();
-            return;
-        }
-        if self.mode() != Mode::Browse {
-            return;
-        }
-        let searched = self.find_searched();
-        if searched && key(ca, Key::G) {
-            self.find_again(ctx, true);
-        } else if searched && key(M::COMMAND, Key::G) {
-            self.find_again(ctx, false);
-        } else if self.field_text(false).is_some() && key(ca, Key::H) {
-            self.find_selected();
-        } else if key(cs, Key::T) {
-            self.m8.omit = Some(("1".into(), false));
-        } else if key(M::COMMAND, Key::T) {
-            self.omit_record();
-        } else if key(M::COMMAND, Key::D) {
-            self.duplicate_record();
-        } else if key(M::COMMAND, Key::E) {
-            self.confirm_delete();
-        } else if key(M::COMMAND, Key::J) {
-            self.show_all();
-        } else if key(M::COMMAND, Key::R) {
-            self.modify_last_find();
-        } else if key(M::COMMAND, Key::Equals) {
-            self.open_replace_contents();
-        } else if key(M::COMMAND, Key::N) {
-            self.new_record();
-        }
     }
 
     /// The portal row worked in: (table, record index).

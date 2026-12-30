@@ -1615,6 +1615,7 @@ fn records_menu_and_m8_dialogs() {
     h.run_steps(2);
 
     // Replace Field Contents with serial numbers.
+    click_input(&mut h, 0);
     menu(&mut h, "Records", "Replace Field Contents…");
     h.get_by_label(t("Replace with serial numbers:")).click();
     h.run_steps(1);
@@ -5489,8 +5490,11 @@ fn file_changed_by_another_program() {
         }
         let theirs = std::fs::read(&p).unwrap();
         app.write_failed = false;
+        app.write_missed = None;
         set(&mut app, "mine");
-        assert!(app.dirty && app.write_failed && app.error.is_some());
+        assert!(app.dirty && app.error.is_some());
+        // Held is for a moment only: it is tried again.
+        assert_eq!(app.write_failed, !held);
         assert!(std::fs::read(&p).unwrap() == theirs, "overwritten");
     }
     drop(other);
@@ -6667,7 +6671,13 @@ fn formula_errors_in_the_interfaces_language() {
         h.run_steps(3);
         let shown = crate::lay02_tests::painted(&h);
         i18n::set_french(None);
-        assert!(shown.iter().any(|x| x.contains(&want[..20])), "{shown:?}");
+        // CAL-01 §2.6: the Data Viewer has its own short text.
+        let short = if fr {
+            "<Table manquante>"
+        } else {
+            "<Table Missing>"
+        };
+        assert!(shown.iter().any(|x| x == short), "{shown:?}");
     }
 }
 
@@ -7350,6 +7360,8 @@ fn find_mode_from_index() {
         h.state_mut().request.remove(&size)
     };
     assert_eq!(pick(&mut h, true, "Bleu").as_deref(), Some("Bleu"));
+    // Words are cut at every sign, not at spaces alone.
+    assert_eq!(pick(&mut h, true, "euf").as_deref(), Some("euf"));
     assert_eq!(pick(&mut h, false, "Neuf").as_deref(), Some("Neuf"));
     let v = pick(&mut h, false, "@euf").unwrap();
     assert_eq!(v, "@euf");

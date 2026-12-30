@@ -78,6 +78,14 @@ impl State {
     }
 }
 
+/// The value `at` (table, record, field) was typed in: its record is open
+/// and stamped, but for a global's, which is the table's (REC-02 §2.2).
+fn touch(db: &mut engine::Database, (t, rec, f): (u32, usize, u32)) {
+    if db.table(t).is_some_and(|x| !x.is_global(f)) {
+        db.touch(t, rec);
+    }
+}
+
 /// The column the file keeps for `field` (occurrence, field) on `layout`.
 fn column(layout: &Layout, field: (u32, u32)) -> Option<&Column> {
     layout.table.columns.iter().find(|c| c.field == field)
@@ -1152,7 +1160,7 @@ impl App {
                         *s = v;
                         tb.changed_at(rec, f);
                         crate::typed(ui.ctx(), t, &mut dirty);
-                        d.db.touch(t, rec);
+                        touch(&mut d.db, (t, rec, f));
                         let read = !calc::functions::use_system_formats().0;
                         let edit = (edit_id, None, Some(was), sys_loc.as_ref());
                         let state = (true, true, read, false);
@@ -1307,7 +1315,7 @@ impl App {
                 }
                 if changed {
                     crate::typed(ui.ctx(), t, &mut dirty);
-                    d.db.touch(t, rec);
+                    touch(&mut d.db, (t, rec, f));
                 }
                 let state = (changed, left, read, refusing);
                 let edit = (edit_id, edit_before, Some(was), sys_loc.as_ref());

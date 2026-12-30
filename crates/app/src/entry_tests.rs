@@ -803,7 +803,9 @@ fn a_kept_sort_ends_with_its_found_set() {
     let mut h = run(bills(3, 2, 2));
     sort(&mut h, "Ville");
     assert_eq!(shown(&mut h).0, ["B3", "B2", "B1"]);
-    ctrl(&mut h, Key::J);
+    // (Ctrl+J is greyed: every record is shown.)
+    h.state_mut().show_all();
+    h.run_steps(3);
     enter(&mut h, 100, 0);
     let was = shown(&mut h).1;
     retype(&mut h, "Changed");
@@ -4891,8 +4893,8 @@ fn a_summary_in_a_portal_is_the_records_own() {
     h.state_mut().found.insert(on, vec![0]);
     h.state_mut().mode = Some(Mode::Preview);
     h.run_steps(3);
-    // (The toolbar's page number is a "1" too.)
-    assert_eq!(["1", "2", "T4"].map(|s| painted(&h, s)), [4, 0, 3]);
+    // (The toolbar's page number and number of pages are a "1" too.)
+    assert_eq!(["1", "2", "T4"].map(|s| painted(&h, s)), [5, 0, 3]);
 }
 
 /// 🔸 A portal on the layout's own occurrence lists the found set: each

@@ -68,6 +68,21 @@ All notable changes to BaseCraft are listed here. The format follows
   its heading. Thank you to [@rhaksw](https://github.com/rhaksw) (#71).
 - The Inspector's position and size boxes work on all the objects selected. Thank you to
   [@rhaksw](https://github.com/rhaksw) (#74).
+- In Layout mode, the shortcuts of the View, Layouts and Arrange menus work. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#73).
+- In Layout mode, a text's box grows with its type. Thank you to [@rhaksw](https://github.com/rhaksw) (#72).
+- Every shortcut shown in a menu runs its command, with exactly its keys, and does nothing where the command
+  is grey. Keyboards with a French layout are covered.
+- **Records of an open transaction are no longer written to the file while its script waits.** Closing or
+  quitting then reverts the transaction and saves the rest, and Manage Database waits until it ends.
+- A save that failed once, because the file was in use or the disk full, is tried again.
+- Scripts and the user share the find requests, and Modify Last Find gives the last find performed.
+- Object triggers run in Find mode.
+- Undo, inserting and typing in a global field no longer open or stamp the current record, in Table View too.
+- Omit Multiple that empties a sorted found set leaves it unsorted.
+- The Paste script step reads the system clipboard on Windows.
+- The Data Viewer keeps its expressions when BaseCraft restarts, scrolls, and takes French function names.
+- The Show/Hide Menubar step hides the menu bar.
 - The lists of the fields that depend on a field are written where FileMaker reads them. For a field made
   with 0.1.4 or earlier, they are put right when its options are changed.
 - References to fields and value lists numbered 128 or more, in relationships, lookups, summaries and

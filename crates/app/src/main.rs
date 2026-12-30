@@ -103,6 +103,8 @@ mod recover_ui;
 mod remote_ui;
 mod script_ui;
 mod security_ui;
+#[cfg(test)]
+mod shell_tests;
 mod sources_ui;
 mod spelling_ui;
 mod svg;
@@ -169,6 +171,8 @@ struct Active {
     since: f64,
     /// The "pre" trigger whose event waits for the script's result.
     pre: Option<triggers::Fired>,
+    /// The dialog was drawn once.
+    opened: bool,
 }
 
 use script::View;
@@ -216,6 +220,9 @@ struct App {
     data_viewer: bool,
     watches: Vec<String>,
     watch_input: String,
+    /// The watches' values, and what they were read on
+    /// ([`App::watch_values`]).
+    watched: Option<(u64, Vec<String>)>,
     incoming: Incoming,
     view: View,
     doc: Option<Doc>,
@@ -254,6 +261,10 @@ struct App {
     /// Writing to the file's own path failed (read-only): Save asks for
     /// a path, Close asks before dropping changes.
     write_failed: bool,
+    /// A commit whose write failed for a cause that may pass (a file locked
+    /// by a backup, a full disk): the data then, and when. Tried again at
+    /// the next commit ([`App::flush`]).
+    write_missed: Option<(u64, std::time::Duration)>,
     /// The file on disk while it is written to (STO-05).
     #[cfg(not(target_arch = "wasm32"))]
     disk: OnDisk,
@@ -1066,6 +1077,16 @@ impl App {
         if !self.or_later(ok, move |a| a.save_to(&c, as_copy, to, kind, keep_open)) {
             return;
         }
+        // REC-07 §2.2: the block's records are saved by its commit.
+        if !as_copy && self.in_transaction() {
+            self.error = Some(i18n::transaction_open().into());
+            return;
+        }
+        // REC-07 §2.1 (X14): nor by way of File › Save or a copy.
+        if self.workspace.dirty && self.refused_scripts() {
+            self.steps_ui.saved = Some(script::files::FILE_WRITE);
+            return;
+        }
         let Some(d) = self.doc.as_mut() else { return };
         // In Layout mode, saving the file saves the layout first; an open
         // Script Workspace saves its scripts.
@@ -1119,18 +1140,67 @@ impl App {
         if !self.dirty
             || self.editing.is_some()
             || !self.writable()
+            // REC-07 §2.2: nothing of an open transaction is in the file.
+            || self.in_transaction()
             || self.designer.as_ref().is_some_and(|ds| ds.changed())
         {
             return;
         }
-        let error = self.error.take();
+        let data = |a: &App| {
+            let d = a.doc.as_ref();
+            d.map_or(0, |d| d.related_cache.fingerprint(&d.db))
+        };
+        let now = data(self);
+        // (std's own clock panics on the web.)
+        let clock = calc::functions::unix_now();
+        let soon = |(was, at)| was == now && clock.abs_diff(at) < WRITE_AGAIN;
+        if self.write_missed.is_some_and(soon) {
+            return;
+        }
+        let missed = self.write_missed.take().is_some();
+        let error = self.error.take().filter(|_| !missed);
         self.write(false, None, CopyKind::Copy, true);
         if self.dirty {
-            // Not written (read-only file, full disk): Close will ask.
-            self.write_failed = true;
+            // Not written: Close will ask.
+            self.write_missed = Some((now, clock));
         } else {
             self.error = error;
         }
+    }
+
+    /// A script's transaction is open: the script waits (a pause, a
+    /// dialog, the debugger) between its steps.
+    pub(crate) fn in_transaction(&self) -> bool {
+        self.engine.as_ref().is_some_and(|e| e.in_transaction())
+    }
+
+    /// The file closes: the scripts that wait end, and their open
+    /// transaction is reverted. What was committed before it can be saved.
+    pub(crate) fn end_transaction(&mut self) {
+        if !self.in_transaction() {
+            return;
+        }
+        let held = std::mem::take(&mut self.held);
+        let runs = held.into_iter().map(|x| x.0).chain(self.active.take());
+        for mut act in runs.collect::<Vec<_>>().into_iter().rev() {
+            self.with_host(|e, h| act.run.stop(e, h));
+        }
+    }
+
+    /// REC-07 §2.1 (X14): a script with unbalanced or nested transaction
+    /// blocks is not saved: the alert, and the workspace stays open.
+    fn refused_scripts(&mut self) -> bool {
+        let refused = self
+            .workspace
+            .scripts
+            .iter()
+            .find_map(|s| script::check_transaction_blocks(&s.steps).err());
+        let Some(msg) = refused else { return false };
+        self.workspace.save = false;
+        self.workspace.open = true;
+        self.workspace.run = None;
+        self.messages.push((String::new(), msg.to_string()));
+        true
     }
 
     /// Writes the file as it is (or a copy), atomically: a temporary file
@@ -1268,6 +1338,11 @@ impl App {
                 false => self.disk.write(&t, &bytes, whole),
             };
             if let Err(e) = r {
+                // These causes last: Save asks for another place. (A file
+                // another program holds is refused for a moment only.)
+                let locked = || std::fs::metadata(&t).is_ok_and(|m| m.permissions().readonly());
+                self.write_failed |=
+                    !as_copy && (e.to_string() == changed_elsewhere().to_string() || locked());
                 self.error = Some(e.to_string());
                 return false;
             }
@@ -1286,6 +1361,7 @@ impl App {
                 d.db.container_dir = t.parent().map(Into::into);
                 d.path = Some(t);
                 self.write_failed = false;
+                self.write_missed = None;
             }
             left_behind = (!left.is_empty()).then(|| containers_ui::left_behind(&left));
         }
@@ -1564,6 +1640,13 @@ impl App {
             Mode::Browse | Mode::Layout => script::Mode::Browse,
             Mode::Preview => script::Mode::Preview,
         };
+        // What the user typed in Find mode is what a script finds.
+        window.requests.clear();
+        window.current_request = 0;
+        if window.mode == script::Mode::Find {
+            window.requests = self.typed_requests();
+            window.current_request = self.req;
+        }
         Some(window)
     }
 
@@ -1673,7 +1756,6 @@ impl App {
         &mut self,
         f: impl FnOnce(&mut script::Engine, &mut AppHost) -> R,
     ) -> Option<R> {
-        let mode = self.mode();
         let window = self.whole_window()?;
         self.publish_made();
         let other_windows = self.other_windows();
@@ -1715,6 +1797,7 @@ impl App {
             open_records,
             lent: lent.and_then(|_| open[1]),
             refused: false,
+            copied: None,
         };
         // Step 45 works on the field history the user's typing fills.
         engine.edits = std::mem::take(&mut self.edits.undo);
@@ -1729,6 +1812,10 @@ impl App {
         let window = host.window;
         let (raised, closed) = (host.raised, host.closed);
         let refused = host.refused;
+        // Else `m5_frame` gives it to the system, even the same text again.
+        if let Some(done) = host.copied {
+            self.m5.clip = engine.clipboard.clone().filter(|_| done);
+        }
         d.db.windows.portal_row = None;
         let row = window.portal_record.filter(|_| window.portal_row > 0);
         self.m8.portal_row = row.and_then(|p| {
@@ -1761,13 +1848,12 @@ impl App {
             self.edits.layout = Some(ds.into_history());
             self.tabs.clear();
         }
-        if mode == Mode::Find && window.mode == script::Mode::Find {
-            // Requests built by the script show in the find form.
-            self.requests = window
-                .requests
-                .iter()
-                .map(|r| (r.criteria.iter().cloned().collect(), r.omit))
-                .collect();
+        // The find form shows the script's requests; out of Find mode, they
+        // are those of the last find.
+        if window.mode == script::Mode::Find {
+            self.show_requests(&window.requests, window.current_request);
+        } else {
+            self.show_requests(&window.last_find, 0);
         }
         self.take_found(window);
         self.find_open(open);
@@ -1973,6 +2059,7 @@ impl App {
                     replace: None,
                     since: now,
                     pre,
+                    opened: false,
                 });
             }
         }
@@ -2140,6 +2227,8 @@ impl App {
                     let r = at(o, [8.0, 39.0, 322.0, msg_h]);
                     wpf::para(ui, r, &d.message);
                     let mut y = 39.0 + msg_h;
+                    // SCR-21: it opens in its first input, the text selected.
+                    let opened = !std::mem::replace(&mut act.opened, true);
                     for (i, (_, label, _)) in d.inputs.iter().enumerate() {
                         wpf::text(ui, o, 8.0, y + 4.0, label, wpf::INK);
                         let Some(v) = act.inputs.get_mut(i) else {
@@ -2153,6 +2242,10 @@ impl App {
                             .font(chrome::font(wpf::PX))
                             .min_size(egui::vec2(322.0, 22.0));
                         let r = ui.put(at(o, [8.0, y + 20.0, 322.0, 22.0]), edit);
+                        if opened && i == 0 {
+                            r.request_focus();
+                            select_all_text(ui.ctx(), r.id, v.chars().count());
+                        }
                         if pw {
                             hide_password_text(ui.ctx(), r.id, v.chars().count());
                         }
@@ -2220,6 +2313,77 @@ impl App {
         }
     }
 
+    /// What the watches' values depend on, but the time and the keys held:
+    /// the data, the window and the `$$` variables.
+    fn watch_key(&mut self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.watches.hash(&mut h);
+        i18n::french().hash(&mut h);
+        if let Some(mut w) = self.script_window() {
+            w.found.hash(&mut h);
+            w.found = Default::default();
+            let host = std::mem::take(&mut w.host);
+            format!("{w:?} {:?} {:?}", host.content, host.scale).hash(&mut h);
+        }
+        if let Some(e) = &self.engine {
+            let s = &e.session;
+            let mut g: Vec<_> = s.globals.iter().map(|x| format!("{x:?}")).collect();
+            g.sort();
+            (g, s.last_error, e.in_transaction()).hash(&mut h);
+        }
+        if let Some(d) = &self.doc {
+            (d.db.data_stamp(), d.db.access.layout, self.layout).hash(&mut h);
+            format!("{:?}", d.db.access.session).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Reads the watches again when what they depend on changed, not at
+    /// each frame: `Let ( $$n = $$n + 1 ; … )` counts once.
+    fn watch_values(&mut self) {
+        let key = self.watch_key();
+        if self.watched.as_ref().is_some_and(|w| w.0 == key) {
+            return;
+        }
+        // Evaluated like FileMaker's: in the window's context (Get
+        // functions see the found set and record) with the script globals.
+        let window = self.script_window();
+        let other_windows = self.other_windows();
+        let (Some(d), Some(e), Some(window)) = (self.doc.as_mut(), self.engine.as_mut(), window)
+        else {
+            self.watched = None;
+            return;
+        };
+        let mut host = AppHost {
+            db: &mut d.db,
+            file: &d.file,
+            #[cfg(not(target_arch = "wasm32"))]
+            own_disk: &mut self.disk,
+            window,
+            disk: Default::default(),
+            finds: Vec::new(),
+            triggers: None,
+            page_setup: d.page_setup,
+            other_windows,
+            raised: Vec::new(),
+            closed: Vec::new(),
+            // Nothing is committed here.
+            external: Default::default(),
+            open_files: Vec::new(),
+            open_records: Vec::new(),
+            lent: None,
+            refused: false,
+            copied: None,
+        };
+        let values = (self.watches.iter())
+            .map(|w| watch_value(e, &mut host, &fr_names::english(w)))
+            .collect();
+        // The watches' own variables are no change.
+        let key = self.watch_key();
+        self.watched = Some((key, values));
+    }
+
     /// Tools › Data Viewer: watch expressions evaluated on the current record.
     fn data_viewer_window(&mut self, ctx: &egui::Context) {
         // Another account may have logged in since it was opened.
@@ -2227,51 +2391,20 @@ impl App {
         if !self.data_viewer {
             return;
         }
-        // Evaluated like FileMaker's: in the window's context (Get
-        // functions see the found set and record) with the script globals.
-        let window = self.script_window();
-        let other_windows = self.other_windows();
-        let values: Vec<String> = match (self.doc.as_mut(), self.engine.as_mut(), window) {
-            (Some(d), Some(e), Some(window)) => {
-                let mut host = AppHost {
-                    db: &mut d.db,
-                    file: &d.file,
-                    #[cfg(not(target_arch = "wasm32"))]
-                    own_disk: &mut self.disk,
-                    window,
-                    disk: Default::default(),
-                    finds: Vec::new(),
-                    triggers: None,
-                    page_setup: d.page_setup,
-                    other_windows,
-                    raised: Vec::new(),
-                    closed: Vec::new(),
-                    // Nothing is committed here.
-                    external: Default::default(),
-                    open_files: Vec::new(),
-                    open_records: Vec::new(),
-                    lent: None,
-                    refused: false,
-                };
-                self.watches
-                    .iter()
-                    .map(|w| {
-                        let names = script::text::Names {
-                            db: host.db,
-                            scripts: &e.scripts,
-                        };
-                        match names.compile_typed(w) {
-                            Ok(c) => e.evaluate(&mut host, &c).map_or_else(
-                                |code| format!("{} {code}", tr("Error")),
-                                |v| v.to_text(),
-                            ),
-                            Err(err) => i18n::calc_error(&err),
-                        }
-                    })
-                    .collect()
-            }
-            _ => Vec::new(),
-        };
+        // The expressions are the user's, kept across restarts.
+        if self.watched.is_none() && self.watches.is_empty() {
+            let kept = prefs::get().value(WATCHES).to_string();
+            self.watches = (kept.split(WATCH_END).filter(|w| !w.is_empty()))
+                .map(String::from)
+                .collect();
+        }
+        let had = self.watches.clone();
+        let refresh = egui::Id::NULL.with("dv_refresh");
+        if ctx.data_mut(|d| d.remove_temp::<bool>(refresh)).is_some() {
+            self.watched = None;
+        }
+        self.watch_values();
+        let values = self.watched.as_ref().map_or(Vec::new(), |w| w.1.clone());
         use crate::chrome::rgb;
         use crate::debugger::t;
         use wpf::{INK, ROW_INK, at};
@@ -2293,9 +2426,14 @@ impl App {
             &mut open,
             |ui| {
                 let o = wpf::origin(ui);
+                // Anchored to the client area's right and bottom edges.
+                let (dw, dh) = (
+                    ui.max_rect().width() - 367.0,
+                    ui.max_rect().height() - 268.0,
+                );
                 let names = [t("Current"), t("Watch")];
                 let tab = usize::from(!self.debugger.current_tab);
-                let page = at(o, [11.0, 61.0, 347.0, 228.0]);
+                let page = at(o, [11.0, 61.0, 347.0 + dw, 228.0 + dh]);
                 wpf::tab_captions(ui, o, 13.0, 41.0, &names, tab);
                 if let Some(i) = wpf::tabs(ui, o, 13.0, 41.0, &names, tab, page) {
                     self.debugger.current_tab = i == 0;
@@ -2303,13 +2441,15 @@ impl App {
                 if self.debugger.current_tab {
                     let mut child =
                         ui.new_child(egui::UiBuilder::new().max_rect(page.shrink(12.0)));
-                    self.data_viewer_current(&mut child);
+                    egui::ScrollArea::vertical()
+                        .id_salt("dv_current_rows")
+                        .show(&mut child, |ui| self.data_viewer_current(ui));
                     return;
                 }
                 // ponytail: no authentication, so the padlock stays greyed.
                 wpf::tool_button(
                     ui,
-                    at(o, [324.0, 69.0, 21.0, 22.0]),
+                    at(o, [324.0 + dw, 69.0, 21.0, 22.0]),
                     t("Authenticate"),
                     false,
                     [rgb(0xE3E3E3), rgb(0xADB2B5)],
@@ -2330,40 +2470,60 @@ impl App {
                     intro
                 };
                 wpf::para_lines(ui, at(o, [24.0, 70.0, 295.0, 34.0]), intro, shown);
-                wpf::list_box(ui, at(o, [24.0, 105.0, 321.0, 145.0]), rgb(0xB7D9ED));
+                let frame = at(o, [24.0, 105.0, 321.0 + dw, 145.0 + dh]);
+                wpf::list_box(ui, frame, rgb(0xB7D9ED));
                 wpf::text(ui, o, 30.0, 109.0, t("Expression"), INK);
                 wpf::text(ui, o, 120.0, 109.0, t("Value"), INK);
-                let list = at(o, [25.0, 126.0, 319.0, 123.0]);
-                let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(list));
-                rows.set_clip_rect(list);
-                // ponytail: six rows show, no scroll bar; add one past six.
-                for (i, w) in self.watches.iter().enumerate() {
-                    let y = 127.0 + 21.0 * i as f32;
-                    let row = at(o, [26.0, y, 300.0, 20.0]);
-                    if wpf::row(&rows, row, ("dv_row", i)).clicked() {
-                        sel = Some(i);
+                let list = at(o, [25.0, 126.0, 319.0 + dw, 123.0 + dh]);
+                let mut moved = None;
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
+                let area = egui::ScrollArea::vertical()
+                    .id_salt("dv_rows")
+                    .auto_shrink(false);
+                area.show(&mut child, |rows| {
+                    let high = 1.0 + 21.0 * self.watches.len() as f32;
+                    let size = egui::vec2(300.0, high);
+                    let (all, _) = rows.allocate_exact_size(size, egui::Sense::hover());
+                    // The rows' places are given from `o` as if not scrolled.
+                    let o = all.min - egui::vec2(25.0, 126.0);
+                    for (i, w) in self.watches.iter().enumerate() {
+                        let y = 127.0 + 21.0 * i as f32;
+                        let row = at(o, [26.0, y, 300.0 + dw, 20.0]);
+                        if wpf::row(rows, row, ("dv_row", i)).clicked() {
+                            sel = Some(i);
+                        }
+                        if sel == Some(i) {
+                            rows.painter().rect_filled(row, 0.0, rgb(0xCBE8F6));
+                        }
+                        let grip = at(o, [30.0, y + 2.0, 16.0, 16.0]);
+                        wpf::handle(rows, grip, INK);
+                        // Dragged: the row goes where the handle is let go.
+                        let id = rows.scope_id().with(("dv_handle", i));
+                        let r = rows.interact(grip, id, egui::Sense::drag());
+                        if let Some(p) = r.interact_pointer_pos().filter(|_| r.drag_stopped()) {
+                            let to = ((p.y - all.top()) / 21.0).max(0.0) as usize;
+                            moved = Some((i, to.min(self.watches.len() - 1)));
+                        }
+                        let r = at(o, [48.0, y + 2.0, 0.0, 15.0]);
+                        wpf::column_cell(rows, r, 68.0, t("Expression"), w, ROW_INK);
+                        // FileMaker shows paragraph returns as the pilcrow.
+                        let v = values
+                            .get(i)
+                            .map_or(String::new(), |v| v.replace('\r', "\u{b6}"));
+                        let r = at(o, [126.0, y + 2.0, 0.0, 15.0]);
+                        wpf::column_cell(rows, r, 180.0 + dw, t("Value"), &v, ROW_INK);
                     }
-                    if sel == Some(i) {
-                        rows.painter().rect_filled(row, 0.0, rgb(0xCBE8F6));
-                    }
-                    wpf::handle(&rows, at(o, [30.0, y + 2.0, 16.0, 16.0]), INK);
-                    let r = at(o, [48.0, y + 2.0, 0.0, 15.0]);
-                    wpf::column_cell(&rows, r, 68.0, t("Expression"), w, ROW_INK);
-                    // FileMaker shows paragraph returns as the pilcrow.
-                    let v = values
-                        .get(i)
-                        .map_or(String::new(), |v| v.replace('\r', "\u{b6}"));
-                    let r = at(o, [126.0, y + 2.0, 0.0, 15.0]);
-                    wpf::column_cell(&rows, r, 180.0, t("Value"), &v, ROW_INK);
+                });
+                if let Some((i, to)) = moved {
+                    let w = self.watches.remove(i);
+                    self.watches.insert(to, w);
+                    sel = Some(to);
                 }
-                // Values are evaluated each frame: nothing to refresh.
-                wpf::button(
-                    ui,
-                    at(o, [24.0, 256.0, 115.0, 22.0]),
-                    t("Refresh Values"),
-                    true,
-                    false,
-                );
+                let r = at(o, [24.0, 256.0 + dh, 115.0, 22.0]);
+                if wpf::button(ui, r, t("Refresh Values"), true, false).clicked() {
+                    ui.data_mut(|d| d.insert_temp(refresh, true));
+                    ui.ctx().request_repaint();
+                }
                 let face = [rgb(0xDDDDDD), rgb(0x707070)];
                 for (x, k, name) in [
                     (247.0, '+', t("Add Expression")),
@@ -2372,7 +2532,7 @@ impl App {
                     (324.0, 'x', t("Delete Expression")),
                 ] {
                     let on = k == '+' || sel.is_some();
-                    let r = at(o, [x, 256.0, 21.0, 22.0]);
+                    let r = at(o, [x + dw, 256.0 + dh, 21.0, 22.0]);
                     let icon = |p: &egui::Painter, r: egui::Rect, ink: egui::Color32| {
                         let ink = if k == '+' { rgb(0x2FA84F) } else { ink };
                         let c = r.center();
@@ -2452,6 +2612,14 @@ impl App {
                     }
                 }
             }
+        }
+        if self.watches != had {
+            let mut p = prefs::get();
+            p.extra.insert(
+                WATCHES.into(),
+                self.watches.join(WATCH_END).replace(['\r', '\n'], " "),
+            );
+            prefs::set(p);
         }
         ctx.data_mut(|d| {
             match sel {
@@ -2694,6 +2862,55 @@ impl App {
         self.fire(event::MODE_ENTER);
     }
 
+    /// The requests of Find mode, the one being edited included.
+    pub(crate) fn typed_requests(&self) -> Vec<engine::Request> {
+        let mut all = self.requests.clone();
+        let cur = (self.request.clone(), self.omit);
+        match all.get_mut(self.req) {
+            Some(r) => *r = cur,
+            None => all.push(cur),
+        }
+        all.into_iter()
+            .map(|(c, omit)| engine::Request {
+                criteria: c
+                    .into_iter()
+                    .filter(|(_, v)| !v.trim().is_empty())
+                    .collect(),
+                omit,
+            })
+            .collect()
+    }
+
+    /// The find form shows `reqs`, request `at` being edited; as it is
+    /// when it shows them already (Revert Request goes back to what it was).
+    fn show_requests(&mut self, reqs: &[engine::Request], at: usize) {
+        let plain = |r: &engine::Request| (r.criteria.clone(), r.omit);
+        if self.req == at
+            && self
+                .typed_requests()
+                .iter()
+                .map(plain)
+                .eq(reqs.iter().map(plain))
+        {
+            return;
+        }
+        self.requests = reqs
+            .iter()
+            .map(|r| (r.criteria.iter().cloned().collect(), r.omit))
+            .collect();
+        self.req = at.min(reqs.len().saturating_sub(1));
+        (self.request, self.omit) = self.requests.get(self.req).cloned().unwrap_or_default();
+        self.mark_request();
+    }
+
+    /// Find mode was left without a find: Modify Last Find and Save
+    /// Current Find go on with the last one performed in this window.
+    pub(crate) fn drop_requests(&mut self) {
+        let last = std::mem::take(&mut self.win.last_find);
+        self.show_requests(&last, 0);
+        self.win.last_find = last;
+    }
+
     /// Stores the edited request and switches to request `i` (a new one past the end).
     fn switch_request(&mut self, i: usize) {
         let cur = (std::mem::take(&mut self.request), self.omit);
@@ -2741,6 +2958,14 @@ impl App {
         let mut pos = pos;
         let _ = engine::omit(self.found(o), &mut pos, 1);
         self.current.insert(o, pos);
+        self.unsort_empty(o);
+    }
+
+    /// FND-05 §2.2 (O23): an emptied found set is unsorted, as a script's.
+    pub(crate) fn unsort_empty(&mut self, o: Occ) {
+        if self.found(o).is_empty() {
+            self.sorted.remove(&o);
+        }
     }
 
     /// Records › Show Omitted Only: swaps the found set with its complement.
@@ -2782,6 +3007,9 @@ impl App {
         // LAY-D6 R30: the front panels stay in front.
         ds.fronts.clone_from(&self.tabs);
         self.designer = Some(ds);
+        if self.mode() == Mode::Find {
+            self.drop_requests();
+        }
         self.mode = Some(Mode::Layout);
     }
 
@@ -4066,6 +4294,7 @@ impl App {
                                         }
                                     });
                                     self.m8.portal_row = Some((pto, ptable, id, o.id));
+                                    self.m8.entered_row = None;
                                     // A master-detail row makes its record the current one.
                                     if pto == layout_to {
                                         clicked_row = found.iter().position(|&x| Some(x) == rr);
@@ -4425,6 +4654,7 @@ impl App {
         );
         ctx.data_mut(|x| x.insert_temp(silent, on));
         let Some(i) = hit else { return };
+        ctx.data_mut(|x| x.remove_temp::<bool>(silent));
         ds.ask = None;
         if i > 1 {
             return;
@@ -4723,11 +4953,63 @@ struct AppHost<'a> {
     /// whether a step that commits it was refused by its validation.
     lent: Option<(u32, u32)>,
     refused: bool,
+    /// The run copied a text: whether the system clipboard has it already.
+    copied: Option<bool>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tests' system clipboard text; `None`: it cannot be read.
+    pub(crate) static TEST_CLIPBOARD: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// The system clipboard's text, its lines ended as in a value (empty: it
+/// has none); `None` where it cannot be read now.
+// ponytail: Windows only; elsewhere egui gives the text to a paste key
+// alone, and reading it needs another crate.
+fn os_clipboard() -> Option<String> {
+    #[cfg(test)]
+    let text = TEST_CLIPBOARD.with(|c| c.borrow().clone());
+    #[cfg(all(windows, not(test)))]
+    let text = clipboard_win::Clipboard::new_attempts(10)
+        .ok()
+        .map(|_open| {
+            let mut b = Vec::new();
+            let _ = clipboard_win::raw::get_string(&mut b);
+            String::from_utf8(b).unwrap_or_default()
+        });
+    #[cfg(not(any(windows, test)))]
+    let text = None::<String>;
+    text.map(|t| t.replace("\r\n", "\r").replace('\n', "\r"))
+}
+
+/// Puts `text` on the system clipboard now; false where it is egui's to do.
+fn set_os_clipboard(text: &str) -> bool {
+    #[cfg(test)]
+    return TEST_CLIPBOARD.with(|c| {
+        let mut c = c.borrow_mut();
+        c.as_mut().map(|c| *c = text.into()).is_some()
+    });
+    #[cfg(all(windows, not(test)))]
+    return clipboard_win::set_clipboard_string(text).is_ok();
+    #[cfg(not(any(windows, test)))]
+    {
+        let _ = text;
+        false
+    }
 }
 
 impl script::Host for AppHost<'_> {
     fn db(&mut self) -> &mut Database {
         self.db
+    }
+    /// SCR-12 §2.3: the system clipboard; the engine's own text where it
+    /// cannot be read.
+    fn clipboard(&mut self) -> Option<String> {
+        os_clipboard()
+    }
+    fn set_clipboard(&mut self, text: String) {
+        self.copied = Some(set_os_clipboard(&text));
     }
     fn save_external(&mut self) -> Result<(), (u32, String)> {
         let r = self.external.save(self.db, &self.open_files, None);
@@ -5095,11 +5377,10 @@ fn draw_object(
     let field = field as u32;
     let def = doc.db.table(t).and_then(|x| x.field(field));
     let reps = def.map_or(1, engine::repetitions);
-    // ponytail: the object's last repetition shown is not decoded: from its
-    // first one, as many of the field's repetitions as fit in its bounds.
+    // As many of the field's repetitions as the object shows (field 8.3).
     let first = (first as u32).clamp(1, reps);
-    let fit = (r.height() / (lk.font().size + 8.0)).floor().max(1.0) as u32;
-    let shown = (reps - first + 1).min(fit);
+    let shown = u32::try_from(o.repetitions).unwrap_or(reps);
+    let shown = shown.clamp(1, reps - first + 1);
     let h = r.height() / shown as f32;
     for rep in first..first + shown {
         let top = r.top() + (rep - first) as f32 * h;
@@ -5968,6 +6249,7 @@ fn draw_field(
                     .inner
                 {
                     *s = v;
+                    events.push((o.id, event::OBJECT_MODIFY));
                 }
             } else if let (2, Some(vl)) = (o.display, o.value_list) {
                 // LAY-15 §2.7: a pop-up menu stays one too.
@@ -5987,13 +6269,18 @@ fn draw_field(
                 let arrow = o.field_flags & ff::ARROW != 0;
                 let at = (id, inner, arrow, open);
                 let (_, pick) = controls::pop_up(ui, lk, at, (&list, s), &more);
-                match pick {
-                    Some(controls::Pick::Value(v)) => *s = v,
-                    Some(controls::Pick::Ask(a)) => ask(ui.ctx(), id, a, s),
-                    None => {}
-                }
-                if let Some(v) = controls::dialog(ui.ctx(), id, controls::Ask::Other, "") {
+                let picked = match pick {
+                    Some(controls::Pick::Value(v)) => Some(v),
+                    Some(controls::Pick::Ask(a)) => {
+                        ask(ui.ctx(), id, a, s);
+                        None
+                    }
+                    None => None,
+                };
+                let other = controls::dialog(ui.ctx(), id, controls::Ask::Other, "");
+                if let Some(v) = other.or(picked) {
                     *s = v;
+                    events.push((o.id, event::OBJECT_MODIFY));
                 }
             } else {
                 // A drop-down list: typed in, or picked from its list.
@@ -6021,6 +6308,19 @@ fn draw_field(
                 if e.gained_focus() && select_all {
                     select_all_text(ui.ctx(), id, shown.chars().count());
                 }
+                // SCR-04 §2.3: the object triggers set for Find mode, as
+                // Browse mode's below.
+                let was = id.with("before");
+                if take_find_focus(ui.ctx(), o.id) {
+                    e.request_focus();
+                }
+                if e.gained_focus() {
+                    ui.data_mut(|d| d.insert_temp(was, shown.clone()));
+                    events.push((o.id, event::OBJECT_ENTER));
+                }
+                if e.changed() && entry != FieldEntry::Selectable {
+                    events.push((o.id, event::OBJECT_MODIFY));
+                }
                 menus::context::after_editor(ui, &e, before);
                 if let Some(((list, auto), more)) = &list {
                     let editable = entry != FieldEntry::Selectable;
@@ -6046,6 +6346,7 @@ fn draw_field(
                             if editable {
                                 set_cursor(ui.ctx(), id, v.chars().count());
                                 *s = v;
+                                events.push((o.id, event::OBJECT_MODIFY));
                             }
                             controls::leave(ui.ctx(), id);
                         }
@@ -6059,9 +6360,6 @@ fn draw_field(
                 };
                 let info = menus::context::object_field(&doc.db, o, plain);
                 menus::context::offer_field(&e, focus, plain, info.as_ref(), lk.font().size);
-                if take_find_focus(ui.ctx(), o.id) {
-                    e.request_focus();
-                }
                 if e.has_focus() {
                     toolbar::set_focus(
                         ui.ctx(),
@@ -6072,6 +6370,22 @@ fn draw_field(
                         },
                     );
                     note_focus(ui.ctx(), id, o, rep, (None, None));
+                }
+                let left = (e.lost_focus())
+                    .then(|| ui.data_mut(|d| d.remove_temp::<String>(was)))
+                    .flatten();
+                if let Some(was) = left {
+                    let row = c.left_row();
+                    if was != *s {
+                        let v = egui::Id::NULL.with(("bc_validate", o.id));
+                        let m = modified_id((t, usize::MAX, field));
+                        ui.data_mut(|d| d.insert_temp(v, (id, m, row)));
+                        events.push((o.id, event::OBJECT_VALIDATE));
+                        events.push((o.id, event::OBJECT_SAVE));
+                    }
+                    let x = egui::Id::NULL.with(("bc_exit", o.id));
+                    ui.data_mut(|d| d.insert_temp(x, (id, row)));
+                    events.push((o.id, event::OBJECT_EXIT));
                 }
             }
         }
@@ -6695,23 +7009,10 @@ fn draw_field(
                     tb.set_styled(rec, key, st);
                 }
                 // A global's value is the table's: the record is neither
-                // opened nor stamped (REC-02 §2.2).
-                if global {
-                    ui.data_mut(|d| d.insert_temp(global_typed_id(), true));
-                    // REC-02 v1.1 §2.2, v1.2 J07–J09: relationships keep the
-                    // value from before the typing (or paste) until the
-                    // field is exited.
-                    if let (Some(tb), Some(v)) =
-                        (doc.db.tables.iter_mut().find(|x| x.id == t), start.clone())
-                    {
-                        tb.held_globals.entry(key).or_insert(v);
-                    }
-                } else {
+                // opened nor stamped (REC-02 §2.2; [`commit_field`]).
+                if !global {
                     doc.db.touch(t, rec);
                 }
-            }
-            if left && let Some(tb) = doc.db.tables.iter_mut().find(|x| x.id == t) {
-                tb.held_globals.remove(&key);
             }
             let state = (changed, left, read, refusing);
             let edit = (edit_id, edit_before, start, sys_loc.as_ref());
@@ -6918,7 +7219,9 @@ pub(crate) fn modified_id(at: (u32, usize, u32)) -> egui::Id {
 }
 
 /// The value `at` (table, record, key) is changed in place, to be set when
-/// its field is left ([`commit_field`]); `was`: its text before.
+/// its field is left ([`commit_field`]); `was`: its text before. REC-02
+/// v1.1 §2.2, v1.2 J07–J09: relationships keep a global's value from before
+/// the typing (or paste) until the field is exited.
 pub(crate) fn note_modified(
     ctx: &egui::Context,
     db: &mut Database,
@@ -6931,6 +7234,12 @@ pub(crate) fn note_modified(
         d.insert_temp(key, true);
         first
     });
+    let (t, _, f) = at;
+    if let Some(tb) = db.tables.iter_mut().find(|x| x.id == t)
+        && tb.is_global(f)
+    {
+        tb.held_globals.entry(f).or_insert_with(|| was.clone());
+    }
     db.typing(at, was, first);
 }
 
@@ -6954,7 +7263,12 @@ fn commit_field(
         // The field could be modified before; a global opens no record.
         if db.table(t).is_some_and(|x| !x.is_global(field)) {
             db.hold(t, rec);
+        } else {
+            ctx.data_mut(|d| d.insert_temp(global_typed_id(), true));
         }
+    }
+    if left && let Some(tb) = db.tables.iter_mut().find(|x| x.id == t) {
+        tb.held_globals.remove(&field);
     }
     if !left
         || !ctx
@@ -7258,19 +7572,8 @@ impl App {
         if let Some(d) = self.doc.as_ref() {
             self.workspace.ui(&ctx, d);
         }
-        // REC-07 §2.1 (X14): a script with unbalanced or nested transaction
-        // blocks is not saved; the workspace stays open.
-        let refused = self.workspace.save.then(|| {
-            self.workspace
-                .scripts
-                .iter()
-                .find_map(|s| script::check_transaction_blocks(&s.steps).err())
-        });
-        if let Some(Some(msg)) = refused {
-            self.workspace.save = false;
-            self.workspace.open = true;
-            self.workspace.run = None;
-            self.messages.push((String::new(), msg.to_string()));
+        if self.workspace.save {
+            self.refused_scripts();
         }
         if std::mem::take(&mut self.workspace.save)
             && let Some(e) = self.engine.as_mut()
@@ -7416,83 +7719,19 @@ impl App {
 
     /// Keyboard shortcuts of a window (FileMaker 26 on Windows).
     fn window_keys(&mut self, ctx: &egui::Context) {
-        use egui::{Key, Modifiers as M};
         // SCH-08 v1.6 §2.10: a custom menu item's own shortcut first. Then
-        // Layout mode's: Ctrl+Alt+K before Ctrl+K, as `consume_key` takes
-        // Ctrl+K with more keys held too.
+        // Layout mode's.
         if self.custom_menu_keys(ctx) || self.layout_menu_keys(ctx) {
             return;
         }
-        let key = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         self.drop_refused_keys(ctx);
         self.drop_unoffered_keys(ctx);
-        if self.engine.is_some() && key(M::COMMAND | M::SHIFT, Key::S) {
-            self.open_workspace();
-            focus_tool_window(ctx, workspace::KEY);
-        }
-        // File › Manage › Database… (before Ctrl+D takes it).
-        if self.doc.as_ref().is_some_and(|d| d.db.full_access())
-            && key(M::COMMAND | M::SHIFT, Key::D)
-        {
-            self.open_manage_database();
-        }
-        // File › Manage › Layouts… (APP-01 v1.1).
-        if self.doc.as_ref().is_some_and(|d| d.db.full_access()) && key(M::COMMAND | M::ALT, Key::T)
-        {
-            self.open_manage_layouts(ctx);
-        }
-        // File › Hosts › Show Hosts…, Favorites › Show Favorites…, Quick
-        // Open… (APP-01).
-        if key(M::COMMAND | M::SHIFT, Key::O) {
-            self.remote_command(remote_ui::RemoteCommand::Open);
-        }
-        if key(M::COMMAND | M::ALT, Key::O) {
-            self.launch.tab = Some(launch::Tab::Favorites);
-            self.launch.open = self.doc.is_some();
-        }
-        if key(M::COMMAND, Key::K) {
-            self.launch.tab = Some(launch::Tab::Recent);
-            self.launch.open = self.doc.is_some();
-        }
-        if key(M::COMMAND, Key::O) {
-            self.open_dialog(ctx);
-        }
-        if key(M::COMMAND, Key::Q) {
-            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
-        }
-        if self.doc.is_none() {
+        if self.menu_keys(ctx) || self.doc.is_none() {
             return;
         }
-        // File › Print… (APP-01), in every mode.
-        if self.doc.as_ref().is_some_and(|d| d.db.can_print()) && ctrl_only(ctx, Key::P) {
-            self.steps_ui.print_dialog = Some(Default::default());
-        }
-        if key(M::COMMAND, Key::W) {
-            self.close_window();
-            return;
-        }
-        if ctrl_only(ctx, Key::L) {
-            if self.mode() == Mode::Layout {
-                self.leave_layout(design::Then::Exit);
-            } else {
-                self.enter_layout();
-            }
-        }
-        // Shift and Alt combinations first: Ctrl+F would take Ctrl+Shift+F.
         self.edit_keys(ctx);
-        self.record_keys(ctx);
         if self.mode() != Mode::Layout {
             self.mode_keys(ctx);
-        } else if self.active.is_none() && ctx.input(|i| !i.modifiers.alt && !i.modifiers.shift) {
-            // APP-01 §2.3: the other modes straight from Layout mode (Ctrl
-            // alone: Ctrl+Alt+F is Arrange › Bring to Front).
-            if key(M::COMMAND, Key::B) {
-                self.leave_layout(design::Then::Exit);
-            } else if key(M::COMMAND, Key::F) {
-                self.leave_layout(design::Then::Find);
-            } else if key(M::COMMAND, Key::U) {
-                self.leave_layout(design::Then::Preview);
-            }
         }
     }
 
@@ -7526,16 +7765,41 @@ impl App {
         if self.doc.is_some() && self.mode() != Mode::Layout {
             self.layout_size(ui.max_rect().size());
         }
+        // In every mode (the content's size is known once it is drawn).
+        let (screen, m) = ctx.input(|i| (i.viewport().monitor_size, i.modifiers));
+        self.seen.screen = screen.map(|s| (s.x as f64, s.y as f64));
+        self.seen.scale = Some(ctx.pixels_per_point() as f64);
+        // Shift 1, Ctrl 4, Alt/Option 8, Command 16 (egui does not report
+        // Caps Lock, 2).
+        self.seen.modifier_keys = Some(
+            m.shift as u32 | (m.ctrl as u32) << 2 | (m.alt as u32) << 3 | (m.mac_cmd as u32) << 4,
+        );
         // SCR-16 v1.2 §2.4: a Card has neither menu bar nor toolbar.
         let card = self.win.style() == fmstore::windows::STYLE_CARD;
         let above = !card && self.menus_above();
         if above {
             self.menu_bar(ui);
         }
-        self.edits.menu_bar = (!card && !above).then(|| {
+        // SCR-12: nor a window whose menu bar a script hid (a Mac's stays).
+        // 🔸 It stays where the user has no other way on: Layout mode, a
+        // hidden window's place, no file, phone mode's one button.
+        let hidden = !above
+            && !self.win.menubar
+            && !self.phone
+            && self.doc.is_some()
+            && self.mode() != Mode::Layout
+            && !self.is_hidden_front();
+        self.edits.menu_bar = (!card && !above && !hidden).then(|| {
             let bar = egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
             bar.response.rect
         });
+        if hidden {
+            // Its shortcuts still work.
+            self.track_active_field(&ctx);
+            let _ = self.menu_bar_model(&ctx);
+            self.copy_dialog(&ctx);
+            self.customize_toolbar(&ctx);
+        }
         // APP-13 §2.1 (W05): a hidden window shows as the empty
         // application window, with its menus (Show Window).
         if self.doc.is_some() && self.is_hidden_front() {
@@ -7654,7 +7918,6 @@ impl App {
             chrome::region(ui, ui.max_rect(), toolbar::tx("Content"));
             let content = ui.max_rect().size();
             self.wins.chrome = Some(full - content);
-            let (screen, m) = ui.input(|i| (i.viewport().monitor_size, i.modifiers));
             self.focus_seen = app_focus(ui.ctx());
             // CAL-21, CAL-34: layout calculations see this window.
             let front = self.script_window().map(|mut w| {
@@ -7665,20 +7928,7 @@ impl App {
             if let (Some(f), Some(d)) = (front, self.doc.as_mut()) {
                 d.db.windows.front = f;
             }
-            self.seen = script::HostInfo {
-                content: Some((content.x as f64, content.y as f64)),
-                screen: screen.map(|s| (s.x as f64, s.y as f64)),
-                scale: Some(ui.ctx().pixels_per_point() as f64),
-                // Shift 1, Ctrl 4, Alt/Option 8, Command 16 (egui does
-                // not report Caps Lock, 2).
-                modifier_keys: Some(
-                    m.shift as u32
-                        | (m.ctrl as u32) << 2
-                        | (m.alt as u32) << 3
-                        | (m.mac_cmd as u32) << 4,
-                ),
-                ..Default::default()
-            };
+            self.seen.content = Some((content.x as f64, content.y as f64));
             if let Some(e) = &self.error {
                 ui.colored_label(Color32::RED, e);
             }
@@ -7816,22 +8066,6 @@ fn icon() -> Option<std::sync::Arc<egui::IconData>> {
     .clone()
 }
 
-/// Takes a press of Ctrl+`k` (⌘ on a Mac) without Shift or Alt.
-/// `consume_key` takes it with them too: Ctrl+Shift+P is Plain Text,
-/// Ctrl+Shift+L Align Left.
-fn ctrl_only(ctx: &egui::Context, k: egui::Key) -> bool {
-    use egui::{Event, Modifiers as M};
-    let other = |e: &Event| {
-        !matches!(e, Event::Key { key, pressed: true, modifiers, .. }
-            if *key == k && modifiers.matches_exact(M::COMMAND))
-    };
-    ctx.input_mut(|i| {
-        let all = i.events.len();
-        i.events.retain(other);
-        i.events.len() < all
-    })
-}
-
 /// Brings an open tool window's OS window to the front.
 fn focus_tool_window(ctx: &egui::Context, key: &'static str) {
     if !ctx.embed_viewports() {
@@ -7861,8 +8095,58 @@ fn take_find_focus(ctx: &egui::Context, o: u64) -> bool {
 /// Preferences key of VIS-58's check box: layout changes saved unasked.
 const SAVE_LAYOUTS_SILENTLY: &str = "save_layouts_silently";
 
+/// How long a write that failed waits, when nothing changes meanwhile.
+const WRITE_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Viewport / window key of the Data Viewer.
 const DATA_VIEWER: &str = "data_viewer";
+/// The Data Viewer's expressions in the settings file, and what parts them.
+const WATCHES: &str = "watches";
+const WATCH_END: &str = "\u{1f}";
+
+/// What the Data Viewer shows for `src` (CAL-01 §2.6, CAL-04 §3.3): a
+/// refused formula blank, but a missing table's or field's text; that text
+/// too for a result with error 102 or 106 anywhere in it; a number in the
+/// active formats.
+fn watch_value(e: &mut script::Engine, host: &mut AppHost<'_>, src: &str) -> String {
+    let compile = |e: &script::Engine, host: &AppHost<'_>, src: &str| {
+        let names = script::text::Names {
+            db: host.db,
+            scripts: &e.scripts,
+        };
+        names.compile_typed(src)
+    };
+    let c = match compile(e, host, src) {
+        Ok(c) => c,
+        Err(err) => {
+            let why = fmstore::english::english(&err.message);
+            return match why.as_str() {
+                "The specified table cannot be found." => tr("<Table Missing>"),
+                "The specified field cannot be found." => tr("<Field Missing>"),
+                _ => "",
+            }
+            .into();
+        }
+    };
+    let v = match e.evaluate(host, &c) {
+        Ok(v) => host.db.typed_text(&v),
+        Err(_) => "?".into(),
+    };
+    // ponytail: the engine gives no error code with a value, so the formula
+    // is read once more for it, the variables it sets put back.
+    let globals = e.session.globals.clone();
+    let code = compile(e, host, &format!("EvaluationError (\n{src}\n)"))
+        .ok()
+        .and_then(|c| e.evaluate(host, &c).ok())
+        .map(|v| v.to_text());
+    e.take_globals(host.db);
+    e.session.globals = globals;
+    match code.as_deref() {
+        Some("102") => tr("<Field Missing>").into(),
+        Some("106") => tr("<Table Missing>").into(),
+        _ => v,
+    }
+}
 
 fn creator(app: App) -> eframe::AppCreator<'static> {
     Box::new(|cc| {
