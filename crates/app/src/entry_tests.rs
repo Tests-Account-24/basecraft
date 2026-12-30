@@ -244,7 +244,7 @@ fn sort_with(h: &mut Harness<'_, App>, field: &str, check: Option<&'static str>)
 }
 
 /// A menu item: its menu, then the item whose label starts with `item`.
-fn menu(h: &mut Harness<'_, App>, top: &str, item: &str) {
+pub(crate) fn menu(h: &mut Harness<'_, App>, top: &str, item: &str) {
     h.get_by_label(top).click();
     h.run_steps(2);
     h.get_by_label_contains(item).click();

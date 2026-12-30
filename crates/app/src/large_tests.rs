@@ -746,6 +746,20 @@ fn a_concealed_field_does_not_tell_its_length() {
     }
 }
 
+/// The names of the rows, and a table's heading, that are drawn whole.
+fn whole(h: &Harness<'_, App>) -> Vec<String> {
+    let ours = |t: &str| t.starts_with('r') || t == "Name";
+    let texts = h.output().shapes.iter().filter_map(|c| match &c.shape {
+        egui::Shape::Text(t) if ours(t.galley.text()) => {
+            let r = c.shape.visual_bounding_rect();
+            let all = c.clip_rect.expand(0.5).contains_rect(r);
+            all.then(|| t.galley.text().to_string())
+        }
+        _ => None,
+    });
+    texts.collect()
+}
+
 /// List and Table view bring the record made current into sight, whole,
 /// between the header and the footer that stay over a list's rows, at any
 /// zoom. They stay where the user scrolls, on a click in a row partly in
@@ -787,19 +801,6 @@ fn the_current_record_comes_into_sight() {
         app.win.zoom = zoom;
         let mut h = shown_as(app, view);
         h.run_steps(4);
-        // The rows, and a table's heading, whose text is drawn whole.
-        let ours = |t: &str| t.starts_with('r') || t == "Name";
-        let whole = |h: &Harness<'_, App>| -> Vec<String> {
-            let texts = h.output().shapes.iter().filter_map(|c| match &c.shape {
-                egui::Shape::Text(t) if ours(t.galley.text()) => {
-                    let r = c.shape.visual_bounding_rect();
-                    let all = c.clip_rect.expand(0.5).contains_rect(r);
-                    all.then(|| t.galley.text().to_string())
-                }
-                _ => None,
-            });
-            texts.collect()
-        };
         let has = |h: &Harness<'_, App>, n: usize| whole(h).contains(&format!("r{n}"));
         let case = format!("{view:?} {zoom} %");
         assert!(has(&h, 0) && !has(&h, 150), "{case}: {:?}", whole(&h));
@@ -840,6 +841,59 @@ fn the_current_record_comes_into_sight() {
         h.run_steps(4);
         assert!(has(&h, 0) && !has(&h, 150), "{case}: {:?}", whole(&h));
     }
+}
+
+/// Back from Form view, another mode or another layout, List and Table
+/// view have the current record in sight, even one the user had scrolled
+/// away from (FileMaker 26).
+#[test]
+fn the_current_record_comes_back_into_sight() {
+    let mut lost = Vec::new();
+    for (view, again) in [(View::List, "View as List"), (View::Table, "View as Table")] {
+        let away = [
+            "View as Form",
+            "Find Mode",
+            "Layout Mode",
+            "Preview Mode",
+            "",
+        ];
+        for (to, scrolled) in away.iter().flat_map(|to| [(*to, false), (*to, true)]) {
+            let (mut app, i) = big(200, 0);
+            place(&mut app, (i.big.1, i.name), 0.0);
+            let home = app.layout;
+            let layouts = &mut app.doc.as_mut().unwrap().layouts;
+            let mut other = layouts[home].clone();
+            other.id += 1000;
+            layouts.push(other);
+            let last = layouts.len() - 1;
+            let mut h = shown_as(app, view);
+            h.run_steps(4);
+            h.state_mut().go_to(150);
+            h.run_steps(4);
+            for _ in 0..if scrolled { 6 } else { 0 } {
+                crate::entry_tests::wheel(&mut h, egui::pos2(300.0, 400.0), 900.0);
+            }
+            let has = |h: &Harness<'_, App>| whole(h).iter().any(|t| t == "r150");
+            assert_eq!(has(&h), !scrolled, "{view:?}: {:?}", whole(&h));
+            if to.is_empty() {
+                h.state_mut().go_to_layout(last);
+                h.run_steps(4);
+                h.state_mut().go_to_layout(home);
+            } else {
+                crate::entry_tests::menu(&mut h, tr("View"), tr(to));
+                let back = [again, "Browse Mode"][usize::from(to != "View as Form")];
+                crate::entry_tests::menu(&mut h, tr("View"), tr(back));
+            }
+            h.run_steps(4);
+            assert_eq!((h.state().view, h.state().mode()), (view, Mode::Browse));
+            if !has(&h) {
+                lost.push(format!(
+                    "{view:?}, {to:?}, scrolled away before: {scrolled}"
+                ));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
 }
 
 /// Enter Preview Mode counts the pages Preview shows: in Table view the
