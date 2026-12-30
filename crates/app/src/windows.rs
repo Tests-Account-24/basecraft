@@ -304,7 +304,10 @@ impl App {
     pub fn apply_window(&mut self, window: script::Window) {
         self.view = window.view;
         self.win = window.clone();
+        // Its front panels are already back with its extras.
+        let tabs = std::mem::take(&mut self.tabs);
         self.show_layout_id(window.layout);
+        self.tabs = tabs;
         self.mode = Some(match window.mode {
             script::Mode::Find => Mode::Find,
             script::Mode::Preview => Mode::Preview,
@@ -458,7 +461,10 @@ impl App {
         let (Some(front), Some(d)) = (self.whole_window(), self.doc.as_ref()) else {
             return;
         };
-        let fresh = design::Designer::new(d, self.layout);
+        let mut fresh = design::Designer::new(d, self.layout);
+        if let Some(ds) = &self.designer {
+            fresh.fronts.clone_from(&ds.fronts);
+        }
         let Some(e) = self.engine.as_mut() else {
             return;
         };

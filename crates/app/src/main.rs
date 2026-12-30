@@ -1709,6 +1709,7 @@ impl App {
                 ds.apply(d);
             }
             self.edits.layout = Some(ds.into_history());
+            self.tabs.clear();
         }
         if mode == Mode::Find && window.mode == script::Mode::Find {
             // Requests built by the script show in the find form.
@@ -2484,6 +2485,7 @@ impl App {
     /// with no name, no table and no object stands for it at the end.
     fn show_layout_id(&mut self, id: u32) {
         let Some(d) = self.doc.as_mut() else { return };
+        let was = d.layouts.get(self.layout).map(|l| l.id);
         d.layouts.retain(|l| l.table_occurrence != 0);
         let mut i = d.layouts.iter().position(|l| l.id == id);
         if i.is_none()
@@ -2499,6 +2501,11 @@ impl App {
         }
         let last = d.layouts.len().saturating_sub(1);
         self.layout = i.unwrap_or(self.layout.min(last));
+        // LAY-D6 R30: the front panels are those of the layout left (object
+        // ids are not unique across layouts).
+        if d.layouts.get(self.layout).map(|l| l.id) != was {
+            self.tabs.clear();
+        }
     }
 
     /// Shows layout `i`. SCR-11 §2.1, as the script engine: its occurrence's
@@ -2708,7 +2715,10 @@ impl App {
             return;
         }
         let kept = self.edits.layout.take();
-        self.designer = Some(design::Designer::new(d, self.layout).with_history(kept));
+        let mut ds = design::Designer::new(d, self.layout).with_history(kept);
+        // LAY-D6 R30: the front panels stay in front.
+        ds.fronts.clone_from(&self.tabs);
+        self.designer = Some(ds);
         self.mode = Some(Mode::Layout);
     }
 
@@ -2729,6 +2739,8 @@ impl App {
     }
 
     fn finish_layout(&mut self, then: design::Then) {
+        // LAY-02 §2.8, LAY-D6 R30: Browse mode shows the default panels.
+        self.tabs.clear();
         match then {
             design::Then::Exit => {
                 self.edits.layout = self.designer.take().map(|ds| ds.into_history());
@@ -3262,9 +3274,13 @@ impl App {
             }
             v
         };
-        // Front panel of each tab control: the user's choice, else field 6, else the first panel.
+        // Front panel of each tab control: the user's choice (a panel it
+        // still has), else field 6, else the first panel.
         let front = |tc: &fmp12::layouts::LayoutObject, tabs: &BTreeMap<u64, u64>| {
-            tabs.get(&tc.id).copied().or(tc.active_child).or_else(|| {
+            let has =
+                |p: &u64| (by_id.get(p)).is_some_and(|&i| layout.objects[i].parent == Some(tc.id));
+            let chosen = tabs.get(&tc.id).copied().filter(has);
+            chosen.or(tc.active_child).or_else(|| {
                 layout
                     .objects
                     .iter()

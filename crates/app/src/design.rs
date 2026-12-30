@@ -25,6 +25,7 @@ use crate::Doc;
 use crate::i18n::tr;
 use crate::layout_setup::t as setup_t;
 use crate::look::{self, Look};
+use crate::objects::front_panel;
 use fmstore::undo::Action;
 
 mod accessibility;
@@ -597,6 +598,10 @@ pub struct Designer {
     pub index: usize,
     pub layout: Layout,
     saved: Layout,
+    /// The front panel of each tab and slide control brought there, in this
+    /// window only: neither saved nor undone (the default one is the
+    /// control's `active_child`).
+    pub(crate) fronts: BTreeMap<u64, u64>,
     sel: BTreeSet<u64>,
     /// Part selected by a click on its label.
     sel_part: Option<usize>,
@@ -794,22 +799,11 @@ fn with_contents(l: &Layout, ids: impl IntoIterator<Item = u64>) -> BTreeSet<u64
     }
 }
 
-/// Front panel of a tab control: field 6, else its first panel.
-fn front_panel(l: &Layout, tc: &LayoutObject) -> Option<u64> {
-    tc.active_child.or_else(|| {
-        l.objects
-            .iter()
-            .filter(|x| {
-                x.parent == Some(tc.id) && matches!(x.kind, kind::TAB_PANEL | kind::SLIDE_PANEL)
-            })
-            .map(|x| x.id)
-            .min()
-    })
-}
-
-/// False for objects on a tab panel that is not in front.
-fn visible(l: &Layout, o: &LayoutObject) -> bool {
-    ancestors(l, o).iter().all(|a| {
+/// False for a panel that is not in front (`fronts`: the ones chosen, by
+/// control) and for the objects on it.
+fn visible(l: &Layout, fronts: &BTreeMap<u64, u64>, o: &LayoutObject) -> bool {
+    let around = ancestors(l, o);
+    std::iter::once(&o.id).chain(&around).all(|a| {
         let Some(p) = l.objects.iter().find(|x| x.id == *a) else {
             return true;
         };
@@ -817,8 +811,24 @@ fn visible(l: &Layout, o: &LayoutObject) -> bool {
             return true;
         }
         let tc = p.parent.and_then(|t| l.objects.iter().find(|x| x.id == t));
-        tc.is_none_or(|tc| front_panel(l, tc) == Some(p.id))
+        tc.is_none_or(|tc| front_panel(l, tc, fronts) == Some(p.id))
     })
+}
+
+/// The tabs of tab control `o`, drawn in `r`: (panel, its tab).
+fn tab_boxes<'a>(l: &'a Layout, o: &LayoutObject, r: Rect) -> Vec<(&'a LayoutObject, Rect)> {
+    let of = l.objects.iter().filter(|p| p.parent == Some(o.id));
+    let mut panels: Vec<&LayoutObject> = of.collect();
+    panels.sort_by_key(|p| p.id);
+    let mut x = r.left();
+    let place = |p: &'a LayoutObject| {
+        let chars = p.text.as_deref().unwrap_or_default().chars().count();
+        let w = (chars as f32 * 8.0 + 32.0).max(60.0);
+        let tab = Rect::from_min_size(egui::pos2(x, r.top()), Vec2::new(w, 26.0));
+        x += w;
+        (p, tab)
+    };
+    panels.into_iter().map(place).collect()
 }
 
 /// LAY-04 v1.2 §2.7: whether an object style has local changes of its
@@ -1049,6 +1059,7 @@ impl Designer {
             index,
             saved: layout.clone(),
             layout,
+            fronts: BTreeMap::new(),
             sel: BTreeSet::new(),
             sel_part: None,
             history: LayoutUndo::default(),
@@ -1455,9 +1466,34 @@ impl Designer {
         self
     }
 
+    /// Panel `p` of tab or slide control `c` comes to the front, for this
+    /// window only; what is selected on the one behind no longer is.
+    fn bring_front(&mut self, c: u64, p: u64) {
+        self.end_text_edit();
+        self.caret = None;
+        self.fronts.insert(c, p);
+        self.prune_selection();
+    }
+
+    /// The panel of tab or slide control `c` in front.
+    fn front_of(&self, c: u64) -> Option<u64> {
+        front_panel(&self.layout, self.object(c)?, &self.fronts)
+    }
+
+    /// The tab at `p`: its control and its panel.
+    fn tab_at(&self, p: Pos2) -> Option<(u64, u64)> {
+        let (l, id) = (&self.layout, self.hit_inner(p)?);
+        let o = self.object(id).filter(|o| o.kind == kind::TAB_CONTROL)?;
+        let tabs = tab_boxes(l, o, rect_of(&l.absolute(o)));
+        let (panel, _) = tabs.into_iter().find(|t| t.1.contains(p))?;
+        Some((id, panel.id))
+    }
+
+    /// Only objects still there and shown stay selected.
     fn prune_selection(&mut self) {
-        let ids: BTreeSet<u64> = self.layout.objects.iter().map(|o| o.id).collect();
-        self.sel.retain(|i| ids.contains(i));
+        let mut sel = std::mem::take(&mut self.sel);
+        sel.retain(|i| (self.object(*i)).is_some_and(|o| self.shown(&self.layout, o)));
+        self.sel = sel;
         if self.sel_part.is_some_and(|p| p >= self.layout.parts.len()) {
             self.sel_part = None;
         }
@@ -2260,7 +2296,8 @@ impl Designer {
                 );
                 let (dx, dy) = match bb {
                     Some(b) => {
-                        let others = dynamic::targets(&l, &(&movable | &self.controls.hidden));
+                        let others =
+                            dynamic::targets(&l, &self.fronts, &(&movable | &self.controls.hidden));
                         self.snapped(&b, &others, d.x as f64, d.y as f64)
                     }
                     None => (d.x as f64, d.y as f64),
@@ -2297,7 +2334,11 @@ impl Designer {
                     top: if top { y } else { b.top },
                     bottom: if bottom { y } else { b.bottom },
                 };
-                let others = dynamic::targets(&l, &(&BTreeSet::from([id]) | &self.controls.hidden));
+                let others = dynamic::targets(
+                    &l,
+                    &self.fronts,
+                    &(&BTreeSet::from([id]) | &self.controls.hidden),
+                );
                 let (gx, gy) = self.dynamic_snap(&set(&b, x, y), &others, moved);
                 let (x, y) = (x + gx, y + gy);
                 if left {
@@ -2342,6 +2383,20 @@ impl Designer {
     }
 
     fn release(&mut self) {
+        // 🔸 A click on a tab: on release, so that a drag by it moves the
+        // control only; whatever Shift or Alt does to the selection.
+        let click = match &self.drag {
+            Some(Drag::Move { start, .. }) if !self.dragging => Some(*start),
+            _ => None,
+        };
+        self.drop_drag();
+        if let Some((c, panel)) = click.and_then(|p| self.tab_at(p)) {
+            self.bring_front(c, panel);
+        }
+    }
+
+    /// Ends the drag in progress.
+    fn drop_drag(&mut self) {
         match self.drag.take() {
             // Not moved far enough: a click, an Alt-drag's copies go.
             Some(Drag::Move { before, sel, .. }) if !self.dragging && *before != self.layout => {
@@ -2693,7 +2748,7 @@ impl Designer {
         let w = text.split('\r').map(text_width).fold(1.0, f64::max);
         let (left, top) = self.text_corner();
         self.checkpoint();
-        self.add(LayoutObject {
+        let id = self.add(LayoutObject {
             kind: kind::TEXT,
             style_raw: new_style(70),
             text: Some(text),
@@ -2705,7 +2760,9 @@ impl Designer {
                 right: left + w,
             },
             ..Default::default()
-        })
+        });
+        self.place_inside(id);
+        id
     }
 
     /// LAY-14 v1.1 §2.7 (G16): *Insertion › Objet graphique › Texte*
@@ -3381,14 +3438,15 @@ impl Designer {
             return;
         }
         self.checkpoint();
-        let occupied = objs.iter().filter(|o| o.parent.is_none()).any(|o| {
-            self.layout
-                .objects
-                .iter()
-                .any(|x| x.parent.is_none() && x.bounds == o.bounds)
-        });
+        let l = &self.layout;
+        let occupied = objs
+            .iter()
+            .filter(|o| o.parent.is_none())
+            .any(|o| (l.objects.iter()).any(|x| self.shown(l, x) && l.absolute(x) == o.bounds));
         let d = if offset > 0.0 || occupied { 10.0 } else { 0.0 };
         self.place_copies(objs, d);
+        // As when they are dropped there: into the front panel around them.
+        self.reparent_moved();
     }
 
     /// `objs` added with new ids, `d` points down and right, selected.
@@ -3621,7 +3679,19 @@ impl Designer {
             let painter = clip.map_or(painter.clone(), |c| painter.with_clip_rect(c));
             // LAY-06 v1.7: a rotated object is drawn turned, text included.
             let (r, _turn) = crate::display::Turn::start(&painter, o, r);
-            paint_object(&painter, doc, &pics, &l, o, &lk, r, table, layout_to, view);
+            paint_object(
+                &painter,
+                doc,
+                &pics,
+                &l,
+                &self.fronts,
+                o,
+                &lk,
+                r,
+                table,
+                layout_to,
+                view,
+            );
             show::marks(&painter, doc, view.show, layout_to, o, r);
             crate::chrome::object_node(ui, doc, o, &lk, r);
             if o.kind == fmp12::layouts::kind::POPOVER {
@@ -6724,6 +6794,7 @@ impl Designer {
             );
         }
         self.sel = BTreeSet::from([pid]);
+        self.reparent_moved();
     }
 
     /// Portal Setup's OK: one « Formatage » step. The options (15.3) are
@@ -6890,6 +6961,7 @@ impl Designer {
             o.active_child = first;
         }
         self.sel = BTreeSet::from([tc]);
+        self.reparent_moved();
     }
 
     #[cfg(test)]
@@ -6982,6 +7054,7 @@ fn paint_object(
     doc: &Doc,
     pictures: &crate::svg::Pictures<'_>,
     l: &Layout,
+    fronts: &BTreeMap<u64, u64>,
     o: &LayoutObject,
     lk: &Look,
     r: Rect,
@@ -6989,7 +7062,9 @@ fn paint_object(
     layout_to: u32,
     view: &show::View,
 ) {
-    if objects::paint(painter, doc, pictures, l, o, lk, r, table, layout_to) {
+    if objects::paint(
+        painter, doc, pictures, l, fronts, o, lk, r, table, layout_to,
+    ) {
         return;
     }
     let thin = Stroke::new(0.5, Color32::from_gray(150));
@@ -7169,29 +7244,18 @@ fn paint_object(
             }
         }
         kind::TAB_CONTROL => {
-            let front = front_panel(l, o);
-            let mut panels: Vec<&LayoutObject> = l
-                .objects
-                .iter()
-                .filter(|p| p.parent == Some(o.id))
-                .collect();
-            panels.sort_by_key(|p| p.id);
-            let mut x = r.left();
-            for p in panels {
-                let label = p.text.clone().unwrap_or_default();
-                let w = (label.chars().count() as f32 * 8.0 + 32.0).max(60.0);
-                let tab = Rect::from_min_size(egui::pos2(x, r.top()), Vec2::new(w, 26.0));
+            let front = front_panel(l, o, fronts);
+            for (p, tab) in tab_boxes(l, o, r) {
                 let on = front == Some(p.id);
                 painter.rect_filled(tab, 0.0, Color32::from_gray(if on { 255 } else { 232 }));
                 painter.rect_stroke(tab, 0.0, thin, StrokeKind::Inside);
                 painter.text(
                     tab.center(),
                     egui::Align2::CENTER_CENTER,
-                    &label,
+                    p.text.as_deref().unwrap_or_default(),
                     lk.font(),
                     Color32::from_gray(40),
                 );
-                x += w;
             }
             if !boxed {
                 painter.rect_stroke(r, 0.0, thin, StrokeKind::Inside);

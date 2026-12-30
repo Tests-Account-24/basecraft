@@ -195,7 +195,7 @@ pub(super) fn dynamic_guides(
 /// up with. 🔸 Every object shown but what is dragged and its contents:
 /// groups and their members, text objects, a portal around `ids` included;
 /// not the group a member is dragged in, whose box is the member's own.
-pub(super) fn targets(l: &Layout, ids: &BTreeSet<u64>) -> Vec<Bounds> {
+pub(super) fn targets(l: &Layout, fronts: &BTreeMap<u64, u64>, ids: &BTreeSet<u64>) -> Vec<Bounds> {
     let mut own = with_contents(l, ids.iter().copied());
     let dragged = l.objects.iter().filter(|o| ids.contains(&o.id));
     let around: BTreeSet<u64> = dragged.flat_map(|o| ancestors(l, o)).collect();
@@ -203,7 +203,7 @@ pub(super) fn targets(l: &Layout, ids: &BTreeSet<u64>) -> Vec<Bounds> {
     own.extend(groups.map(|o| o.id).filter(|id| around.contains(id)));
     l.objects
         .iter()
-        .filter(|o| !own.contains(&o.id) && visible(l, o))
+        .filter(|o| !own.contains(&o.id) && visible(l, fronts, o))
         .filter(|o| !matches!(o.kind, kind::TAB_PANEL | kind::SLIDE_PANEL))
         .map(|o| l.absolute(o))
         .collect()
@@ -260,7 +260,7 @@ impl Designer {
         let o0 = self.canvas_origin;
         let stroke = Stroke::new(1.0, BLUE);
         let marks = if self.dynamic_guides {
-            dynamic_guides(&b, &targets(l, &ids), moved, [0.0; 2]).2
+            dynamic_guides(&b, &targets(l, &BTreeMap::new(), &ids), moved, [0.0; 2]).2
         } else {
             vec![]
         };
