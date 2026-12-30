@@ -213,8 +213,8 @@ Partial (15): 37 Save a
 Copy as (the stored path in the file's folder is used; the copy, compacted copy, clone and
 self-contained copy are `fmstore::copies::save_copy`'s; a self-contained copy still writes
 external container data next to it; "Automatically open" and "Create email" are ignored);
-42 Print Setup (BaseCraft's Print Setup dialog unless "no dialog"; its stored paper and orientation are restored, not a scale); 43 Print (no print dialog of
-its own; of its stored options the page numbering, range, paper and orientation, see "Printing" below); 56 Insert Picture, 131 Insert File (a stored file is read with no
+42 Print Setup (BaseCraft's Print Setup dialog unless "no dialog"; its stored paper and orientation are restored, not a scale); 43 Print (the Mac's own print dialog
+on a Mac, the PDF viewer's elsewhere; of its stored options the page numbering, range, paper and orientation, see "Printing" below); 56 Insert Picture, 131 Insert File (a stored file is read with no
 picker; "store only a reference" keeps the paths only, the file is read when shown or exported; Insert File's storage and
 compression dialog options are not applied; Insert Picture goes to the active container,
 3 otherwise, SCR-24 §2.4); 132 Export Field Contents (a stored file is written with no
@@ -340,18 +340,19 @@ Print (the step and File › Print…) renders the found set on the current layo
 same PDF as Save Records as PDF, writes it to BaseCraft's own temporary file
 (`basecraft-print-<pid>-<n>.pdf` in the system's temporary folder) and hands that file to
 the OS with `std::process::Command` and explicit arguments (no shell parses anything of
-the user's; the file name is BaseCraft's):
+the user's; the file name is BaseCraft's). The Mac's own dialog needs no file:
 
 | | With dialog (File › Print…, the step's default) | Without dialog ("Perform without dialog") |
 |---|---|---|
 | Windows | `rundll32 url.dll,FileProtocolHandler <file>`: the default PDF viewer opens, the user prints from its Print dialog | `powershell -NoProfile -NonInteractive -Command "Start-Process -FilePath $env:BASECRAFT_PRINT -Verb Print"`, the path in the environment variable: the PDF handler's "print" verb, default printer |
-| macOS | `open <file>` (Preview) | `lp <file>` (CUPS), default printer |
+| macOS | the Mac's own print dialog, from BaseCraft: printer, copies, pages, two-sided, Save as PDF. The pages keep their size, on paper of that size. BaseCraft waits for the dialog, and the step gets error 1 when it is canceled. `open <file>` (Preview) if the dialog cannot be shown | `lp <file>` (CUPS), default printer |
 | Linux, BSD | `xdg-open <file>` | `lp <file>` |
 | Browser | the PDF is downloaded | the same |
 
 When the print verb or `lp` fails (no handler registers "print", no CUPS), the PDF opens in
-the viewer instead. Gaps: no print dialog of BaseCraft's own (FileMaker's shows printer,
-copies, records being browsed / current record / blank record). File › Print Setup… sets
+the viewer instead. Gaps: the records to print (being browsed, current, blank) and the first
+page number are asked for before, in a dialog of BaseCraft's own (FileMaker's one dialog has
+all of it); where the viewer prints, a step does not wait or learn of a Cancel. File › Print Setup… sets
 the open file's paper (A4, Letter, Legal, A3, A5, A6, B5, Executive, Tabloid, or the step's own) and orientation, by default the usual paper of the computer's region, upright,
 for Preview, Print and Save Records as PDF; it is saved into the file (`02/87`). A Print
 step's stored paper and orientation are used for its job; its stored printer and copies are not. An

@@ -33,6 +33,13 @@ pub fn dialog(
     dialog_with(ctx, key, title, size, [false, true, true, false], add)
 }
 
+/// Whether dialog `key` still has a window of its own: that one goes after the
+/// first frame without the dialog.
+pub fn has_window(ctx: &egui::Context, key: &'static str) -> bool {
+    let id = egui::ViewportId::from_hash_of(key);
+    ctx.input(|i| i.raw.viewports.contains_key(&id))
+}
+
 /// [`dialog`] without the title bar's close box (VIS-53, VIS-54).
 pub fn dialog_no_close(
     ctx: &egui::Context,

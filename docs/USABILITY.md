@@ -161,7 +161,7 @@ Bugs the journey found, fixed with it:
 | Capability | Status | Where in the UI | Gap |
 |------------|:------:|-----------------|-----|
 | Preview mode | 🟡 | View › Preview Mode | portal rows shown as in the PDF (boxes, field values, pictures, conditional formats, merge text and button labels); objects slide up and left; layouts wider than the page are cut at the printable width |
-| Print | 🟡 | File › Print… (every mode) | BaseCraft's PDF handed to the OS viewer; its Print dialog picks records being browsed / current / blank and the first page number; printer and copies are the OS viewer's; a Print step's stored paper and orientation are used |
+| Print | 🟡 | File › Print… (every mode) | BaseCraft's PDF handed to the Mac's own print dialog, elsewhere to the OS viewer; its Print dialog picks records being browsed / current / blank and the first page number; printer and copies are the Mac's dialog's or the OS viewer's; a Print step's stored paper and orientation are used |
 | Page setup (paper size, orientation) | 🟡 | File › Print Setup…, Preview toolbar | paper (A4, Letter, Legal, A3, A5, A6, B5, Executive, Tabloid, or a step's own size) and orientation for Preview, Print and PDF; also set by the Print Setup step's stored setup; saved in the file, as FileMaker does; no printer choice or scale |
 | Save records as PDF or Excel | ✅ | File › Save/Send Records As | Excel: found set or current record, name row, worksheet, title, subject, author; fields in portals are left out |
 | Save a copy as XML | ✅ | Tools › Save a Copy as XML… | files and catalogues are chosen; analysis details, binary data and one file per catalogue are greyed (not specified) |

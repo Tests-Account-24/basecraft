@@ -66,6 +66,9 @@ pub struct State {
     pub disk: script::files::Disk,
     /// File › Print…'s own controls while its dialog is open.
     pub print_dialog: Option<PrintChoice>,
+    /// What was chosen there, on a Mac, whose own dialog comes next: once
+    /// the window of this one has gone.
+    pub print_next: Option<PrintChoice>,
     /// File › Print Setup…: the choice while its dialog is open.
     pub page_setup: Option<print::PageSetup>,
     /// The Print Setup step opened the dialog; `setup_done`: it closed,
@@ -94,7 +97,8 @@ pub enum PrintRecords {
 }
 
 /// FileMaker's own controls of the Print dialog (PRN-01 v1.9 §2.8); the
-/// rest (printer, range, copies) is the system viewer's Print dialog.
+/// rest (printer, range, copies) is the Mac's own Print dialog, elsewhere the
+/// system viewer's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrintChoice {
     pub records: PrintRecords,
@@ -311,8 +315,7 @@ impl App {
                     setup: *setup,
                     ..PrintChoice::default()
                 };
-                self.print_as(ctx, *dialog, &c);
-                Some(Answer::Continue)
+                Some(self.print_as(ctx, *dialog, &c))
             }
             // PRN-01 v1.9 §2.8: BaseCraft's own Print Setup dialog, on the
             // step's stored setup if any; without dialog that one is set.
@@ -865,22 +868,32 @@ impl App {
     }
 
     /// Print (the step and File > Print...): the found set as PDF, handed
-    /// to the OS. With dialog, the PDF opens in the system viewer, whose
-    /// Print dialog takes over; without, it goes to the default printer
+    /// to the OS. With dialog, a Mac shows its own Print dialog for it
+    /// (`mac::print`); elsewhere the PDF opens in the system viewer, whose
+    /// Print dialog takes over. Without, it goes to the default printer
     /// (`print_file`). In the browser it is downloaded.
     pub(crate) fn print(&mut self, ctx: &egui::Context, dialog: bool) {
         self.print_as(ctx, dialog, &PrintChoice::default());
     }
 
-    /// [`Self::print`] with the Print dialog's choice.
-    fn print_as(&mut self, ctx: &egui::Context, dialog: bool, c: &PrintChoice) {
+    /// [`Self::print`] with the Print dialog's choice; the answer for a step.
+    /// The Mac's dialog tells of a *Cancel*, a viewer does not.
+    fn print_as(&mut self, ctx: &egui::Context, dialog: bool, c: &PrintChoice) -> Answer {
         if self.doc.as_ref().is_some_and(|d| !d.db.can_print()) {
             self.error = Some(engine::DENIED_MESSAGE.into());
-            return;
+            return Answer::Continue;
         }
         let Some(bytes) = self.pdf_bytes_as(None, c) else {
-            return;
+            return Answer::Continue;
         };
+        #[cfg(target_os = "macos")]
+        if dialog && let Some(printed) = crate::mac::print(&bytes, &self.window_title()) {
+            return if printed {
+                Answer::Continue
+            } else {
+                Answer::Cancel
+            };
+        }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = dialog;
@@ -897,7 +910,7 @@ impl App {
                 Ok(path) => path,
                 Err(e) => {
                     self.error = Some(e.to_string());
-                    return;
+                    return Answer::Continue;
                 }
             };
             if let Err(e) = print_file(&path, dialog) {
@@ -905,14 +918,25 @@ impl App {
             }
             self.steps_ui.printed = Some((path, dialog));
         }
+        Answer::Continue
     }
 
     /// File › Print…: FileMaker's own controls (PRN-01 v1.9 §2.8), then on
-    /// OK the PDF goes to the system viewer, whose Print dialog has the
-    /// printer, the range and the copies. Save Records as PDF has the same
-    /// controls ([`State::pdf`]); its e-mail box and *Options...* are left
-    /// out.
+    /// OK the Print dialog that has the printer, the range and the copies:
+    /// the Mac's own, or the system viewer's for the PDF. Save Records as
+    /// PDF has the same controls ([`State::pdf`]); its e-mail box and
+    /// *Options...* are left out.
     pub(crate) fn print_dialog(&mut self, ctx: &egui::Context) {
+        if self.steps_ui.print_next.is_some() {
+            // The app draws nothing while the Mac's dialog is open, so the
+            // window of this one would stay behind it.
+            ctx.request_repaint();
+            if !crate::wpf::has_window(ctx, "print")
+                && let Some(c) = self.steps_ui.print_next.take()
+            {
+                self.print_as(ctx, true, &c);
+            }
+        }
         let Some(c) = self.steps_ui.print_dialog.as_mut() else {
             return;
         };
@@ -1020,10 +1044,12 @@ impl App {
         let pdf = self.steps_ui.pdf.take();
         let done = match (&c, &pdf) {
             (Some(c), Some(p)) => self.elevated(p.elevated, |a| a.save_pdf_asked(ctx, p, c)),
-            (Some(c), None) => {
-                self.print_as(ctx, true, c);
+            (Some(c), None) if cfg!(target_os = "macos") => {
+                ctx.request_repaint();
+                self.steps_ui.print_next = Some(c.clone());
                 Answer::Continue
             }
+            (Some(c), None) => self.print_as(ctx, true, c),
             (None, _) => Answer::Cancel,
         };
         if pdf.is_some_and(|p| p.step) {
@@ -1446,8 +1472,8 @@ pub(crate) fn clear_old_prints(dir: &std::path::Path) {
 /// PowerShell, in an environment variable):
 ///
 /// * with dialog: the system viewer (`rundll32 url.dll,FileProtocolHandler`
-///   on Windows, `open` on macOS, `xdg-open` elsewhere), whose Print
-///   dialog the user prints from;
+///   on Windows, `xdg-open` elsewhere, `open` on a Mac that could not show
+///   its own dialog), whose Print dialog the user prints from;
 /// * without: the default printer, by the PDF handler's "print" verb on
 ///   Windows (`powershell Start-Process -Verb Print`), by CUPS `lp`
 ///   elsewhere; when that fails the PDF opens in the viewer instead.
