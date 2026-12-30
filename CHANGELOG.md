@@ -8,6 +8,8 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- List View and Table View bring the current record back into sight when a window that showed no row
+  shows some again. Thank you to [@rhaksw](https://github.com/rhaksw) (#22).
 - Layout mode: a click on a tab brings its panel to the front, and so do the arrows of Slide Control
   Setup, so objects on every tab and slide can be seen, selected and edited. Layout mode opens on the
   tab shown in Browse mode. The default tab does not change.
