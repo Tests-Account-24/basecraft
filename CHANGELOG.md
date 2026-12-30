@@ -8,6 +8,11 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Charts: in a file with a decimal comma, 3,5 was drawn as 35, and times and dates were drawn from the
+  digits of their text. Charts now draw the values themselves (seconds for a time, days for a date),
+  including the X values, radii and Y axis limits of Bubble and Scatter charts.
+- Charts: a Bubble chart pasted from XML with more Y series than X or radius entries drew wrong
+  positions and sizes.
 - In Table View, a click on a cell opens the field's drop-down list or pop-up menu. Thank you to
   [@rhaksw](https://github.com/rhaksw) (#14).
 - A concealed field shows eight bullets, however long its text, on screen and on paper. Thank you to
