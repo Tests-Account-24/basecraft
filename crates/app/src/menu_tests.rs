@@ -868,9 +868,11 @@ fn a_macs_menus_show_its_keys() {
         assert_eq!(crate::menus::shown_keys(&h.ctx, keys), mac);
     }
     crate::i18n::set_french(None);
-    // The app's own font has them all.
-    let font = egui::TextStyle::Button.resolve(&h.ctx.global_style());
-    assert!(h.ctx.fonts_mut(|f| f.has_glyphs(&font, "⌃⌥⇧⌘↑↓←→⌫↩")));
+    // On a Mac, where they show, the app's fonts have them all.
+    if cfg!(target_os = "macos") {
+        let font = egui::TextStyle::Button.resolve(&h.ctx.global_style());
+        assert!(h.ctx.fonts_mut(|f| f.has_glyphs(&font, "⌃⌥⇧⌘↑↓←→⌫↩")));
+    }
 }
 
 /// A Top Navigation part stays at the window's top while the body
