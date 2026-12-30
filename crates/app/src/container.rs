@@ -399,6 +399,15 @@ pub fn pick_file(picture: bool) -> Option<(String, Vec<u8>)> {
     Some((name, data))
 }
 
+/// The folder [`pick_layout_picture`] starts in: the application's. On a
+/// Mac that is inside the app itself, so the panel keeps to its last one.
+#[cfg(not(target_arch = "wasm32"))]
+fn layout_pictures() -> Option<std::path::PathBuf> {
+    let app = std::env::current_exe().ok()?;
+    let dir = app.parent().filter(|_| !cfg!(target_os = "macos"))?;
+    Some(dir.into())
+}
+
 /// LAY-13 §2.2: *Insertion › Image…* in Layout mode, « Insérer image »
 /// opened in the application's folder, « Toutes les images ». ponytail:
 /// the system dialog has no « Stocker uniquement la référence au
@@ -412,11 +421,8 @@ pub fn pick_layout_picture() -> Option<(String, Vec<u8>)> {
     let mut d = rfd::FileDialog::new()
         .set_title(tr("Insert Picture"))
         .add_filter(tr("All Pictures"), &ext);
-    if let Some(dir) = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Into::into))
-    {
-        d = d.set_directory::<std::path::PathBuf>(dir);
+    if let Some(dir) = layout_pictures() {
+        d = d.set_directory(dir);
     }
     let p = d.pick_file()?;
     let data = std::fs::read(&p).ok()?;
@@ -452,6 +458,13 @@ pub fn save_file(_: &str, _: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Insert › Picture in Layout mode starts in the application's folder,
+    /// but not on a Mac, where that is inside BaseCraft.app.
+    #[test]
+    fn layout_pictures_are_not_looked_for_inside_a_macs_app() {
+        assert_eq!(layout_pictures().is_none(), cfg!(target_os = "macos"));
+    }
 
     /// Each window (viewport) keeps its own list: a container drawn in
     /// another open file's window is not a drop target of the main one.
