@@ -49,6 +49,40 @@ pub(crate) enum Target {
     Background,
 }
 
+/// A Mac's Control-click is its right-click (one-button mice, trackpads);
+/// winit gives it as the left button's. `true` from the press to the
+/// release, whichever of the two is let go first.
+#[derive(Default)]
+pub(crate) struct ControlClick(bool);
+
+impl egui::Plugin for ControlClick {
+    fn debug_name(&self) -> &'static str {
+        "control_click"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if !ctx.os().is_mac() {
+            return;
+        }
+        for e in &mut input.events {
+            if let egui::Event::PointerButton {
+                button: button @ egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+                ..
+            } = e
+            {
+                if *pressed {
+                    self.0 = modifiers.ctrl;
+                }
+                if self.0 {
+                    *button = egui::PointerButton::Secondary;
+                }
+            }
+        }
+    }
+}
+
 fn offer_id() -> egui::Id {
     egui::Id::NULL.with("bc_context_offer")
 }
@@ -912,6 +946,39 @@ mod tests {
             });
         }
         h.run_steps(2);
+    }
+
+    /// On a Mac a Control-click opens the field's menu, and does not enter
+    /// the field; elsewhere it stays a click.
+    #[test]
+    fn control_click_is_a_macs_right_click() {
+        use egui::Modifiers as M;
+        use egui::os::OperatingSystem::{Mac, Windows};
+        for (os, held) in [
+            (Mac, M::CTRL),
+            (Mac, M::NONE),
+            (Windows, M::CTRL | M::COMMAND),
+        ] {
+            let (mut h, ..) = harness();
+            h.ctx.set_os(os);
+            h.ctx.add_plugin(ControlClick::default());
+            let pos = at(&h, "CP::sE");
+            h.hover_at(pos);
+            // (Control is let go before the button.)
+            for (pressed, modifiers) in [(true, held), (false, M::NONE)] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                });
+            }
+            h.run_steps(2);
+            let menu = egui::Popup::is_any_open(&h.ctx);
+            let entered = h.ctx.memory(|m| m.focused().is_some());
+            let right = (os, held) == (Mac, M::CTRL);
+            assert_eq!((menu, entered), (right, !right), "{os:?} {held:?}");
+        }
     }
 
     /// Clicks the menu's item `label` (the last node of that name: a

@@ -7646,6 +7646,8 @@ fn creator(app: App) -> eframe::AppCreator<'static> {
         prefs::visuals(&cc.egui_ctx);
         fonts::install_ui_font(&cc.egui_ctx);
         fonts::install(&cc.egui_ctx);
+        cc.egui_ctx
+            .add_plugin(menus::context::ControlClick::default());
         #[cfg(target_os = "macos")]
         mac::started(&cc.egui_ctx);
         Ok(Box::new(app))
