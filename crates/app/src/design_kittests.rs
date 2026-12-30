@@ -3110,11 +3110,9 @@ fn lay04_rename_style() {
         assert!(!designer(h).changed());
     };
     assert!(designer(&h).theme_dirty());
-    let ds = h.state_mut().designer.as_mut().unwrap();
-    let i = ds.index;
-    ds.ask = Some(design::Then::Switch(i));
+    h.state_mut().designer.as_mut().unwrap().ask = Some(design::Then::Revert);
     h.run_steps(3);
-    h.get_by_label(tr("No")).click();
+    h.get_by_label(tr("Yes")).click();
     h.run_steps(3);
     undone(&h);
     styles_of(&mut h, ids[0]);
@@ -3164,6 +3162,43 @@ fn lay04_rename_style() {
     assert!(stored_layout(&out, lid).names_raw.is_empty());
     assert_eq!(name4(&out, lid, ids[0]), "StR");
     assert_eq!(name4(&out, other, there[0]), "Alpha");
+}
+
+/// FileMaker 26: Layouts › Revert Layout… asks whether to discard the
+/// changes. No, Return (🔸) and Escape keep them; Yes undoes them and stays
+/// in Layout mode.
+#[test]
+fn revert_layout_asks_to_discard() {
+    let mut h = layout_mode();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select([100]);
+    ds.nudge(5.0, 0.0);
+    for (answer, kept) in [
+        ("No", true),
+        ("Return", true),
+        ("Escape", true),
+        ("Yes", false),
+    ] {
+        h.get_by_label(tr("Layouts")).click();
+        h.run_steps(2);
+        h.get_by_label_contains(if i18n::french() {
+            "Rétablir modèle"
+        } else {
+            "Revert Layout"
+        })
+        .click();
+        h.run_steps(3);
+        h.get_by_label(i18n::revert_layout_question());
+        match answer {
+            "Return" => h.key_press(egui::Key::Enter),
+            "Escape" => h.key_press(egui::Key::Escape),
+            _ => h.get_by_label(tr(answer)).click(),
+        }
+        h.run_steps(3);
+        assert!(h.query_by_label(i18n::revert_layout_question()).is_none());
+        assert_eq!(designer(&h).changed(), kept, "{answer}");
+    }
+    assert_eq!(h.state().mode(), Mode::Layout);
 }
 
 /// *Enreg. sous nv thème…* gives the new theme what the layout holds; the

@@ -148,7 +148,7 @@ fn replace_in_check_layout() {
     assert_eq!(all(&j), now);
     // S21: Layouts › Revert Layout….
     assert!(j.menu(&["Layouts", "Revert Layout…"]));
-    assert!(j.click(tr("No")));
+    assert!(j.click(tr("Yes")));
     assert_eq!(all(&j), saved);
     assert!(!ds(&j).changed());
     // S22: `ClientId` is ignored until the application quits.
