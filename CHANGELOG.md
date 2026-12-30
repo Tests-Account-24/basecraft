@@ -39,6 +39,10 @@ All notable changes to BaseCraft are listed here. The format follows
 - **Closing BaseCraft while its window is minimized lost the text being typed in a record and the unsaved
   layout changes.** It now saves or asks, as the close box does. Thank you to
   [@rhaksw](https://github.com/rhaksw) (#26).
+- Table View shows the columns in the order and widths kept in the file, with its row and heading
+  heights, on screen and on paper. Thank you to [@rhaksw](https://github.com/rhaksw) (#36).
+- On a Mac, the menus show the Mac's own keys, and Control or Command with the up and down arrows work as
+  in FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#31).
 - In Table View, the column headings stay in place while the rows scroll. Thank you to
   [@rhaksw](https://github.com/rhaksw) (#29).
 - A file without a page setup prints on the usual paper of the computer's region: Letter in the US and

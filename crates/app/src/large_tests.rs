@@ -929,6 +929,144 @@ fn the_current_record_comes_back_into_sight() {
     assert!(lost.is_empty(), "{lost:#?}");
 }
 
+/// `bytes` whose layout `l` of occurrence `to` keeps a table for Table view
+/// as FileMaker does, as a layout of its own in the layout's node `13`: the
+/// heights of its headings and of a row, a field, a width and its own flags
+/// per column.
+fn with_table(
+    mut bytes: Vec<u8>,
+    (l, to): (u32, u32),
+    (head, row): (f64, f64),
+    columns: &[(u32, f64, u64)],
+) -> Vec<u8> {
+    use fmstore::layouts::{self as fl, NewKind, PART_BODY, PART_HEADER, Place};
+    let who = fmstore::tables::Author {
+        user: "User",
+        account: "Admin",
+    };
+    let (s, to) = (Default::default(), 0x104000 | to);
+    let own = fl::create_layout(&mut bytes, "T", to, NewKind::Form, false, None, who, s).unwrap();
+    let parts = [(PART_HEADER, 0.0, head), (PART_BODY, head, row)];
+    let parts = parts.map(|(kind, top, height)| fl::Part::new(kind, top, height));
+    fl::set_parts(&mut bytes, own, &parts, who, s).unwrap();
+    let mut left = 0.0;
+    for &(f, width, flags) in columns {
+        let b = fl::Bounds {
+            top: head,
+            left,
+            bottom: head + row,
+            right: left + width,
+        };
+        let field = fmstore::scripts::FieldRef {
+            occurrence: to,
+            field: f,
+        };
+        let mut column = fl::field_record(b, field, 0, None);
+        column.set(3, fl::Value::Int(fl::OBJ_FLAGS | flags));
+        fl::add_object(&mut bytes, own, column, Place::Auto, who, s).unwrap();
+        // The next one starts where a hidden one does.
+        left += if flags & fl::HIDDEN_COLUMN == 0 {
+            width
+        } else {
+            0.0
+        };
+    }
+    let node = |id| vec![vec![4], vec![5], fmstore::tables::key_number(id).unwrap()];
+    let (own, under) = (node(own), [node(l), vec![vec![13]]].concat());
+    let items = fmstore::tree::scan_items(&bytes).unwrap();
+    let moved = items.into_iter().filter_map(|(mut k, v)| {
+        k.full = [&under[..], k.full.strip_prefix(&own[..])?].concat();
+        Some((k, Some(v)))
+    });
+    fmstore::update::commit(&mut bytes, &moved.collect(), s).unwrap();
+    bytes
+}
+
+/// Table view's columns and rows have the order and the sizes the file
+/// keeps, on screen and on paper, without the columns it hides and with
+/// those only the table has. A file whose table is damaged still opens, with
+/// the form's order and the default sizes.
+#[test]
+fn table_view_has_the_files_sizes() {
+    use fmstore::layouts::{ADDED_COLUMN, HIDDEN_COLUMN};
+    let (mut app, i) = big(2, 0);
+    place(&mut app, (i.big.1, i.name), 0.0);
+    place(&mut app, (i.big.1, i.amount), 110.0);
+    let (at, d) = (app.layout, app.doc.as_mut().unwrap());
+    d.db.set_values(i.big.0, 0, &[(i.amount, "42".into())]);
+    let l = d.layouts[at].clone();
+    *d.db.layouts.iter_mut().find(|x| x.id == l.id).unwrap() = l.clone();
+    crate::design::write_layouts(d).unwrap();
+    let bytes = d.db.save(&d.file).unwrap();
+    let kept = |sum| {
+        let columns = [
+            (i.amount, 40.0, 0),
+            (i.total, 90.0, sum),
+            (i.name, 200.0, 0),
+        ];
+        with_table(bytes.clone(), (l.id, i.big.1), (30.0, 16.0), &columns)
+    };
+    let opened = |bytes: Vec<u8>| {
+        let mut app = App::default();
+        app.open("Big".into(), bytes);
+        let of = &app.doc.as_ref().unwrap().layouts;
+        app.layout = of.iter().position(|x| x.id == l.id).unwrap();
+        let mut h = shown_as(app, View::Table);
+        h.run_steps(2);
+        h
+    };
+    let title = |h: &Harness<'_, App>, n| h.get_by_label(n).rect();
+    // From the first row's Amount to its Name, and to the second row.
+    let steps = |h: &Harness<'_, App>| {
+        let texts = drawn(h);
+        let at = |v: &str| texts.iter().find(|t| t.0 == v).unwrap().1;
+        [at("r0").x - at("42").x, at("r1").y - at("r0").y].map(f32::round)
+    };
+    // Sum is not on the form (a column that does not say so is left over
+    // from when it was).
+    assert!(opened(kept(0)).query_by_label("Sum").is_none());
+    let h = opened(kept(ADDED_COLUMN));
+    assert_eq!(title(&h, "Sum").left(), title(&h, "Amount").right());
+    assert_eq!(title(&h, "Sum").right(), title(&h, "Name").left());
+    let kept = kept(ADDED_COLUMN | HIDDEN_COLUMN);
+    let mut h = opened(kept.clone());
+    let (amount, name) = (title(&h, "Amount"), title(&h, "Name"));
+    assert_eq!(amount.size(), egui::vec2(40.0, 30.0));
+    assert_eq!((name.left(), name.width()), (amount.right(), 200.0));
+    assert_eq!(steps(&h), [40.0, 16.0]);
+    // The hidden one, once added: in its place, with its width.
+    assert!(h.query_by_label("Sum").is_none());
+    h.state_mut().views.added.insert(l.id, vec![i.total]);
+    h.run_steps(2);
+    let sum = title(&h, "Sum");
+    assert_eq!(
+        (sum.left(), sum.right()),
+        (amount.right(), amount.right() + 90.0)
+    );
+    assert_eq!(title(&h, "Name").left(), sum.right());
+    h.state_mut().views.added.clear();
+    h.state_mut().mode = Some(Mode::Preview);
+    h.run_steps(3);
+    // On paper the first cell has a line on its left too.
+    assert_eq!(steps(&h), [40.0 - 1.0, 16.0]);
+    // A low row does not cut the letters.
+    let cut = h.output().shapes.iter().filter(|c| match &c.shape {
+        egui::Shape::Text(t) => t.pos.y + t.galley.size().y > c.clip_rect.bottom(),
+        _ => false,
+    });
+    assert_eq!(cut.count(), 0);
+
+    let key = fmstore::tables::key_number(l.id).unwrap();
+    let block = fmstore::tree::ItemKey::value(vec![vec![4], vec![5], key, vec![13], vec![7]]);
+    let mut damaged = kept;
+    fmstore::update::put(&mut damaged, block, vec![0xFF; 3], Default::default()).unwrap();
+    let h = opened(damaged);
+    let (name, amount) = (title(&h, "Name"), title(&h, "Amount"));
+    assert_eq!(name.size(), egui::vec2(120.0, 25.0));
+    assert_eq!((amount.left(), amount.width()), (name.right(), 75.0));
+    assert_eq!(steps(&h), [-120.0, 22.0]);
+}
+
 /// Table view's headings stay in place while the rows scroll under them:
 /// no row is drawn over a heading, and a click there is on the heading.
 #[test]

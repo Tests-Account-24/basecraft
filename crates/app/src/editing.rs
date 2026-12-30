@@ -712,9 +712,16 @@ impl App {
         let Some(id) = focus.filter(|f| Some(*f) == field || Some(*f) == cell) else {
             return;
         };
+        // On a Mac the arrows take Control ([`crate::toolbar::step_key`]);
+        // with Command they stay in the field's text.
+        let mac = ctx.os().is_mac();
+        let with = |k: &Key| match k {
+            Key::ArrowUp | Key::ArrowDown if mac => M::CTRL,
+            _ => M::COMMAND,
+        };
         let leaves = |e: &Event| {
             matches!(e, Event::Key { key, pressed: true, modifiers, .. }
-                if LEAVE.contains(key) && modifiers.matches_exact(M::COMMAND))
+                if LEAVE.contains(key) && modifiers.matches_exact(with(key)))
         };
         let held: Vec<Event> = ctx.input_mut(|i| {
             let (held, rest) = std::mem::take(&mut i.events).into_iter().partition(leaves);

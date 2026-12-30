@@ -1932,9 +1932,9 @@ impl App {
             self.win.zoom = crate::browse::zoom_step(self.win.zoom, true);
         } else if key(M::SHIFT, Key::F3) {
             self.win.zoom = crate::browse::zoom_step(self.win.zoom, false);
-        } else if key(M::COMMAND, Key::ArrowUp) {
+        } else if step_key(ctx, Key::ArrowUp) {
             self.step_record(false);
-        } else if key(M::COMMAND, Key::ArrowDown) {
+        } else if step_key(ctx, Key::ArrowDown) {
             self.step_record(true);
         }
         if self.mode() == Mode::Find {
@@ -1963,6 +1963,21 @@ impl App {
             }
         }
     }
+}
+
+/// Ctrl and the arrow `k` was pressed, for the record before or after. On
+/// a Mac it is Control, as in Claris's list of Mac shortcuts; Command and
+/// the arrow goes to an end of the text in a field, and to the record
+/// before or after with no field entered (BaseCraft's own, FileMaker
+/// scrolls the layout: macOS keeps Control and an arrow for Mission Control
+/// unless told otherwise).
+fn step_key(ctx: &egui::Context, k: egui::Key) -> bool {
+    use egui::Modifiers as M;
+    let key = |m: M| ctx.input_mut(|i| i.consume_key(m, k));
+    if !ctx.os().is_mac() {
+        return key(M::COMMAND);
+    }
+    key(M::CTRL) || ctx.memory(|m| m.focused().is_none()) && key(M::COMMAND)
 }
 
 /// FND-01 §2.8's alerts A and R.

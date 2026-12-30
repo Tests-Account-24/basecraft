@@ -821,6 +821,60 @@ fn portal_on_own_occurrence_lists_found_set() {
     );
 }
 
+/// The menus write a shortcut with the keys of the system: Command on a
+/// Mac, where Ctrl with the same letter does nothing, and Control for the
+/// next and the previous record.
+#[test]
+fn a_macs_menus_show_its_keys() {
+    use egui::os::OperatingSystem;
+    let (app, _) = menu_app();
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let mut records = |os| {
+        h.ctx.set_os(os);
+        h.get_by_label("Records").click();
+        h.run_steps(3);
+        h.get_by_label("Go to Record").hover();
+        h.run_steps(3);
+        let shapes = painted(&h);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        let text = |s: &egui::Shape| match s {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        };
+        shapes.iter().filter_map(text).collect::<Vec<_>>()
+    };
+    for (os, keys) in [
+        (
+            OperatingSystem::Windows,
+            ["Ctrl+N", "Ctrl+Shift+T", "Ctrl+Down"],
+        ),
+        (OperatingSystem::Mac, ["⌘N", "⇧⌘T", "⌃↓"]),
+    ] {
+        let all = records(os);
+        for k in keys {
+            assert!(all.iter().any(|t| t == k), "{os:?}, {k}: {all:?}");
+        }
+    }
+    for (french, keys, mac) in [
+        (false, "Ctrl+Alt+Shift+X", "⌥⇧⌘X"),
+        (false, "Enter", "↩"),
+        (true, "Ctrl+Alt+Haut", "⌥⌘↑"),
+        (true, "Maj+F3", "⇧F3"),
+        (true, "Suppr", "⌫"),
+    ] {
+        crate::i18n::set_french(Some(french));
+        assert_eq!(crate::menus::shown_keys(&h.ctx, keys), mac);
+    }
+    crate::i18n::set_french(None);
+    // On a Mac, where they show, the app's fonts have them all.
+    if cfg!(target_os = "macos") {
+        let font = egui::TextStyle::Button.resolve(&h.ctx.global_style());
+        assert!(h.ctx.fonts_mut(|f| f.has_glyphs(&font, "⌃⌥⇧⌘↑↓←→⌫↩")));
+    }
+}
+
 /// A Top Navigation part stays at the window's top while the body
 /// scrolls: its button is where it was.
 #[test]
