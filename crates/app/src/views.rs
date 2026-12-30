@@ -403,6 +403,9 @@ impl App {
         let full = ui.available_width().max(MARGIN + total_w + PLUS);
         // Header: titles, sort arrows, resize handles, the column menu.
         let (hdr, _) = ui.allocate_exact_size(egui::vec2(full, HEAD), egui::Sense::hover());
+        // It stays at the window's top while the rows scroll.
+        let window = ui.clip_rect();
+        let hdr = hdr.translate(egui::vec2(0.0, (window.top() - hdr.top()).max(0.0)));
         let painter = ui.painter_at(hdr);
         painter.rect_filled(hdr, 0.0, rgb(0xE1E1E1));
         painter.hline(
@@ -552,7 +555,8 @@ impl App {
         if r.clicked() {
             action = Some(Box::new(|a: &mut App| a.open_manage_database()));
         }
-        // Rows.
+        // Rows: what the header covers is neither drawn nor clicked.
+        ui.set_clip_rect(window.with_min_y(hdr.bottom().min(window.bottom())));
         let last_sort = self.current_sort().to_vec();
         let sort_keys: Vec<u32> = last_sort.iter().map(|(f, _)| *f).collect();
         let Some(d) = self.doc.as_mut() else { return };
@@ -644,12 +648,11 @@ impl App {
             rows.sort_unstable();
         }
         if let Some(&rec) = found.get(cur) {
-            let y = |row: usize| HEAD + ROW * row as f32;
+            let y = HEAD + ROW * cur as f32;
             let row = crate::windows::Row {
                 of: (self.layout, crate::View::Table, rec, cur),
-                // The headings come into sight with the first row.
-                y: [if cur == 0 { 0.0 } else { y(cur) }, y(cur + 1)],
-                covered: [0.0; 2],
+                y: [y, y + ROW],
+                covered: [HEAD, 0.0],
             };
             row.drawn(ui.ctx());
         }
