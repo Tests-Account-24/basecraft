@@ -75,6 +75,15 @@ impl Database {
         });
         let list = o.value_list.filter(|_| o.field.is_some());
         let b = l.absolute(o);
+        // Back to front; panels and segments first to last (LAY-02 §2.9).
+        // (A damaged file may hold an object that is its own parent.)
+        let mut children: Vec<cs::LayoutObject> = (l.objects.iter())
+            .filter(|x| depth < 32 && x.id != o.id && mine(x))
+            .map(|x| self.describe_object(l, held, x, depth + 1))
+            .collect();
+        if !fmp12::layouts::in_order(o.kind) {
+            children.reverse();
+        }
         cs::LayoutObject {
             name: o.name.clone(),
             field,
@@ -99,11 +108,7 @@ impl Database {
                     | kind::SLIDE_PANEL
                     | kind::BUTTON_BAR
             ),
-            // (A damaged file may hold an object that is its own parent.)
-            children: (l.objects.iter().rev())
-                .filter(|x| depth < 32 && x.id != o.id && mine(x))
-                .map(|x| self.describe_object(l, held, x, depth + 1))
-                .collect(),
+            children,
         }
     }
 

@@ -635,12 +635,15 @@ pub fn save_containers(
                 .get(id)
                 .filter(|g| g.external_data.is_some())
                 .unwrap_or(s);
-            hp.push(h.hash().to_vec());
+            // An entry kept as it is keeps its key 4, content read or not.
+            let kept = old.contains_key(id) && !replaced.contains(id);
+            let key = s.uid.filter(|_| kept).unwrap_or_else(|| h.hash());
+            hp.push(key.to_vec());
             add(hp.clone(), vec![0x80]);
             add(hp, empty_item(&path_elem(*id)));
             let node = at(&[5, *id]);
             add(node.clone(), kv_raw(&[18], &uses[id].to_be_bytes()));
-            if old.contains_key(id) && !replaced.contains(id) {
+            if kept {
                 continue;
             }
             for e in item_entries(&node, *id, s) {
