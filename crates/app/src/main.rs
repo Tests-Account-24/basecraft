@@ -5415,6 +5415,53 @@ fn after_drop_down(
     (changed || picked, picked)
 }
 
+/// After the editor `edit` of a drop-down calendar over `field` (`entered`:
+/// it has the keyboard), on the text `s`: its icon (Inspector "Include
+/// icon…", in a colour), and the month below the field while it is active.
+/// The day picked, in the file's form (`loc`): `s` holds it as the editor
+/// writes it (`form`), in the system's form if `held`, and the field is
+/// left. A pick is refused in a field not modifiable (`prohibited`).
+fn after_calendar(
+    ui: &egui::Ui,
+    (edit, field, entered): (egui::Id, Rect, bool),
+    icon: Option<(&egui::Painter, Color32)>,
+    s: &mut String,
+    (loc, held): (&fmp12::schema::Locale, bool),
+    form: impl Fn(&String) -> String,
+    prohibited: bool,
+) -> Option<String> {
+    let id = edit.with("calendar");
+    if let Some((painter, color)) = icon {
+        let at = controls::calendar_icon(painter, field, color);
+        let r = ui.interact(at, id.with("icon"), egui::Sense::click());
+        if r.clicked() {
+            ui.memory_mut(|m| m.request_focus(edit));
+        }
+    }
+    let (mut over, mut picked) = (false, None);
+    if entered || ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
+        let day = if held {
+            engine::system_day(s)
+        } else {
+            engine::typed_in(s, fmp12::schema::DataType::Date, loc).to_date()
+        };
+        let (pick, inside) = controls::calendar(ui, id, field, day);
+        over = inside && pick.is_none();
+        if let Some(d) = pick {
+            if prohibited {
+                editing::refuse(ui.ctx(), None);
+            } else {
+                let v = engine::stored_text(&calc::Value::Date(d), loc);
+                *s = form(&v);
+                picked = Some(v);
+            }
+            ui.memory_mut(|m| m.surrender_focus(edit));
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(id, over));
+    picked
+}
+
 fn edit_values_id(id: egui::Id) -> egui::Id {
     id.with("edit_values")
 }
@@ -6029,7 +6076,6 @@ fn draw_field(
             };
             // A drop-down calendar writes the day in the file's date format.
             let calendar = (o.display == 6).then(|| doc.db.locale.clone());
-            let cal_id = edit_id.with("calendar");
             // Edit boxes set to auto-complete offer the values entered in
             // other records while the field is being edited (or the list
             // is under the pointer, so that a click can reach it).
@@ -6324,50 +6370,18 @@ fn draw_field(
                                 events.push((o.id, event::OBJECT_MODIFY));
                             }
                         }
-                        // Drop-down calendar: the icon (Inspector "Include
-                        // icon…", bit 0x400) and the month below the field
-                        // while it is active.
-                        let mut cal_over = false;
+                        // Drop-down calendar (the icon: bit 0x400).
                         if let Some(loc) = &calendar {
-                            let icon = o.field_flags & fmp12::layouts::field_flags::ARROW != 0;
-                            if icon
-                                && ui
-                                    .interact(
-                                        controls::calendar_icon(painter, inner, lk.color),
-                                        cal_id.with("icon"),
-                                        egui::Sense::click(),
-                                    )
-                                    .clicked()
-                            {
-                                ui.memory_mut(|m| m.request_focus(edit_id));
+                            let icon = o.field_flags & ff::ARROW != 0;
+                            let icon = icon.then_some((painter, lk.color));
+                            let at = (edit_id, inner, r.has_focus());
+                            let loc = (loc, held.is_some());
+                            day_picked = after_calendar(ui, at, icon, s, loc, form, prohibited);
+                            if day_picked.is_some() {
+                                changed = true;
+                                left = true;
+                                events.push((o.id, event::OBJECT_MODIFY));
                             }
-                            if r.has_focus()
-                                || ui.data(|d| d.get_temp::<bool>(cal_id)).unwrap_or(false)
-                            {
-                                let day = if held.is_some() {
-                                    engine::system_day(s)
-                                } else {
-                                    let ty = fmp12::schema::DataType::Date;
-                                    engine::typed_in(s, ty, loc).to_date()
-                                };
-                                let (pick, over) = controls::calendar(ui, cal_id, inner, day);
-                                cal_over = over;
-                                if pick.is_some() && prohibited {
-                                    editing::refuse(ui.ctx(), None);
-                                    cal_over = false;
-                                    ui.memory_mut(|m| m.surrender_focus(edit_id));
-                                } else if let Some(d) = pick {
-                                    let v = engine::stored_text(&calc::Value::Date(d), loc);
-                                    *s = form(&v);
-                                    day_picked = Some(v);
-                                    changed = true;
-                                    left = true;
-                                    cal_over = false;
-                                    events.push((o.id, event::OBJECT_MODIFY));
-                                    ui.memory_mut(|m| m.surrender_focus(edit_id));
-                                }
-                            }
-                            ui.data_mut(|d| d.insert_temp(cal_id, cal_over));
                         }
                         if let Some(tip) = &tip {
                             r.clone().on_hover_text(tip.as_str());

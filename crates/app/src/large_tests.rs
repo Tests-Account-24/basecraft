@@ -417,26 +417,30 @@ fn a_lists_header_and_footer_stay() {
 }
 
 /// New Record in Table view: the new row comes into sight, and typing goes
-/// into its first column that takes text, whatever the tab order.
+/// into its first column that takes text, whatever the tab order, past
+/// checkboxes and radio buttons.
 #[test]
 fn a_new_record_in_a_table_is_typed_in() {
-    let (mut app, i) = big(200, 0);
-    place(&mut app, (i.big.1, i.total), 0.0);
-    place(&mut app, (i.big.1, i.name), 110.0);
-    place(&mut app, (i.big.1, i.amount), 220.0);
-    let l = app.layout;
-    let l = &mut app.doc.as_mut().unwrap().layouts[l];
-    l.tab_order = l.objects.iter().rev().map(|o| o.id).collect();
-    let mut h = shown_as(app, View::Table);
-    h.run_steps(4);
-    for (n, new) in ["Ada", "Eli"].into_iter().enumerate() {
-        h.state_mut().new_record();
+    for (display, x) in [(0, 220.0), (3, 55.0), (4, 55.0)] {
+        let (mut app, i) = big(200, 0);
+        place(&mut app, (i.big.1, i.total), 0.0);
+        place(&mut app, (i.big.1, i.name), 110.0);
+        let o = place(&mut app, (i.big.1, i.amount), x);
+        (o.display, o.value_list) = (display, Some(i.list));
+        let l = app.layout;
+        let l = &mut app.doc.as_mut().unwrap().layouts[l];
+        l.tab_order = l.objects.iter().rev().map(|o| o.id).collect();
+        let mut h = shown_as(app, View::Table);
         h.run_steps(4);
-        h.event(egui::Event::Text(new.into()));
-        h.run_steps(2);
-        let db = &h.state().doc.as_ref().unwrap().db;
-        assert_eq!(db.field_text(i.big.0, 200 + n, i.name, 1), new);
-        assert!(drawn(&h).iter().any(|t| t.0 == new));
+        for (n, new) in ["Ada", "Eli"].into_iter().enumerate() {
+            h.state_mut().new_record();
+            h.run_steps(4);
+            h.event(egui::Event::Text(new.into()));
+            h.run_steps(2);
+            let db = &h.state().doc.as_ref().unwrap().db;
+            assert_eq!(db.field_text(i.big.0, 200 + n, i.name, 1), new);
+            assert!(drawn(&h).iter().any(|t| t.0 == new));
+        }
     }
 }
 
@@ -760,8 +764,10 @@ fn a_tables_cells_conceal() {
 fn a_table_follows_the_object_in_front() {
     use fmp12::layouts::field_flags::CONCEALED;
     let dots = "\u{2022}".repeat(8);
-    // An edit box, a drop-down list, a pop-up menu.
-    for (display, hidden) in [0, 1, 2].into_iter().flat_map(|d| [(d, true), (d, false)]) {
+    // An edit box, a drop-down list, a pop-up menu, checkboxes, radio buttons
+    // and a calendar.
+    let styles = [0, 1, 2, 3, 4, 6].into_iter();
+    for (display, hidden) in styles.flat_map(|d| [(d, true), (d, false)]) {
         let (mut app, i) = big(1, 0);
         // From the front to the back.
         for concealed in [hidden, !hidden] {

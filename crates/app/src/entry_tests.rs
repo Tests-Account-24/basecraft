@@ -3877,6 +3877,90 @@ fn arrows_show_in_the_row_being_edited() {
     assert_eq!(at_hand(&h), "Six");
 }
 
+/// The checkboxes or radio buttons (`role`) named `label`, top to bottom:
+/// where each is, and whether it is on.
+fn buttons(h: &Harness<'_, App>, role: Role, label: &str) -> Vec<(egui::Pos2, bool)> {
+    let on = Some(egui::accesskit::Toggled::True);
+    let mut all: Vec<_> = (h.query_all_by_role(role))
+        .filter(|n| n.accesskit_node().label().as_deref() == Some(label))
+        .map(|n| (n.rect().center(), n.accesskit_node().toggled() == on))
+        .collect();
+    all.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+    all
+}
+
+/// A field's checkboxes or radio buttons fill its cell in Table view, on
+/// paper too: a click changes that row's record, which becomes the current
+/// one.
+#[test]
+fn checkboxes_and_radio_buttons_in_table_view() {
+    let both = [
+        (3, Role::CheckBox, ["Un\rDeux", "Un\rV1"]),
+        (4, Role::RadioButton, ["Un", "Un"]),
+    ];
+    for (display, role, want) in both {
+        let mut h = as_table(liste(display, 0, "Deux"));
+        let on = |h: &Harness<'_, App>, label| -> Vec<bool> {
+            buttons(h, role, label).iter().map(|b| b.1).collect()
+        };
+        assert_eq!(on(&h, "Un"), [false, false]);
+        assert_eq!(on(&h, "Deux"), [true, false]);
+        for (row, name) in [(0, "B1"), (1, "B2")] {
+            let at = buttons(&h, role, "Un")[row].0;
+            press(&mut h, at);
+            h.run_steps(4);
+            assert_eq!(shown(&mut h).1, name);
+        }
+        assert_eq!(values(&h, "Bills", "Ville"), want);
+        assert_eq!(on(&h, "Un"), [true, true]);
+        let pdf = h.state_mut().pdf_bytes_as(None, &Default::default());
+        let text = fmstore::pdf::text::text(&pdf.unwrap());
+        assert_eq!(text.matches("Un Deux").count(), 2, "{text}");
+    }
+}
+
+/// A drop-down calendar's month opens under its cell in Table view, from
+/// its icon too: the day picked goes into that row's record, in the file's
+/// form.
+#[test]
+fn a_calendar_in_table_view() {
+    let mut app = no_portal(bills(2, 0, 1));
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let (b, ne) = (b.id, b.field_by_name("Ne").unwrap().id);
+    for r in [0, 1] {
+        d.db.set_values(b, r, &[(ne, "4/3/2026".into())]);
+    }
+    let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 102);
+    let o = o.unwrap();
+    o.display = 6;
+    o.field_flags |= ff::ARROW;
+    let mut h = as_table(app);
+    for system in [false, true] {
+        calc::functions::set_use_system_formats(system);
+        h.run_steps(3);
+        let day = if system { "03/04/2026" } else { "4/3/2026" };
+        let cells = h.query_all_by_role(Role::TextInput);
+        let cells = cells.filter(|n| n.accesskit_node().value().as_deref() == Some(day));
+        let cell = cells
+            .map(|n| n.rect())
+            .max_by(|a, b| a.top().total_cmp(&b.top()));
+        let cell = cell.unwrap();
+        let row = usize::from(!system);
+        let icon = cell.right_center() - egui::vec2(8.0, 0.0);
+        press(&mut h, if system { icon } else { cell.center() });
+        h.run_steps(4);
+        assert_eq!(cell_entered(&h), (row, "Ne".into()));
+        h.get_by_label("April 2026");
+        h.get_by_label("5").click();
+        h.run_steps(4);
+        assert_eq!(values(&h, "Bills", "Ne")[row], "4/5/2026");
+        assert!(h.query_by_label("April 2026").is_none());
+    }
+    calc::functions::set_use_system_formats(false);
+}
+
 /// In Table view too, a list showing only its second field names the value
 /// in a cell not entered, on paper as well; a pick stores the first one's.
 #[test]
@@ -4062,11 +4146,26 @@ fn a_container_in_table_view_keeps_its_file() {
     assert_eq!(h.state_mut().current_record(), Some(2), "the new record");
 }
 
-/// Table view's cell of a field not modifiable shows its list and refuses
-/// a pick, once.
+/// Table view's cell of a field not modifiable shows its list, checkboxes
+/// or calendar and refuses a pick, once.
 #[test]
 fn a_table_views_list_not_modifiable() {
-    for display in [1, 2] {
+    let mut app = locked();
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 103);
+    let o = o.unwrap();
+    o.display = 6;
+    let day = o.field.unwrap().1 as u32;
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+    d.db.set_values(b, 0, &[(day, "4/3/2026".into())]);
+    let mut h = as_table(app);
+    click_cell(&mut h, Role::TextInput, "4/3/2026");
+    h.get_by_label("5").click();
+    h.run_steps(4);
+    told(&mut h, 1);
+    assert_eq!(values(&h, "Bills", "Day")[0], "4/3/2026");
+    for display in [1, 2, 3] {
         let mut app = locked();
         let li = app.layout;
         let d = app.doc.as_mut().unwrap();
@@ -4076,10 +4175,16 @@ fn a_table_views_list_not_modifiable() {
         let o = o.unwrap();
         (o.display, o.value_list) = (display, Some(vl));
         let mut h = as_table(app);
-        let role = [Role::TextInput, Role::ComboBox][display as usize - 1];
-        click_cell(&mut h, role, "abc");
-        told(&mut h, 0);
-        click_row(&mut h, "Red");
+        if display == 3 {
+            let at = buttons(&h, Role::CheckBox, "Red")[0].0;
+            press(&mut h, at);
+            h.run_steps(4);
+        } else {
+            let role = [Role::TextInput, Role::ComboBox][display as usize - 1];
+            click_cell(&mut h, role, "abc");
+            told(&mut h, 0);
+            click_row(&mut h, "Red");
+        }
         told(&mut h, 1);
         assert_eq!(values(&h, "Bills", "Lock")[0], "abc");
     }
