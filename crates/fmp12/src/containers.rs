@@ -124,6 +124,9 @@ pub struct Stored {
     /// The file of a container stored outside the database, once read
     /// from its folder (or given when it was inserted).
     pub external_data: Option<Vec<u8>>,
+    /// The files of its other outside streams, the previews of a PDF, a
+    /// TIFF… (CNT-D2 R4), by their key, once read.
+    pub external_previews: BTreeMap<[u8; 4], Vec<u8>>,
     /// Key 4 as read from the file (REC-08 §2.3): names a secure file's
     /// folder (SEC-04 §2.3) before its content is known.
     pub uid: Option<[u8; 16]>,
@@ -137,15 +140,66 @@ impl Stored {
     pub fn new(name: &str, data: Vec<u8>) -> Stored {
         Stored::build(name, data, None)
     }
-    /// The content: the first stream that is not metadata.
+    /// The content (CNT-D2 R5, [`Stored::tag`]), never its preview.
     pub fn data(&self) -> &[u8] {
         if self.streams.contains_key(b"REMO") {
             return self.external_data.as_deref().unwrap_or(&[]);
         }
-        self.streams
+        let data = self.tag().and_then(|t| self.streams.get(&t));
+        data.map_or(&[], Vec::as_slice)
+    }
+
+    /// The preview kept with a content that may not be drawn itself (a PDF,
+    /// a TIFF…, CNT-D2 R4); empty without one.
+    pub fn preview(&self) -> &[u8] {
+        let key = rec08::preview_key(&self.streams).filter(|_| !self.data().is_empty());
+        let preview = key.and_then(|k| match rec08::is_outside(&self.streams, k) {
+            true => self.external_previews.get(&k),
+            false => self.streams.get(&k),
+        });
+        preview.map_or(&[], Vec::as_slice)
+    }
+
+    /// What to draw: the preview if there is one, else the content.
+    pub fn picture(&self) -> &[u8] {
+        match self.preview() {
+            [] => self.data(),
+            p => p,
+        }
+    }
+
+    /// The files of open storage other than the content's: its previews
+    /// kept outside, by stream key (CNT-D2 R4, 🔸 never observed).
+    pub fn outside_previews(&self) -> Vec<([u8; 4], External)> {
+        let content = self.tag();
+        let Some(dir) = self.streams.get(&REMO).and_then(|r| rec08::parse_remo(r)) else {
+            return Vec::new();
+        };
+        if self.is_secure() {
+            return Vec::new();
+        }
+        let others = self
+            .streams
             .iter()
-            .find(|(t, _)| !META.contains(t))
-            .map_or(&[], |(_, d)| d.as_slice())
+            .filter(|(k, _)| Some(**k) != content && rec08::is_outside(&self.streams, **k));
+        others
+            .filter_map(|(k, v)| {
+                let (size, md5, file) = rec08::parse_remote(v)?;
+                let x = External {
+                    storage: Storage::Open,
+                    dir: dir.clone(),
+                    file,
+                    size,
+                    md5,
+                };
+                Some((*k, x))
+            })
+            .collect()
+    }
+
+    fn is_secure(&self) -> bool {
+        let flags = self.streams.get(&REMO).and_then(|r| r.first());
+        flags.is_some_and(|f| f & (rec08::SECURE | rec08::SECURE_AT_REST) != 0)
     }
 
     /// A new container of a field with open external storage: the file
@@ -174,9 +228,8 @@ impl Stored {
             kind: kind.into(),
             name: name.into(),
             streams,
-            uses: 0,
             external_data: external.map(|_| data),
-            uid: None,
+            ..Default::default()
         }
     }
 
@@ -204,6 +257,13 @@ impl Stored {
     /// stay; the file then lies at a new [`Stored::secure_path`].
     pub fn into_secure(mut self, table: u32, fewer_folders: bool, at_rest: bool) -> Option<Stored> {
         use rec08::{FEWER_FOLDERS, SECURE, SECURE_AT_REST};
+        // 🔸 The secure form of a content with a preview or `MAIN` is in no
+        // spec: not written, the caller says so.
+        if !self.is_secure()
+            && (self.streams.contains_key(b"MAIN") || rec08::preview_key(&self.streams).is_some())
+        {
+            return None;
+        }
         let data = self.external_data.clone()?;
         // 10 (fewer folders, encryption at rest) seen in --enableEncryption output.
         let flags = if at_rest { SECURE_AT_REST } else { SECURE }
@@ -280,8 +340,12 @@ impl Stored {
         rec08::decrypt_secure(&s.key, file, s.size)
     }
 
-    /// Tag of the content stream (`PNGf`, `JPEG`, `FILE`…).
+    /// Tag of the content stream (`PNGf`, `JPEG`, `FILE`…) as it is stored
+    /// (CNT-D2 R5); in secure storage the first that is not metadata.
     pub fn tag(&self) -> Option<[u8; 4]> {
+        if !self.is_secure() {
+            return rec08::content_key(&self.streams);
+        }
         self.streams.keys().find(|t| !META.contains(t)).copied()
     }
 
@@ -294,7 +358,14 @@ impl Stored {
         let mut streams = self.streams.clone();
         streams.remove(b"ENCR");
         match &self.external_data {
-            Some(data) => rec08::entry_md5(&streams, data),
+            Some(data) if self.external_previews.is_empty() => rec08::entry_md5(&streams, data),
+            Some(data) => {
+                let previews = self.external_previews.iter();
+                let content = self.tag().map(|t| (t, data));
+                let files = previews.map(|(t, d)| (*t, d)).chain(content);
+                let files = files.map(|(t, d)| (t, d.as_slice())).collect();
+                rec08::entry_md5_of(&streams, &files)
+            }
             None => md5(&streams
                 .iter()
                 .flat_map(|(t, d)| [t.as_slice(), d].concat())
@@ -721,9 +792,7 @@ impl Stored {
             kind: "image".into(),
             name: name.into(),
             streams,
-            uses: 0,
-            external_data: None,
-            uid: None,
+            ..Default::default()
         }
     }
 }

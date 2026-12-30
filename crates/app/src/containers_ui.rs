@@ -60,6 +60,25 @@ pub(crate) fn in_the_way(p: &Path) -> String {
     }
 }
 
+/// The alert once a copy is written without the files `left`
+/// ([`engine::Database::containers_left_behind`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn left_behind(left: &[String]) -> String {
+    let some = left.iter().take(10).map(|p| format!("\n{p}"));
+    let more = if left.len() > 10 { "\n…" } else { "" };
+    let some: String = some.chain([more.to_string()]).collect();
+    let n = left.len();
+    if crate::i18n::french() {
+        format!(
+            "Le fichier a été enregistré, mais {n} fichier(s) de conteneurs conservé(s) à l'extérieur n'ont pas pu être lus et ne sont pas dans le nouveau dossier. Copiez-les vous-même :{some}"
+        )
+    } else {
+        format!(
+            "The file was saved, but {n} container file(s) kept outside it could not be read and are not in the new folder. Copy them yourself:{some}"
+        )
+    }
+}
+
 /// Reads the container files the database `db`, the file `path`, keeps
 /// outside: in its own folder and those the user agreed to for it.
 #[cfg(not(target_arch = "wasm32"))]

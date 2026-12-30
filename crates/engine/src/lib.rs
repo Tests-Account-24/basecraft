@@ -1491,9 +1491,14 @@ impl Database {
                 if s.uid.is_none() && s.external_data.is_some() {
                     continue;
                 }
-                if let Some(p) = x.path() {
-                    s.external_data =
-                        read(p).filter(|b| b.len() as u64 == x.size && md5(b) == x.md5);
+                if x.path().is_some() {
+                    let whole = |x: fmp12::containers::External| {
+                        read(x.path()?).filter(|b| b.len() as u64 == x.size && md5(b) == x.md5)
+                    };
+                    let previews = s.outside_previews().into_iter();
+                    s.external_previews =
+                        previews.filter_map(|(k, x)| Some((k, whole(x)?))).collect();
+                    s.external_data = whole(x);
                     continue;
                 }
                 s.external_data = s
@@ -1530,6 +1535,35 @@ impl Database {
 
     fn container_places(&self, dir: &std::path::Path) -> ContainerPlaces {
         ContainerPlaces::new(dir, &self.base_folder, &self.container_folders)
+    }
+
+    /// The containers whose files a copy of the database to `dir`, not the
+    /// folder it was read from, would leave behind: they were not read
+    /// (missing, changed, or in a folder the user did not agree to), so
+    /// [`Self::write_external_containers`] has nothing to write. Their paths
+    /// under the base folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn containers_left_behind(&self, dir: &std::path::Path) -> Vec<String> {
+        let root = self.container_places(dir).root;
+        let own = self.container_dir.as_ref();
+        if own.is_none_or(|d| full_path(&d.join(".")) == root) {
+            return Vec::new();
+        }
+        let all = self.tables.iter().flat_map(|t| t.containers.values());
+        all.filter(|s| s.streams.contains_key(b"REMO"))
+            .flat_map(|s| {
+                let content = s.external_data.is_none().then(|| {
+                    let path = s.external().and_then(|x| x.path());
+                    path.or_else(|| s.secure_path())
+                        .unwrap_or_else(|| s.name.clone())
+                });
+                let previews = s.outside_previews().into_iter();
+                let previews = previews.filter(|(k, _)| !s.external_previews.contains_key(k));
+                content
+                    .into_iter()
+                    .chain(previews.filter_map(|(_, x)| x.path()))
+            })
+            .collect()
     }
 
     /// The first file that would keep a container's from its place when the
@@ -1569,6 +1603,17 @@ impl Database {
             };
             if !same {
                 return Ok(Some(path));
+            }
+        }
+        for s in self.tables.iter().flat_map(|t| t.containers.values()) {
+            for (k, x) in s.outside_previews() {
+                let path = x.path().and_then(|p| places.at(&p).ok());
+                let path = path.filter(|p| p.exists());
+                if let (Some(path), Some(data)) = (path, s.external_previews.get(&k))
+                    && std::fs::read(&path)? != *data
+                {
+                    return Ok(Some(path));
+                }
             }
         }
         Ok(None)
@@ -1658,6 +1703,23 @@ impl Database {
                 // Never a partial file under the final name.
                 fmstore::session::write_atomic(&path, &data)?;
                 out.push((path, old));
+            }
+            // The previews go with their content (CNT-D2 R4); its folder was
+            // refused above when theirs is.
+            for s in t.containers.values() {
+                for (k, x) in s.outside_previews() {
+                    let Some(path) = x.path().and_then(|p| places.at(&p).ok()) else {
+                        continue;
+                    };
+                    let Some(data) = s.external_previews.get(&k).filter(|_| !path.exists()) else {
+                        continue;
+                    };
+                    if let Some(folder) = path.parent() {
+                        std::fs::create_dir_all(folder)?;
+                    }
+                    fmstore::session::write_atomic(&path, data)?;
+                    out.push((path, None));
+                }
             }
         }
         taken.map_or(Ok(()), Err)
@@ -2456,10 +2518,19 @@ impl Database {
                 // of the same name and bytes can be the same.
                 // ponytail: still looks at each entry's name and size; an
                 // index by hash if tables of 100,000 files get slow.
+                let inside = |o: &Stored| !o.streams.contains_key(b"REMO");
                 let same = |o: &Stored| {
                     o.streams.get(b"FNAM") == s.streams.get(b"FNAM")
                         && o.data() == s.data()
                         && o.hash() == s.hash()
+                        // A copy of a PDF or a TIFF kept with its preview: the
+                        // entry it came from, which a new one is less than.
+                        || !c.preview.is_empty()
+                            && inside(o)
+                            && inside(&s)
+                            && o.name == s.name
+                            && o.data() == s.data()
+                            && o.preview() == c.preview
                 };
                 // Key `04` alone finds an entry whose file is lost (§2.3):
                 // the file is put back in its place.
@@ -5097,6 +5168,7 @@ fn container_value(t: &Table, raw: &str) -> Value {
         Some(s) => calc::value::Container {
             name: s.name.clone(),
             data: s.data().to_vec(),
+            preview: s.preview().to_vec(),
             path: String::new(),
             remote: remote_text(s),
         },

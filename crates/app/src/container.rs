@@ -244,7 +244,7 @@ pub(crate) fn content(
         };
         let tex = match c.data.is_empty() && !c.path.is_empty() {
             true => reference_texture(painter.ctx(), &c.path, folder),
-            false => texture(painter.ctx(), &c.data),
+            false => texture(painter.ctx(), c.picture()),
         };
         match tex {
             Some(tex) => {

@@ -1175,6 +1175,10 @@ impl App {
             }
         };
         let file_name = format!("{}.fmp12", d.name);
+        #[cfg(target_arch = "wasm32")]
+        let left_behind = None;
+        #[cfg(not(target_arch = "wasm32"))]
+        let left_behind;
         #[cfg(not(target_arch = "wasm32"))]
         {
             let target = match (&d.path, as_copy, target) {
@@ -1212,6 +1216,14 @@ impl App {
                 });
                 return false;
             }
+            // A clone has no records, so no container to take along.
+            let left = match as_copy && kind == CopyKind::Clone {
+                true => Vec::new(),
+                false => copy_db
+                    .as_ref()
+                    .unwrap_or(&d.db)
+                    .containers_left_behind(dir),
+            };
             // Copies, new and encrypted files are always written whole.
             let whole = d.path.as_ref() != Some(&t) || d.file.is_encrypted();
             let r = match as_copy {
@@ -1238,6 +1250,7 @@ impl App {
                 d.path = Some(t);
                 self.write_failed = false;
             }
+            left_behind = (!left.is_empty()).then(|| containers_ui::left_behind(&left));
         }
         // In the browser, saving downloads the file.
         #[cfg(target_arch = "wasm32")]
@@ -1255,7 +1268,7 @@ impl App {
         }
         // A copy leaves the file's own changes to write.
         self.dirty &= as_copy;
-        self.error = None;
+        self.error = left_behind;
         true
     }
 
@@ -4945,7 +4958,7 @@ fn draw_object(
         display::draw(painter, o, lk, r, None, true);
     }
     if let Some(p) = o.picture.and_then(|id| doc.db.pictures.get(&id)) {
-        container::picture(painter, r, p.data(), true);
+        container::picture(painter, r, p.picture(), true);
     }
     if o.kind != 1 {
         return;
