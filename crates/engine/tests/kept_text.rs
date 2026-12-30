@@ -51,6 +51,7 @@ fn on_disk(file: &File) -> BTreeMap<u32, BTreeMap<u32, String>> {
 fn texts(dt: DataType, language: u32) -> Vec<String> {
     let comma = language != 9;
     let long = "123456789".repeat(60);
+    let decimals = format!("1.{long}");
     let list: &[&str] = match dt {
         DataType::Number => &[
             "6.35\r4.2\r3.8\r1.44",
@@ -64,6 +65,7 @@ fn texts(dt: DataType, language: u32) -> Vec<String> {
             "+7",
             "1.5.2",
             &long,
+            &decimals,
         ],
         DataType::Date => &["12.11.2019", "5/3", "05-04-2019", "n/a", "5/4/2019 10:00"],
         DataType::Time => &["2:30 PM", "25:00", "8:75", "14:30", "1:02:03.5", "5h"],
@@ -113,7 +115,11 @@ fn a_save_writes_the_texts_kept() {
                 ];
                 db.set_values(t, r, &values);
             }
-            let held: Vec<_> = db.tables[0].records.iter().map(|r| r.values.clone()).collect();
+            let held: Vec<_> = db.tables[0]
+                .records
+                .iter()
+                .map(|r| r.values.clone())
+                .collect();
             let check = |file: &File, what: &str| {
                 for (r, now) in held.iter().zip(on_disk(file).values()) {
                     for k in [c, rep_key(c, 2), own, rep_key(own, 2)] {
@@ -177,6 +183,10 @@ fn unstored_numbers_keep_their_text() {
             assert_eq!(ev(3, "c & \"\""), "012", "{at}");
             let shown = db.shown_value(t, 0, c, 1, None).unwrap();
             assert_eq!(db.plain_text(&shown), lines, "{at}");
+            // JSON writes 012 as 12, not several lines as one number.
+            assert_eq!(engine::as_number(&shown).to_text(), lines, "{at}");
+            let one = db.shown_value(t, 3, c, 1, None).unwrap();
+            assert_eq!(engine::as_number(&one).to_text(), "12", "{at}");
             // Arithmetic.
             assert_eq!(ev(0, "c * 1"), number, "{at}");
             assert_eq!(ev(3, "c + 1"), "13", "{at}");
@@ -235,7 +245,7 @@ fn relationships_take_the_number() {
     }
 }
 
-/// Lookups, imports and exports copy the text.
+/// Exports and Find/Replace have the text.
 #[test]
 fn copies_have_the_text() {
     for kept in [true, false] {
@@ -248,7 +258,6 @@ fn copies_have_the_text() {
         let to = db.occurrences[0].id;
         let through = engine::export::values_through(&db, to, r, to, c, &[r]);
         assert_eq!(through[0].to_text(), "6,35\r4,2", "{kept}");
-        // The account's rights do not matter to the texts replaced.
         let shown = engine::replace::text_of(&db, t, r, c, true);
         assert!(shown.contains(['\r', '\n']), "{kept} {shown:?}");
     }

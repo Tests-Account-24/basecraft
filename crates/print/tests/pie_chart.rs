@@ -39,7 +39,8 @@ struct Made {
 const LINES: &str = "CH0 & ¶ & CH1 & ¶ & CH2 & ¶ & CH3";
 const TITLES: &str = "\"Gewinn\" & ¶ & \"Selbst\" & ¶ & \"Waren\" & ¶ & \"Steuern\"";
 
-fn made() -> Made {
+/// `stored`: whether the calculations are.
+fn made(stored: bool) -> Made {
     let new = new_file_in("R", calc::value::preset(25)).unwrap();
     let mut ed = Editor::open(&File::from_bytes(new).unwrap()).unwrap();
     let (table, to) = (ed.table_id("R").unwrap(), ed.occurrence_id("R").unwrap());
@@ -49,7 +50,7 @@ fn made() -> Made {
         if let Some(f) = formula {
             spec.field_type = FieldType::Calculated {
                 formula: f.into(),
-                stored: true,
+                stored,
                 context: None,
                 skip_empty: true,
             };
@@ -136,7 +137,7 @@ const VALUES: [(&str, &str); 4] = [
 
 #[test]
 fn four_lines_with_decimal_commas_are_four_slices() {
-    let mut m = made();
+    let mut m = made(true);
     let r = m.db.new_record(m.table).unwrap();
     m.set(r, &VALUES);
     let (d, slices) = m.pie(
@@ -153,7 +154,7 @@ fn four_lines_with_decimal_commas_are_four_slices() {
 /// The same once the file is saved and opened again.
 #[test]
 fn four_slices_after_saving() {
-    let mut m = made();
+    let mut m = made(true);
     let r = m.db.new_record(m.table).unwrap();
     m.set(r, &VALUES);
     m.db.commit_record(m.table, r);
@@ -169,10 +170,23 @@ fn four_slices_after_saving() {
     assert_eq!(slices, 4);
 }
 
+/// The same from calculations that are not stored: no record holds the text.
+#[test]
+fn four_slices_of_an_unstored_calculation() {
+    let mut m = made(false);
+    let r = m.db.new_record(m.table).unwrap();
+    m.set(r, &VALUES);
+    let x = "R::Ergebnis";
+    let (d, slices) = m.pie(Source::CurrentRecord, x, "R::ChartText", Some(r));
+    assert_eq!(d.categories, NAMES);
+    assert_eq!(d.series[0].1, [6.35, 4.2, 3.8, 1.44]);
+    assert_eq!(slices, 4);
+}
+
 /// Related records: numbers with a decimal comma, and times.
 #[test]
 fn related_values_are_not_their_digits() {
-    let mut m = made();
+    let mut m = made(true);
     for (v, time) in [("3,5", "0:59:00"), ("12,75", "1:00:00")] {
         let r = m.db.new_record(m.table).unwrap();
         m.set(r, &[("One", "1"), ("v0", v), ("Dauer", time)]);
@@ -187,7 +201,7 @@ fn related_values_are_not_their_digits() {
 /// What draws no slice at all: no value above zero in the slices' values.
 #[test]
 fn a_pie_without_a_number_has_no_slice() {
-    let mut m = made();
+    let mut m = made(true);
     let r = m.db.new_record(m.table).unwrap();
     let (x, y) = ("R::Ergebnis", "R::ChartText");
     // A record whose inputs are still empty.

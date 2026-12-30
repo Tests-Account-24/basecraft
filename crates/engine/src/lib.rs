@@ -2052,13 +2052,13 @@ impl Database {
                 && schema.iter().any(|s| s.id == t.id)
                 && t.next_record_id > fmp12::save::last_record_id(&saved, t.id)?
             {
-                fmstore::records::raise_last_id(
+                // A damaged file where that cannot be done is saved as it is.
+                let _ = fmstore::records::raise_last_id(
                     &mut out,
                     t.id,
                     t.next_record_id,
                     Default::default(),
-                )
-                .map_err(fmp12::Error::Record)?;
+                );
             }
         }
         for (t, f, next) in moves {

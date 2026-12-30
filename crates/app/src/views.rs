@@ -970,7 +970,10 @@ impl App {
                         let sum: f64 = values.filter_map(number).sum();
                         sum.to_string()
                     } else {
-                        values.filter(|v| !v.to_text().is_empty()).count().to_string()
+                        values
+                            .filter(|v| !v.to_text().is_empty())
+                            .count()
+                            .to_string()
                     };
                     shown.totals.borrow_mut().insert(f, total.clone());
                     total
