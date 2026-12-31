@@ -767,6 +767,92 @@ fn shortcuts_do_not_leave_a_refused_entry() {
     assert_eq!(values(&h, "Bills", "Nom").len(), 2);
 }
 
+/// On a Mac, the keypad's Enter leaves the field and saves the record, where
+/// Return types a new line. A field with *Enter* among its options goes on to
+/// the next one instead, and a value refused keeps its field.
+#[test]
+#[cfg(target_os = "macos")]
+fn the_keypads_enter_saves_the_record() {
+    use crate::mac::enter_is_keypads;
+    let entered = |h: &Harness<'_, App>| crate::edited_object(&h.ctx).map(|o| o.0);
+    for view in [View::Form, View::List] {
+        let mut h = run(no_portal(bills(2, 0, 1)));
+        h.state_mut().set_view(view);
+        h.run_steps(4);
+        enter(&mut h, 101, 0);
+        retype(&mut h, "Oslo");
+        enter_is_keypads(false);
+        key(&mut h, Key::Enter);
+        assert_eq!(
+            values(&h, "Bills", "Ville")[0],
+            "Oslo\r",
+            "{view:?}: Return"
+        );
+        assert_eq!(entered(&h), Some(101), "{view:?}: Return stays");
+        assert!(h.state().editing.is_some(), "{view:?}: the record is open");
+        enter_is_keypads(true);
+        key(&mut h, Key::Enter);
+        assert_eq!(values(&h, "Bills", "Ville")[0], "Oslo\r", "{view:?}: Enter");
+        assert_eq!(entered(&h), None, "{view:?}: Enter leaves");
+        assert!(h.state().editing.is_none(), "{view:?}: the record is saved");
+        // Its own option.
+        let a = h.state_mut();
+        let l = &mut a.doc.as_mut().unwrap().layouts[a.layout];
+        let o = l.objects.iter_mut().find(|o| o.id == 101).unwrap();
+        o.field_flags |= fmp12::layouts::field_flags::FO_NEXT_ENTER;
+        enter(&mut h, 101, 0);
+        key(&mut h, Key::Enter);
+        assert_eq!(entered(&h), Some(102), "{view:?}: the next field");
+        // A timestamp without its time.
+        enter(&mut h, 103, 0);
+        retype(&mut h, "1/31/2024");
+        key(&mut h, Key::Enter);
+        assert!(sees(&h, "must be a valid timestamp"), "{view:?}");
+        h.get_by_label(tr("Revert Field")).click();
+        h.run_steps(4);
+        assert_eq!(values(&h, "Bills", "Quand")[0], "", "{view:?}");
+    }
+}
+
+/// The same in Table view.
+#[test]
+#[cfg(target_os = "macos")]
+fn the_keypads_enter_saves_a_tables_record() {
+    let mut h = as_table(no_portal(bills(2, 0, 1)));
+    click_cell(&mut h, Role::TextInput, "B1");
+    retype(&mut h, "Oslo");
+    assert_eq!(cell_entered(&h), (0, "Nom".into()));
+    crate::mac::enter_is_keypads(true);
+    key(&mut h, Key::Enter);
+    assert_eq!(values(&h, "Bills", "Nom"), ["Oslo", "B2"]);
+    assert_eq!(h.ctx.memory(|m| m.focused()), None, "no cell is entered");
+    assert!(h.state().editing.is_none(), "the record is saved");
+}
+
+/// A letter and Enter that come in one frame, as from fast typing: the
+/// letter is in the field before Enter saves the record.
+#[test]
+#[cfg(target_os = "macos")]
+fn the_keypads_enter_waits_for_the_letter_before_it() {
+    let mut h = run(no_portal(bills(1, 0, 1)));
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Osl");
+    crate::mac::enter_is_keypads(true);
+    let pressed = egui::Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: M::NONE,
+    };
+    let events = [egui::Event::Text("o".into()), pressed];
+    h.input_mut().events.extend(events);
+    h.run_steps(4);
+    assert_eq!(values(&h, "Bills", "Ville"), ["Oslo"]);
+    assert_eq!(h.ctx.memory(|m| m.focused()), None, "the field is left");
+    assert!(h.state().editing.is_none(), "the record is saved");
+}
+
 /// On a Mac, Control and an arrow go to the next or the previous record
 /// from a field too. Command and an arrow do with no field entered; in a
 /// field they go to an end of its text, as in every Mac application.

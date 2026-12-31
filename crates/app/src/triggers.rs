@@ -632,6 +632,7 @@ fn keystroke(e: &egui::Event, mods: egui::Modifiers) -> Option<(String, egui::Mo
                 Tab => 9,
                 PageUp => 11,
                 PageDown => 12,
+                Enter if crate::editing::keypad_enter() => 10,
                 Enter => 13,
                 Escape => 27,
                 // In the order of FileMaker's help on `Code`.

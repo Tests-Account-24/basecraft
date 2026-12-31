@@ -7834,6 +7834,7 @@ impl App {
         if keys && self.manage_db.is_none() && !self.capturing(&ctx) {
             self.window_keys(&ctx);
             self.keystrokes(&ctx);
+            self.commit_key(&ctx);
         }
         if self.doc.is_some() && self.mode() != Mode::Layout {
             self.layout_size(ui.max_rect().size());
