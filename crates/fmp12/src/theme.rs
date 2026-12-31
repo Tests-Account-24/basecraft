@@ -399,6 +399,8 @@ pub struct Theme {
     /// The file's font catalog ([`fonts`]), which the font-family
     /// property and styled-text runs refer to.
     pub fonts: std::sync::Arc<BTreeMap<u32, String>>,
+    /// The PostScript name of the face each of them names.
+    pub faces: std::sync::Arc<BTreeMap<u32, String>>,
     /// The named styles' displayed names, by style key (LAY-04 v1.6
     /// §2.11: the name shown is the theme's, 5.4 of an object a copy).
     pub names: BTreeMap<String, String>,
@@ -553,7 +555,7 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
     // Per theme, the parts of those keys, by (key, part).
     type Parts = BTreeMap<(u32, u32), Vec<u8>>;
     let mut raw: BTreeMap<u32, Parts> = BTreeMap::new();
-    let mut fonts = BTreeMap::new();
+    let (mut fonts, mut faces) = (BTreeMap::new(), BTreeMap::new());
     file.walk_where(
         |a, _| a == 25 || a == 6,
         |path, c| {
@@ -571,11 +573,15 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
                     let parts = raw.entry(*n).or_default();
                     parts.insert((*k, *key), data.to_vec());
                 }
-                p => font_name(&mut fonts, p, *key, data),
+                p => {
+                    font_text(&mut fonts, 16, p, *key, data);
+                    font_text(&mut faces, 3, p, *key, data);
+                }
             }
         },
     )?;
     let fonts = std::sync::Arc::new(font_texts(fonts));
+    let faces = std::sync::Arc::new(font_texts(faces));
     Ok(raw
         .into_iter()
         .map(|(number, parts)| {
@@ -589,6 +595,7 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
                 styles: Theme::parse_styles(&css),
                 names: fmstore::themes::style_names(&meta),
                 fonts: fonts.clone(),
+                faces: faces.clone(),
                 field_spacing: fmstore::themes::field_spacing(&meta).unwrap_or(0.0),
                 name: text(&blob(10)),
                 id: text(&blob(16)),
@@ -597,12 +604,15 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
         .collect())
 }
 
-/// Adds to `fonts` a font's name, or the next piece of it (they come in
-/// order), when `key` of path `p` holds one.
-fn font_name(fonts: &mut BTreeMap<u32, Vec<u8>>, p: &[u32], key: u32, data: &[u8]) {
-    if let ([25, 5, id], 16) | ([25, 5, id, 16], 1..) = (p, key) {
-        fonts.entry(*id).or_default().extend_from_slice(data);
-    }
+/// Adds to `fonts` a font's text `want` (key 16 its name, 3 its face), or
+/// the next piece of it (they come in order), when `key` of path `p` holds one.
+fn font_text(fonts: &mut BTreeMap<u32, Vec<u8>>, want: u32, p: &[u32], key: u32, data: &[u8]) {
+    let id = match *p {
+        [25, 5, id] if key == want => id,
+        [25, 5, id, k] if k == want && key > 0 => id,
+        _ => return,
+    };
+    fonts.entry(id).or_default().extend_from_slice(data);
 }
 
 fn font_texts(fonts: BTreeMap<u32, Vec<u8>>) -> BTreeMap<u32, String> {
@@ -616,7 +626,7 @@ pub fn fonts(file: &File) -> Result<BTreeMap<u32, String>, Error> {
         |a, _| a == 25,
         |path, c| {
             if let (Some(p), Chunk::Kv { key, data }) = (int_path(path), c) {
-                font_name(&mut out, &p, *key, data);
+                font_text(&mut out, 16, &p, *key, data);
             }
         },
     )?;

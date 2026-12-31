@@ -228,46 +228,8 @@ pub fn postscript(families: &str, bold: bool, italic: bool) -> Option<(String, S
     if (bold && f.fake_bold) || (italic && f.fake_italic) {
         return None;
     }
-    let ps = ps_name(f.data.as_ref().as_ref(), f.index)?;
+    let ps = print::fonts::postscript_name(&f)?;
     Some((f.family, ps))
-}
-
-/// Name id 6 of face `index` of a TrueType / OpenType file or collection.
-fn ps_name(data: &[u8], index: u32) -> Option<String> {
-    let u16_at = |i: usize| Some(u16::from_be_bytes(data.get(i..i + 2)?.try_into().ok()?));
-    let u32_at = |i: usize| Some(u32::from_be_bytes(data.get(i..i + 4)?.try_into().ok()?));
-    let font = match data.get(..4) {
-        Some(b"ttcf") => u32_at(12 + 4 * index as usize)? as usize,
-        _ => 0,
-    };
-    let tables = usize::from(u16_at(font + 4)?);
-    let name = (0..tables)
-        .map(|i| font + 12 + 16 * i)
-        .find(|&r| data.get(r..r + 4) == Some(b"name"))?;
-    let base = u32_at(name + 8)? as usize;
-    let strings = base + usize::from(u16_at(base + 4)?);
-    for i in 0..usize::from(u16_at(base + 2)?) {
-        let r = base + 6 + 12 * i;
-        if u16_at(r + 6)? != 6 {
-            continue;
-        }
-        let (len, off) = (usize::from(u16_at(r + 8)?), usize::from(u16_at(r + 10)?));
-        let b = data.get(strings + off..strings + off + len)?;
-        return Some(match u16_at(r)? {
-            // Unicode and Windows: UTF-16BE.
-            0 | 3 => {
-                let units: Vec<u16> = b
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|c| u16::from_be_bytes(*c))
-                    .collect();
-                String::from_utf16_lossy(&units)
-            }
-            _ => b.iter().map(|&c| char::from(c)).collect(),
-        });
-    }
-    None
 }
 
 /// Fills the families named by [`family`].

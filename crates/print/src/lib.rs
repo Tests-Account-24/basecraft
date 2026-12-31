@@ -2178,7 +2178,7 @@ fn paint_runs(
     };
     let family_of = |s: &CharStyle| {
         s.font
-            .and_then(|id| look::family(&lk.fonts, id as i64))
+            .and_then(|id| look::family(&lk.fonts, &lk.font_faces, id as i64))
             .or_else(|| lk.family.clone())
     };
     let lines = fmp12::layouts::filled_lines(text, runs, f)

@@ -150,6 +150,28 @@ fn drawn(app: &App, id: u64) -> Vec<(String, f32, bool, bool)> {
     job.sections.iter().map(piece).collect()
 }
 
+/// A text made bold, then plain again, is in its font's regular face again,
+/// and the menu names the font's family all along.
+#[test]
+fn a_text_made_plain_again_loses_the_bold_face() {
+    crate::prefs::get();
+    crate::i18n::set_french(Some(true));
+    let ctx = egui::Context::default();
+    let mut app = layout_app();
+    let id = text(&mut app);
+    for (bold, face) in [(true, "Arial-BoldMT"), (false, "ArialMT")] {
+        app.run_item(&ctx, &["Format", "Style", "Gras"]);
+        let lk = look_of(&app, id);
+        assert_eq!(lk.bold, bold);
+        let (ds, d) = (app.designer.as_ref().unwrap(), app.doc.as_ref().unwrap());
+        assert_eq!(ds.text_style(d).unwrap().0.family, "Arial");
+        if installed("Arial").is_some() {
+            let f = print::fonts::find(lk.family.as_deref().unwrap(), bold, false).unwrap();
+            assert_eq!(print::fonts::postscript_name(&f).as_deref(), Some(face));
+        }
+    }
+}
+
 /// T43 and the table: each style on the whole object: `Face` and
 /// `LocalCSS` of the copy, pasted back alike; the object fitted to its
 /// text; read again from the file; drawn; then *Texte brut* leaves nothing.

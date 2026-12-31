@@ -904,6 +904,7 @@ impl App {
                     font_size: font.map_or(12.0, |l| l.font_size),
                     family: font.and_then(|l| l.family.clone()),
                     fonts: font.map(|l| l.fonts.clone()).unwrap_or_default(),
+                    font_faces: font.map(|l| l.font_faces.clone()).unwrap_or_default(),
                     ..Default::default()
                 };
                 (

@@ -277,7 +277,7 @@ fn private_themes_look_the_same_and_are_saved_in_filemakers_form() {
     let new = themes.iter().find(|t| t.number == id).unwrap();
     assert_eq!(new.names["FM-61"], "Mine 61");
     let mut old = private_theme(&styles);
-    old.fonts = new.fonts.clone();
+    (old.fonts, old.faces) = (new.fonts.clone(), new.faces.clone());
     let drawn = |t: &fmp12::theme::Theme, s: &ObjectStyle, state| {
         let mut l = crate::look::resolve_in(Some(t), s, state);
         // Of buttons alone (svg.rs), which have none.

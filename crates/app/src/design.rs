@@ -4755,7 +4755,17 @@ impl Designer {
                 par.set_align(p.align());
             }
         }
-        let family = |f: &str| f.split(',').next().unwrap_or_default().trim().to_string();
+        // (A look's list may begin with the face its font names.)
+        let face = |n: &&str| {
+            let f = print::fonts::find(n, false, false);
+            f.is_some_and(|f| f.postscript.is_some())
+        };
+        let family = |f: &str| {
+            let mut names = f.split(',').map(str::trim);
+            let first = names.clone().next();
+            let family = names.find(|n| !face(n)).or(first);
+            family.unwrap_or_default().to_string()
+        };
         let height = props.length(prop::LINE_HEIGHT);
         let cur = crate::textstyle::Current {
             chars,
@@ -5002,8 +5012,8 @@ impl Designer {
     /// The id of `family`'s face in this weight and slant, added to the
     /// file's catalogue when missing; `None` when it is not installed.
     fn face_font(&mut self, doc: &mut Doc, family: &str, bold: bool, italic: bool) -> Option<u16> {
-        installed(family)?;
-        let (name, face) = crate::fonts::postscript(family, bold, italic)?;
+        let family = installed(family)?;
+        let (name, face) = crate::fonts::postscript(&family, bold, italic)?;
         self.ensure_font(doc, &name, Some(&face))
     }
 

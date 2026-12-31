@@ -4,8 +4,10 @@
 //! lists ("arial,sans-serif", "Helvetica Neue"). [`find`] looks each one
 //! up among the system fonts through fontique (DirectWrite on Windows,
 //! CoreText on macOS, fontconfig on Linux, which cover the system and
-//! user font folders), and, like FileMaker, substitutes the system's
-//! default sans-serif font when none is installed. The web build has no
+//! user font folders), then, as FileMaker does on a Mac, among the faces'
+//! PostScript names ("HelveticaNeue-Light"), and, like FileMaker,
+//! substitutes the system's default sans-serif font when none is
+//! installed. The web build has no
 //! access to system fonts: [`find`] returns `None` there, and PDF text
 //! uses egui's bundled font ([`fallback`]).
 
@@ -16,6 +18,8 @@ use std::sync::Arc;
 pub struct Face {
     /// Family name as installed, e.g. "Arial".
     pub family: String,
+    /// Its PostScript name, when it was asked for by that one.
+    pub postscript: Option<String>,
     /// The font file (memory-mapped) and the face's index in it (collections).
     pub data: Arc<dyn AsRef<[u8]> + Send + Sync>,
     pub index: u32,
@@ -35,8 +39,17 @@ impl std::fmt::Debug for Face {
     }
 }
 
+/// The names of family list `families`.
+fn names(families: &str) -> impl Iterator<Item = &str> {
+    families
+        .split(',')
+        .map(|n| n.trim().trim_matches(['"', '\'']))
+        .filter(|n| !n.is_empty())
+}
+
 /// The installed face for family list `families` in the given weight and
-/// slant, or the default sans-serif font's. Results are cached.
+/// slant, or the default sans-serif font's. A name that is no family may be
+/// a face's PostScript name. Results are cached.
 #[cfg(target_arch = "wasm32")]
 pub fn find(_families: &str, _bold: bool, _italic: bool) -> Option<Face> {
     None
@@ -49,21 +62,72 @@ pub fn find(families: &str, bold: bool, italic: bool) -> Option<Face> {
     if let Some(f) = fonts.found.get(&key) {
         return f.clone();
     }
-    let list = format!("{families},sans-serif");
-    let face = fonts.search(&list, None, bold, italic, None);
+    let mut one = |n: &str| {
+        let family = fonts.search(n, None, bold, italic, None);
+        family.or_else(|| fonts.face(n, bold, italic))
+    };
+    let face = names(families).find_map(&mut one);
+    let face = face.or_else(|| one("sans-serif"));
     fonts.found.insert(key, face.clone());
     face
 }
 
-/// Whether one of the family list `families` is installed, by its name.
+/// Whether one of the family list `families` is installed, by its name or
+/// a face's.
 pub fn installed(families: &str) -> bool {
-    let named = |f: &Face| {
-        let mut names = families
-            .split(',')
-            .map(|n| n.trim().trim_matches(['"', '\'']));
-        names.any(|n| n.eq_ignore_ascii_case(&f.family))
+    let named = |f: &Face| names(families).any(|n| n.eq_ignore_ascii_case(&f.family));
+    find(families, false, false).is_some_and(|f| f.postscript.is_some() || named(&f))
+}
+
+/// Whether `face`, the PostScript name a font's entry gives beside its
+/// family list `families`, is an installed face other than the one the list
+/// gives.
+pub fn other_face(families: &str, face: &str) -> bool {
+    let is = |f: Face| postscript_name(&f).is_some_and(|n| n.eq_ignore_ascii_case(face));
+    !find(families, false, false).is_some_and(is) && find(face, false, false).is_some_and(is)
+}
+
+/// The PostScript name of `face` (`name` table, id 6: `Arial-BoldMT`).
+pub fn postscript_name(face: &Face) -> Option<String> {
+    name_6(face.data.as_ref().as_ref(), face.index)
+}
+
+/// Name id 6 of face `index` of a TrueType / OpenType file or collection.
+fn name_6(data: &[u8], index: u32) -> Option<String> {
+    let u16_at = |i: usize| Some(u16::from_be_bytes(data.get(i..i + 2)?.try_into().ok()?));
+    let u32_at = |i: usize| Some(u32::from_be_bytes(data.get(i..i + 4)?.try_into().ok()?));
+    let font = match data.get(..4) {
+        Some(b"ttcf") => u32_at(12 + 4 * index as usize)? as usize,
+        _ => 0,
     };
-    find(families, false, false).is_some_and(|f| named(&f))
+    let tables = usize::from(u16_at(font + 4)?);
+    let name = (0..tables)
+        .map(|i| font + 12 + 16 * i)
+        .find(|&r| data.get(r..r + 4) == Some(b"name"))?;
+    let base = u32_at(name + 8)? as usize;
+    let strings = base + usize::from(u16_at(base + 4)?);
+    for i in 0..usize::from(u16_at(base + 2)?) {
+        let r = base + 6 + 12 * i;
+        if u16_at(r + 6)? != 6 {
+            continue;
+        }
+        let (len, off) = (usize::from(u16_at(r + 8)?), usize::from(u16_at(r + 10)?));
+        let b = data.get(strings + off..strings + off + len)?;
+        return Some(match u16_at(r)? {
+            // Unicode and Windows: UTF-16BE.
+            0 | 3 => {
+                let units: Vec<u16> = b
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_be_bytes(*c))
+                    .collect();
+                String::from_utf16_lossy(&units)
+            }
+            _ => b.iter().map(|&c| char::from(c)).collect(),
+        });
+    }
+    None
 }
 
 /// The installed family that draws `c` where a text's own font has no
@@ -128,10 +192,10 @@ pub fn pieces(
 mod system {
     use super::Face;
     use fontique::{
-        Attributes, Collection, CollectionOptions, FontStyle, FontWeight, FontWidth, GenericFamily,
-        QueryFamily, QueryStatus, Script, ScriptExt as _, SourceCache,
+        Attributes, Collection, CollectionOptions, FamilyId, FontStyle, FontWeight, FontWidth,
+        GenericFamily, QueryFamily, QueryStatus, Script, ScriptExt as _, SourceCache,
     };
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::sync::{Mutex, MutexGuard, OnceLock};
 
     /// Families with symbols and many scripts.
@@ -150,6 +214,10 @@ mod system {
     pub struct Fonts {
         collection: Collection,
         sources: SourceCache,
+        /// Faces by their PostScript name, in lower case: their family and
+        /// their place in it. Of the families in `read`.
+        faces: HashMap<String, (FamilyId, usize)>,
+        read: HashSet<FamilyId>,
         pub found: HashMap<(String, bool, bool), Option<Face>>,
         pub covering: HashMap<(char, bool, bool), Option<String>>,
     }
@@ -163,6 +231,8 @@ mod system {
                     system_fonts: true,
                 }),
                 sources: SourceCache::default(),
+                faces: HashMap::new(),
+                read: HashSet::new(),
                 found: HashMap::new(),
                 covering: HashMap::new(),
             })
@@ -171,6 +241,66 @@ mod system {
     }
 
     impl Fonts {
+        /// The face with PostScript name `name`. Where the text is bold or
+        /// italic and the face is not, its family's bold or italic one
+        /// instead (FileMaker Pro 26 on a Mac).
+        pub fn face(&mut self, name: &str, bold: bool, italic: bool) -> Option<Face> {
+            let name = name.to_lowercase();
+            let (id, at) = self.place(&name)?;
+            let family = self.collection.family(id)?;
+            let f = family.fonts().get(at)?;
+            let is_bold = f.weight() >= FontWeight::SEMI_BOLD;
+            // (Of HelveticaNeue-MediumItalic, only the name says so.)
+            let is_italic = f.style() != FontStyle::Normal
+                || ["italic", "oblique"].iter().any(|s| name.contains(s));
+            if bold && !is_bold || italic && !is_italic {
+                return self.search(family.name(), None, bold, italic, None);
+            }
+            let (data, _) = f.load(Some(&mut self.sources))?.into_raw_parts();
+            Some(Face {
+                family: family.name().to_string(),
+                postscript: super::name_6(data.as_ref().as_ref(), f.index()),
+                data,
+                index: f.index(),
+                fake_bold: false,
+                fake_italic: false,
+            })
+        }
+
+        /// Where the face with PostScript name `name` (in lower case) is. The
+        /// names are read once, those of the families whose name it begins
+        /// with first ("Helvetica Neue" for "helveticaneue-light"), then all.
+        fn place(&mut self, name: &str) -> Option<(FamilyId, usize)> {
+            for all in [false, true] {
+                if self.faces.contains_key(name) {
+                    break;
+                }
+                let begins = |f: &str| name.starts_with(&f.to_lowercase().replace(' ', ""));
+                let families = self.collection.family_names();
+                let some = families.filter(|f| all || begins(f)).map(str::to_string);
+                for f in some.collect::<Vec<_>>() {
+                    self.read(&f);
+                }
+            }
+            self.faces.get(name).copied()
+        }
+
+        /// Reads the PostScript names of the faces of `family`, once.
+        fn read(&mut self, family: &str) {
+            let family = self.collection.family_by_name(family);
+            let Some(family) = family.filter(|f| self.read.insert(f.id())) else {
+                return;
+            };
+            for (at, f) in family.fonts().iter().enumerate() {
+                // (Not kept in `sources`: most are never drawn.)
+                let file = f.load(None);
+                if let Some(n) = file.and_then(|d| super::name_6(d.as_ref(), f.index())) {
+                    let place = (family.id(), at);
+                    self.faces.entry(n.to_lowercase()).or_insert(place);
+                }
+            }
+        }
+
         /// The first face of `families` (then of those the system draws
         /// `script` with) in this weight and slant; with `c`, the first
         /// TrueType one that has that character.
@@ -183,15 +313,9 @@ mod system {
             c: Option<char>,
         ) -> Option<Face> {
             let mut query = self.collection.query(&mut self.sources);
-            query.set_families(
-                families
-                    .split(',')
-                    .map(|n| n.trim().trim_matches(['"', '\'']))
-                    .filter(|n| !n.is_empty())
-                    .map(|n| {
-                        GenericFamily::parse(n).map_or(QueryFamily::Named(n), QueryFamily::Generic)
-                    }),
-            );
+            query.set_families(super::names(families).map(|n| {
+                GenericFamily::parse(n).map_or(QueryFamily::Named(n), QueryFamily::Generic)
+            }));
             if let Some(s) = script {
                 query.set_fallbacks(s);
             }
@@ -235,6 +359,7 @@ mod system {
                     .family_name(f.family.0)
                     .unwrap_or("Font")
                     .to_string(),
+                postscript: None,
                 data,
                 index: f.index,
                 fake_bold,
@@ -245,13 +370,18 @@ mod system {
 }
 
 /// A face as a standalone TrueType (`glyf`) font file for
-/// `fmstore::pdf`, with its PostScript-style name ("Arial-Bold"): the
+/// `fmstore::pdf`, with its PostScript-style name ("Arial-Bold"), its own
+/// where a text asked for it by that: the
 /// face itself, or the face taken out of its collection. `None` for other
 /// outlines (CFF), which `fmstore::pdf` cannot subset.
 pub fn pdf_font(face: &Face, bold: bool, italic: bool) -> Option<(String, Vec<u8>)> {
     let file = sfnt(face.data.as_ref().as_ref(), face.index)?;
     if !has_glyf(&file, 0) || fmstore::pdf::TrueType::parse(&file).is_none() {
         return None;
+    }
+    if let Some(name) = &face.postscript {
+        let plain = |c: &char| c.is_ascii_alphanumeric() || *c == '-';
+        return Some((name.chars().filter(plain).collect(), file));
     }
     let style = match (bold && !face.fake_bold, italic && !face.fake_italic) {
         (true, true) => "-BoldItalic",
@@ -321,6 +451,34 @@ fn sfnt(data: &[u8], index: u32) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A face is found by its PostScript name, in capital letters too. A bold
+    /// one is not made bold once more.
+    #[test]
+    fn finds_a_face_by_its_postscript_name() {
+        // This computer's default font.
+        let Some(bold) = find("sans-serif", true, false).filter(|f| !f.fake_bold) else {
+            return;
+        };
+        let name = postscript_name(&bold).unwrap();
+        for asked in [name.clone(), name.to_uppercase()] {
+            for more in [false, true] {
+                let f = find(&asked, more, false).unwrap();
+                assert_eq!(postscript_name(&f).as_ref(), Some(&name));
+                assert_eq!((&f.family, f.fake_bold), (&bold.family, false));
+                assert_eq!(
+                    pdf_font(&f, more, false).map(|p| p.0),
+                    pdf_font(&f, false, false).map(|p| p.0)
+                );
+            }
+        }
+        assert!(installed(&name) && other_face(&bold.family, &name));
+        let regular = postscript_name(&find(&bold.family, false, false).unwrap()).unwrap();
+        assert!(!other_face(&bold.family, &regular));
+        for none in ["NoSuchFont-Bold", ""] {
+            assert!(!installed(none) && !other_face(&bold.family, none));
+        }
+    }
 
     /// Arial ships with Windows: found by its lower-case catalog name,
     /// with a real bold face. Skipped where it is not installed.
