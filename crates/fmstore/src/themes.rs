@@ -124,6 +124,8 @@ pub const CLASS_SLIDE_PANEL: u64 = 92;
 pub const PROP_FONT: u64 = 64;
 /// Border colour, top; right, bottom, left follow (LAY-05 numbering).
 pub const PROP_BORDER_COLOR: u64 = 20;
+/// Border line, top: 1 none, 5 solid; then 25–27.
+pub const PROP_BORDER_LINE: u64 = 24;
 /// Border width, top, whole points; then 29–31.
 pub const PROP_BORDER_WIDTH: u64 = 28;
 /// Corner radius, top right, whole points; then 33–35.

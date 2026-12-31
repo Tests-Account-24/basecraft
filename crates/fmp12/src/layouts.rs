@@ -769,12 +769,9 @@ pub struct Table {
     pub heights: Option<(f64, f64)>,
 }
 
-/// A column of a [`Table`]. [`crate::save::save_layouts`] writes its place,
-/// its width and whether it is hidden.
+/// A column of a [`Table`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Column {
-    /// Its object in the table.
-    pub id: u32,
     /// Its occurrence and field.
     pub field: (u32, u32),
     pub width: f64,
@@ -858,6 +855,11 @@ pub mod setup {
     pub const TABLE_ORDER: u64 = 0x0400_0000;
     /// "Show current record indicator in List view" off.
     pub const NO_RECORD_INDICATOR: u64 = 0x1000_0000;
+    /// The options FileMaker Pro 26.0.1 goes by when the file stores none,
+    /// as in a layout made by BaseCraft: [`DELINEATE`], and Table view with
+    /// its headings. It writes them with its own first change; when only
+    /// another one is stored, it takes these as off.
+    pub const USUAL: u64 = 0xF_00F3_0801;
     /// [`super::Layout::flags`]: a folder of the layout list.
     pub const FOLDER: u64 = 0x1;
     /// The end of a folder (`--`, LAY-01 §2.1); a separator has no flag:
@@ -876,7 +878,18 @@ impl Layout {
     /// Takes the Table view of `now`, the same layout as the file has it.
     pub fn take_table(&mut self, now: &Self) {
         self.table.clone_from(&now.table);
-        self.options |= now.options & setup::TABLE_ORDER;
+        if now.options & setup::TABLE_ORDER != 0 {
+            self.order_table();
+        }
+    }
+
+    /// Table view's columns are in an order of their own from now on
+    /// ([`setup::TABLE_ORDER`]).
+    pub fn order_table(&mut self) {
+        if self.options == 0 {
+            self.options = setup::USUAL;
+        }
+        self.options |= setup::TABLE_ORDER;
     }
 
     /// A separator of the layout list: `-` without parts (LAY-01 §2.1).
@@ -1623,11 +1636,11 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
 
 /// [`Layout::table`], without the sizes no table has.
 fn table_of(t: &fmstore::layouts::TableView) -> Table {
-    let size = |x: f64| (1.0..=10_000.0).contains(&x).then_some(x);
+    let sizes = fmstore::layouts::COLUMN_WIDTHS;
+    let size = |x: f64| sizes.contains(&x).then_some(x);
     let column = |o: &fmstore::layouts::Object| {
         let (f, b) = (o.field?.field, o.bounds?);
         let column = Column {
-            id: o.id,
             field: (f.occurrence & 0xFFF, f.field),
             width: size(b.right - b.left).filter(|_| f.field != 0)?,
             hidden: o.flags & fmstore::layouts::HIDDEN_COLUMN != 0,

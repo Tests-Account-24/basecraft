@@ -629,6 +629,24 @@ fn odd_name_message() -> &'static str {
     )
 }
 
+/// Manage Database's question about such a name, asked over a table's
+/// heading: whether to go on, once answered.
+pub(crate) fn ask_odd_name(ctx: &egui::Context) -> Option<bool> {
+    let mut go = None;
+    egui::Modal::new(egui::Id::NULL.with("odd_name")).show(ctx, |ui| {
+        ui.set_max_width(480.0);
+        ui.label(odd_name_message());
+        ui.horizontal(|ui| {
+            for (b, yes) in [(l("Annuler", "Cancel"), false), ("OK", true)] {
+                if ui.button(b).clicked() {
+                    go = Some(yes);
+                }
+            }
+        });
+    });
+    go
+}
+
 fn date_message() -> &'static str {
     // The product's name in place of FileMaker's (APP-01).
     l(
@@ -5540,10 +5558,58 @@ impl App {
         Ok(Some((t, report)))
     }
 
-    /// OK: the working copy's schema replaces the file's; records stay.
+    /// A name typed in a heading of Table view: field `f` of table `t`
+    /// takes it, or a new text field, by this dialog's rules (`sure`: its
+    /// question about an awkward name is answered), but the labels on the
+    /// layouts stay. The field (`None`: an open record could not be
+    /// committed, whose alert says why), or what refuses the name (`None`:
+    /// that question).
+    pub(crate) fn name_field(
+        &mut self,
+        t: u32,
+        f: Option<u32>,
+        name: &str,
+        sure: bool,
+    ) -> Result<Option<u32>, Option<String>> {
+        self.open_manage_database();
+        let Some(mut dlg) = self.manage_db.take() else {
+            return Ok(None);
+        };
+        (dlg.tab, dlg.table, dlg.field_sel) = (Tab::Fields, t, f);
+        let target = f.map_or(Target::CreateField, |_| Target::ModifyField);
+        if !dlg.check_name(name, target, sure) {
+            return Err(dlg.alert.take());
+        }
+        let name = name.to_string();
+        let named = dlg.edit(move |ed| match f {
+            Some(f) => ed.rename_field(t, f, &name).map(|()| f),
+            None => ed.add_field(t, &FieldSpec::new(&name, DataType::Text)),
+        });
+        let Some(f) = named else {
+            return Err(dlg.alert.take());
+        };
+        let tables = self.doc.iter().flat_map(|d| &d.db.tables);
+        let had = tables
+            .map(|t| (t.id, t.fields.iter().map(|f| f.id).collect()))
+            .collect();
+        self.commit_schema(&dlg).map_err(Some)?;
+        self.place_new_fields(&had);
+        Ok(Some(f))
+    }
+
+    /// OK: [`Self::commit_schema`], and the layouts follow the fields.
+    pub(crate) fn commit_manage_database(&mut self, dlg: &Dialog) -> Result<(), String> {
+        let d = self.doc.as_ref().ok_or("no file")?;
+        let names = crate::design::field_labels::names(&d.db);
+        self.commit_schema(dlg)?;
+        self.layouts_follow(&names);
+        Ok(())
+    }
+
+    /// The working copy's schema replaces the file's; records stay.
     /// Nothing is written without a change, nor when the working copy
     /// lost something the user did not delete ([`lost`]).
-    pub(crate) fn commit_manage_database(&mut self, dlg: &Dialog) -> Result<(), String> {
+    fn commit_schema(&mut self, dlg: &Dialog) -> Result<(), String> {
         if !dlg.changed {
             return Ok(());
         }
@@ -5577,7 +5643,6 @@ impl App {
         // The last sort is known of those not shown yet too.
         let known = self.found.keys().chain(self.kept_sorts.keys());
         let was: Vec<_> = known.map(|o| (*o, table(d, *o))).collect();
-        let names = crate::design::field_labels::names(&d.db);
         d.db.reload_schema(&mut d.file, new.bytes().to_vec())
             .map_err(|e| e.to_string())?;
         crate::design::reload_layouts(d);
@@ -5591,7 +5656,6 @@ impl App {
         }
         self.layout = self.layout.min(d.layouts.len().saturating_sub(1));
         self.dirty = true;
-        self.layouts_follow(&names);
         Ok(())
     }
 }
