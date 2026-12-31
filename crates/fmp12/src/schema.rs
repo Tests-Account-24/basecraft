@@ -581,11 +581,13 @@ fn read_tables(file: &File) -> Result<Vec<Table>, Error> {
             .filter(|f| !f.name.is_empty())
             .map(|f| {
                 let fid = store_id(f.id);
-                let field = Field {
+                let next = f.side.next_serial;
+                let missing = next.is_none();
+                let mut field = Field {
                     name: f.name,
                     comment: f.comment.unwrap_or_default(),
                     options: f.definition.map(|d| d.0.to_vec()).unwrap_or_default(),
-                    serial_next: f.side.next_serial.unwrap_or_default(),
+                    serial_next: next.unwrap_or_default(),
                     auto_data: f.side.data.unwrap_or_default(),
                     range: (
                         f.side.range_low.unwrap_or_default(),
@@ -593,6 +595,10 @@ fn read_tables(file: &File) -> Result<Vec<Table>, Error> {
                     ),
                     ..raw.remove(&(id, fid)).unwrap_or_default()
                 };
+                if missing && field.auto_serial() {
+                    // SCH-03 S01: the first number is 1.
+                    field.serial_next = "1".into();
+                }
                 (fid, field)
             })
             .collect();

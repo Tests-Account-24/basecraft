@@ -797,3 +797,78 @@ fn a_change_of_case_renames_the_layout() {
     let name = &lays.iter().find(|x| Some(x.id) == l).unwrap().name;
     assert_eq!(name, "Clients");
 }
+
+/// An option of a global field leaves a calculation that uses it, and is
+/// stored all the same, as it is; and two fields BaseCraft let have one
+/// name in two cases can still be edited.
+#[test]
+fn an_option_leaves_the_other_fields_alone() {
+    let mut ed = new();
+    let t = ed.table_id("T").unwrap();
+    let mut g = FieldSpec::new("é", DataType::Number);
+    g.storage.global = true;
+    let f = ed.add_field(t, &g).unwrap();
+    let mut s = FieldSpec::calculated("c", DataType::Number, "é + 1");
+    s.storage.indexing = Indexing::All;
+    let c = ed.add_field(t, &s).unwrap();
+    let x = ed
+        .add_field(t, &FieldSpec::new("x", DataType::Text))
+        .unwrap();
+    let file0 = file(ed);
+    let mut def = field(&file0, t, c).options;
+    def[8..10].copy_from_slice(&[0x80, 0]);
+    let accented = fmstore::text::encode_text("É");
+    let file0 = put(
+        &file0,
+        &[(entry(t, c, 2), def.clone()), (entry(t, x, 0x10), accented)],
+    );
+    let mut ed = Editor::open(&file0).unwrap();
+    for f in [f, x] {
+        let mut s = ed.field_spec(t, f).unwrap();
+        s.validation.not_empty = true;
+        ed.set_field(t, f, &s).unwrap();
+    }
+    assert_eq!(field(&file(ed), t, c).options, def);
+}
+
+/// STO-04 §2.4: a font's name stored as a node is read.
+#[test]
+fn a_font_name_stored_as_a_node_is_read() {
+    let mut b = file(new()).bytes().to_vec();
+    let name = "ヒラギノ角ゴ";
+    fmstore::themes::ensure_font(&mut b, name, None, Default::default()).unwrap();
+    let f = File::from_bytes(b).unwrap();
+    let fonts = fmp12::theme::fonts(&f).unwrap();
+    assert!(fonts.values().any(|n| n == name), "{fonts:?}");
+    let themes = fmp12::theme::themes(&f).unwrap();
+    assert!(
+        themes
+            .iter()
+            .all(|t| *t.fonts == fonts && !t.name.is_empty())
+    );
+}
+
+/// STO-04 §2.4: a user name that is not Latin is a node, in the layouts a
+/// renamed table leaves alone too.
+#[test]
+fn a_change_signed_in_another_script_has_one_form() {
+    let mut ed = new();
+    let t = ed.table_id("T").unwrap();
+    let other = ed.add_table("U").unwrap().1;
+    let l = ed.new_layout(other, "T").unwrap();
+    let g = file(ed);
+    let mut ed = Editor::open(&g).unwrap();
+    ed.sign("山田", "Admin");
+    ed.rename_table(t, "V").unwrap();
+    let out = file(ed);
+    one_form(&out);
+    let user = |f: &File| {
+        fmstore::layouts::read_layouts(f.bytes()).unwrap()[&l]
+            .meta
+            .clone()
+    };
+    assert_eq!(user(&out), user(&g));
+    let tables = fmstore::tables::read_catalog(out.bytes(), &fmstore::tables::TABLES).unwrap();
+    let e = tables.entries.values().find(|e| e.name == "V").unwrap();
+    assert_eq!(e.meta.user.as_deref(), Some("山田"));
+}

@@ -1530,3 +1530,145 @@ fn insert_from_url_in_the_background_with_a_changing_url() {
         g(&e, "$$r")
     );
 }
+
+/// SCR-25 §2.1: numbers between -1 and 1, which FileMaker writes without
+/// their 0, are JSON numbers; FileMaker's own messages are in the
+/// interface's language.
+#[test]
+fn data_api_small_numbers_and_english_messages() {
+    let mut h = data_host("small");
+    let mut e = Engine::new(Vec::new());
+    for (stored, json) in [(".5", "0.5"), ("-.25", "-0.25"), ("34", "34")] {
+        h.h.db.tables[0].records[0]
+            .values
+            .insert(AGE, stored.into());
+        let (_, j) = api(&mut e, &mut h, r#"{"layouts":"People","limit":1}"#);
+        let age = &j["response"]["data"][0]["fieldData"]["Age"];
+        assert!(age.is_number(), "{age}");
+        assert_eq!(age.to_string(), json);
+    }
+    for (english, text) in [(false, "Modèle manquant"), (true, "Layout is missing")] {
+        fmstore::english::set_english(english);
+        let (_, j) = api(&mut e, &mut h, r#"{"layouts":"Nope"}"#);
+        assert_eq!(j["messages"][0]["message"], text);
+    }
+}
+
+/// SCR-11 §2.5, SCH-04 §2.4: Go to Related Record goes to the first record
+/// in the relationship's order; FND-04 §2.5: a sort by a related field is
+/// stale once its record was edited.
+#[test]
+fn related_records_in_the_relationships_order() {
+    use fmp12::scripts::SortOrder;
+    let mut h = data_host("order");
+    h.h.db.layouts[1].table_occurrence = 0x104000 | 131;
+    let key = fmp12::graph::SortKey::new(131, 2, SortOrder::Descending);
+    h.h.db.relationships[0].right_sort = vec![key];
+    h.h.win.sorted = true;
+    h.h.win.sort = vec![engine::related_key(131, 2)];
+    let mut e = Engine::new(Vec::new());
+    for s in [set_field(NAME, "\"Cid\""), plain(id::COMMIT)] {
+        assert_eq!(run(&mut e, &mut h, s), 0);
+    }
+    assert!(h.h.win.sort_stale);
+    for s in [set_field(NAME, "\"Ann\""), plain(id::COMMIT)] {
+        assert_eq!(run(&mut e, &mut h, s), 0);
+    }
+    let gtrr = crate::steps::sid::GO_TO_RELATED_RECORD;
+    let mut s = super::steps::rawp(gtrr, &[], 0x200_0000, 5);
+    s.raw[6..9].copy_from_slice(&[2, 1, 2]);
+    (s.raw_params.kv).insert((vec![128], 17), vec![3, 0xD0, 0, 3]);
+    assert_eq!(run(&mut e, &mut h, s), 0);
+    assert_eq!(h.h.win.found.to_vec(), [1, 0], "Dog, Cat");
+    assert_eq!(h.h.win.current, 0);
+}
+
+/// SCR-23 §2.1, §2.3: a container source is read in its own table, *Nom de
+/// fichier* names the target's file, and Print PDF takes a source too.
+#[test]
+fn pdf_steps_on_a_related_container() {
+    use crate::datafiles::*;
+    let mut h = data_host("pdfsource");
+    let mut c = container_host("pdfsource").h.db.tables[0]
+        .fields
+        .pop()
+        .unwrap();
+    c.id = 3;
+    h.h.db.tables[1].fields.push(c);
+    let on_pets = |id: u16, key: u32, calcs: &[&str]| {
+        let calcs: Vec<Calc> = calcs.iter().map(|c| datafiles::compile(c)).collect();
+        let mut s = raw_step(id, 131, 3, &calcs, 0);
+        s.raw_params
+            .kv
+            .insert((vec![], key), 1u32.to_be_bytes().to_vec());
+        s
+    };
+    let mut e = Engine::new(Vec::new());
+    let create = || st(CREATE_PDF, 0, 0, None, None, &[]);
+    for s in [create(), on_pets(CLOSE_PDF, 139, &["\"\"", "\"nom.pdf\""])] {
+        assert_eq!(run(&mut e, &mut h, s), 0);
+    }
+    let Value::Container(c) = h.h.db.value(131, 0, 3) else {
+        panic!("no container");
+    };
+    assert_eq!(c.name, "nom.pdf");
+    for s in [create(), on_pets(APPEND_PDF, 139, &[])] {
+        assert_eq!(run(&mut e, &mut h, s), 0);
+    }
+    assert_eq!(run(&mut e, &mut h, on_pets(PRINT_PDF, 132, &[])), 0);
+    let printed = h
+        .ui
+        .iter()
+        .any(|u| matches!(u, UiRequest::PdfDocument { data, print: true, .. } if *data == c.data));
+    assert!(printed);
+}
+
+/// SCH-05 §2.4, CAL-20: a source on the current file, or on one already
+/// open, adds no name to `DatabaseNames`.
+#[test]
+fn database_names_lists_a_file_once() {
+    let mut h = host("names");
+    let dir = h.disk.folder.clone().unwrap();
+    for n in ["M1.fmp12", "Other.fmp12"] {
+        std::fs::write(dir.join(n), b"x").unwrap();
+    }
+    h.h.win.host.file_name = "M1".into();
+    let mut e = Engine::new(Vec::new());
+    let mut paths = vec!["file:M1", "file:Other"];
+    if cfg!(windows) {
+        paths.push("file:OTHER");
+    }
+    for (i, p) in paths.iter().enumerate() {
+        let id = i as u32 + 1;
+        let path = fmstore::occurrences::SourcePath::parse(p);
+        e.more.sources.insert(id, vec![path]);
+        let frame = crate::bare_frame(1);
+        assert!(e.open_source(&mut h, &frame, id, true).is_ok(), "{p}");
+    }
+    let c = datafiles::compile("DatabaseNames");
+    let names = e.evaluate(&mut h, &c).unwrap().to_text();
+    assert_eq!(names, "M1\rOther");
+}
+
+/// Without a target the reply goes in the active field (URL-D1 R19): a
+/// container gets a file, whatever the type of the reply.
+#[test]
+fn a_text_reply_is_a_file_in_an_active_container() {
+    let text = "Content-Type: text/plain\r\n";
+    let (url, _) = serve(vec![("200 OK", text, "one"), ("200 OK", text, "two")]);
+    let mut h = container_host("url-active");
+    h.h.win.field = Some(FieldRef {
+        to: T,
+        field: CONTAINER,
+        repetition: 1,
+    });
+    let mut e = Engine::new(Vec::new());
+    for want in ["one", "two"] {
+        let mut s = fetch(&format!("{url}/a.txt"), "", true);
+        s.raw_params.kv.remove(&(vec![160], 1));
+        s.raw[6..20].fill(0);
+        s.options &= !5;
+        assert_eq!(run(&mut e, &mut h, s), 0);
+        assert_eq!(container_of(&h).1, want.as_bytes());
+    }
+}

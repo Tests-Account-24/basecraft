@@ -8,6 +8,270 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Added
 
+- On a Mac, the menus are in the menu bar at the top of the screen, custom menu sets too. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#47).
+- On a Mac, the Finder opens `.fmp12` files in BaseCraft, with Open With or a drop on its icon in the Dock.
+  Thank you to [@rhaksw](https://github.com/rhaksw) (#41).
+- On a Mac, words are checked with the Mac's own spelling checker until a word list is chosen. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#70).
+
+### Fixed
+
+- **Deleting a record could delete every record of a table joined by a relationship without a match
+  criterion.** Such a relationship now relates no record, and the deletion is refused with a message.
+- Perform Script on a script of another file no longer runs this file's script with the same number. It
+  gives error 104.
+- Script steps refuse what they may not change, with FileMaker's error, where they overwrote it:
+  - Replace Field Contents puts serial numbers only in text and number fields.
+  - Set Field refuses a repetition the field does not have.
+  - Truncate Table needs full access, and no open record in the table.
+  - Insert Picture, File, PDF and Audio/Video need a container on the layout.
+- Find/Replace: Replace All asks first in a script, and leaves containers, records in use elsewhere and
+  fields that cannot be modified alone. "Current field" without an active field says so.
+- Script steps that cut, clear, paste or join text no longer lose the file of a container.
+- Global fields are read in calculations without a related record.
+- A stored calculation that BaseCraft cannot work out keeps the file's result when the record is saved.
+- Changing the sort order of a step keeps its other options.
+- The JSON functions keep whole numbers of 19 and 20 digits.
+- Script steps read and write paths with folders, such as `file:sub/list.csv`, as FileMaker does. They
+  were read as no path at all. Names with accents and data sources with long folders are right too.
+  Thank you to [@GuenterBorg](https://github.com/GuenterBorg).
+- PDF, TIFF, WebP and animated GIF files inserted by FileMaker are exported and copied as themselves, no
+  longer as their preview. PDFs and rotated photos kept outside the file are read.
+- Saving or copying a file to another folder says which outside container files were left behind.
+- A file from an older format (.fp7, or an early .fmp12) or from a later version of FileMaker is refused
+  with a clear message. BaseCraft opened it as a current file and rewrote it.
+- Styled text with tab stops is read, and keeps its styles and tab stops when the record is saved.
+- Record sets are cut where FileMaker cuts them; with some record numbers, FileMaker could miss records
+  or find too few.
+- Changing one option of a field no longer changes its other formulas and references.
+- A new portal row stays visible until it is committed, even if the portal's filter excludes it.
+- A field hidden by what is typed in it stays visible until you leave it.
+- OnTimer scripts wait while a layout is changed in Layout mode; they saved unfinished changes.
+- The New File script step no longer replaces the open file.
+- Two windows no longer overwrite each other's changes to the same layout.
+- Changing one data format of several fields at once keeps their other settings.
+- The time separator of a field is stored where FileMaker reads it.
+- Without a main dictionary, words are no longer all underlined as misspelled. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#52).
+- Ctrl+P (Command-P on a Mac) opens Print. Thank you to [@rhaksw](https://github.com/rhaksw) (#53).
+- In Layout mode, a selection box takes every object it touches, and with Ctrl (Command on a Mac) only
+  those it encloses. Thank you to [@rhaksw](https://github.com/rhaksw) (#54).
+- In Layout mode, a new part has its theme's color at once. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#55).
+- In Layout mode, File › Close closes the file. Thank you to [@rhaksw](https://github.com/rhaksw) (#67).
+- Revert Layout asks whether to discard the changes; it asked to save them. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#68).
+- In Layout mode, Shift keeps a drag straight, and on a Mac, Command drags without snapping. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#69).
+- Table View keeps the order, the widths and the hidden columns in the file, and a column is moved by dragging
+  its heading. Thank you to [@rhaksw](https://github.com/rhaksw) (#71).
+- The Inspector's position and size boxes work on all the objects selected. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#74).
+- In Layout mode, the shortcuts of the View, Layouts and Arrange menus work. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#73).
+- Renaming a field renames its labels on every layout, and deleting one removes its boxes and labels. Thank
+  you to [@rhaksw](https://github.com/rhaksw) (#83).
+- Table View takes its columns from the layout's body, from top to bottom. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#84).
+- Scripts read calculated numbers correctly in files with a decimal comma.
+- Set Field, Replace Field Contents and Insert Calculated Result keep the formatting of the result.
+- Next Field and Previous Field follow the tab order, and Enter Find Mode goes to the first field.
+- Go to Related Record goes to the first record in the relationship's sort order.
+- Scripts with unbalanced If, Loop or Transaction blocks are refused when saved, and the wrong step is shown.
+- Show Custom Dialog gives the right button number when a button has no label.
+- GetLayoutObjectAttribute gives the content as displayed, nested objects and the hidden state.
+- PDF steps work with containers of related tables.
+- Data sources whose file name contains a dot are found.
+- Select Window respects "Current file only".
+- Exit Application quits the application instead of closing the file.
+- A window brought forward by a script keeps its tab panels and sort order.
+- Import from a folder says how many files were skipped, and a custom transaction error shows its message.
+- The Data API step sends numbers between -1 and 1 correctly.
+- In Table View, the "Modify..." window shows, hides, moves and adds columns. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#76).
+- **Close File, Close Window on the last window and Exit Application no longer lose unsaved changes.** Close
+  File and Close Window leave the other files open.
+- Closing a window that is behind asks about its unsaved layout changes.
+- The close box of the first window closes only that window while another one is open; it quit BaseCraft.
+  Thank you to [@rhaksw](https://github.com/rhaksw) for checking FileMaker (#57).
+- Quitting or closing a file runs OnWindowClose for each window, then OnLastWindowClose. False keeps the file
+  open.
+- Two windows with the same name no longer mix their state, and New Window keeps the find request and tab
+  panels of the window you leave.
+- Open File and Close File on a data source work from any open file.
+- The window size and position functions follow the real window. Move/Resize Window, New Window and Adjust
+  Window place it by its outer size.
+- OnRecordRevert runs after Revert Record and can no longer refuse it.
+- Going back to Browse mode runs OnModeEnter, then OnRecordLoad.
+- Failed finds, an import folder with no matching file and the PDF steps show their alert when error capture
+  is off. Cancel stops the script without a second message.
+- Save Records as PDF asks which records to save, how a blank record looks and the first page number.
+- Export Field Contents always writes UTF-16. Open URL opens the address as you edited it.
+- In Layout mode, a new text starts empty; it started with the word "Text". Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#75).
+- In Layout mode, a text's box grows with its type. Thank you to [@rhaksw](https://github.com/rhaksw) (#72).
+- Every shortcut shown in a menu runs its command, with exactly its keys, and does nothing where the command
+  is grey. Keyboards with a French layout are covered.
+- **Records of an open transaction are no longer written to the file while its script waits.** Closing or
+  quitting then reverts the transaction and saves the rest, and Manage Database waits until it ends.
+- A save that failed once, because the file was in use or the disk full, is tried again.
+- Scripts and the user share the find requests, and Modify Last Find gives the last find performed.
+- Object triggers run in Find mode.
+- **A damaged page no longer makes records disappear without a word.** The file is not opened, and the
+  message says to use Recover.
+- A wrong link between two pages no longer hides records, layouts or scripts.
+- Extra zeros at the end of a file no longer block changes to its tables, layouts and scripts.
+- Saving no longer erases data that a crash left out of the file's index: Recover can still bring it back.
+- Recover rebuilds every index, and removes one it cannot rebuild instead of leaving it empty. It is built
+  again when needed.
+- Recover can save the recovered file in another folder or under another name.
+- Arabic, Indic and other composed characters are indexed as FileMaker does. A text made only of line ends
+  is indexed as empty.
+- Repeating number, date, time and timestamp fields keep their index entry when another field changes.
+- On a busy Windows computer, a new file could get other date and number formats than the computer's.
+- Undo, inserting and typing in a global field no longer open or stamp the current record, in Table View too.
+- Omit Multiple that empties a sorted found set leaves it unsorted.
+- The Paste script step reads the system clipboard on Windows.
+- The Data Viewer keeps its expressions when BaseCraft restarts, scrolls, and takes French function names.
+- The Show/Hide Menubar step hides the menu bar.
+- The lists of the fields that depend on a field are written where FileMaker reads them. For a field made
+  with 0.1.4 or earlier, they are put right when its options are changed.
+- References to fields and value lists numbered 128 or more, in relationships, lookups, summaries and
+  validations, are written with their right length.
+- Formulas that name a field or a custom function numbered 128 or more are read from FileMaker's files
+  and written as FileMaker writes them. Thank you to [@GuenterBorg](https://github.com/GuenterBorg) (#2).
+- The finds stored in script steps keep the numbers of their requests. Thank you to
+  [@GuenterBorg](https://github.com/GuenterBorg) (#2).
+- Labels print where FileMaker prints them: the column width kept in the layout, down first, heights at
+  72 points per inch, the address centred. Layouts set to print in columns do so in Preview, Print and
+  PDF. Thank you to [@rhaksw](https://github.com/rhaksw) for measuring them in FileMaker.
+- Repeating fields print all the repetitions shown, in portal rows too.
+- A blank record prints without global or calculated values, in plain boxes or underlines.
+- `<<$$variable>>` prints its value, `<<` and an unknown merge field print as typed, and a field value
+  that looks like a placeholder is left alone. A merge field naming an unknown table occurrence no
+  longer shows a field of the current table.
+- Preview breaks the pages where the PDF does. No record's body shares the page after a discarded
+  remainder, and page numbers restart after a header or footer that asks for it.
+- Text is printed on the lines where FileMaker puts it, and a line that begins above its label or its
+  page is no longer lost.
+- Conditional formatting: "is between" reads its second value by the field's type and the file's formats.
+- Browse: a value with styled text wraps inside its field.
+- Ungrouping objects, or dragging one out of a portal, panel or group and then deleting that container,
+  no longer makes the save fail or deletes the objects taken out.
+- Objects dragged into or out of portals, tab and slide panels and popovers are saved in the right
+  container. Grouping keeps the tab order, and moving a portal updates it.
+- The default front tab, the order of the panels, the number of repetitions shown and centred objects
+  are saved.
+- Long formulas on layout objects are saved and read whole, and button labels and tab names of 128
+  characters or more are stored correctly.
+- A layout formula that BaseCraft cannot compile is no longer written wrongly: the file's own form is
+  kept, or the save is refused with a message.
+- Pasted into another file, a formula using a plug-in function that has to be renumbered becomes a
+  comment, and the paste message says so.
+- Every `{{symbol}}` on a layout is recognised, in the interface's language.
+- Adding a container keeps the index entry of an external file that could not be read.
+- **Closing BaseCraft while its window is minimized lost the text being typed in a record and the unsaved
+  layout changes.** It now saves or asks, as the close box does. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#26).
+- A file opens on the records that were last found, still sorted and on the same current record, as in
+  FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#35).
+- **On a Mac, Command-Q and the other ways of quitting lost what was not saved.** They now save or ask
+  first. Thank you to [@rhaksw](https://github.com/rhaksw) (#34).
+- In Table View, Find Mode stays a table, with a row for each find request. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#43).
+- In Form View, New Record enters a container that is first in the tab order. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#45).
+- On a Mac, the small remove buttons of the Script Workspace show a cross, not an empty box. Thank you
+  to [@rhaksw](https://github.com/rhaksw) (#44), also for the calculation tests on a Mac (#42).
+- In Table View, New Record puts the cursor in the first column that can be typed in; what was typed went
+  nowhere. Thank you to [@rhaksw](https://github.com/rhaksw) (#38).
+- In Table View, a field's checkboxes, radio buttons and drop-down calendar work in its column. Thank
+  you to [@rhaksw](https://github.com/rhaksw) (#40).
+- Table View shows the columns in the order and widths kept in the file, with its row and heading
+  heights, on screen and on paper. Thank you to [@rhaksw](https://github.com/rhaksw) (#36).
+- On a Mac, the menus show the Mac's own keys, and Control or Command with the up and down arrows work as
+  in FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#31).
+- In Table View, the column headings stay in place while the rows scroll. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#29).
+- A file without a page setup prints on the usual paper of the computer's region: Letter in the US and
+  13 other regions, A4 elsewhere. Thank you to [@rhaksw](https://github.com/rhaksw) (#32).
+- Insert › Picture or File and Export Field Contents act on the container of the current record, not of
+  the one you had left. Thank you to [@rhaksw](https://github.com/rhaksw) (#24).
+- In Table View, drop-down lists and pop-up menus show their arrow only in the row being edited. Thank
+  you to [@rhaksw](https://github.com/rhaksw) (#25).
+- List View and Table View bring the current record back into sight when a window that showed no row
+  shows some again. Thank you to [@rhaksw](https://github.com/rhaksw) (#22).
+- Layout mode: a click on a tab brings its panel to the front, and so do the arrows of Slide Control
+  Setup, so objects on every tab and slide can be seen, selected and edited. Layout mode opens on the
+  tab shown in Browse mode. The default tab does not change.
+- Layout mode: objects pasted, duplicated or inserted over a tab or slide control go into its front
+  panel instead of showing on every tab.
+- Going to another layout, or leaving Layout mode, shows the default tabs again; a tab control could
+  come up empty.
+- Saving a record is faster in a table with a word index that holds no words: only that index is
+  built, not all of them. Thank you to [@rhaksw](https://github.com/rhaksw) (#20).
+- In Table View, a field placed twice on the layout shows what the copy in front shows: bullets only
+  if that one is concealed. Thank you to [@rhaksw](https://github.com/rhaksw) (#21).
+- List View and Table View scroll to the record made current. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#19).
+- Table View shows the pictures in container fields. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#18).
+- An empty merge field alone on its line leaves no blank line, on screen and on paper. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#16).
+
+## [0.1.4] - 2026-12-30
+
+### Fixed
+
+- **Saving a record you had edited could rewrite the result of its stored number, date and time
+  calculations.** Several lines became one number, `01234` became `1234` and `12 kg` became `12`;
+  dates and times lost the form they were written in. A result already altered is put right when a
+  field the calculation reads is edited.
+- **Saving erased the stored calculations that the logged-in account may not see, in the records it
+  had edited.**
+- A number calculation that is not stored keeps its text in fields, charts, exports and other
+  calculations, and related number fields print and export with the text they hold.
+- Replace All and Replace Field Contents keep text styles, and stored calculations follow the styles
+  of the fields they copy. Replace Field Contents by calculation sees the found set and its order.
+- Numbers, dates and times in fields are read in the file's own formats, and keep the separator or
+  AM/PM form they were typed with. A typed date, time or timestamp that does not read is refused
+  instead of stored; under a number, date or time format, a value that is not one shows nothing.
+- Summaries of repeating fields count every repetition; List keeps numbers as entered.
+- GetSummary, TableIDs, LayoutObjectNames, DatabaseNames and ExecuteSQL's table names answer as
+  FileMaker does; Insert From Index shows one line per index key.
+- Record ids are never given twice, and the modification count is saved.
+- External container files go to the field's own folder, and a lost file can be put back by inserting
+  it again. Quick Find no longer searches container file names.
+- A field defined in Manage Database goes on the current layout with its label, as the two layout
+  settings say. Thank you to [@rhaksw](https://github.com/rhaksw) (#15).
+- In List View, the header and the footer stay in the window while the records scroll. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#17).
+- Charts: in a file with a decimal comma, 3,5 was drawn as 35, and times and dates were drawn from the
+  digits of their text. Charts now draw the values themselves (seconds for a time, days for a date),
+  including the X values, radii and Y axis limits of Bubble and Scatter charts.
+- Charts: a Bubble chart pasted from XML with more Y series than X or radius entries drew wrong
+  positions and sizes.
+- In Table View, a click on a cell opens the field's drop-down list or pop-up menu. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#14).
+- A concealed field shows eight bullets, however long its text, on screen and on paper. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#13).
+- **In Table View, typing in the cell of a picture or file removed it, without a message.**
+  The cell now takes no typing and names the file. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#12).
+- In Table View, a concealed field shows bullets instead of its text, for screen readers too.
+  Thank you to [@rhaksw](https://github.com/rhaksw) (#11).
+- The report assistant puts each total under the column it totals, as FileMaker does. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#10).
+- **A text with a style and a curly quote, a euro sign or another character outside
+  the Latin alphabets, saved by FileMaker, showed as an empty field.**
+- In Table View, Preview, Print and Save as PDF show the table, with its headings on
+  every page, instead of the layout's form (#8, thanks to @rhaksw).
+
+## [0.1.3] - 2026-12-30
+
+### Added
+
 - Layout mode: View › Show. Sample Data shows the current record's values, or
   made-up ones by type, instead of the field names; Text Boundaries, Field
   Boundaries and Quick Find badges. The settings last for the session. The other
@@ -216,6 +480,15 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- **Data loss:** in a file from FileMaker, containers stored in the database and
+  numbered 128 or higher in their table could be missing on screen and be removed
+  at the first save. No container is removed any more while a record's reference
+  is not understood. Do not save such a file again with 0.1.2 or earlier.
+- In List view, a summary field in a sub-summary part shows its group's value, not
+  the found set's (#4, thanks to @rhaksw).
+- The report assistant's lists scroll to every field (#3, thanks to @rhaksw), and
+  its subtotals and grand totals are in the finished report (#6, thanks to
+  @rhaksw).
 - In files whose formats are not French (US, UK, Swiss, year-first…), the indexes
   of number, date, time and timestamp fields were written as if the file were
   French, so FileMaker could miss records in finds and relationships. They now
@@ -991,7 +1264,9 @@ issue #1, among others:
   macOS and the web.
 - The builds are not code-signed.
 
-[Unreleased]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.2...main
+[Unreleased]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.4...main
+[0.1.4]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.3...v0.1.4
+[0.1.3]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/ripleyXLR8/basecraft/releases/tag/v0.1.0

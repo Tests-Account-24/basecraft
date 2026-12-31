@@ -231,6 +231,9 @@ pub(crate) fn leave_portal(host: &mut dyn Host) {
     }
 }
 
+/// Select Window's « Current file only » (SCR-16 §2.2: byte 24 = `80`).
+const CURRENT_FILE_ONLY: u32 = 0x8000_0000;
+
 impl Engine {
     /// [`PdfPages`] of a Save Records as PDF step. A value below 1 is 1
     /// (🔸 zero and negative numbers).
@@ -242,9 +245,9 @@ impl Engine {
     ) -> Result<PdfPages, u32> {
         let mut n = |i| -> Result<Option<usize>, u32> {
             let Some(c) = p.calc(i) else { return Ok(None) };
-            let v = self.eval(host, frame, &c)?.to_text();
+            let v = self.eval(host, frame, &c)?;
             Ok(Some(
-                v.trim().parse::<f64>().map_or(1, |v| v.max(1.0) as usize),
+                number(host.db(), &v).map_or(1, |v| v.max(1.0) as usize),
             ))
         };
         let first = n(4)?.unwrap_or(1);
@@ -268,9 +271,18 @@ impl Engine {
         let dialog = o & bit::NO_DIALOG == 0;
         let r: Result<Flow, u32> = match s.id {
             // Control.
+            // 🔸 As Perform Script: a script of another file is not run, and
+            // no timer is left.
+            INSTALL_ON_TIMER if s.script_source().is_some() => {
+                self.timer = None;
+                Err(error::SCRIPT_MISSING)
+            }
             INSTALL_ON_TIMER => (|| {
                 let interval = match p.calc(1) {
-                    Some(c) => self.eval(host, frame, &c)?.to_text().trim().parse().ok(),
+                    Some(c) => {
+                        let v = self.eval(host, frame, &c)?;
+                        number(host.db(), &v)
+                    }
                     None => None,
                 };
                 self.timer = match (s.inline_id(), interval) {
@@ -295,7 +307,12 @@ impl Engine {
             NEXT_FIELD | PREVIOUS_FIELD => {
                 let fields = layout_fields(host);
                 let w = host.window();
-                let at = w.field.and_then(|f| fields.iter().position(|x| *x == f));
+                // The object named, for a field the layout shows twice.
+                let at = w.field.and_then(|f| {
+                    let named = |x: &(FieldRef, String, u64)| x.0 == f && x.1 == w.object;
+                    let named = fields.iter().position(named);
+                    named.or_else(|| fields.iter().position(|x| x.0 == f))
+                });
                 let n = fields.len();
                 let next = match (at, s.id) {
                     (_, _) if n == 0 => return Some(Err(error::FIELD_MISSING)),
@@ -304,11 +321,13 @@ impl Engine {
                     (Some(i), NEXT_FIELD) => (i + 1) % n,
                     (Some(i), _) => (i + n - 1) % n,
                 };
-                let f = fields[next];
+                let (f, name, _) = fields[next].clone();
+                let twice = fields.iter().filter(|x| x.0 == f).count() > 1;
                 host.window().field = Some(f);
-                host.window().object.clear();
+                host.window().object = if twice { name } else { String::new() };
                 leave_portal(host);
                 host.go_to_field(Some(f), false);
+                self.place_cursor(host, f, false);
                 Ok(Flow::Next)
             }
             // Editing.
@@ -318,8 +337,7 @@ impl Engine {
                 let Some(f) = host.window().field else {
                     return Some(Err(error::UNAVAILABLE));
                 };
-                let len = self.field_value(host, f).map_or(0, |v| v.chars().count());
-                host.window().selection = (0, len);
+                self.place_cursor(host, f, true);
                 Ok(Flow::Next)
             }
             SET_SELECTION => (|| {
@@ -333,17 +351,22 @@ impl Engine {
                            i|
                  -> Result<Option<f64>, u32> {
                     Ok(match p.calc(i) {
-                        Some(c) => e.eval(h, fr, &c)?.to_text().trim().parse().ok(),
+                        Some(c) => {
+                            let v = e.eval(h, fr, &c)?;
+                            number(h.db(), &v)
+                        }
                         None => None,
                     })
                 };
                 let start = num(self, host, frame, 0)?;
                 let end = num(self, host, frame, 1)?;
-                if !host.go_to_field(Some(f), false) {
+                // As Go to Field (SCR-11 N06): 102, and no field active.
+                if crate::off_layout(host, f) || !host.go_to_field(Some(f), false) {
+                    host.window().leave_field();
                     return Err(error::FIELD_MISSING);
                 }
                 // SCR-12: from 1, inclusive end, within the text.
-                let len = self.field_value(host, f).map_or(0, |v| v.chars().count());
+                let len = self.edit_len(host, f);
                 let len = u32::try_from(len).unwrap_or(u32::MAX);
                 let (at, size) = fmstore::runtime::editsteps::selection(start, end, len);
                 let w = host.window();
@@ -390,11 +413,20 @@ impl Engine {
                 let f = s
                     .inline_field()
                     .or(host.window().field)
-                    .ok_or(error::FIELD_MISSING)?;
-                crate::may_enter(host, f)?;
+                    .ok_or(error::UNAVAILABLE)?;
+                crate::may_insert(host, f)?;
                 let db = host.db();
                 let t = db.table_of(f.to).ok_or(error::FIELD_MISSING)?;
-                t.field(f.field).ok_or(error::FIELD_MISSING)?;
+                let fd = t.field(f.field).ok_or(error::FIELD_MISSING)?;
+                // A field without an index of its own (SCR-D2 §2.4): 3.
+                let calc = fd.kind == fmp12::schema::FieldKind::Calculated;
+                if fd.data_type == fmp12::schema::DataType::Container
+                    || fd.kind == fmp12::schema::FieldKind::Summary
+                    || fd.def.global()
+                    || calc && !fd.def.stored()
+                {
+                    return Err(error::UNAVAILABLE);
+                }
                 let values = db.index_values(t.id, f.field);
                 Ok(Flow::Suspend(
                     Suspend::Ui(UiRequest::Index { values }),
@@ -485,13 +517,9 @@ impl Engine {
                     .len();
                 let all: Vec<usize> = (0..n).collect();
                 let db = host.db();
-                let own = db.foreign(table).is_none();
-                if own
-                    && !all
-                        .iter()
-                        .all(|&r| db.can(engine::Action::Delete, table, Some(r)))
-                {
-                    return Err(engine::PRIVILEGES); // FileMaker 26
+                // Full access, whatever the records' own rights (SCR-D2 R1).
+                if db.foreign(table).is_none() && !db.full_access() {
+                    return Err(engine::PRIVILEGES);
                 }
                 if dialog {
                     return Ok(confirm_delete(
@@ -619,11 +647,16 @@ impl Engine {
                 if let Some(name) = self.window_name(host, frame, s)? {
                     // SCH-05 v1.4 X13: another file's window comes to the
                     // front; the script stays in its file's front window.
-                    if self.window_at(host, &name).is_err() && host.raise_window(&name) {
+                    // SCR-16 §2.2: not with « Current file only ».
+                    let limited = s.options & CURRENT_FILE_ONLY != 0;
+                    if !limited && self.window_at(host, &name).is_err() && host.raise_window(&name)
+                    {
                         return Ok(Flow::Next);
                     }
                     self.select_window(host, &name)?;
                 }
+                // Hidden by Adjust Window, it shows again.
+                host.window().hidden = false;
                 Ok(Flow::Next)
             })(),
             CLOSE_WINDOW => (|| {
@@ -644,7 +677,7 @@ impl Engine {
                     }
                     // The file's last window: FileMaker closes the file.
                     None => Ok(Flow::Suspend(
-                        Suspend::Ui(UiRequest::CloseFile),
+                        Suspend::Ui(UiRequest::CloseLast),
                         Pending::Ui(UiPending::Halt),
                     )),
                 }
@@ -858,13 +891,22 @@ impl Engine {
                 let save = |path| UiRequest::SavePdf {
                     path,
                     dialog,
-                    // ponytail: the stored bit of « Append to existing PDF »
-                    // is not decoded (FORMAT.md); read it here once known.
+                    // ponytail: « Append to existing PDF » is not done: below.
                     append: false,
                     source: s.arg,
                     first_page,
                     pages,
                 };
+                // 🔸 Flag `0100` is that option (XML-D1 R26, not seen in a
+                // file yet; nor is this error): the pages of a file that is
+                // there are not replaced.
+                if !dialog
+                    && o & 0x100 != 0
+                    && let Some(path) = self.paths(frame, s).first()
+                    && host.file_stat(path)?.is_some()
+                {
+                    return Err(error::UNAVAILABLE);
+                }
                 match dialog {
                     true => ui(save(None)),
                     false => self.output(host, frame, s, save),
@@ -969,11 +1011,19 @@ impl Engine {
                 let name = text(self, host, 0)?;
                 let second = text(self, host, 1)?;
                 let layout = host.window().layout;
-                let found = crate::seen_layout(host.db(), layout)
-                    .is_some_and(|l| l.objects.iter().any(|o| o.name == name));
-                if !found {
-                    return Err(error::OBJECT_MISSING);
-                }
+                // SCR-25 §2.2: 116 without a web viewer of that name; no
+                // name is the layout's own (🔸 the first of several).
+                let name = crate::seen_layout(host.db(), layout)
+                    .and_then(|l| {
+                        let mut o = l.objects.iter();
+                        o.find(|o| {
+                            o.external
+                                .is_some_and(|e| e.0 == fmp12::layouts::WEB_VIEWER)
+                                && (name.is_empty() || o.name == name)
+                        })
+                    })
+                    .map(|o| o.name.clone())
+                    .ok_or(error::OBJECT_MISSING)?;
                 // NET-05 v1.1 §2.3.1: bytes 22–23 1 Reset, 2 Reload, 3 Go
                 // Forward, 4 Go Back, 5 Go to URL (URL at part 0001);
                 // any other value is Reset (§2.3).
@@ -1048,9 +1098,8 @@ impl Engine {
                 self.revert_on_error = o & bit::ON != 0;
                 Ok(Flow::Next)
             }
-            // Exit Application: BaseCraft closes the file.
             EXIT_APPLICATION => Ok(Flow::Suspend(
-                Suspend::Ui(UiRequest::CloseFile),
+                Suspend::Ui(UiRequest::Quit),
                 Pending::Ui(UiPending::Halt),
             )),
             DELETE_PORTAL_ROW => self.delete_portal_row(host, dialog),
@@ -1173,6 +1222,10 @@ impl Engine {
                 );
                 let opener = self.revert_transaction(host).unwrap_or_default();
                 self.error_detail = detail;
+                // REC-07 §2.9 (X35).
+                self.step_alert = Some(format!(
+                    "Erreur de script personnalisée : [{code}] {message}"
+                ));
                 Ok(Flow::Reverted(opener, code.into()))
             })(),
             SET_ALLOWED_ORIENTATIONS => Err(err::UNKNOWN_COMMAND),
@@ -1229,11 +1282,13 @@ impl Engine {
         let Some(f) = s.inline_field().or(active) else {
             return Ok(Flow::Next);
         };
-        let Some(len) = self.field_value(host, f).map(|v| v.chars().count()) else {
+        if self.field_value(host, f).is_none() {
             return Ok(Flow::Next);
-        };
+        }
+        let len = self.edit_len(host, f);
         if active != Some(f) {
-            if !host.go_to_field(Some(f), false) {
+            if crate::off_layout(host, f) || !host.go_to_field(Some(f), false) {
+                host.window().leave_field();
                 return Err(error::FIELD_MISSING);
             }
             let w = host.window();
@@ -1318,6 +1373,9 @@ impl Engine {
         let copy = db.duplicate_record(table, r);
         let copy = copy.ok_or(error::RECORD_MISSING)?;
         self.open.push((table, copy, None));
+        let made = db.table(table).and_then(|t| t.records.get(copy));
+        let made = made.map(|x| (table, x.id));
+        db.windows.made.extend(made);
         self.lock(host, table, copy).map_err(u32::from)?;
         let rows = self.active_portal_rows(host)?;
         if let Some(i) = rows.rows.iter().position(|&x| x == copy) {
@@ -1477,12 +1535,10 @@ impl Engine {
             3 => Dest::Previous,
             4 => Dest::Next,
             _ => Dest::Nth(match s.raw_params.calc(0) {
-                Some(c) => self
-                    .eval(host, frame, &c)?
-                    .to_text()
-                    .trim()
-                    .parse()
-                    .unwrap_or(0.0),
+                Some(c) => {
+                    let v = self.eval(host, frame, &c)?;
+                    number(host.db(), &v).unwrap_or(0.0)
+                }
                 None => 0.0,
             }),
         };
@@ -1509,11 +1565,13 @@ impl Engine {
             field: f as u32,
             repetition: u16::try_from(rep.max(1)).unwrap_or(1),
         });
-        let len = field.and_then(|f| self.field_value(host, f));
         let w = host.window();
         w.field = field;
         w.object.clear();
-        w.selection = (len.map_or(0, |v| v.chars().count()), 0);
+        w.selection = (0, 0);
+        if let Some(f) = field {
+            self.place_cursor(host, f, false);
+        }
         Ok(true)
     }
 
@@ -1585,8 +1643,12 @@ impl Engine {
             .iter()
             .flat_map(|&r| db.related(to, r, target))
             .collect();
-        related.sort_unstable();
-        related.dedup();
+        // From one record, the relationship's sort order: its first record is
+        // the one the related fields show (SCR-11 §2.5, SCH-04 §2.4).
+        if match_all {
+            related.sort_unstable();
+            related.dedup();
+        }
         // SCR-11 §2.5: from a row of a portal on the related table, that
         // row's record.
         let row = db.windows.portal_row.filter(|_| !match_all);
@@ -1673,8 +1735,19 @@ impl Engine {
         if op != Edit::Copy && !Self::sees(host, f) {
             return Err(engine::FIELD_DENIED);
         }
+        // SCR-12 §2.5.1: the step goes to the field first (102 off layout).
         if op != Edit::Copy {
-            crate::may_enter(host, f)?;
+            crate::may_insert(host, f)?;
+        } else if crate::off_layout(host, f) {
+            return Err(error::FIELD_MISSING);
+        }
+        // 🔸 Only the text of a container, its file's name, can be copied yet
+        // (SCR-D6 R16): Cut would lose the file, and so would pasting the
+        // name of one over another. ponytail: carry the file as well.
+        let container = host.window().mode != Mode::Find && crate::is_container(host, f);
+        let copied = matches!(op, Edit::Paste(t) if self.container_copied.as_deref() == Some(t));
+        if container && (op == Edit::Cut || copied) {
+            return Err(error::UNAVAILABLE);
         }
         let stored = self
             .shown_field_value(host, f)
@@ -1687,10 +1760,12 @@ impl Engine {
             let (at, n) = w.selection;
             (at as u32 + 1, n as u32)
         });
-        let all = s.options & bit::SELECT != 0;
-        let sel = editsteps::target(all, active, len);
+        // A container is one content: pasted over, never joined to a text.
+        let all = s.options & bit::SELECT != 0 || container && matches!(op, Edit::Paste(_));
+        let sel = editsteps::target(all, active.filter(|_| !container), len);
         let e = editsteps::edit(&v, sel, op);
         if let Some(c) = e.copied {
+            self.container_copied = (container && !c.is_empty()).then(|| c.clone());
             self.clipboard = Some(c.clone());
             host.set_clipboard(c);
         }
@@ -1704,7 +1779,8 @@ impl Engine {
         let Some(text) = e.text else {
             // v1.2 F05, v1.3 F11: Clear of an empty selection marks the
             // record modified, whether the field was active or not.
-            if op == Edit::Clear {
+            // 🔸 A container keeps its file.
+            if op == Edit::Clear && !container {
                 let v = Value::text(stored);
                 self.edit_field(host, f, v, fmstore::undo::Action::Clear, None)?;
             }
@@ -1958,7 +2034,8 @@ impl Engine {
         let mut g = [None; 4];
         for (i, v) in g.iter_mut().enumerate() {
             if let Some(c) = s.raw_params.calc(1 + i as u32) {
-                *v = self.eval(host, frame, &c)?.to_text().trim().parse().ok();
+                let x = self.eval(host, frame, &c)?;
+                *v = number(host.db(), &x);
             }
         }
         Ok(g)
@@ -1983,7 +2060,9 @@ impl Engine {
         let base = host.window().name.clone();
         let name = if name.is_empty() {
             // The back windows and the front one are open.
-            windowsteps::new_window_name(&base, self.windows.len() + 1)
+            let back = self.windows.iter().map(|w| w.name.as_str());
+            let open: Vec<&str> = back.chain([base.as_str()]).collect();
+            windowsteps::new_window_name(&base, &open, &host.window().host.file_name)
         } else {
             name
         };
@@ -1994,6 +2073,7 @@ impl Engine {
         w.object.clear();
         w.portal_row = 0;
         w.hidden = false;
+        w.selection = (0, 0);
         w.z = crate::stack_stamp();
         // SCR-16 v1.2 §2.4: its style value, part `0000` key `03`.
         w.style = fmstore::windows::value_of(s.raw_params.get(&[128], 3).as_deref());
@@ -2014,6 +2094,7 @@ fn apply_geometry(w: &mut Window, g: [Option<f64>; 4]) {
     let r = |v: f64| v.round() as i32;
     let cur = [w.height, w.width, w.top, w.left].map(r);
     let new = windowsteps::place(cur, g.map(|v| v.map(r)));
+    let was = (w.width, w.height);
     for (i, x) in [&mut w.height, &mut w.width, &mut w.top, &mut w.left]
         .into_iter()
         .enumerate()
@@ -2021,6 +2102,16 @@ fn apply_geometry(w: &mut Window, g: [Option<f64>; 4]) {
         if g[i].is_some() {
             *x = f64::from(new[i]);
         }
+    }
+    // CAL-32 §2.2: the content follows the window's size, its bars the same.
+    if let Some(c) = w
+        .host
+        .content
+        .as_mut()
+        .filter(|_| was.0 > 0.0 && was.1 > 0.0)
+    {
+        c.0 = (c.0 + w.width - was.0).max(0.0);
+        c.1 = (c.1 + w.height - was.1).max(0.0);
     }
 }
 
@@ -2044,24 +2135,39 @@ fn ui(r: UiRequest) -> Result<Flow, u32> {
     Ok(Flow::Suspend(Suspend::Ui(r), Pending::Ui(UiPending::Done)))
 }
 
-/// Fields of the current layout in object order (FileMaker's default tab
-/// order; ponytail: a custom tab order is not decoded).
-fn layout_fields(host: &mut dyn Host) -> Vec<FieldRef> {
+/// The field objects of the current layout, in its tab order (SCR-12 F10),
+/// or as they are listed when it has none: field, object name and field
+/// flags.
+fn layout_fields(host: &mut dyn Host) -> Vec<(FieldRef, String, u64)> {
     let layout = host.window().layout;
-    crate::seen_layout(host.db(), layout)
-        .map(|l| {
-            l.objects
-                .iter()
-                .filter(|o| o.kind == 1)
-                .filter_map(|o| o.field)
-                .map(|(t, f, r)| FieldRef {
-                    to: (t & 0xFFF) as u32,
-                    field: f as u32,
-                    repetition: r.max(1) as u16,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    let Some(l) = crate::seen_layout(host.db(), layout) else {
+        return Vec::new();
+    };
+    let field = |o: &fmp12::layouts::LayoutObject| {
+        let (t, f, r) = o.field.filter(|_| o.kind == fmp12::layouts::kind::FIELD)?;
+        let f = FieldRef {
+            to: (t & 0xFFF) as u32,
+            field: f as u32,
+            repetition: r.max(1) as u16,
+        };
+        Some((f, o.name.clone(), o.field_flags))
+    };
+    let ordered = l
+        .tab_order
+        .iter()
+        .filter_map(|id| l.objects.iter().find(|o| o.id == *id))
+        .filter_map(field)
+        .collect::<Vec<_>>();
+    match ordered.is_empty() {
+        true => l.objects.iter().filter_map(field).collect(),
+        false => ordered,
+    }
+}
+
+/// The first field one can enter in Find mode, in tab order.
+pub(crate) fn first_find_field(host: &mut dyn Host) -> Option<FieldRef> {
+    let enters = |x: &(FieldRef, String, u64)| x.2 & fmstore::layouts::FO_FIND_VIEW == 0;
+    layout_fields(host).into_iter().find(enters).map(|x| x.0)
 }
 
 /// The `mailto:` URL (RFC 6068) of `[to, cc, bcc, subject, body]`.

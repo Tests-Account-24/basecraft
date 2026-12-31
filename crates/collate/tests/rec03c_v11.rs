@@ -83,6 +83,9 @@ fn canonical_equivalence() {
     // Greek and Cyrillic.
     assert_eq!(key(GreekMixed, "α\u{301}"), key(GreekMixed, "ά"));
     assert_eq!(key(Russian, "е\u{308}"), key(Russian, "ё"));
+    // Arabic and Bengali (§2.8: NFC in every weighted language).
+    assert_eq!(key(English, "\u{627}\u{653}"), Some(hex("01 18A3")));
+    assert_eq!(key(English, "\u{9C7}\u{9BE}"), Some(hex("01 1C3A")));
     // *Unicode* keeps the code units.
     assert_eq!(key(Unicode, "e\u{301}"), Some(hex("01 0065 0301")));
 }
@@ -192,4 +195,24 @@ fn above_ffff_sort() {
     let k = |t| sort_key(English, t).unwrap();
     assert_ne!(k("😀"), k("😁"));
     assert!(k("𝐀") == k("A") && k("A") == k("a"));
+}
+
+/// NFC never turns a text that has a key into one that has none: its index
+/// would be dropped.
+#[test]
+fn every_composition_has_a_key_where_its_parts_have() {
+    let data = include_str!("../data/compositions.tsv");
+    for line in data.lines().filter(|l| !l.starts_with('#')) {
+        let c: Vec<char> = line
+            .split('\t')
+            .map(|x| char::from_u32(u32::from_str_radix(x, 16).unwrap()).unwrap())
+            .collect();
+        for l in Language::ALL {
+            let [a, b, whole] = [c[0], c[1], c[2]].map(|c| index_key(l, &c.to_string()));
+            assert!(
+                whole.as_ref().is_ok_and(Option::is_some) || a.is_err() || b.is_err(),
+                "{l:?} {line}: {whole:?}, parts {a:?} {b:?}"
+            );
+        }
+    }
 }

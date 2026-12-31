@@ -548,7 +548,9 @@ mod tests {
                 password: "test123".into(),
             };
             let d = Doc::open(&p, Some(&login)).unwrap_or_else(|e| panic!("{who}: {e}"));
-            let info = crate::info(&d);
+            let mut info = crate::info(&d);
+            // Its folder is named after the process, which can hold 191 too.
+            info["file"] = Json::Null;
             let text = info.to_string();
             assert!(!text.contains("191"), "{text}");
             assert_eq!(info["relationships"], json!([]));

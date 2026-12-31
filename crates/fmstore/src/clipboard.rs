@@ -551,6 +551,9 @@ impl Src<'_> {
                 match s.reference {
                     // SCR-21 v1.1: input field 1, in `<InputFields>`.
                     _ if dialog => {}
+                    // A script of another file: naming this file's one with
+                    // that number would paste a step that runs it.
+                    _ if s.code == scripts::PERFORM_SCRIPT && s.source.is_some_and(|s| s != 0) => {}
                     Some(ObjRef::Field(f)) => self.field_ref(w, f.occurrence, f.field),
                     Some(ObjRef::Object(id))
                         if matches!(s.code, scripts::PERFORM_SCRIPT | scripts::INSTALL_ONTIMER) =>

@@ -445,3 +445,52 @@ fn schema_edits_round_trip() {
         assert_eq!(*fid, *first.fields.keys().next().unwrap());
     }
 }
+
+/// The options of every field, relationship and value list confirmed with no change: only the next serial value (SCH-03 §2.2 `0C`)
+/// and who made the change are written.
+#[test]
+fn confirmed_options_change_nothing() {
+    use fmp12::schema_edit::Editor;
+    use fmstore::tree::{Item, scan_items};
+    let Some(dir) = template_dir() else { return };
+    for f in template_files(&dir)
+        .into_iter()
+        .filter(|f| f.file_name().is_some_and(|n| n == "en.fmp12"))
+    {
+        let file = fmp12::File::open(&f).unwrap();
+        let mut ed = Editor::open(&file).unwrap();
+        for t in fmp12::schema::tables(&file).unwrap() {
+            for (id, x) in &t.fields {
+                let at = format!("{} {}::{}", f.display(), t.name, x.name);
+                let spec = ed.field_spec(t.id, *id);
+                let spec = spec.unwrap_or_else(|e| panic!("{at}: {e}"));
+                let set = ed.set_field(t.id, *id, &spec);
+                set.unwrap_or_else(|e| panic!("{at}: {e}"));
+            }
+        }
+        for r in ed.relationships() {
+            let spec = ed.relationship_spec(r.id).unwrap();
+            ed.set_relationship(r.id, &spec).unwrap();
+        }
+        for v in ed.value_lists() {
+            ed.set_value_list(v.id, &v.name, &v.source).unwrap();
+        }
+        let out = ed.finish().unwrap();
+        let read = |b: &[u8]| -> std::collections::BTreeSet<Item> {
+            scan_items(b).unwrap().into_iter().collect()
+        };
+        let (was, now) = (read(file.bytes()), read(&out));
+        for i in was.symmetric_difference(&now) {
+            let k = i.0.full.last().map_or(&[][..], |k| k);
+            // SCH-04 §2.9: the dependency index `[3].[17].[1].[14]`, dropped
+            // with a relationship's change, is FileMaker's to rebuild.
+            let uses = matches!(&i.0.full[..], [a, b, c, d, ..]
+                if a[..] == [3] && b[..] == [17] && c[..] == [1] && d[..] == [14]);
+            assert!(
+                uses || matches!(k, [0xFC] | [0xFC, 1 | 2] | [0x0C]),
+                "{}: {i:02X?}",
+                f.display()
+            );
+        }
+    }
+}

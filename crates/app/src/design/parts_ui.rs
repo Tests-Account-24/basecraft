@@ -86,7 +86,7 @@ pub(super) const KINDS: [(u64, &str); 10] = [
 ];
 
 /// A padlock in its 16 px square: a part with a fixed place.
-fn padlock(p: &egui::Painter, r: egui::Rect) {
+pub(crate) fn padlock(p: &egui::Painter, r: egui::Rect) {
     use egui::{pos2, vec2};
     let ink = crate::chrome::rgb(0x6D6D6D);
     let body = egui::Rect::from_min_size(r.min + vec2(3.0, 7.0), vec2(10.0, 8.0));

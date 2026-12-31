@@ -80,18 +80,16 @@ pub const PIECE_WORDS: u32 = 124;
 pub const GRID: u32 = 32 * PIECE_WORDS;
 
 /// The entries of a record set (§2.2): the set split at runs of
-/// [`SPLIT_GAP`] empty words and so that no piece passes [`PIECE_WORDS`]
-/// words, each piece in form 1 (one record) or as a bitmap chunk (more).
-/// 🔸 REC-01 v1.2 §4: whether FileMaker also cuts an index's set at 124
-/// words is not known; without the cut a large set does not fit a page.
+/// [`SPLIT_GAP`] empty words and at every multiple of [`GRID`] (REC-D2
+/// R1: a piece never crosses one), each piece in form 1 (one record) or as
+/// a bitmap chunk (more).
 pub fn set_entries(ids: &BTreeSet<u32>) -> Vec<(Key, Vec<u8>)> {
     let mut chunks: Vec<BTreeSet<u32>> = Vec::new();
     let mut last_word = None;
     for &id in ids {
         match (last_word, chunks.last_mut()) {
             (Some(w), Some(c))
-                if id / 32 - w <= SPLIT_GAP
-                    && c.first().is_some_and(|f| id / 32 - f / 32 < PIECE_WORDS) =>
+                if id / 32 - w <= SPLIT_GAP && c.first().is_some_and(|f| id / GRID == f / GRID) =>
             {
                 c.insert(id);
             }
@@ -170,13 +168,16 @@ fn end(k: u32, words: &[u32]) -> u32 {
 
 /// Whether `s` keeps REC-01 v1.2's invariants: pieces of 1 to
 /// [`PIECE_WORDS`] words on a multiple of 32, first and last word not
-/// zero, at least two records; entries that do not overlap.
+/// zero, at least two records, in one cell of the [`GRID`] (REC-D2 R1;
+/// BaseCraft up to 0.1.4 could write a piece over two); entries that do
+/// not overlap.
 pub fn is_valid(s: &RecordSet) -> bool {
     let mut prev = 0;
     s.iter().all(|(&k, w)| {
         let piece = w.is_empty()
             || (k % 32 == 0
                 && w.len() <= PIECE_WORDS as usize
+                && k / GRID == (end(k, w) - 1) / GRID
                 && w.first() != Some(&0)
                 && w.last() != Some(&0)
                 && w.iter().map(|x| x.count_ones()).sum::<u32>() >= 2);
@@ -188,13 +189,15 @@ pub fn is_valid(s: &RecordSet) -> bool {
 
 /// Adds record `x` to `s` by REC-01 v1.2 §2.3 rules 1–3: a bit in the
 /// piece whose range holds it, or in one more word after the preceding
-/// piece (at most [`PIECE_WORDS`]); a single entry in the same or the next
-/// word turns into a piece; otherwise a new single entry. An id below the
+/// piece; a single entry in the same or the next word turns into a piece;
+/// otherwise a new single entry. No piece grows past its cell of the
+/// [`GRID`] (REC-D2 R1). An id below the
 /// others (a restored record) follows the same rules against the entry
 /// before it, and never makes entries overlap.
 pub fn add_id(s: &mut RecordSet, x: u32) {
     let next = s.range(x.saturating_add(1)..).next().map(|(k, _)| *k);
-    let fits = |e: u32| next.is_none_or(|n| e <= n);
+    // Whether a piece may start at `b` and end before `e`.
+    let fits = |b: u32, e: u32| next.is_none_or(|n| e <= n) && b / GRID == (e - 1) / GRID;
     let Some((&k, words)) = s.range(..=x).next_back() else {
         s.insert(x, Vec::new());
         return;
@@ -211,7 +214,7 @@ pub fn add_id(s: &mut RecordSet, x: u32) {
             .range(..k)
             .next_back()
             .is_none_or(|(&p, w)| end(p, w) <= base);
-        if n <= 2 && fits(base + 32 * n) && after_prev {
+        if n <= 2 && fits(base, base + 32 * n) && after_prev {
             let mut w = vec![0u32; n as usize];
             for id in [k, x] {
                 w[((id - base) / 32) as usize] |= 1 << ((id - base) % 32);
@@ -220,7 +223,7 @@ pub fn add_id(s: &mut RecordSet, x: u32) {
             s.insert(base, w);
             return;
         }
-    } else if j < n || (j == n && n < PIECE_WORDS && fits(k + 32 * (n + 1))) {
+    } else if j < n || (j == n && fits(k, k + 32 * (n + 1))) {
         if let Some(w) = s.get_mut(&k) {
             if j == n {
                 w.push(0);

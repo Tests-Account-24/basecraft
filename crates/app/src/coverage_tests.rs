@@ -12,7 +12,7 @@ const CONTROLS: &str = include_str!("../../../docs/reference/control_styles.txt"
 const ERRORS: &str = include_str!("../../../docs/reference/error_codes.txt");
 
 /// Error codes of `ERRORS` some crate raises ([`error_code_coverage`]).
-const RAISED: usize = 92;
+const RAISED: usize = 96;
 
 /// The figures README.md and PROGRESS.md publish, counted in the documents
 /// and data they come from.
@@ -69,12 +69,16 @@ fn published_figures_are_counted() {
     let percent = (sum + of / 2) / of;
     all(
         "the milestone table",
-        &[
-            (&format!("1.0-{percent}%25"), 1),
-            (&format!("~{percent} %**"), 1),
-        ],
+        &[(&format!("({percent} %) counted the features present"), 1)],
     );
-    assert!(PROGRESS.contains(&format!("~{percent} %**")));
+
+    // The headline counts behaviour rules, whose list is not in this
+    // repository: the three places that give it must agree.
+    let (_, badge) = readme.split_once("progress%20to%201.0-").unwrap();
+    let (rules, _) = badge.split_once("%25").unwrap();
+    let headline = format!("~{rules} %**");
+    all("the headline", &[(&headline, 1)]);
+    assert!(PROGRESS.contains(&headline));
 
     let (same, differ) = ORACLE.split_once("# known differences").unwrap();
     let lines = |t: &str| {

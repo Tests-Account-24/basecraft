@@ -85,6 +85,7 @@ fn v27_pdf_turns_a_rotated_object_with_a_matrix() {
                 }],
             }],
             cut: None,
+            starts: true,
         }],
     };
     let opts = PdfOptions {

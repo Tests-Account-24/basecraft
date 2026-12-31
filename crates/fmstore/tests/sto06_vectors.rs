@@ -478,7 +478,7 @@ fn sto06_check_and_recover() {
         mode: Mode::AsIs,
         ..d
     };
-    let r = locks.recover("r00_asis.fmp12", k("k00"), &asis);
+    let r = locks.recover(Path::new("a/r00_asis.fmp12"), "R12.fmp12", k("k00"), &asis);
     t.check(
         "R12 as-is K00: success, « copiés tels quels »",
         r.as_ref().is_ok_and(|(o, rep)| {
@@ -491,18 +491,29 @@ fn sto06_check_and_recover() {
     if let Ok((o, _)) = r {
         outputs.push(("R12", o));
     }
-    let e = locks.recover("r10_asis.fmp12", k("k10"), &asis);
-    let e2 = locks.recover("r10_asis.fmp12", k("k10"), &asis);
+    let at = Path::new("a/r10_asis.fmp12");
+    let e = locks.recover(at, "out.fmp12", k("k10"), &asis);
+    let e2 = locks.recover(at, "out.fmp12", k("k10"), &asis);
+    // Another file of the same name, a backup, is not locked.
+    let backup = locks.recover(Path::new("b/r10_asis.fmp12"), "out.fmp12", k("k00"), &d);
+    t.check(
+        "§2.4 the lock is the file's, §2.5 the log names the chosen output",
+        backup.as_ref().is_ok_and(|(_, r)| {
+            has(&r.lines, 0, "*** Récupération de 'out.fmp12' terminée")
+                && r.output_name == "out.fmp12"
+        }),
+        || format!("{backup:?}"),
+    );
     t.check(
         "R12 as-is K10: 807, no file, then the source is locked (300)",
         e.as_ref().is_err_and(|e| {
             e.code == 807
                 && e.alert
-                    .starts_with("“r10_asis Récupéré.fmp12” n'est pas un document FileMaker")
+                    .starts_with("“out.fmp12” n'est pas un document FileMaker")
         }) && e2
             .as_ref()
             .is_err_and(|e| e.code == 300 && e.alert == LOCKED)
-            && locks.is_locked("r10_asis.fmp12"),
+            && locks.is_locked(at),
         || format!("{e:?} / {e2:?}"),
     );
     let logical_opts = Options {

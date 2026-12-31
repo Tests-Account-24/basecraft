@@ -96,9 +96,30 @@ pub const PAPER_SIZES: [(&str, &str, f64, f64); 9] = [
     ("Tabloïd", "Tabloid", 792.0, 1224.0),
 ];
 
+/// The regions whose usual paper is Letter (Unicode's CLDR); A4 elsewhere.
+const LETTER_REGIONS: [&str; 14] = [
+    "BZ", "CA", "CL", "CO", "CR", "GT", "MX", "NI", "PA", "PH", "PR", "SV", "US", "VE",
+];
+
+thread_local! {
+    /// The setup of a file that stores none ([`set_region`]).
+    static USUAL: std::cell::Cell<PageSetup> = std::cell::Cell::default();
+}
+
+/// The computer's region (`US`), set by the host for its thread: a file
+/// that stores no page setup is laid out on its usual paper. A4 until set,
+/// or when it is not known.
+pub fn set_region(region: Option<&str>) {
+    let letter = region.is_some_and(|r| LETTER_REGIONS.contains(&r));
+    USUAL.set(PageSetup {
+        size: usize::from(letter),
+        ..PageSetup::default()
+    });
+}
+
 /// File › Print Setup… (PRN-01 v1.9 §2.8): *Papier › Taille* and
 /// *Orientation*; Preview, Print and Save Records as PDF lay their pages
-/// out on it. The default is A4 portrait.
+/// out on it. The default is A4 portrait, a file's [`PageSetup::usual`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PageSetup {
     /// Index into [`PAPER_SIZES`].
@@ -111,6 +132,12 @@ pub struct PageSetup {
 }
 
 impl PageSetup {
+    /// The setup of a file that stores none: the usual paper of the
+    /// computer's region, upright.
+    pub fn usual() -> Self {
+        USUAL.get()
+    }
+
     /// The setup a file or a step stores: the [`PAPER_SIZES`] within 2
     /// points of its paper, or a custom one.
     pub fn stored(c: &fmstore::scripts::PageComm) -> Self {
@@ -169,6 +196,8 @@ pub struct Band {
     /// The height of its clip (`fmstore::paginate::PlacedPart::clip`):
     /// past `height` when the cut was raised to a line's top (v1.7).
     pub clip: f64,
+    /// The column of a body, from 0 ([`cell_width`]).
+    pub column: usize,
     /// Record whose fields the part shows (index into the table).
     pub record: Option<usize>,
     /// Records summary fields summarize, as a range of the found set.
@@ -207,6 +236,18 @@ pub struct Page {
     /// chaque occurrence » restarts it).
     pub number: usize,
     pub bands: Vec<Band>,
+}
+
+/// LAY-11 §2.2, §2.4: how wide the cell of a body is when `layout` prints
+/// in columns, which start at the left margin; `None`: it does not. The
+/// width stored (a label's, the gap after it included), else, as FileMaker
+/// computes it when columns are turned on, an equal share of the page's.
+fn cell_width(layout: &Layout, paper: &Paper) -> Option<f64> {
+    let on = layout.options & fmstore::labels::F1_COLUMNS != 0;
+    // (A damaged file's may be anything; a layout is 32 000 points at most.)
+    let stored = Some(layout.column_width).filter(|w| *w > 0.0 && *w <= 32_000.0);
+    let width = paper.right() - paper.margins[3];
+    on.then(|| stored.unwrap_or(width / layout.columns.max(1) as f64))
 }
 
 fn layout_to(l: &Layout) -> u32 {
@@ -264,6 +305,9 @@ pub fn paginate(
         width: paper.width - paper.margins[1] - paper.margins[3],
         height: paper.height - paper.margins[0] - paper.margins[2],
         margin: 0.0,
+        columns: cell_width(layout, paper).map_or(1, |_| layout.columns as usize),
+        down: layout.options & fmstore::labels::F1_VERTICAL != 0,
+        printable: None,
     };
     let all = 0..found.len();
     let index = |k: &PartKind| parts.iter().position(|p| &p.kind == k);
@@ -361,6 +405,7 @@ pub fn paginate(
                         from: pp.from,
                         height: pp.height,
                         clip: pp.clip,
+                        column: pp.column,
                         record,
                         group,
                     })
@@ -509,32 +554,59 @@ impl Ctx<'_> {
         }
     }
 
-    /// The objects' looks (PRN-02 v1.2 §2.1a: a field object's box or
-    /// underline).
+    /// The objects' looks.
     fn looks(&self) -> Vec<Look> {
-        let look = |o: &LayoutObject| {
-            let mut lk = resolve(self.theme, &ObjectStyle::parse(&o.style_raw));
-            if o.field.is_some() && o.kind != 9 {
-                match self.print.appearance {
-                    Appearance::Boxes => {
-                        lk.background = Some([1.0; 4]);
-                        lk.borders = [BLANK_LINE; 4];
-                    }
-                    Appearance::Underlines => {
-                        lk.background = None;
-                        lk.borders = [(0.0, [0.0; 4]); 4];
-                        lk.borders[2] = BLANK_LINE;
-                    }
-                    Appearance::AsFormatted | Appearance::Placeholder => return lk,
-                }
-                lk.inner_borders = [(0.0, [0.0; 4]); 4];
-                lk.fx.lines = [5; 4];
-                lk.fx.gradient = None;
-                lk.fx.shadows = [None; 2];
-            }
-            lk
-        };
+        let look = |o: &LayoutObject| self.look(o, &o.style_raw);
         self.layout.objects.iter().map(look).collect()
+    }
+
+    /// Object `o`'s look in `style` (PRN-02 v1.2 §2.1a: a field object's
+    /// plain box or straight underline).
+    fn look(&self, o: &LayoutObject, style: &[u8]) -> Look {
+        let mut lk = resolve(self.theme, &ObjectStyle::parse(style));
+        if o.field.is_some() && o.kind != 9 {
+            match self.print.appearance {
+                Appearance::Boxes => {
+                    lk.background = Some([1.0; 4]);
+                    lk.borders = [BLANK_LINE; 4];
+                }
+                Appearance::Underlines => {
+                    lk.background = None;
+                    lk.borders = [(0.0, [0.0; 4]); 4];
+                    lk.borders[2] = BLANK_LINE;
+                }
+                Appearance::AsFormatted | Appearance::Placeholder => return lk,
+            }
+            lk.radii = [0.0; 4];
+            lk.inner_borders = [(0.0, [0.0; 4]); 4];
+            lk.fx.lines = [5; 4];
+            lk.fx.gradient = None;
+            lk.fx.shadows = [None; 2];
+        }
+        lk
+    }
+
+    /// LAY-02 §2.3: the repetitions object `o` shows, from 8.2.3's, as many
+    /// as 8.3 says and its field has: each as an object showing that one
+    /// alone. Empty: `o` shows one.
+    fn repetitions(&self, o: &LayoutObject) -> Vec<LayoutObject> {
+        let Some((to, f, first)) = o.field.filter(|_| o.repetitions > 1) else {
+            return Vec::new();
+        };
+        let field = self.db.table_of((to & 0xFFF) as u32);
+        let field = field.and_then(|t| t.field(f as u32));
+        let reps = field.map_or(1, |f| u64::from(engine::repetitions(f)));
+        let first = first.clamp(1, reps);
+        let last = first.saturating_add(o.repetitions - 1).min(reps);
+        if last == first {
+            return Vec::new();
+        }
+        let one = |rep| LayoutObject {
+            field: Some((to, f, rep)),
+            repetitions: 1,
+            ..o.clone()
+        };
+        (first..=last).map(one).collect()
     }
 
     fn find(&self, id: u64) -> Option<&LayoutObject> {
@@ -605,6 +677,9 @@ impl Ctx<'_> {
         group: &[usize],
         body: bool,
     ) -> Result<Option<calc::Value>, &'static str> {
+        if self.print.blank {
+            return Ok(None);
+        }
         let from = layout_to(self.layout);
         if let Some((to, row)) = self.row {
             let found = engine::FoundSet {
@@ -613,7 +688,25 @@ impl Ctx<'_> {
                 sort: self.sort,
             };
             let (ft, f) = ((field.0 & 0xFFF) as u32, field.1 as u32);
-            let v = self.db.row_value(to, row, ft, f, found);
+            let v = match self.rep(field) {
+                1 => self.db.row_value(to, row, ft, f, found),
+                rep => {
+                    let (from, row) = self.db.drawn_from(to, row, ft);
+                    let row = if self.db.same_record(from, ft) {
+                        Some(row)
+                    } else {
+                        self.db.related(from, row, ft).first().copied()
+                    };
+                    match (self.db.table_of(ft), row) {
+                        // The table's, related record or not.
+                        (Some(t), _) if t.is_global(f) => {
+                            self.db.shown_value(t.id, 0, f, rep, None)
+                        }
+                        (Some(t), Some(r)) => self.db.shown_value(t.id, r, f, rep, None),
+                        _ => return Ok(None),
+                    }
+                }
+            };
             return v.map(Some).ok_or((self.print.tr)(engine::NO_ACCESS_TEXT));
         }
         if no_access(self.db, from, field, record) {
@@ -632,11 +725,21 @@ impl Ctx<'_> {
         body: bool,
     ) -> Option<Result<Option<calc::Value>, &'static str>> {
         let field = o.field?;
-        Some(if self.db.file_missing((field.0 & 0xFFF) as u32) {
-            Err((self.print.tr)("<File Missing>"))
-        } else {
-            self.shown(field, record, group, body)
-        })
+        Some(
+            if !self.print.blank && self.db.file_missing((field.0 & 0xFFF) as u32) {
+                Err((self.print.tr)("<File Missing>"))
+            } else {
+                self.shown(field, record, group, body)
+            },
+        )
+    }
+
+    /// The repetition `field` names, one its field has.
+    fn rep(&self, (to, f, rep): (u64, u64, u64)) -> u32 {
+        let t = self.db.table_of((to & 0xFFF) as u32);
+        let f = t.and_then(|t| t.field(f as u32));
+        let reps = f.map_or(1, engine::repetitions);
+        rep.clamp(1, reps.into()) as u32
     }
 
     /// Value a field object shows for `record`, summary fields over `group`.
@@ -672,7 +775,7 @@ impl Ctx<'_> {
         } else {
             self.db.related(from, record?, to).first().copied()?
         };
-        self.db.shown_value(t.id, r, fid, 1, None)
+        self.db.shown_value(t.id, r, fid, self.rep(field), None)
     }
 
     /// The record's stored text of a field object's value, which « as
@@ -680,13 +783,14 @@ impl Ctx<'_> {
     // ponytail: fields of the layout's own table only; a related field's
     // text is produced again from its value.
     fn field_stored(&self, field: Option<(u64, u64, u64)>, record: Option<usize>) -> Option<&str> {
+        let rep = self.rep(field?);
         let (to, fid, _) = field?;
         let to = (to & 0xFFF) as u32;
         if to != self.to() {
             return None;
         }
         self.db
-            .stored_rep(self.db.table_of(to)?.id, record?, fid as u32, 1)
+            .stored_rep(self.db.table_of(to)?.id, record?, fid as u32, rep)
     }
 
     /// APP-11: the style runs of a field object's value, as
@@ -696,26 +800,27 @@ impl Ctx<'_> {
         field: Option<(u64, u64, u64)>,
         record: Option<usize>,
     ) -> Option<engine::Styled> {
+        let rep = self.rep(field?);
         let (to, fid, _) = field?;
         let to = (to & 0xFFF) as u32;
         if to != self.to() {
             return None;
         }
         self.db
-            .styled_rep(self.db.table_of(to)?.id, record?, fid as u32, 1)
+            .styled_rep(self.db.table_of(to)?.id, record?, fid as u32, rep)
     }
 
-    /// `<<Field>>`, `<<TO::Field>>` and the `{{Symbol}}`s ([`symbols`]) in layout text.
-    /// LAY-09 v1.6 §2.5 (P07): a merge field by name is looked up only when
-    /// `by_name` ([`LayoutObject::merges_names`]); otherwise it prints as text.
+    /// Text object `o`'s text (`text` and `rank`: [`live_text`]) with its
+    /// placeholders replaced: `<<Field>>`, `<<TO::Field>>` and `<<$$name>>`
+    /// too. LAY-09 v1.6 §2.5 (P07): a merge field by name is looked up only
+    /// in BaseCraft's own objects ([`LayoutObject::merges_names`]).
     fn merge(
         &self,
-        text: &str,
-        calcs: (&[Vec<u8>], &Cell<usize>),
+        o: &LayoutObject,
+        text: (&str, &Cell<usize>),
         record: Option<usize>,
         group: &[usize],
         body: bool,
-        by_name: bool,
     ) -> String {
         let to = self.to();
         let found = self.row.is_none().then(|| engine::FoundSet {
@@ -723,47 +828,22 @@ impl Ctx<'_> {
             records: self.found,
             sort: self.sort,
         });
-        let text = layout_calcs(self.db, calcs, text, to, record, found);
-        let text = symbols(self.db, &text, to, record, found);
-        merge_refs(self.db, &text, to, by_name, |to, f| {
-            self.field_text((to as u64, f as u64, 1), record, group, body)
+        live_text(self.db, o, text, to, record, found, |name| {
+            // LAY-09 §2.2 (M04): the session's variables, as calculations
+            // read them; one not set shows nothing.
+            if name.starts_with("$$") {
+                let w = &self.db.windows;
+                let key = fmstore::runtime::callstack::key(name, 1);
+                let v = w.set.get(name, 1).or_else(|| w.globals.get(&key).cloned());
+                return Some(v.map(|v| v.to_text()).unwrap_or_default());
+            }
+            let (to, f) = match fmp12::layouts::merge_ref(name) {
+                None if o.merges_names() => self.db.merge_field(name, to)?,
+                r => r?,
+            };
+            Some(self.field_text((to.into(), f.into(), 1), record, group, body))
         })
     }
-}
-
-/// `text` with each merge field replaced by `show(occurrence, field)`, a
-/// name (`by_name`) being looked up from occurrence `from`.
-fn merge_refs(
-    db: &Database,
-    text: &str,
-    from: u32,
-    by_name: bool,
-    show: impl Fn(u32, u32) -> String,
-) -> String {
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(a) = rest.find("<<") {
-        out.push_str(&rest[..a]);
-        rest = &rest[a..];
-        let Some(b) = rest.find(">>") else {
-            break;
-        };
-        let name = &rest[2..b];
-        let found = match fmp12::layouts::merge_ref(name) {
-            None if !by_name && !name.starts_with("$$") => {
-                out.push_str(&rest[..b + 2]);
-                None
-            }
-            None => db.merge_field(name, from),
-            r => r,
-        };
-        if let Some((to, f)) = found {
-            out.push_str(&show(to, f));
-        }
-        rest = &rest[b + 2..];
-    }
-    out.push_str(rest);
-    out
 }
 
 /// LAY-08 v1.2 §2.7: a checkbox or radio set item's box with the space
@@ -800,6 +880,24 @@ pub fn set_cells(w: f64, h: f64, pitch: f64, text_widths: &[f64]) -> Vec<(usize,
     out
 }
 
+/// Where a container field `w` × `h` points shows a file that is no picture,
+/// from its corner: its icon (left, top, side) and its name's box. The icon
+/// stands above the name, or beside it in a field too low for both, such as
+/// Table view's (FileMaker Pro 26.0.1: 60 and 22 or 17 points high; 🔸 from
+/// which height).
+pub fn file_places(w: f64, h: f64, font_size: f64) -> ([f64; 3], Rect) {
+    if h >= 3.0 * font_size {
+        let side = (h * 0.5).clamp(10.0, 32.0);
+        return ([(w - side) / 2.0, 2.0, side], (0.0, h / 2.0, w, h / 2.0));
+    }
+    let side = (h - 4.0).clamp(8.0, 16.0);
+    let left = side + 2.0;
+    (
+        [2.0, (h - side) / 2.0, side],
+        (left, 0.0, (w - left).max(0.0), h),
+    )
+}
+
 /// The symbols of layout text (Claris, "Inserting the date, page number,
 /// or other variable onto a layout"): `{{Name}}` shows `Get ( Name )`
 /// (`{{PageNumber}}`, `{{PageCount}}`, `{{CurrentDate}}`, `{{CurrentTime}}`,
@@ -817,65 +915,68 @@ pub fn symbols(
     record: Option<usize>,
     found: Option<engine::FoundSet>,
 ) -> String {
-    let table = db.table_of(to).map_or(0, |t| t.id);
-    let scope = engine::Scope {
-        found,
-        self_value: None,
-    };
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(a) = rest.find("{{") {
-        out.push_str(&rest[..a]);
-        rest = &rest[a..];
-        let Some(b) = rest[2..].find("}}") else {
-            break;
-        };
-        let (symbol, after) = rest.split_at(b + 4);
-        // LAY-09 §2.3: FileMaker stores the symbols it inserts as numbers.
-        let name = symbol[2..b + 2]
-            .parse()
-            .ok()
-            .and_then(fmp12::layouts::symbol_get)
-            .unwrap_or(&symbol[2..b + 2]);
-        let value = (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric()))
-            .then(|| db.eval_source_in(&format!("Get ( {name} )"), table, to, record, &scope))
-            .and_then(Result::ok);
-        match value {
-            Some(v) => out.push_str(&engine::stored_text(&v, &db.locale)),
-            None => out.push_str(symbol),
-        }
-        rest = after;
-    }
-    out.push_str(rest);
-    out
+    fmstore::merge::scan(text, |open, name| {
+        (open == '{').then(|| symbol(db, name, true, to, record, found))?
+    })
 }
 
-/// LAY-09 v1.11 §2.1.4: each `<<ƒ:…>>` of `text`, in order, replaced by
-/// the value of the layout calculation of the same rank (`calcs`, the
-/// object's [`fmp12::layouts::LayoutObject::text_calcs`]) for `record`.
-/// `text` may be a piece of the object's text, its pieces given in order:
-/// `rank` counts the calculations of those before it.
-pub fn layout_calcs(
+/// What `{{name}}` shows ([`symbols`]); `None`: it is no symbol. LAY-09 §2.2
+/// (M05): FileMaker draws a name kept in a file as text, so names count only
+/// with `by_name` ([`fmp12::layouts::LayoutObject::merges_names`]).
+fn symbol(
     db: &Database,
-    (calcs, rank): (&[Vec<u8>], &Cell<usize>),
-    text: &str,
+    name: &str,
+    by_name: bool,
     to: u32,
     record: Option<usize>,
     found: Option<engine::FoundSet>,
-) -> String {
-    if calcs.is_empty() {
-        return text.to_string();
+) -> Option<String> {
+    // LAY-09 §2.3: FileMaker stores the symbols it inserts as numbers.
+    let number = name.parse().ok().and_then(fmp12::layouts::symbol_get);
+    let name = number.or(by_name.then_some(name))?;
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
     }
     let table = db.table_of(to).map_or(0, |t| t.id);
     let scope = engine::Scope {
         found,
         self_value: None,
     };
+    let v = db.eval_source_in(&format!("Get ( {name} )"), table, to, record, &scope);
+    Some(engine::stored_text(&v.ok()?, &db.locale))
+}
+
+/// The text `text` of live text object `o` with its placeholders replaced
+/// for `record`, in one pass: what a placeholder shows is not searched for
+/// others (LAY-09 §4). Symbols ([`symbols`]); each `<<ƒ:…>>` by the value of
+/// the layout calculation of the same rank (v1.11 §2.1.4,
+/// [`fmp12::layouts::LayoutObject::text_calcs`]); any other `<<name>>` by
+/// `merged ( name )`, `None` leaving it as it is.
+/// `text` may be a piece of the object's text, its pieces given in order:
+/// `rank` counts the calculations of those before it.
+pub fn live_text(
+    db: &Database,
+    o: &fmp12::layouts::LayoutObject,
+    (text, rank): (&str, &Cell<usize>),
+    to: u32,
+    record: Option<usize>,
+    found: Option<engine::FoundSet>,
+    mut merged: impl FnMut(&str) -> Option<String>,
+) -> String {
+    let table = db.table_of(to).map_or(0, |t| t.id);
+    let scope = engine::Scope {
+        found,
+        self_value: None,
+    };
+    let by_name = o.merges_names();
     fmstore::merge::scan(text, |open, inner| {
-        if open != '<' || !inner.starts_with('ƒ') {
-            return None;
+        if open == '{' {
+            return symbol(db, inner, by_name, to, record, found);
         }
-        let t = calcs.get(rank.get())?;
+        let calc = o.text_calcs.get(rank.get());
+        let Some(t) = calc.filter(|_| inner.starts_with('ƒ')) else {
+            return merged(inner);
+        };
         rank.set(rank.get() + 1);
         let v = db
             .eval_tokens_scoped(t, table, to, record, &scope, None)
@@ -884,19 +985,16 @@ pub fn layout_calcs(
     })
 }
 
-/// A live text object's placeholders but merge fields: its layout
-/// calculations ([`layout_calcs`], and what `rank` is), then its symbols
-/// ([`symbols`]).
+/// [`live_text`], its merge fields and variables left as they are.
 pub fn placeholders(
     db: &Database,
     o: &fmp12::layouts::LayoutObject,
-    (text, rank): (&str, &Cell<usize>),
+    text: (&str, &Cell<usize>),
     to: u32,
     record: Option<usize>,
     found: Option<engine::FoundSet>,
 ) -> String {
-    let t = layout_calcs(db, (&o.text_calcs, rank), text, to, record, found);
-    symbols(db, &t, to, record, found)
+    live_text(db, o, text, to, record, found, |_| None)
 }
 
 /// (x, y, width, height) on the page.
@@ -956,6 +1054,9 @@ pub struct Out {
     pub fonts: Vec<FontFile>,
     /// Where the portals are (left, top, width, height), all pages together.
     pub portals: Vec<Rect>,
+    /// Text goes at the top of its line boxes, not where its baselines
+    /// ([`Out::lines`]) put it: what a page's cut falls between.
+    boxes: bool,
     /// Pixels per point of the shadows and gradients (0: 1), where the
     /// drawing is looked at on a screen.
     pub dots: f32,
@@ -1001,6 +1102,7 @@ impl Out {
                 bounds: b,
                 shapes: Vec::new(),
                 cut: None,
+                starts: true,
             });
         }
     }
@@ -1235,11 +1337,13 @@ impl Out {
         let pitch = fp::LEADING * f64::from(lk.spacing);
         let heights: Vec<f64> = lines.iter().map(|l| l.2 * pitch).collect();
         let block: f64 = heights.iter().sum();
-        // PRN-02 v1.8 §2.1a (F33–F34): centre and bottom place one line in
+        // PRN-02 v1.8 §2.1a (F31–F34): every alignment places one line in
         // a line box of the font's ascent and descent, each rounded up
         // (19 = 15 + 4 for Arial 16 pt), its baseline at the rounded
         // ascent; the block's top is where the drawn ascent puts it.
-        // Several lines keep their pitch-high block (PRN-01 PR12–PR14).
+        // Several lines keep their pitch-high block (PRN-01 PR12–PR14), the
+        // first baseline below its top as on screen, in whole points (§2.8.5:
+        // 12, 27… for Arial 12 pt).
         // ponytail: rounding up fits Arial 16 pt (F33); other fonts and
         // several lines 🔸.
         let (lbox, shift) = match lines.as_slice() {
@@ -1248,13 +1352,25 @@ impl Out {
                 let (h, base) = fp::line_box(a, d);
                 (h, base - a)
             }
-            _ => (block, 0.0),
+            [first, ..] => {
+                let (a, d) = self.metrics(first);
+                let lead = ((first.2 * fp::LEADING - a - d) / 2.0).max(0.0);
+                // (Never above the box: PRN-01 PR14 puts a line on the page
+                // that holds its top.)
+                (block, (a + lead).round().max(a) - a)
+            }
+            [] => return,
+        };
+        let shift = if self.boxes && (lk.valign == 0 || lines.len() > 1) {
+            0.0
+        } else {
+            shift
         };
         let mut top = match lk.valign {
-            0 => cy,
+            0 => cy + shift,
             // Text of several lines that does not fit starts at the top
             // (P09; LAY-08 §2.3: the first line of a field shows).
-            _ if (wrap == Wrap::Object || lines.len() > 1) && block > ch => cy,
+            _ if (wrap == Wrap::Object || lines.len() > 1) && block > ch => cy + shift,
             2 => cy + ch - lbox + shift,
             _ => cy + (ch - lbox) / 2.0 + shift,
         };
@@ -1480,7 +1596,7 @@ impl Out {
                 }
             }
         } else {
-            self.file(&c.data)
+            self.file(c.picture())
         };
         if let Some(data) = file {
             let [t, ri, b, le] = lk.insets().map(f64::from);
@@ -1503,9 +1619,8 @@ impl Out {
         }
         // The screen's icon, a page with a folded corner (its font is not in
         // every build of this crate).
-        let side = (h * 0.5).clamp(10.0, 32.0);
-        let (ix, iy) = (x + (w - side) / 2.0, y + 2.0);
-        let at = |(px, py): (f64, f64)| (ix + px * side, iy + py * side);
+        let ([ix, iy, side], n) = file_places(w, h, f64::from(lk.font_size));
+        let at = |(px, py): (f64, f64)| (x + ix + px * side, y + iy + py * side);
         let stroke = Stroke {
             width: side / 16.0,
             rgb: [90.0 / 255.0; 3],
@@ -1526,7 +1641,7 @@ impl Out {
         } else {
             fmp12::containers::ref_name(&c.path)
         };
-        self.text_wrapped(lk, (x, y + h / 2.0, w, h / 2.0), name, Wrap::Field);
+        self.text_wrapped(lk, (x + n.0, y + n.1, n.2, n.3), name, Wrap::Field);
     }
 
     /// A shadow or gradient of the box `r`, made once per look and size.
@@ -1638,7 +1753,14 @@ impl Out {
         let setup = fmstore::paginate::PageSetup {
             width: paper.width,
             height: paper.height,
-            margin: 0.0,
+            // PRN-02 §2.3: the pages are clipped to the printable area.
+            printable: Some(PdfBounds {
+                top: paper.margins[0],
+                left: paper.margins[3],
+                bottom: paper.height - paper.margins[2],
+                right: paper.right(),
+            }),
+            ..Default::default()
         };
         fp::save_drawn_pdf(&self.pages, &setup, &fonts, opts, existing).map_err(str::to_string)
     }
@@ -1892,18 +2014,7 @@ fn paint_runs(
 ) {
     use fmp12::layouts::{CharStyle, face};
     if runs.is_empty() && aligns.iter().all(|a| *a == 0) && lk.faces == 0 {
-        return out.text_wrapped(lk, r, &f(text), wrap);
-    }
-    let mut lines: Vec<Vec<(String, CharStyle)>> = vec![Vec::new()];
-    for (piece, style) in fmp12::layouts::styled_pieces(text, runs) {
-        for (i, s) in f(piece).split(['\r', '\n']).enumerate() {
-            if i > 0 {
-                lines.push(Vec::new());
-            }
-            if let Some(l) = lines.last_mut() {
-                l.push((s.to_string(), style));
-            }
-        }
+        return out.text_wrapped(lk, r, &fmp12::layouts::filled(text, f), wrap);
     }
     let size_of = |s: &CharStyle| f64::from(s.size.map_or(lk.font_size, f32::from).max(4.0));
     let face_of = |s: &CharStyle| {
@@ -1918,10 +2029,9 @@ fn paint_runs(
             .and_then(|id| look::family(&lk.fonts, id as i64))
             .or_else(|| lk.family.clone())
     };
-    let lines = lines
+    let lines = fmp12::layouts::filled_lines(text, runs, f)
         .iter()
-        .enumerate()
-        .map(|(i, line)| {
+        .map(|&(i, ref line)| {
             let size = line
                 .iter()
                 .map(|p| size_of(&p.1))
@@ -2020,6 +2130,9 @@ pub struct PrintOptions<'a> {
     pub first_page: usize,
     /// The fields' look; meant for a blank record.
     pub appearance: Appearance,
+    /// A blank record (PRN-02 §2.1a): every field is empty, a global field
+    /// or a calculation too.
+    pub blank: bool,
     /// PRN-02 v1.5 §2.1b: only the pages *From* to *To* (1-based
     /// positions in the output); `None`: all.
     pub pages: Option<(usize, usize)>,
@@ -2027,6 +2140,10 @@ pub struct PrintOptions<'a> {
     pub references: Option<&'a References>,
     /// The program's own words (`<No Access>`) in its language.
     pub tr: fn(&'static str) -> &'static str,
+    /// Table view's columns and rows, printed in place of the file's own
+    /// layout, whose access to records still applies. A cell shows its value
+    /// as on screen: on one line, cut at its right edge, in one style.
+    pub table: Option<&'a Layout>,
 }
 
 impl Default for PrintOptions<'_> {
@@ -2034,9 +2151,11 @@ impl Default for PrintOptions<'_> {
         Self {
             first_page: 1,
             appearance: Appearance::AsFormatted,
+            blank: false,
             pages: None,
             references: None,
             tr: |s| s,
+            table: None,
         }
     }
 }
@@ -2073,11 +2192,8 @@ fn drawn(
     paper: &Paper,
     print: &PrintOptions,
 ) -> Result<(Out, fp::PdfOptions, usize), String> {
-    let layout = db
-        .layouts
-        .iter()
-        .find(|l| l.id == layout_id)
-        .ok_or_else(|| format!("no layout {layout_id}"))?;
+    let own = db.layouts.iter().find(|l| l.id == layout_id);
+    let layout = (print.table.or(own)).ok_or_else(|| format!("no layout {layout_id}"))?;
     // A layout that gives no access to records prints none of their values.
     let through;
     let db = if db.layout_records(layout_id) == fmp12::security::NO_ACCESS {
@@ -2228,14 +2344,18 @@ fn draw_band(
     // PRN-01 v1.6 §2.7 (PR13): a cut band draws the whole part
     // moved up by `from`, in a group clipped to the piece (its
     // shapes from the group's top).
-    let cut = band.cut(p);
-    let oy = if cut { mt + band.y } else { 0.0 };
-    if cut {
-        out.group(bounds((0.0, oy, paper.right(), band.clip)));
-        if band.clip > band.height
-            && let Some(g) = out.pages.last_mut().and_then(|p| p.groups.last_mut())
-        {
-            g.cut = Some(oy + band.height);
+    // LAY-11 §2.2: a body in columns, likewise clipped to its cell.
+    let cell = cell_width(layout, paper).filter(|_| body);
+    let grouped = band.cut(p) || cell.is_some();
+    let ox = cell.map_or(0.0, |w| ml + band.column as f64 * w);
+    let oy = if grouped { mt + band.y } else { 0.0 };
+    let ml = if cell.is_some() { 0.0 } else { ml };
+    if grouped {
+        let width = cell.unwrap_or(f64::MAX).min(paper.right() - ox);
+        out.group(bounds((ox, oy, width.max(0.0), band.clip)));
+        if let Some(g) = out.pages.last_mut().and_then(|p| p.groups.last_mut()) {
+            g.starts = band.from == 0.0;
+            g.cut = (band.clip > band.height).then_some(oy + band.height);
         }
     }
     let dy = mt + band.y - p.top - band.from - oy;
@@ -2287,12 +2407,12 @@ fn draw_band(
         turned(out, o, r, |out, r| {
             draw(out, ctx, o, lk, r, band.record, group, body);
             if o.kind == 9 {
-                out.portals.push(r);
+                out.portals.push((ox + r.0, oy + r.1, r.2, r.3));
                 portal(out, ctx, o, looks, r, band.record);
             }
         });
     }
-    if cut {
+    if grouped {
         out.group(bounds((0.0, 0.0, paper.right(), paper.height)));
     }
 }
@@ -2347,6 +2467,7 @@ fn text_lines(
         from: 0.0,
         height: p.height,
         clip: p.height,
+        column: 0,
         record,
         group,
     };
@@ -2358,7 +2479,9 @@ fn text_lines(
     };
     out.pages.clear();
     out.page(&flat);
+    out.boxes = true;
     draw_band(out, &ctx, &looks, None, &band, &flat);
+    out.boxes = false;
     out.pages
         .iter()
         .flat_map(|pg| &pg.groups)
@@ -2422,12 +2545,17 @@ fn draw(
     group: &[usize],
     body: bool,
 ) {
-    let oc = ctx.at(record);
-    let (t, to) = (oc.table, oc.to);
     // One slid left is as narrow as its value on one line (PRN-01 §2.5).
     let own = &o.bounds;
     let slid = r.2 + r.3 + 1e-6 < own.right - own.left + own.bottom - own.top;
-    let wrap = if slid { Wrap::No } else { Wrap::Field };
+    let wrap = if slid || ctx.print.table.is_some() {
+        Wrap::No
+    } else {
+        Wrap::Field
+    };
+    // The box around all the repetitions, in the look the first one gives.
+    let reps = ctx.repetitions(o);
+    let o = reps.first().unwrap_or(o);
     let value = match ctx.object(o, record, group, body) {
         Some(Err(no)) => {
             paint_box(out, lk, r);
@@ -2454,12 +2582,51 @@ fn draw(
         return;
     }
     paint_shape(out, lk, r, o.kind == 7);
+    if reps.is_empty() {
+        return content(
+            out,
+            ctx,
+            o,
+            lk,
+            r,
+            value.as_ref(),
+            wrap,
+            record,
+            group,
+            body,
+        );
+    }
+    let h = r.3 / reps.len() as f64;
+    for (i, o) in reps.iter().enumerate() {
+        let r = (r.0, r.1 + i as f64 * h, r.2, h);
+        if let Some(Ok(v)) = ctx.object(o, record, group, body) {
+            content(out, ctx, o, lk, r, v.as_ref(), wrap, record, group, body);
+        }
+    }
+}
+
+/// What [`draw`] draws in object `o`'s box: `value` in a field.
+#[allow(clippy::too_many_arguments)]
+fn content(
+    out: &mut Out,
+    ctx: &Ctx,
+    o: &LayoutObject,
+    lk: &Look,
+    r: Rect,
+    value: Option<&calc::Value>,
+    wrap: Wrap,
+    record: Option<usize>,
+    group: &[usize],
+    body: bool,
+) {
+    let oc = ctx.at(record);
+    let (t, to) = (oc.table, oc.to);
     if let Some(id) = o.picture
         && let Some(p) = ctx.db.pictures.get(&id)
     {
-        out.image(p.data(), r);
+        out.image(p.picture(), r);
     }
-    if let Some(calc::Value::Container(c)) = value.as_ref().filter(|v| !v.is_empty()) {
+    if let Some(calc::Value::Container(c)) = value.filter(|v| !v.is_empty()) {
         return out.container(ctx, lk, r, c);
     }
     if o.kind == fmp12::layouts::kind::EXTERNAL && o.url.is_some() {
@@ -2493,14 +2660,14 @@ fn draw(
         && o.field.is_some()
         && let Some(vl) = o.value_list
     {
-        let checked = value.as_ref().map(|v| ctx.text(v)).unwrap_or_default();
+        let checked = value.map(|v| ctx.text(v)).unwrap_or_default();
         let at = record.map(|r| (to, r));
         let at = ctx.db.value_list_record(vl, at);
         let values = ctx.db.value_list_shown(vl, at);
         return paint_set(out, lk, r, o.display == 4, &values, &checked);
     }
     if o.field.is_some() {
-        let words = field_words(out, ctx, o, lk, value.as_ref(), record);
+        let words = field_words(out, ctx, o, lk, value, record);
         return paint_words(out, r, &words, wrap);
     }
     let text = if let Some(l) = o.label.as_ref().filter(|_| matches!(o.kind, 10 | 14 | 18)) {
@@ -2512,14 +2679,7 @@ fn draw(
         }
         let rank = Cell::new(0);
         return paint_styled(out, lk, r, o, |t| {
-            ctx.merge(
-                t,
-                (&o.text_calcs, &rank),
-                record,
-                group,
-                body,
-                o.merges_names(),
-            )
+            ctx.merge(o, (t, &rank), record, group, body)
         });
     } else {
         return;
@@ -2542,7 +2702,7 @@ fn conditioned<'a>(
     let text = || calc::Value::text(o.text.clone().unwrap_or_default());
     let shown = value.cloned().unwrap_or_else(text);
     let style = objects::conditional_style(ctx.db, o, &shown, ctx.at(record));
-    Cow::Owned(resolve(ctx.theme, &ObjectStyle::parse(&style)))
+    Cow::Owned(ctx.look(o, &style))
 }
 
 /// What a field object shows, in the look it shows it, and its style runs.
@@ -2573,7 +2733,7 @@ fn field_words<'a>(
     };
     let own = Cow::Borrowed(lk);
     if let Some(v) = value.filter(|v| !v.is_empty() && objects::concealed(o)) {
-        return words(own, objects::bullets(&ctx.text(v)));
+        return words(own, objects::bullets(&ctx.text(v)).into());
     }
     let stored = ctx.field_stored(o.field, record);
     // SCH-06 §2.3.1: a pop-up menu or drop-down list showing only its
@@ -2588,11 +2748,13 @@ fn field_words<'a>(
         }
     }
     let text = match (value, &o.format) {
-        (Some(v), Some(f)) => match format::apply_stored(f, v, stored, &ctx.db.locale) {
-            Some((s, Some(c))) => return words(coloured(c), s),
-            Some((s, None)) => s,
-            None => ctx.text(v),
-        },
+        (Some(v), Some(f)) => {
+            match format::apply_stored(f, v, ctx.db.shown_type(o.field), stored, &ctx.db.locale) {
+                Some((s, Some(c))) => return words(coloured(c), s),
+                Some((s, None)) => s,
+                None => ctx.text(v),
+            }
+        }
         (Some(v), None) => ctx.db.plain_text(v),
         (None, _) => String::new(),
     };
@@ -2606,6 +2768,9 @@ fn field_words<'a>(
         let at = ctx.at(record);
         let s = ctx.db.eval_tokens(ph, at.table, at.to, record).to_text();
         return words(coloured([0xCC; 3]), s);
+    }
+    if ctx.print.table.is_some() {
+        return words(own, text.replace(['\r', '\n'], " "));
     }
     // APP-11: a styled value prints with its runs (shown as stored).
     let styled = ctx.field_styled(o.field, record).filter(|s| s.text == text);
@@ -2640,6 +2805,13 @@ fn slid_width(
 ) -> Option<f64> {
     if matches!(o.display, 3 | 4) && o.value_list.is_some() {
         return None;
+    }
+    let reps = ctx.repetitions(o);
+    if !reps.is_empty() {
+        let widths = reps
+            .iter()
+            .map(|o| slid_width(out, ctx, o, lk, record, group, body));
+        return widths.flatten().reduce(f64::max);
     }
     let value = ctx.object(o, record, group, body)?;
     let look;

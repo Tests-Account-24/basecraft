@@ -7,7 +7,8 @@
 //!   (§2.3); an index that pops with `40` is refused (STO-03c rule 4);
 //!   [`lookup`]: the §2.6 descent from page 1 to a leaf;
 //!   [`scan`] / [`scan_items`]: every leaf entry or item in ascending
-//!   order, from the lowest leaf named by the index (§2.2, STO-03c §2.3).
+//!   order, the leaves as the index names them (never by their links,
+//!   which FileMaker does not check: STO-02 §2.5, K01–K04).
 //! - [`check_root`] and [`referenced_pages`]: the opening checks used by
 //!   [`crate::header::Header::open`] (§2.7 answers 5 and 6).
 //! - [`build`] / [`build_items`]: a whole file from sorted entries or
@@ -15,8 +16,11 @@
 //!
 //! Choices where the spec is silent are marked "spec silent".
 
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
 use crate::header::{Damage, Header, HeaderError};
-use crate::pages::{KIND_LEAF, Page, ROOT_PAGE, ascending_from, page_count};
+use crate::pages::{KIND_LEAF, Page, ROOT_PAGE, page_count};
 use crate::stream::{
     EncodeError, Event, FileError, FullKey, Instr, Key, decode, decode_index, encode_event, walk,
 };
@@ -302,30 +306,102 @@ impl Budget {
     }
 }
 
-/// The items under `prefix` (its marker, its values and every sub-node),
-/// in ascending order: the §2.6 descent to the leaf that would hold the
-/// marker at `prefix`, then the leaf chain upwards while items start with
-/// it. Reads only those leaves, not the whole file.
-pub fn scan_under(file: &[u8], prefix: &[Key]) -> Result<Vec<Item>, FileError> {
-    let first = ItemKey::marker(prefix.to_vec());
-    let mut page = Page::read(file, ROOT_PAGE)?;
-    while page.kind() != KIND_LEAF {
-        let entries = index_entries(&page)?;
-        let e = entries
-            .iter()
-            .rev()
-            .find(|e| e.start.le_item(&first))
-            .or(entries.first())
-            .ok_or(FileError::Entry {
+/// The entries of index pages, by page: each is decoded once.
+type IndexPages = HashMap<u32, Rc<[IndexEntry]>>;
+
+fn index_page(pages: &mut IndexPages, page: &Page<'_>) -> Result<Rc<[IndexEntry]>, FileError> {
+    if let Some(e) = pages.get(&page.number()) {
+        return Ok(e.clone());
+    }
+    let e: Rc<[IndexEntry]> = index_entries(page)?.into();
+    pages.insert(page.number(), e.clone());
+    Ok(e)
+}
+
+/// The leaves in ascending key order from the one that holds `first`, or
+/// would (the §2.6 descent), as the index names them. A page that cannot
+/// be used, or is named twice, is an error, and the last item.
+struct Leaves<'a, 'i> {
+    file: &'a [u8],
+    pages: &'i mut IndexPages,
+    /// From page 1 down: an index page, its entries, the next one to take.
+    up: Vec<(Page<'a>, Rc<[IndexEntry]>, usize)>,
+    leaf: Option<Page<'a>>,
+    seen: HashSet<u32>,
+}
+
+impl<'a, 'i> Leaves<'a, 'i> {
+    fn from(file: &'a [u8], first: &ItemKey, pages: &'i mut IndexPages) -> Result<Self, FileError> {
+        let mut page = Page::read(file, ROOT_PAGE)?;
+        let mut up = Vec::new();
+        while page.kind() != KIND_LEAF {
+            let entries = index_page(pages, &page)?;
+            let at = entries.iter().rposition(|e| e.start.le_item(first));
+            let at = at.unwrap_or(0);
+            let e = entries.get(at).ok_or(FileError::Entry {
                 page: page.number(),
                 offset: 0,
             })?;
-        page = child_page(file, &page, e.child)?;
+            let child = child_page(file, &page, e.child)?;
+            up.push((page, entries, at + 1));
+            page = child;
+        }
+        Ok(Self {
+            file,
+            pages,
+            up,
+            seen: HashSet::from([page.number()]),
+            leaf: Some(page),
+        })
     }
+
+    fn step(&mut self) -> Result<Option<Page<'a>>, FileError> {
+        if let Some(p) = self.leaf.take() {
+            return Ok(Some(p));
+        }
+        while let Some((page, entries, at)) = self.up.last_mut() {
+            let Some(e) = entries.get(*at) else {
+                self.up.pop();
+                continue;
+            };
+            *at += 1;
+            let child = child_page(self.file, page, e.child)?;
+            if !self.seen.insert(e.child) {
+                return Err(FileError::Shared { page: e.child });
+            }
+            if child.kind() == KIND_LEAF {
+                return Ok(Some(child));
+            }
+            let entries = index_page(self.pages, &child)?;
+            self.up.push((child, entries, 0));
+        }
+        Ok(None)
+    }
+}
+
+impl<'a> Iterator for Leaves<'a, '_> {
+    type Item = Result<Page<'a>, FileError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let r = self.step().transpose();
+        if matches!(r, Some(Err(_))) {
+            self.up.clear();
+        }
+        r
+    }
+}
+
+/// The items under `prefix` (its marker, its values and every sub-node),
+/// in ascending order: the §2.6 descent to the leaf that would hold the
+/// marker at `prefix`, then the next leaves of the index while items start
+/// with it. Reads only those leaves, not the whole file.
+pub fn scan_under(file: &[u8], prefix: &[Key]) -> Result<Vec<Item>, FileError> {
+    let first = ItemKey::marker(prefix.to_vec());
     let mut out = Vec::new();
     let mut budget = Budget::new(file.len());
-    for p in ascending_from(file, page.number(), KIND_LEAF) {
-        for (k, v) in leaf_items(&Page::read(file, p.number())?)? {
+    for p in Leaves::from(file, &first, &mut IndexPages::new())? {
+        let p = p?;
+        for (k, v) in leaf_items(&p)? {
             if k.full.starts_with(prefix) {
                 budget.take(p.number(), [&k.full[..]])?;
                 out.push((k, v));
@@ -346,37 +422,20 @@ pub fn scan_under(file: &[u8], prefix: &[Key]) -> Result<Vec<Item>, FileError> {
 /// ponytail: the leaf cache is dropped past 256 leaves; prefixes in key
 /// order (records by id) hit it best.
 pub fn scan_under_each(file: &[u8], prefixes: &[Vec<Key>]) -> Result<Vec<Vec<Item>>, FileError> {
-    use std::collections::HashMap;
-    let mut index: HashMap<u32, Vec<IndexEntry>> = HashMap::new();
+    let mut index = IndexPages::new();
     let mut leaves: HashMap<u32, Vec<Item>> = HashMap::new();
     let mut out = Vec::with_capacity(prefixes.len());
     for prefix in prefixes {
         let first = ItemKey::marker(prefix.clone());
-        let mut page = Page::read(file, ROOT_PAGE)?;
-        while page.kind() != KIND_LEAF {
-            let entries = match index.entry(page.number()) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => e.insert(index_entries(&page)?),
-            };
-            let e = entries
-                .iter()
-                .rev()
-                .find(|e| e.start.le_item(&first))
-                .or(entries.first())
-                .ok_or(FileError::Entry {
-                    page: page.number(),
-                    offset: 0,
-                })?;
-            page = child_page(file, &page, e.child)?;
-        }
         let mut found = Vec::new();
-        'chain: for p in ascending_from(file, page.number(), KIND_LEAF) {
+        'chain: for p in Leaves::from(file, &first, &mut index)? {
+            let p = p?;
             let n = p.number();
             if !leaves.contains_key(&n) {
                 if leaves.len() >= 256 {
                     leaves.clear();
                 }
-                leaves.insert(n, leaf_items(&Page::read(file, n)?)?);
+                leaves.insert(n, leaf_items(&p)?);
             }
             for (k, v) in &leaves[&n] {
                 if k.full.starts_with(prefix) {
@@ -468,9 +527,10 @@ pub fn declare_nodes(items: &mut Vec<Item>) {
 pub fn undeclared_nodes(file: &[u8]) -> Result<Vec<(u32, ItemKey)>, FileError> {
     let mut out = Vec::new();
     let mut open: Vec<&[u8]> = Vec::new();
-    for page in ascending_from(file, lowest_leaf(file)?, KIND_LEAF) {
+    for page in Leaves::from(file, &ItemKey::marker(Vec::new()), &mut IndexPages::new())? {
+        let page = page?;
         let n = page.number();
-        walk(Page::read(file, n)?.data(), false, |_, _, event, path| {
+        walk(page.data(), false, |_, _, event, path| {
             let value = match event {
                 Event::Value { .. } => true,
                 Event::Marker => false,
@@ -506,8 +566,8 @@ pub fn lowest_leaf(file: &[u8]) -> Result<u32, FileError> {
     Ok(page.number())
 }
 
-/// Every leaf entry in ascending key order: the lowest leaf, then the
-/// previous links (§2.2), each page checked with [`Page::read`].
+/// Every leaf entry in ascending key order, each page checked with
+/// [`Page::read`].
 pub fn scan(file: &[u8]) -> Result<Vec<(FullKey, Vec<u8>)>, FileError> {
     Ok(scan_items(file)?
         .into_iter()
@@ -520,8 +580,9 @@ pub fn scan(file: &[u8]) -> Result<Vec<(FullKey, Vec<u8>)>, FileError> {
 pub fn scan_items(file: &[u8]) -> Result<Vec<Item>, FileError> {
     let mut out = Vec::new();
     let mut budget = Budget::new(file.len());
-    for page in ascending_from(file, lowest_leaf(file)?, KIND_LEAF) {
-        let items = leaf_items(&Page::read(file, page.number())?)?;
+    for page in Leaves::from(file, &ItemKey::marker(Vec::new()), &mut IndexPages::new())? {
+        let page = page?;
+        let items = leaf_items(&page)?;
         budget.take(page.number(), items.iter().map(|(k, _)| &k.full[..]))?;
         out.extend(items);
     }

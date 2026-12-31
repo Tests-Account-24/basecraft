@@ -2,14 +2,13 @@
 //! changes the mode, the record, the layout, the window or the active
 //! object fires the triggers a user doing the same would fire.
 //!
-//! "Pre" triggers (OnObjectExit, OnRecordCommit, OnRecordRevert,
-//! OnLayoutExit, OnModeExit, OnWindowClose, OnLastWindowClose) run their
-//! script before the step; an `Exit Script [ False ]` cancels the step,
-//! which fails with error 20 (`Get ( LastError )`, shown only without
-//! Set Error Capture). "Post" triggers (OnObjectEnter, OnLayoutEnter,
-//! OnModeEnter, OnRecordLoad, OnViewChange, OnWindowOpen) run after the
-//! step, before the next one: the running script waits for them (it is
-//! not interrupted in the middle of a step). For errors a trigger's
+//! "Pre" triggers (OnObjectExit, OnRecordCommit, OnLayoutExit,
+//! OnModeExit, OnWindowClose, OnLastWindowClose) run their script before
+//! the step; an `Exit Script [ False ]` cancels the step, which fails with
+//! error 20 (`Get ( LastError )`, shown only without Set Error Capture). "Post" triggers (OnObjectEnter, OnLayoutEnter,
+//! OnModeEnter, OnRecordLoad, OnViewChange, OnWindowOpen,
+//! OnRecordRevert) run after the step, before the next one: the running
+//! script waits for them (it is not interrupted in the middle of a step). For errors a trigger's
 //! script is a sub-script of the step (SCR-04 v1.2 §2.7, SCR-03 v1.2
 //! §2.2): `Get ( LastError )` is 0 at its start, and nothing is restored
 //! after it: the caller reads the trigger script's last error.
@@ -48,7 +47,7 @@ pub(crate) enum Kind {
 /// What a step may change that fires post triggers.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Seen {
-    name: String,
+    window: u32,
     windows: usize,
     layout: u32,
     mode: Mode,
@@ -61,7 +60,7 @@ pub(crate) struct Seen {
 
 /// An event and the layout object it is on (`None`: the layout's or the
 /// file's).
-type Ev = (u16, Option<u64>);
+pub(crate) type Ev = (u16, Option<u64>);
 
 /// The trigger a script runs for: its event, and the layout it is on (0
 /// for the file's).
@@ -100,6 +99,17 @@ fn focus(host: &mut dyn Host) -> Option<u64> {
         .map(|o| o.id)
 }
 
+/// The events of a Revert Record, which the values are back for: nothing
+/// is refused any more.
+pub(crate) fn reverted(host: &mut dyn Host) -> Vec<Ev> {
+    let mut v = Vec::new();
+    if let Some(o) = focus(host) {
+        v.push((event::OBJECT_EXIT, Some(o)));
+    }
+    v.push((event::RECORD_REVERT, None));
+    v
+}
+
 /// Layout `to` exists and is not the one shown.
 fn other_layout(host: &mut dyn Host, to: u32) -> bool {
     to != host.window().layout && crate::layout_table(host.db(), to).is_some()
@@ -110,7 +120,7 @@ fn seen(e: &Engine, host: &mut dyn Host) -> Seen {
     let record = Engine::place(host);
     let w: &Window = host.window();
     Seen {
-        name: w.name.clone(),
+        window: w.id,
         windows: e.windows.len(),
         layout: w.layout,
         mode: w.mode,
@@ -130,6 +140,8 @@ impl Engine {
         if top.body.pres.is_none() {
             let s = top.body.code.steps[top.pc].clone();
             let evs = self.pre_events(host, top, &s);
+            top.body.left = None;
+            top.body.leaves = evs.iter().any(|e| e.0 == event::OBJECT_EXIT);
             top.body.pres = Some(evs);
         }
         loop {
@@ -143,8 +155,25 @@ impl Engine {
                 .filter(|v| !v.is_empty())
                 .map(|v| v.remove(0))
             else {
+                // Nothing refused: the step deals with the field itself.
+                let w = host.window();
+                if let Some(was) = top.body.left.take()
+                    && (was.id, was.layout, w.field) == (w.id, w.layout, None)
+                {
+                    (w.field, w.object, w.selection) = (was.field, was.object, was.selection);
+                    w.portal_row = was.portal_row;
+                }
                 return false;
             };
+            // SCR-04 §2.3, §2.4: OnRecordCommit's script runs with the field
+            // already left, and it stays left when the script refuses.
+            if ev.0 == event::RECORD_COMMIT
+                && std::mem::take(&mut top.body.leaves)
+                && host.trigger(ev.0, ev.1).is_some()
+            {
+                top.body.left = Some(host.window().clone());
+                host.window().leave_field();
+            }
             if self.push_trigger(run, host, ev, Kind::Pre) {
                 return true;
             }
@@ -185,7 +214,6 @@ impl Engine {
                 leave(&mut v);
                 commit(&mut v);
             }
-            (_, id::REVERT_RECORD) if open => v.push((event::RECORD_REVERT, None)),
             (StepParams::GoToRecord { .. }, _) => {
                 leave(&mut v);
                 commit(&mut v);
@@ -309,15 +337,25 @@ impl Engine {
                 }
             }
             (StepParams::GoToField { field, .. }, _) => {
-                if *field != host.window().field || !host.window().object.is_empty() {
+                let w = host.window();
+                let (at, named) = (w.field, w.object.clone());
+                let own = |f| crate::field_object(host, f).is_some_and(|n| n == named);
+                if *field != at || !(named.is_empty() || at.is_some_and(own)) {
                     leave(&mut v);
                 }
             }
             (StepParams::GoToObject { .. }, _) => leave(&mut v),
             (_, sid::NEXT_FIELD | sid::PREVIOUS_FIELD) => leave(&mut v),
             (_, sid::CLOSE_WINDOW) => {
-                let name = self.window_name(host, frame, s).ok().flatten();
-                let front = name.is_none_or(|n| host.window().name.eq_ignore_ascii_case(&n));
+                // SCR-16 §2.3: no such window (112), nothing closes.
+                let front = match self.window_name(host, frame, s) {
+                    Ok(Some(n)) => self.window_at(host, &n).map(|i| i.is_none()),
+                    Ok(None) => Ok(true),
+                    Err(e) => Err(e),
+                };
+                let Ok(front) = front else {
+                    return v;
+                };
                 if front {
                     leave(&mut v);
                     commit(&mut v);
@@ -341,11 +379,11 @@ impl Engine {
     /// After a step: pushes the post triggers of what it changed (the
     /// first event's script on top, so it runs first). True if any.
     pub(crate) fn post_triggers(&mut self, run: &mut Run, host: &mut dyn Host, was: Seen) -> bool {
+        let mut evs = std::mem::take(&mut self.reverted_events);
         if run.stack.is_empty() {
             return false;
         }
         let now = seen(self, host);
-        let mut evs: Vec<Ev> = Vec::new();
         if now.windows > was.windows {
             // 🔸 OnWindowOpen first: the order of the two kinds was not seen.
             evs.push((event::WINDOW_OPEN, None));
@@ -354,7 +392,7 @@ impl Engine {
             if now.record.is_some() {
                 evs.push((event::RECORD_LOAD, None));
             }
-        } else if now.name == was.name && now.windows == was.windows {
+        } else if now.window == was.window && now.windows == was.windows {
             let layout = now.layout != was.layout;
             if layout {
                 evs.push((event::LAYOUT_ENTER, None));

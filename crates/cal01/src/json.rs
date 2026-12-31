@@ -522,12 +522,12 @@ fn plain(d: &str, e: i64) -> String {
 }
 
 /// A FileMaker number written with a `.` (`3.3333333333333333`,
-/// `1.0E+20`) as a JSON number: an integer if it is one and fits.
+/// `1.0E+20`) as a JSON number: an integer if it is one below 10^18, else
+/// a double (§2.7, V05–V07).
 pub(crate) fn number_from_text(t: &str) -> Json {
     if !t.contains(['.', 'E', 'e'])
         && let Ok(n) = t.parse::<i128>()
-        && n >= i128::from(i64::MIN)
-        && n <= i128::from(u64::MAX)
+        && n.unsigned_abs() < EXACT as u128
     {
         return Json::Int(n);
     }
@@ -559,8 +559,9 @@ fn write(j: &Json, out: &mut String) {
     match j {
         Json::Null => out.push_str("null"),
         Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Json::Int(n) if (n.unsigned_abs() as f64) < EXACT => out.push_str(&n.to_string()),
-        Json::Int(n) => out.push_str(&g15(*n as f64)),
+        // An integer of the text keeps its digits, whatever the change made
+        // beside it (CAL-18 §2.2: 64 bits).
+        Json::Int(n) => out.push_str(&n.to_string()),
         // 🔸 An integral double is written without `.0` (`1.0` → `1`).
         Json::Real(x) => out.push_str(&g15(*x)),
         Json::Str(s) => quote(s, out),

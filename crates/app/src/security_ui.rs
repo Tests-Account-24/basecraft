@@ -571,8 +571,9 @@ impl App {
                 p.error = Some(t("The encryption password is incorrect.").to_string());
             }
             Err(e) => {
-                self.error = Some(e.to_string());
+                let name = p.name.clone();
                 self.security.ear = None;
+                self.not_opened(&name, &e);
             }
         }
     }
@@ -784,8 +785,9 @@ impl App {
             Err(fmp12::Error::Login(_)) => self.login_failed(),
             Err(fmp12::Error::Security(e)) => l.error = Some(e),
             Err(e) => {
-                self.error = Some(e.to_string());
+                let name = l.name.clone();
                 self.login_abandoned();
+                self.not_opened(&name, &e);
             }
         }
     }

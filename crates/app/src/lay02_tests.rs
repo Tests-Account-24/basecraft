@@ -562,3 +562,30 @@ fn layout_calculations_of_a_styled_text() {
     let shown = painted(&h);
     assert!(shown.iter().any(|s| s == "one and two"), "{shown:?}");
 }
+
+/// The same for a calculation whose formula has several lines, in a plain
+/// text and in a styled one.
+#[test]
+fn a_layout_calculation_of_several_lines() {
+    use fmstore::styled::{ParaStyle, align, encode_runs, para};
+    for styled in [false, true] {
+        let mut app = shop_app();
+        let li = app.layout;
+        let l = &mut app.doc.as_mut().unwrap().layouts[li];
+        let mut o = l.objects.iter().find(|o| o.id == 100).unwrap().clone();
+        (o.id, o.kind, o.field) = (900, fmp12::layouts::kind::TEXT, None);
+        o.bounds.right = o.bounds.left + 300.0;
+        o.text = Some("Row <<ƒ:Let ( [\ra = 1 ] ;\ra )>>".into());
+        o.text_calcs = vec![tokens("Let ( [\ra = 1 ] ;\ra )")];
+        if styled {
+            let middle = ParaStyle::new(para::ALIGN, 1.0, align::CENTER);
+            o.text_runs = vec![(2, encode_runs(&[(0, middle.0)]))];
+            assert_eq!(o.paragraph_aligns()[0], 2);
+        }
+        l.objects.push(o);
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        let shown = painted(&h);
+        assert!(shown.iter().any(|s| s == "Row 1"), "{styled}: {shown:?}");
+    }
+}

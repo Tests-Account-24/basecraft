@@ -680,11 +680,15 @@ impl Step {
                 set_bit(&mut o, opt::PAUSE, *pause);
                 set_bit(&mut o, opt::RESTORE, *restore);
                 p.clear(&[6, 6]);
+                p.clear(&[6, 5]);
                 if !requests.is_empty() {
-                    if !p.markers.contains(&vec![6, 5]) {
-                        // ponytail: `[6].[5]` (not decoded) as FileMaker 26
-                        // writes it for a new Perform Find.
-                        p.put(&[6, 5], 0, 6u32.to_be_bytes().to_vec());
+                    // The numbers of the requests, as a set of records: one
+                    // is an empty entry, two are `00000006` (SCR-15 §2.4).
+                    let numbers = (1..=requests.len() as u32).collect();
+                    for (k, v) in fmstore::postings::set_entries(&numbers) {
+                        if let Some(k) = fmstore::tables::parse_key_number(&k) {
+                            p.put(&[6, 5], k, v);
+                        }
                     }
                     p.put(&[6, 6], 0, len_int(requests.len() as u64));
                     for (r, q) in requests.iter().enumerate() {
@@ -716,13 +720,17 @@ impl Step {
                 set_bit(&mut o, opt::RESTORE, *restore);
                 // Stored keys that read the same are kept as they are (a
                 // value-list key of FileMaker's templates holds `00`).
-                let same = p
-                    .get(&[], 10)
-                    .is_some_and(|b| crate::scripts::sort_spec(&b) == *keys);
+                let old = p.get(&[], 10);
+                let same = (old.as_ref()).is_some_and(|b| crate::scripts::sort_spec(b) == *keys);
                 if !same {
                     p.kv.remove(&(vec![], 10));
                     if !keys.is_empty() {
-                        p.put(&[], 10, crate::graph::sort_bytes(keys));
+                        let mut b = crate::graph::sort_bytes(keys);
+                        // The order's options stay (FND-D2 R1).
+                        if let Some(o) = old.as_ref().and_then(|o| o.get(..2)) {
+                            b[..2].copy_from_slice(o);
+                        }
+                        p.put(&[], 10, b);
                     }
                 }
             }
@@ -1223,6 +1231,34 @@ mod tests {
         let (_, s) = save(&f, s);
         assert_eq!(s[0].steps[2].raw, plain);
         assert!(s[1].steps[2].breakpoint);
+    }
+
+    /// `[6].[5]` is the set of the requests' numbers, whatever was there.
+    #[test]
+    fn stored_requests_are_numbered() {
+        let mut s = Step::new(id::PERFORM_FIND);
+        for (n, want) in [
+            (2, vec![(0, vec![0, 0, 0, 6])]),
+            (1, vec![(1, vec![])]),
+            (3, vec![(0, vec![0, 0, 0, 14])]),
+            (0, vec![]),
+        ] {
+            s.params = StepParams::Find {
+                pause: false,
+                restore: true,
+                requests: vec![
+                    crate::scripts::FindRequest {
+                        omit: true,
+                        ..Default::default()
+                    };
+                    n
+                ],
+            };
+            s.sync();
+            let at = s.raw_params.kv.iter().filter(|((p, _), _)| *p == [6, 5]);
+            let got: Vec<_> = at.map(|((_, k), v)| (*k, v.clone())).collect();
+            assert_eq!(got, want, "{n}");
+        }
     }
 
     /// FileMaker 26 ignores a stored sort order and refuses stored finds

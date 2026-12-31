@@ -2,8 +2,10 @@
 //! Options › Spelling, and questionable words underlined while typing.
 //!
 //! - The main dictionary is a word list chosen at run time (Select
-//!   Dictionaries, kept in the preferences); BaseCraft ships none. Without
-//!   one, only the user dictionary is consulted and the dialogs say so.
+//!   Dictionaries, kept in the preferences); BaseCraft ships none. Until one
+//!   is chosen, a Mac's own spelling checker stands in for it 🔸. Elsewhere
+//!   only the user dictionary is consulted, the dialogs say so, and no word
+//!   is underlined.
 //! - The user dictionary is `User.upr` in BaseCraft's own settings folder
 //!   (`prefs::dir`), never FileMaker's. *Enregistrer* and the User
 //!   Dictionary dialog's OK write it at once (FileMaker waits for quit).
@@ -39,7 +41,7 @@ fn l(fr: &'static str, en: &'static str) -> &'static str {
 #[derive(Default)]
 struct Dicts {
     /// `None`: not loaded yet; `Some(None)`: no main dictionary.
-    main: Option<Option<WordList>>,
+    main: Option<Option<Box<dyn Dictionary>>>,
     user: Option<UserDictionary>,
     session: SpellSession,
 }
@@ -59,13 +61,7 @@ fn with<T>(f: impl FnOnce(&mut Dicts) -> T) -> T {
     DICTS.with(|d| {
         let mut d = d.borrow_mut();
         if d.main.is_none() {
-            let p = prefs::get().dictionary;
-            d.main = Some(
-                (!p.is_empty())
-                    .then(|| std::fs::read_to_string(&p).ok())
-                    .flatten()
-                    .map(|t| WordList::parse(&t)),
-            );
+            d.main = Some(main_dictionary(&prefs::get().dictionary, computer));
         }
         if d.user.is_none() {
             d.user = Some(
@@ -79,9 +75,32 @@ fn with<T>(f: impl FnOnce(&mut Dicts) -> T) -> T {
     })
 }
 
+/// The word list at `path`, which then counts alone. Until one is chosen, the
+/// computer's own dictionary.
+fn main_dictionary(
+    path: &str,
+    own: fn() -> Option<Box<dyn Dictionary>>,
+) -> Option<Box<dyn Dictionary>> {
+    if path.is_empty() {
+        return own();
+    }
+    let words = std::fs::read_to_string(path).ok()?;
+    Some(Box::new(WordList::parse(&words)))
+}
+
+/// The computer's own dictionary: a Mac has one. The tests do without it.
+fn computer() -> Option<Box<dyn Dictionary>> {
+    #[cfg(target_os = "macos")]
+    if !cfg!(test) {
+        return Some(Box::new(crate::mac::Spelling::new()));
+    }
+    None
+}
+
 /// Sets the main dictionary (Select Dictionaries, tests).
 #[cfg(test)]
 pub(crate) fn set_main(main: Option<WordList>) {
+    let main = main.map(|m| Box::new(m) as Box<dyn Dictionary>);
     DICTS.with(|d| d.borrow_mut().main = Some(main));
 }
 
@@ -104,7 +123,7 @@ fn save_user(u: &UserDictionary) -> Result<(), String> {
 /// The dictionaries' check of `text`.
 fn report(text: &str, d: &Dicts) -> SpellReport {
     let empty = WordList::default();
-    let main = d.main.as_ref().and_then(|m| m.as_ref()).unwrap_or(&empty);
+    let main = d.main.as_ref().and_then(|m| m.as_deref()).unwrap_or(&empty);
     let user = d.user.as_ref().and_then(|u| d.session.mode.user(u));
     check(text, main, user, &d.session.ignored)
 }
@@ -136,8 +155,10 @@ pub(crate) fn learn_word(word: &str) -> Result<(), String> {
     })
 }
 
+/// Whether questionable words are underlined: not without a main dictionary,
+/// which would leave every word questionable.
 pub fn underline_on() -> bool {
-    UNDERLINE.with(|u| u.get())
+    UNDERLINE.with(|u| u.get()) && has_main()
 }
 
 /// A layouter for a field's editor: the field's font and colour, the
@@ -257,7 +278,7 @@ pub enum Scope {
 const NO_TABLE: u32 = u32::MAX;
 
 fn suggest(word: &str) -> Vec<String> {
-    with(|d| match d.main.as_ref().and_then(|m| m.as_ref()) {
+    with(|d| match d.main.as_ref().and_then(|m| m.as_deref()) {
         Some(m) => m.suggest(word),
         None => Vec::new(),
     })
@@ -824,7 +845,12 @@ impl App {
                 l("Langue du dictionnaire :", "Dictionary language:"),
                 INK,
             );
-            let none = l("Aucun", "None");
+            // On a Mac, its own dictionary until a word list is chosen.
+            let none = if cfg!(target_os = "macos") {
+                l("Celui du Mac", "This Mac's")
+            } else {
+                l("Aucun", "None")
+            };
             let current = std::path::Path::new(path.as_str())
                 .file_stem()
                 .map_or(none.to_string(), |s| s.to_string_lossy().into_owned());
@@ -1457,7 +1483,7 @@ fn import_done() -> &'static str {
 fn import_words(user: &mut UserDictionary, file: &[u8]) {
     with(|d| {
         let none = WordList::default();
-        let main = d.main.as_ref().and_then(Option::as_ref).unwrap_or(&none);
+        let main = d.main.as_ref().and_then(|m| m.as_deref()).unwrap_or(&none);
         user.import(file, main);
     });
 }
@@ -1695,6 +1721,49 @@ monde
         assert_eq!(on(h.state()), before.map(|b| !b));
         set_main(Some(WordList::parse("bonjour\n")));
         assert_eq!(questionable("Bonjour zqx"), vec![(8..11)]);
+    }
+
+    /// Once a word list is chosen, the computer's own dictionary no longer
+    /// counts, even when the list can't be read.
+    #[test]
+    fn a_chosen_word_list_counts_alone() {
+        let own = || Some(Box::new(WordList::parse("water\n")) as Box<dyn Dictionary>);
+        assert!(main_dictionary("", own).unwrap().contains("water"));
+        let list = std::env::temp_dir().join(format!("basecraft-words-{}", std::process::id()));
+        std::fs::write(&list, "fern\n").unwrap();
+        let chosen = main_dictionary(list.to_str().unwrap(), own).unwrap();
+        std::fs::remove_file(&list).unwrap();
+        assert!(chosen.contains("fern") && !chosen.contains("water"));
+        assert!(main_dictionary(list.to_str().unwrap(), own).is_none());
+    }
+
+    /// A word being typed that no dictionary knows is underlined. Without a
+    /// main dictionary that would be every word, so none is.
+    #[test]
+    fn typed_words_are_underlined_with_a_main_dictionary() {
+        for (main, want) in [(Some("bonjour\n"), vec!["zqx"]), (None, vec![])] {
+            set_main(main.map(WordList::parse));
+            // A new file has the option on.
+            let mut h = harness_for(crate::ui_tests::shop_app());
+            h.run_steps(3);
+            crate::ui_tests::retype(&mut h, 1, "Bonjour zqx");
+            h.run_steps(2);
+            let mut found = Vec::new();
+            for s in &h.output().shapes {
+                let egui::Shape::Text(t) = &s.shape else {
+                    continue;
+                };
+                let job = &t.galley.job;
+                for x in &job.sections {
+                    if !x.format.underline.is_empty() {
+                        let word = x.byte_range.start.0..x.byte_range.end.0;
+                        found.push(job.text[word].to_string());
+                    }
+                }
+            }
+            assert_eq!(found, want, "main dictionary: {main:?}");
+        }
+        set_main(None);
     }
 
     /// APP-02 vectors through File Options' OK: each change alone from the

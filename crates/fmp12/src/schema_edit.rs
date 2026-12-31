@@ -51,9 +51,11 @@ impl std::fmt::Display for EditError {
             EditError::File(e) => write!(f, "{e}"),
             EditError::NotFound(s) => write!(f, "not found: {s}"),
             EditError::Exists(s) => write!(f, "name already used: {s}"),
-            EditError::Invalid(s) => write!(f, "{s}"),
+            EditError::Invalid(s) => f.write_str(&fmstore::english::shown(s)),
             EditError::Calc(e) => write!(f, "calculation: {e}"),
-            EditError::Cycle => f.write_str(fmstore::occurrences::CYCLE_MESSAGE),
+            EditError::Cycle => f.write_str(&fmstore::english::shown(
+                fmstore::occurrences::CYCLE_MESSAGE,
+            )),
         }
     }
 }
@@ -386,6 +388,23 @@ fn lookup_deps(t: u32, f: u32) -> Vec<Vec<u8>> {
     [sp(&[t, 3, 1, 14]), vec![vec![RELS]], sp(&[f])].concat()
 }
 
+/// The kinds of direct dependency lists (SCH-D4 R16): `FFF0` what a field's
+/// value reads, `FFF1` what its validation reads. A key number of their own
+/// size would be spelled `C0 3F F0`.
+const VALUE_USES: u8 = 0xF0;
+const CHECK_USES: u8 = 0xF1;
+
+/// `[T].[3].[1].[14].[FF kind].[F]`: the direct list of field F.
+fn uses_list(t: u32, kind: u8, f: u32) -> Vec<Vec<u8>> {
+    [sp(&[t, 3, 1, 14]), vec![vec![0xFF, kind]], sp(&[f])].concat()
+}
+
+/// [`uses_list`] where BaseCraft up to 0.1.4 wrote it: FileMaker does not
+/// look there. Removed when the field is written again.
+fn misplaced_list(t: u32, kind: u8, f: u32) -> Vec<Vec<u8>> {
+    sp(&[t, 3, 1, 14, 0x80 + 0x7F00 + u32::from(kind), f])
+}
+
 /// An entry keyed by 3 bytes (an occurrence `D0 hi lo`), as FileMaker
 /// writes them: ops 11–15 for values of 1, 2, 4, 6 or 8 bytes, else 16.
 fn kv3(path: Vec<Vec<u8>>, key: Vec<u8>, data: Vec<u8>) -> Entry {
@@ -616,24 +635,16 @@ fn summary_block(op: SummaryOp, field: u32, running: bool, by: Option<u32>, ctx:
     b
 }
 
-/// `new` (a [`summary_block`]) written over the stored definition `old`,
-/// which keeps what `new` does not say: the bytes left in the slots, the
-/// occurrence of the same second field, a second field no longer used.
-fn merge_summary(old: &[u8], mut new: Vec<u8>, individually: bool) -> Vec<u8> {
-    use fmstore::options::SummaryOptions;
-    if individually {
-        new[1] |= 0x02;
-    }
-    if let (Some(o), Some(n)) = (SummaryOptions::parse(old), SummaryOptions::parse(&new)) {
-        new[1] |= old[1] & !0x17;
-        if o.field == n.field {
-            new[2..16].copy_from_slice(&old[2..16]);
-        }
-        if n.second.is_none() || (n.second == o.second && old[0] == new[0]) {
-            new[16..].copy_from_slice(&old[16..]);
-        }
-    }
-    new
+/// Whether two field types are the same kind with the same formula in the
+/// same context, whatever the other options.
+fn same_formula(a: &FieldType, b: &FieldType) -> bool {
+    let formula = |t: &FieldType| match t {
+        FieldType::Calculated {
+            formula, context, ..
+        } => Some((formula.clone(), *context)),
+        _ => None,
+    };
+    std::mem::discriminant(a) == std::mem::discriminant(b) && formula(a) == formula(b)
 }
 
 /// Lookup definition (key 8): no-match option, copy-empty flag, the
@@ -1680,28 +1691,23 @@ impl Editor {
             .into_iter()
             .filter(|l| self.name_at(&sp(&[4, 5, *l])).as_ref() == Some(&old))
             .partition(|l| ours.contains(l));
-        let kept: Vec<Entry> = keep
-            .iter()
-            .flat_map(|l| {
-                let lp = sp(&[4, 5, *l]);
-                let sub = [lp.clone(), vec![path_elem(16)]].concat();
-                self.entries
-                    .iter()
-                    .filter(move |e| e.path == lp || e.path.starts_with(&sub))
-                    .cloned()
+        // Their keys, and the texts of these (name, user, account) that are
+        // nodes.
+        let keep: Vec<Vec<Vec<u8>>> = keep.iter().map(|l| sp(&[4, 5, *l])).collect();
+        let keep = |e: &Entry| {
+            let rest = keep.iter().find_map(|lp| e.path.strip_prefix(&lp[..]));
+            rest.is_some_and(|r| {
+                r.first()
+                    .is_none_or(|k| matches!(k[..], [16] | [0xFC, 1 | 2]))
             })
-            .collect();
+        };
+        let kept: Vec<Entry> = self.entries.iter().filter(|e| keep(e)).cloned().collect();
         // SCH-01: the table, the occurrence named `old` and the layouts
         // `[4].[5].[L]` named `old`.
         let new = self.store(&[&[3], &[4]], |b, who| {
             Ok(fmstore::tables::rename_table(b, t, name, who, storage())?.name)
         })?;
-        for l in &keep {
-            let lp = sp(&[4, 5, *l]);
-            let sub = [lp.clone(), vec![path_elem(16)]].concat();
-            self.entries
-                .retain(|e| e.path != lp && !e.path.starts_with(&sub));
-        }
+        self.entries.retain(|e| !keep(e));
         self.entries.extend(kept);
         // The layout catalog `[4].[1]` (not written by SCH-01), and the
         // names SCH-01 misses: a long form `[4].[5].[L].[16]`.
@@ -1838,6 +1844,8 @@ impl Editor {
                 .map(|o| o.base_table);
             let now = (source == 0).then_some(t);
             self.drop_uses(was.into_iter().chain(now), &[to]);
+            // The record list (FORMAT.md §13) is of the former table.
+            self.remove_tree(&[to_elem(to), vec![7]]);
             self.set(node.clone(), 2, new);
             self.bump(node);
         }
@@ -2498,7 +2506,7 @@ impl Editor {
         }
         if spec.validation.max_chars.is_some_and(|n| n > 65535) {
             return Err(EditError::Invalid(
-                "the maximum number of characters is at most 65535".into(),
+                "Le nombre maximal de caractères ne peut pas dépasser 65535.".into(),
             ));
         }
         let names = self.names();
@@ -2628,10 +2636,10 @@ impl Editor {
             .get(&f)
             .ok_or_else(|| EditError::NotFound(format!("field {f}")))?
             .clone();
-        if tb
-            .fields
-            .iter()
-            .any(|(i, x)| *i != f && same_name(&x.name, &spec.name))
+        // A name that stays is not questioned: BaseCraft took « É » beside
+        // « é » before.
+        if old.name != spec.name
+            && (tb.fields.iter()).any(|(i, x)| *i != f && same_name(&x.name, &spec.name))
         {
             return Err(EditError::Exists(spec.name.clone()));
         }
@@ -2648,7 +2656,7 @@ impl Editor {
         // The formulas and references are then as they were, also those
         // that name something the file no longer has.
         let r = if keep && (old.name != spec.name || old.comment != spec.comment) {
-            self.relabel_field(t, f, &old, spec)
+            self.relabel_field(t, f, &old, &spec.name, &spec.comment)
         } else {
             self.change_field(t, f, &old, spec)
         };
@@ -2662,13 +2670,13 @@ impl Editor {
 
     /// [`Editor::set_field`] of a name and a comment only: the definition
     /// is not written again.
-    fn relabel_field(&mut self, t: u32, f: u32, old: &Field, spec: &FieldSpec) -> Res<()> {
-        if old.name != spec.name {
-            self.store_name(t, f, &spec.name)?;
+    fn relabel_field(&mut self, t: u32, f: u32, old: &Field, name: &str, comment: &str) -> Res<()> {
+        if old.name != name {
+            self.store_name(t, f, name)?;
         }
-        if old.comment != spec.comment {
+        if old.comment != comment {
             let node = sp(&[t, 3, 5, f]);
-            self.set_text(node.clone(), 3, &spec.comment);
+            self.set_text(node.clone(), 3, comment);
             self.bump(node);
             self.bump(sp(&[t, 3, 1]));
         }
@@ -2738,9 +2746,15 @@ impl Editor {
         self.write_field(t, f, spec, Some((old, count)))
     }
 
-    /// Renames field `f` of table `t`: its definition is not read, so a
-    /// field [`Editor::field_spec`] refuses is renamed too.
+    /// Renames field `f` of table `t`, as [`Editor::label_field`].
     pub fn rename_field(&mut self, t: u32, f: u32, name: &str) -> Res<()> {
+        self.label_field(t, f, name, None)
+    }
+
+    /// Changes the name of field `f` of table `t`, and its comment when one
+    /// is given. Its definition is not read, so a field
+    /// [`Editor::field_spec`] refuses is renamed too.
+    pub fn label_field(&mut self, t: u32, f: u32, name: &str, comment: Option<&str>) -> Res<()> {
         Self::check_own(t)?;
         Self::check_name(name)?;
         let tables = self.own_tables();
@@ -2751,13 +2765,10 @@ impl Editor {
         let old = fields
             .get(&f)
             .ok_or_else(|| EditError::NotFound(format!("field {f}")))?;
-        if old.name == name {
-            return Ok(());
-        }
-        if (fields.iter()).any(|(i, x)| *i != f && same_name(&x.name, name)) {
+        if old.name != name && (fields.iter()).any(|(i, x)| *i != f && same_name(&x.name, name)) {
             return Err(EditError::Exists(name.into()));
         }
-        self.store_name(t, f, name)
+        self.relabel_field(t, f, old, name, comment.unwrap_or(&old.comment))
     }
 
     /// Next value of the serial number of field `f` (key 12), if it has one.
@@ -2797,9 +2808,11 @@ impl Editor {
         })?;
         // Dependencies of the field and on the field.
         self.remove_tree(&lookup_deps(t, f));
-        for d in [32880, 32881] {
-            self.remove_tree(&sp(&[t, 3, 1, 14, d, f]));
-            let dp = sp(&[t, 3, 1, 14, d]);
+        for d in [VALUE_USES, CHECK_USES] {
+            self.remove_tree(&misplaced_list(t, d, f));
+            let mut dp = uses_list(t, d, f);
+            self.remove_tree(&dp);
+            dp.pop();
             self.entries.retain(|e| {
                 !(e.path.len() == dp.len() + 1
                     && e.path.starts_with(&dp)
@@ -2837,7 +2850,7 @@ impl Editor {
                 .map(Some)
                 .map_err(|e| {
                     EditError::Invalid(format!(
-                        "field {}: a calculation of its definition cannot be read ({e})",
+                        "Les options de la rubrique « {} » ne peuvent pas être modifiées : BaseCraft ne sait pas lire l'un de ses calculs ({e}).",
                         x.name
                     ))
                 })
@@ -2941,7 +2954,7 @@ impl Editor {
 
     /// Writes the node of field `f` and everything that depends on it:
     /// type index, dependencies, index, the graph's dependency cache
-    /// (dropped: FileMaker rebuilds it). Its name is stored already. `was`:
+    /// (dropped: FileMaker rebuilds it). Its name is stored already. `prior`:
     /// the field before the change and its count of changes (key 252);
     /// `None` for one just made.
     fn write_field(
@@ -2949,7 +2962,7 @@ impl Editor {
         t: u32,
         f: u32,
         spec: &FieldSpec,
-        was: Option<(&Field, Option<Vec<u8>>)>,
+        prior: Option<(&Field, Option<Vec<u8>>)>,
     ) -> Res<()> {
         let node = sp(&[t, 3, 5, f]);
         // A table without an occurrence keeps its fields that hold no
@@ -2965,6 +2978,26 @@ impl Editor {
         self.check_field_refs(t, spec)?;
         // Compile first: nothing is written when a calculation is wrong.
         let names = self.names();
+        // What the field was: a formula or a reference that did not change
+        // stays as FileMaker wrote it.
+        let old = self.field_spec(t, f).ok();
+        // SCH-D2 R3: each formula is stored with its own context, which it
+        // keeps while that is an occurrence of the table; a new formula takes
+        // the first one.
+        let own = |k: u32, was: Option<&String>| {
+            let p = [node.clone(), vec![path_elem(k)]].concat();
+            was.and_then(|_| self.get(&p, 4))
+                .and_then(|k4| calc::context(&k4))
+                .filter(|c| {
+                    let mut o = names.occurrences.iter();
+                    o.any(|o| o.id == *c && o.base_table == t)
+                })
+                .unwrap_or(ctx)
+        };
+        let was = old.as_ref();
+        let actx = own(5, was.and_then(|o| o.auto_enter.calculation.as_ref()));
+        let cctx = own(25, was.and_then(|o| o.validation.calculation.as_ref()));
+        let mctx = own(32, was.and_then(|o| o.validation.message.as_ref()));
         // SCH-03 §2.7: a calculation field's own context, an occurrence of its table.
         let fctx = match spec.field_type {
             FieldType::Calculated {
@@ -2981,30 +3014,31 @@ impl Editor {
                 }
                 c
             }
-            _ => ctx,
+            FieldType::Calculated { .. } => ctx,
+            _ => actx,
         };
         let main = match &spec.field_type {
             FieldType::Calculated { formula, .. } => Some(calc::compile(formula, fctx, &names)?),
             FieldType::Normal => match &spec.auto_enter.calculation {
-                Some(c) => Some(calc::compile(c, ctx, &names)?),
+                Some(c) => Some(calc::compile(c, actx, &names)?),
                 None => None,
             },
             FieldType::Summary { .. } => None,
         };
         let check = match (&spec.field_type, &spec.validation.calculation) {
-            (FieldType::Normal, Some(c)) => Some(calc::compile(c, ctx, &names)?),
+            (FieldType::Normal, Some(c)) => Some(calc::compile(c, cctx, &names)?),
             _ => None,
         };
         let message = match (&spec.field_type, &spec.validation.message) {
-            (FieldType::Normal, Some(c)) => Some(calc::compile(c, ctx, &names)?),
+            (FieldType::Normal, Some(c)) => Some(calc::compile(c, mctx, &names)?),
             _ => None,
         };
         let records = self.has_records(t);
         let mut options = option_block(spec, self.language);
         // An existing field keeps its index language, unless another is
         // asked, and the options BaseCraft does not model (furigana…).
-        let old = self.get(&node, 2).filter(|o| o.len() == 26);
-        if let Some(old) = &old {
+        let stored = self.get(&node, 2).filter(|o| o.len() == 26);
+        if let Some(old) = &stored {
             const MANAGED: [u8; 26] = [
                 0xFF, 0xFF, 0, 0xFF, 0, 0, 0, 0, 0xE8, 0x03, 0x07, 0xBF, 0, 0, 0xF7, 0xFD, 0xFF,
                 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
@@ -3051,7 +3085,7 @@ impl Editor {
         // Its index stays when nothing it is made from changes: type,
         // language, which indexes, storage and, for a calculation, the
         // formula.
-        let same_index = was.as_ref().is_some_and(|(o, _)| {
+        let same_index = prior.as_ref().is_some_and(|(o, _)| {
             let o = &o.options;
             o.len() == 26
                 && o[..2] == options[..2]
@@ -3065,10 +3099,15 @@ impl Editor {
             }
             _ => true,
         };
-        let old_summary = self.get(&node, 9).unwrap_or_default();
         // Node: keep the keys BaseCraft does not write (UUIDs, tags,
         // metadata…) and the sub-nodes other than the calculations.
         let uuid = self.get(&node, 216);
+        let kept = |k: u32, same: bool| same.then(|| self.get(&node, k)).flatten();
+        let (lookup, list) = (&spec.auto_enter.lookup, spec.validation.value_list);
+        let old_lookup = was.and_then(|o| o.auto_enter.lookup.as_ref());
+        let old_list = kept(7, was.is_some_and(|o| o.validation.value_list == list));
+        let old_block = kept(8, old_lookup == lookup.as_ref());
+        let old_summary = kept(9, was.is_some_and(|o| o.field_type == spec.field_type));
         let calcs = [5u32, 25, 32].map(|k| [node.clone(), vec![path_elem(k)]].concat());
         self.entries.retain(|e| {
             if !e.path.starts_with(&node) {
@@ -3089,27 +3128,37 @@ impl Editor {
             by,
         } = spec.field_type
         {
-            let new = summary_block(op, field, running, by, ctx);
-            let new = merge_summary(&old_summary, new, spec.repetitions_individually);
-            self.set(node.clone(), 9, new);
+            let mut def = old_summary.unwrap_or_else(|| summary_block(op, field, running, by, ctx));
+            if let Some(o) = def.get_mut(1) {
+                *o = *o & !0x02 | u8::from(spec.repetitions_individually) << 1;
+            }
+            self.set(node.clone(), 9, def);
         }
         let a = &spec.auto_enter;
         let (mut constant, mut alert) = ("", "");
         if spec.field_type == FieldType::Normal {
             if let Some(l) = &a.lookup {
-                self.set(node.clone(), 8, lookup_block(l));
+                self.set(
+                    node.clone(),
+                    8,
+                    old_block.unwrap_or_else(|| lookup_block(l)),
+                );
                 if let NoMatch::Constant(c) = &l.no_match {
                     constant = c;
                 }
             }
             if let Some(vl) = spec.validation.value_list {
-                self.set(node.clone(), 7, value_list_block(vl));
+                self.set(
+                    node.clone(),
+                    7,
+                    old_list.unwrap_or_else(|| value_list_block(vl)),
+                );
             }
             alert = spec.validation.message.as_deref().unwrap_or("");
         }
         self.set_text(node.clone(), 11, constant);
         self.set_text(node.clone(), 24, alert);
-        if old.is_some_and(|o| o[..2] != options[..2]) {
+        if stored.is_some_and(|o| o[..2] != options[..2]) {
             // SCH-02 §2.9: the kind or the type changed.
             self.set(node.clone(), 251, vec![1, 1]);
         }
@@ -3118,11 +3167,11 @@ impl Editor {
             None => self.uuid(),
         };
         self.set(node.clone(), 216, uuid);
-        for (k, c) in [(5, &main), (25, &check), (32, &message)] {
+        for (k, c, own) in [(5, &main, fctx), (25, &check, cctx), (32, &message, mctx)] {
             if let Some(c) = c {
                 let mut p = node.clone();
                 p.push(path_elem(k));
-                self.set(p.clone(), 4, to_ref(if k == 5 { fctx } else { ctx }));
+                self.set(p.clone(), 4, to_ref(own));
                 self.set_long(p.clone(), 5, c.tokens.clone());
                 self.set_long(p, 6, c.compiled.clone());
             }
@@ -3185,13 +3234,58 @@ impl Editor {
             .unwrap_or_default();
         // A lookup: empty node [14].[251].[F].[context TO].[lookup TO]
         // (FileMaker runs lookups from it; without it they never fire).
+        // SCH-D4 R5, R16: a calculation has such nodes too, which nothing
+        // here writes: they stay while the formula is the same.
         let lp = lookup_deps(t, f);
-        self.remove_tree(&lp);
+        let through = |l: &Option<Lookup>| l.as_ref().map(|l| (l.context, l.from));
+        let same = main.is_some()
+            && old.as_ref().is_some_and(|o| {
+                same_formula(&o.field_type, &spec.field_type)
+                    && o.auto_enter.calculation == a.calculation
+                    && through(&o.auto_enter.lookup) == through(&a.lookup)
+            });
+        if !same {
+            self.remove_tree(&lp);
+        }
         if let (FieldType::Normal, Some(l)) = (&spec.field_type, &a.lookup) {
             self.ensure([lp, vec![to_elem(l.context), to_elem(l.from)]].concat());
         }
-        for (d, list, long) in [(32880, deps, long_deps), (32881, checks, Vec::new())] {
-            let p = sp(&[t, 3, 1, 14, d, f]);
+        // A calculation that did not change keeps `FF00` and `FF01` as found:
+        // FileMaker's own files have them in more ways than the rule below.
+        let uses = uses_list(t, VALUE_USES, f);
+        let flags: Option<Vec<Entry>> = (matches!(spec.field_type, FieldType::Calculated { .. })
+            && old
+                .as_ref()
+                .is_some_and(|o| o.field_type == spec.field_type)
+            && self.entries.iter().any(|e| e.path == uses)
+            && !(self.entries.iter()).any(|e| e.path == misplaced_list(t, VALUE_USES, f)))
+        .then(|| {
+            let here = self.entries.iter().filter(|e| e.path == uses);
+            here.filter(|e| matches!(entry_kv(e), Some((32640 | 32641, _))))
+                .cloned()
+                .collect()
+        });
+        let same_check = old.as_ref().is_some_and(|o| {
+            check.is_some() && o.validation.calculation == spec.validation.calculation
+        });
+        for (d, list, long, same) in [
+            (VALUE_USES, deps, long_deps, same),
+            (CHECK_USES, checks, Vec::new(), same_check),
+        ] {
+            let p = uses_list(t, d, f);
+            let misplaced = misplaced_list(t, d, f);
+            // The list in its place is then an older one, or none.
+            let same = same && !self.entries.iter().any(|e| e.path == misplaced);
+            self.remove_tree(&misplaced);
+            // FileMaker rebuilds its tree from these lists: those of the same
+            // formula stay whole, with the related fields it reads, except
+            // the `FF00` / `FF01` / `FF02` the options decide.
+            let option = |e: &Entry| entry_kv(e).is_some_and(|(k, _)| (32640..=32642).contains(&k));
+            let listed = |e: &Entry| e.path == p && e.item != [0x80] && !option(e);
+            if same && self.entries.iter().any(listed) {
+                self.entries.retain(|e| e.path != p || !option(e));
+                continue;
+            }
             self.remove_tree(&p);
             if !list.is_empty() || !long.is_empty() {
                 self.ensure(p.clone());
@@ -3227,9 +3321,9 @@ impl Editor {
         // are confirmed, and holds the last serial (`1` when none). A field
         // that becomes a calculation or a summary keeps `0C` and `0D`
         // (SCH-02 K03).
-        let kept = |k: u32| was.as_ref().and_then(|_| self.text_at(&node, k));
+        let kept = |k: u32| prior.as_ref().and_then(|_| self.text_at(&node, k));
         let asked = a.serial.clone().filter(|_| normal);
-        let one = (was.is_some() && normal).then(|| "1".to_string());
+        let one = (prior.is_some() && normal).then(|| "1".to_string());
         let side = fmstore::fields::SideKeys {
             next_serial: asked.or_else(|| kept(12)).or(one).map(serial_or_one),
             data: if normal { a.constant.clone() } else { kept(13) },
@@ -3240,7 +3334,7 @@ impl Editor {
         words.copy_from_slice(&options[2..24]);
         let words = fmstore::options::Options::from_bytes(&words);
         // One modification a change, none for a field just made (SCH-01 D01).
-        let count = match &was {
+        let count = match &prior {
             Some((_, n)) => {
                 let n = n.as_ref().and_then(|d| read_counter(d));
                 counter_value(n.unwrap_or(0) + 1)
@@ -3263,11 +3357,14 @@ impl Editor {
         // FF01 = 00; FileMaker's own files have them on calculations
         // without fields of their table only, or `01` / none. Only those
         // keep them, as before.
-        if matches!(spec.field_type, FieldType::Calculated { .. }) && !calc_lists {
-            let p = sp(&[t, 3, 1, 14, 32880, f]);
+        if flags.is_some() || matches!(spec.field_type, FieldType::Calculated { .. }) && !calc_lists
+        {
+            let p = uses;
             self.remove_kv(&p, 32640);
             self.remove_kv(&p, 32641);
-            if always {
+            if let Some(flags) = flags {
+                self.entries.extend(flags);
+            } else if always {
                 self.entries.push(kv(p.clone(), 32640, vec![1]));
                 self.entries.push(kv(p.clone(), 32641, vec![1]));
             }
@@ -3287,7 +3384,9 @@ impl Editor {
                 self.set(node, 2, options);
             }
         }
-        self.unstore_dependents(t, f);
+        if prior.is_some_and(|(o, _)| !never_stored(o)) {
+            self.unstore_dependents(t, f);
+        }
         Ok(())
     }
 
@@ -3336,8 +3435,8 @@ impl Editor {
     }
 
     /// CAL-03 §2.2: the stored calculations of table `t` that use field `f`,
-    /// directly or through others, become unstored when `f` is no field a
-    /// result can be stored from ([`never_stored`]).
+    /// directly or through others, become unstored when `f` has just become a
+    /// field no result can be stored from ([`never_stored`]).
     fn unstore_dependents(&mut self, t: u32, f: u32) {
         let mut todo = vec![f];
         while let Some(f) = todo.pop() {
@@ -3349,12 +3448,12 @@ impl Editor {
                 continue;
             }
             for (c, x) in &tb.fields {
-                let deps = sp(&[t, 3, 1, 14, 32880, *c]);
+                let deps = [uses_list, misplaced_list].map(|at| at(t, VALUE_USES, *c));
                 if x.kind() != FieldKind::Calculated
                     || !x.stored()
                     || x.global()
                     || x.options.len() != 26
-                    || self.get(&deps, f).is_none()
+                    || deps.iter().all(|p| self.get(p, f).is_none())
                 {
                     continue;
                 }

@@ -3,7 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use engine::Database;
-use fmp12::schema::DataType;
+use fmp12::File;
+use fmp12::schema::{DataType, Indexing};
 use fmp12::schema_edit::FieldSpec;
 
 #[test]
@@ -878,4 +879,43 @@ fn get_field_name_of_an_unqualified_field_names_its_occurrence() {
         db.value(t, r, who).to_text(),
     ];
     assert_eq!(got, ["Notes::Name"; 4]);
+}
+
+/// CAL-03 §2.2, GLB-D1 R12: a calculation made unstored because its field
+/// became global keeps no value in the records, and no index; a stored one
+/// and the other fields keep theirs. The change is signed (SCH-01 §2.4).
+#[test]
+fn a_calculation_made_unstored_leaves_the_records() {
+    let mut file = File::from_bytes(fmp12::schema_edit::new_file("T").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let mut add = |s: &FieldSpec| db.add_field(&mut file, t, s).unwrap();
+    let a = add(&FieldSpec::new("a", DataType::Number));
+    let b = add(&FieldSpec::new("b", DataType::Number));
+    let mut calcs = [("ca", "a * 2"), ("cb", "b * 3")]
+        .map(|(n, c)| FieldSpec::calculated(n, DataType::Number, c));
+    calcs[0].storage.indexing = Indexing::All;
+    let [ca, cb] = calcs.map(|s| add(&s));
+    for n in ["5", "7"] {
+        let r = db.new_record(t).unwrap();
+        db.set_values(t, r, &[(a, n.into()), (b, n.into())]);
+    }
+    file = File::from_bytes(db.save(&file).unwrap()).unwrap();
+    let held = |f: &File| {
+        let s = fmp12::schema::tables(f).unwrap().remove(0);
+        fmp12::schema::records(f, &s).unwrap()
+    };
+    assert_eq!(held(&file)[&1][&ca], "10");
+    let mut s = db.editor(&file).unwrap().field_spec(t, a).unwrap();
+    s.storage.global = true;
+    db.set_field(&mut file, t, a, &s).unwrap();
+    let out = File::from_bytes(db.save(&file).unwrap()).unwrap();
+    for r in held(&out).values() {
+        assert!(!r.contains_key(&ca), "{r:?}");
+        assert!(r.contains_key(&b) && r.contains_key(&cb), "{r:?}");
+    }
+    let x = fmstore::fields::read_fields(out.bytes(), t).unwrap();
+    let meta = &x.fields[&ca].meta;
+    assert_eq!(meta.account.as_deref(), Some("Admin"));
+    assert_eq!(meta.user, Some(calc::functions::user_name()));
 }

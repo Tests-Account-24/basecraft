@@ -12,11 +12,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master of 2026-12-10
         with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
-      - uses: jetli/trunk-action@v0.5.0
+      - uses: jetli/trunk-action@69821d4eec12c308c4b811e459e37556cf920057 # v0.5.0
       - run: trunk build --release --public-url /basecraft/
         working-directory: crates/app
       # The licences of the crates and fonts in the app, linked from the page.
@@ -24,7 +25,7 @@ jobs:
       # The loading bar's total: the app's uncompressed size.
       - run: sed -i "s/__WASM_SIZE__/$(stat -c%s dist/*_bg.wasm)/" dist/index.html
         working-directory: crates/app
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: crates/app/dist
   deploy:
@@ -38,4 +39,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

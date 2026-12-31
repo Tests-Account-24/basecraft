@@ -32,7 +32,8 @@ pub fn path_int(b: &[u8]) -> Option<u32> {
     }
 }
 
-/// Decodes a page's data (or one item) into chunks.
+/// Decodes a page's data (exactly its `4076 - free` bytes) or one item
+/// into chunks.
 pub fn parse(payload: &[u8]) -> Result<Vec<Chunk<'_>>, Error> {
     Ok(parse_spans(payload)?.into_iter().map(|(c, _)| c).collect())
 }
@@ -42,8 +43,8 @@ pub fn parse(payload: &[u8]) -> Result<Vec<Chunk<'_>>, Error> {
 /// §2.3) has an empty span.
 ///
 /// The instructions are decoded by `fmstore` (STO-03a); this only maps
-/// them onto [`Chunk`]s borrowing `payload`: a page's data, one item, or
-/// a whole zero-padded data area.
+/// them onto [`Chunk`]s borrowing `payload`: a page's data or one item,
+/// without the page's zero padding (`00 00` is an item: key 0, empty).
 pub fn parse_spans(payload: &[u8]) -> Result<Vec<(Chunk<'_>, &[u8])>, Error> {
     use fmstore::stream::{Event, StreamErrorKind, decode};
     let err = |e: fmstore::stream::StreamError| match e.kind {
@@ -51,19 +52,7 @@ pub fn parse_spans(payload: &[u8]) -> Result<Vec<(Chunk<'_>, &[u8])>, Error> {
         StreamErrorKind::Truncated => Error::Truncated(e.offset),
         StreamErrorKind::TooDeep | StreamErrorKind::TooLarge => Error::Stream(e),
     };
-    // A zero-padded data area (a whole sector payload) ends where only
-    // zeros follow an instruction: `00 00` before it is key 0, empty.
-    let zeros = payload.len() - payload.iter().rev().take_while(|b| **b == 0).count();
-    let (mut instrs, mut len) = match decode(payload) {
-        Ok(i) => (i, payload.len()),
-        Err(e) if e.offset >= zeros => (decode(&payload[..e.offset]).map_err(err)?, e.offset),
-        Err(e) => return Err(err(e)),
-    };
-    if let Some(cut) = instrs.iter().position(|i| i.op == 0 && i.offset >= zeros) {
-        len = instrs[cut].offset;
-        instrs.truncate(cut);
-    }
-    let payload = &payload[..len];
+    let instrs = decode(payload).map_err(err)?;
     let mut out = Vec::with_capacity(instrs.len());
     // Push flag of each element of the path: a flagged value pops one
     // element, and goes on while the popped one was pushed with a flag.
@@ -137,9 +126,7 @@ mod tests {
     #[test]
     fn decodes_basic_ops() {
         // push 3, kv key 16 = 1 byte, segment 1 of 2 bytes, pop, push+pop (0xE0)
-        let p = [
-            0x20, 3, 0x01, 16, 0xAA, 0x07, 1, 0, 2, 9, 9, 0x40, 0xE0, 5, 0, 0,
-        ];
+        let p = [0x20, 3, 0x01, 16, 0xAA, 0x07, 1, 0, 2, 9, 9, 0x40, 0xE0, 5];
         let c = parse(&p).unwrap();
         assert_eq!(
             c,
@@ -161,12 +148,15 @@ mod tests {
     }
 
     #[test]
-    fn zero_key_inside_payload_is_not_the_end() {
-        // push 2, `00 00` (key 0, empty), kv key 1, then zero padding.
-        let p = [0x20, 2, 0x00, 0x00, 0x01, 1, 7, 0, 0, 0];
+    fn zero_key_is_an_item_wherever_it_is() {
+        // push 2, `00 00` (key 0, empty), kv key 1, `00 00` last.
+        let p = [0x20, 2, 0x00, 0x00, 0x01, 1, 7, 0x80, 0, 0];
         let c = parse(&p).unwrap();
-        assert_eq!(c.len(), 3);
+        assert_eq!(c.len(), 5);
         assert_eq!(c[2], Chunk::Kv { key: 1, data: &[7] });
+        assert_eq!(c[4], Chunk::Data(&[0]));
+        // One item alone, as an entry holds it.
+        assert_eq!(parse(&[0, 0]).unwrap(), [Chunk::Data(&[0])]);
     }
 
     #[test]
