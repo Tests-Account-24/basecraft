@@ -1,7 +1,8 @@
 //! File › Recover… (STO-06 §2.1, `fmstore::recover`): pick the damaged
 //! file (with *Check Consistency…*), name the recovered file (default
-//! `fmstore::recover::output_name`, in the same folder), then the advanced
-//! options, remembered for the session. Every analysis box off asks for
+//! `fmstore::recover::output_name`, in the same folder, or another place
+//! chosen in the save dialog), then the advanced options, remembered for
+//! the session. Every analysis box off asks for
 //! FileMaker's confirmation first. The source is only read; the result
 //! alert is FileMaker's (French) text and `Recuperer.log` is appended next
 //! to the source. Desktop only: the web build has no folder to write in.
@@ -21,10 +22,11 @@ pub fn t(key: &'static str) -> &'static str {
     }
     match key {
         "Recover…" => "Récupérer…",
-        "Open Damaged File" => "Ouvrir fichier endommagé",
+        "Select Damaged File" => "Sélectionner un fichier endommagé",
         "Choose…" => "Choisir…",
         "Check Consistency…" => "Contrôler la cohérence...",
-        "Open" => "Ouvrir",
+        "Select" => "Sélectionner",
+        "Open Log File..." => "Ouvrir fichier journal...",
         "Name Recovered File" => "Nommer le fichier récupéré",
         "Recovered file name:" => "Nom du fichier récupéré :",
         "Advanced Recovery Options" => "Options de récupération avancées",
@@ -48,7 +50,9 @@ pub fn t(key: &'static str) -> &'static str {
         "Delete cached settings (page setup, sort order, etc.)" => {
             "Supprimer les paramètres mis en cache (mise en page, ordre de tri, etc.)"
         }
-        "Bypass startup script and layout" => "Contourner le script et le modèle de démarrage",
+        "Bypass startup script and layout (full access required)" => {
+            "Contourner le script et le modèle de démarrage (Accès intégral requis)"
+        }
         "Recover" => "Récupérer",
         "Cancel" => "Annuler",
         "OK" => "OK",
@@ -65,7 +69,9 @@ pub fn t(key: &'static str) -> &'static str {
 enum Step {
     /// The damaged file, once picked.
     Select(Option<PathBuf>),
-    /// Source, recovered file name.
+    /// The consistency check's alert, over the picked file.
+    Checked(PathBuf, String),
+    /// Source, recovered file name (or whole path, from the save dialog).
     Name(PathBuf, String),
     /// Every analysis box off: FileMaker's confirmation.
     Confirm(PathBuf, String),
@@ -95,6 +101,22 @@ impl App {
             ui.set_min_width(520.0);
             next = match next.take() {
                 Some(Step::Select(path)) => self.select(ui, path),
+                Some(Step::Checked(src, alert)) => {
+                    ui.label(i18n::shown(&alert));
+                    let key = |k| ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+                    let ok = key(egui::Key::Enter) | key(egui::Key::Escape);
+                    ui.horizontal(|ui| {
+                        if ui.button(t("Open Log File...")).clicked() {
+                            crate::script_ui::open_file(&recover::log_path(&src));
+                        }
+                        if ok | ui.button(t("OK")).clicked() {
+                            Some(Step::Select(Some(src)))
+                        } else {
+                            Some(Step::Checked(src, alert))
+                        }
+                    })
+                    .inner
+                }
                 Some(Step::Name(src, name)) => name_step(ui, &mut opts, src, name),
                 Some(Step::Confirm(src, name)) => {
                     ui.label(i18n::shown(recover::CONFIRM_NO_ANALYSIS));
@@ -126,7 +148,7 @@ impl App {
     }
 
     fn select(&mut self, ui: &mut egui::Ui, mut path: Option<PathBuf>) -> Option<Step> {
-        ui.heading(t("Open Damaged File"));
+        ui.heading(t("Select Damaged File"));
         ui.horizontal(|ui| {
             ui.label(
                 path.as_ref()
@@ -147,10 +169,10 @@ impl App {
                 .clicked()
                 && let Some(p) = &path
             {
-                self.check_file(p);
+                out = self.check_file(p).or(out.take());
             }
             if ui
-                .add_enabled(path.is_some(), egui::Button::new(t("Open")))
+                .add_enabled(path.is_some(), egui::Button::new(t("Select")))
                 .clicked()
                 && let Some(p) = &path
             {
@@ -165,18 +187,17 @@ impl App {
         }
     }
 
-    fn check_file(&mut self, p: &Path) {
+    fn check_file(&mut self, p: &Path) -> Option<Step> {
         let r = match read_path(p) {
             Ok(b) => recover::check(&b),
             Err(e) => {
                 self.messages
                     .push((String::new(), format!("{}: {e}", p.display())));
-                return;
+                return None;
             }
         };
         recover::append_log(&mut RealFs, p, now(), &r.log_lines(false));
-        self.messages
-            .push((t("Check Consistency…").into(), r.alert()));
+        Some(Step::Checked(p.to_path_buf(), r.alert()))
     }
 
     fn run_recover(&mut self, src: &Path, name: &str, opts: &Options) {
@@ -202,10 +223,14 @@ impl App {
                 return;
             }
         };
-        let (lines, alert) = match self.recovery.locks.recover(&file_name(src), &bytes, opts) {
+        let locks = &mut self.recovery.locks;
+        let (lines, alert) = match locks.recover(src, &file_name(&out), &bytes, opts) {
             Ok((file, report)) => match write_atomic(&out, &file) {
                 Ok(()) => (report.lines.clone(), report.alert()),
-                Err(e) => (report.lines, format!("{}: {e}", out.display())),
+                Err(e) => (
+                    report.unwritten_lines(&file_name(src)),
+                    format!("{}: {e}", out.display()),
+                ),
             },
             Err(e) => (e.lines, e.alert),
         };
@@ -219,6 +244,18 @@ fn name_step(ui: &mut egui::Ui, o: &mut Options, src: PathBuf, mut name: String)
     ui.horizontal(|ui| {
         ui.label(t("Recovered file name:"));
         ui.text_edit_singleline(&mut name);
+        // Another folder: the source's may refuse new files.
+        if ui.button(t("Choose…")).clicked()
+            && let Some(p) = crate::launch::save_file(
+                rfd::FileDialog::new()
+                    .set_title(t("Recovered file name:"))
+                    .add_filter("FileMaker", &["fmp12"])
+                    .set_file_name(file_name(Path::new(&name)))
+                    .set_directory(src.parent().unwrap_or(Path::new("."))),
+            )
+        {
+            name = p.to_string_lossy().into_owned();
+        }
     });
     ui.separator();
     ui.label(egui::RichText::new(t("Advanced Recovery Options")).strong());
@@ -260,7 +297,10 @@ fn name_step(ui: &mut egui::Ui, o: &mut Options, src: PathBuf, mut name: String)
         &mut o.clear_cache,
         t("Delete cached settings (page setup, sort order, etc.)"),
     );
-    ui.checkbox(&mut o.bypass_startup, t("Bypass startup script and layout"));
+    ui.checkbox(
+        &mut o.bypass_startup,
+        t("Bypass startup script and layout (full access required)"),
+    );
     ui.horizontal(|ui| {
         if ui
             .add_enabled(!name.trim().is_empty(), egui::Button::new(t("Recover")))
@@ -292,6 +332,105 @@ pub(crate) fn now() -> recover::LogTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("basecraft-recover-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// STO-06 §2.1, §2.2: the dialogs' names, the check's alert with the
+    /// log, and an output in another folder, named in the log.
+    #[test]
+    fn the_dialogs_from_the_check_to_the_recovered_file() {
+        let (dir, other) = (temp("ui-a"), temp("ui-b"));
+        let src = dir.join("Shop.fmp12");
+        std::fs::write(&src, fmp12::schema_edit::new_file("Shop").unwrap()).unwrap();
+        let mut h = crate::ui_tests::harness_for(App::default());
+        i18n::set_french(Some(true));
+        h.state_mut().open_recover();
+        h.run_steps(4);
+        h.get_by_label("Sélectionner un fichier endommagé");
+        crate::value_lists_ui::OPEN_FILE.with(|p| *p.borrow_mut() = Some(src.clone()));
+        let click = |h: &mut egui_kittest::Harness<'_, App>, label: &str| {
+            h.get_by_label(label).click();
+            h.run_steps(4);
+        };
+        click(&mut h, "Choisir…");
+        click(&mut h, "Contrôler la cohérence...");
+        h.get_by_label_contains(recover::CHECK_OK);
+        click(&mut h, "Ouvrir fichier journal...");
+        click(&mut h, "OK");
+        click(&mut h, "Sélectionner");
+        h.get_by_label("Contourner le script et le modèle de démarrage (Accès intégral requis)");
+        let out = other.join("Autre.fmp12");
+        crate::launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(out.clone()));
+        click(&mut h, "Choisir…");
+        click(&mut h, "Récupérer");
+        assert!(recover::check(&std::fs::read(&out).unwrap()).ok());
+        let log = std::fs::read_to_string(recover::log_path(&src)).unwrap();
+        assert!(
+            log.contains("*** Récupération de 'Autre.fmp12' terminée"),
+            "{log}"
+        );
+        i18n::set_french(None);
+        for d in [dir, other] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// STO-01 §2.3, STO-02 §2.5: a damaged file is not opened, and
+    /// FileMaker's alert names it, in the program's language.
+    #[test]
+    fn a_damaged_file_is_refused_with_its_name() {
+        const PAGE: usize = 4096;
+        let dir = temp("damaged");
+        let src = dir.join("Shop.fmp12");
+        let good = fmp12::schema_edit::new_file("Shop").unwrap();
+        let leaf = fmstore::tree::leaf_starts(&good).unwrap()[1].1 as usize;
+        for (page, says) in [
+            (0, "“Shop.fmp12” is not a FileMaker file"),
+            (
+                1,
+                "“Shop.fmp12” cannot be opened because it is damaged. Use the Recover command",
+            ),
+            (
+                leaf,
+                "“Shop.fmp12” cannot be opened because it is damaged. Use the Recover command",
+            ),
+        ] {
+            let mut bytes = good.clone();
+            bytes[page * PAGE..(page + 1) * PAGE].fill(0);
+            std::fs::write(&src, &bytes).unwrap();
+            let mut app = App::default();
+            app.load_path(&src);
+            assert!(app.doc.is_none() && app.error.is_none(), "{page}");
+            let alert = fmstore::english::english(&app.messages[0].1);
+            assert!(alert.starts_with(says), "{page}: {alert}");
+            assert_eq!(std::fs::read(&src).unwrap(), bytes);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A recovery whose file cannot be written is not logged as finished.
+    #[test]
+    fn an_unwritten_recovery_is_logged_as_failed() {
+        let dir = temp("unwritten");
+        let src = dir.join("Shop.fmp12");
+        std::fs::write(&src, fmp12::schema_edit::new_file("Shop").unwrap()).unwrap();
+        let mut app = App::default();
+        app.run_recover(&src, "no such folder/New.fmp12", &Options::default());
+        let log = std::fs::read_to_string(recover::log_path(&src)).unwrap();
+        let last = log.lines().last().unwrap();
+        assert!(
+            last.contains("\t807\t") && last.contains("Shop.fmp12"),
+            "{last}"
+        );
+        assert!(!log.contains("New.fmp12"), "{log}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// The recovered file replaces neither the source, however its name is
     /// spelled, nor a file already there.

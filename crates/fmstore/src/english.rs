@@ -606,6 +606,10 @@ const TEXTS: &[(&str, &str)] = &[
         "Value index rebuilt for field '{}'; it now has {} item(s) and differs from the old index by {}",
     ),
     (
+        "Index supprimé pour la rubrique '{}' ; il sera reconstitué en fonction des besoins",
+        "Index removed for field '{}'; it will be rebuilt as needed",
+    ),
+    (
         "Dernier format de page utilisé supprimé",
         "Last page setup used removed",
     ),

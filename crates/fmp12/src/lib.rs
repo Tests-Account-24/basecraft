@@ -128,11 +128,47 @@ impl std::fmt::Display for Error {
                 f,
                 "{n} sectors of this file cannot be read: it is not written, so that their data is kept"
             ),
+        }?;
+        match self.damage() {
+            Some(d) if !matches!(self, Error::Header(_)) => write!(f, "; {d}"),
+            _ => Ok(()),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl Error {
+    /// FileMaker's reading of an error met in the file's pages, at opening
+    /// (STO-01 §2.3) or when a page is used (STO-02 §2.5: *damaged, needs
+    /// recovery*); `None` for an error of another kind.
+    pub fn damage(&self) -> Option<fmstore::header::HeaderError> {
+        use fmstore::header::{Damage, HeaderError};
+        use fmstore::{index::IndexError, records::RecordError};
+        match self {
+            Error::Header(e) => Some(*e),
+            Error::Store(e)
+            | Error::Index(IndexError::File(e))
+            | Error::Record(RecordError::File(e) | RecordError::Index(IndexError::File(e))) => {
+                Some((*e).into())
+            }
+            Error::Sector { source, .. } => match **source {
+                Error::Truncated(_) | Error::UnknownOpcode { .. } | Error::Stream(_) => {
+                    Some(HeaderError::Damaged(Damage::NeedsRecovery))
+                }
+                _ => source.damage(),
+            },
+            Error::Unreached(_) => Some(HeaderError::Damaged(Damage::NeedsRecovery)),
+            _ => None,
+        }
+    }
+
+    /// The alert FileMaker shows for such an error, in French
+    /// ([`fmstore::english::shown`]); `file_name` with its extension.
+    pub fn alert(&self, file_name: &str) -> Option<String> {
+        self.damage().map(|e| e.alert(file_name))
+    }
+}
 
 impl From<fmstore::stream::FileError> for Error {
     fn from(e: fmstore::stream::FileError) -> Self {
@@ -390,36 +426,60 @@ impl File {
             level: p.kind(),
             prev: p.next(),
             next: p.previous(),
-            payload: p.data_area(),
+            payload: p.data(),
         })
     }
 
-    /// Leaf sectors in ascending key order (STO-03b §2.2): the lowest leaf,
-    /// found through the index, then the links (`fmstore::tree`). When the
-    /// index cannot be read, the leaf chain walked from its other end.
+    /// Leaf sectors in ascending key order, as the index names them
+    /// (`fmstore::tree::leaf_starts`), each once: FileMaker opens a file
+    /// whose links are wrong (STO-02 §2.5), and they are not followed. When
+    /// the index cannot be read, the leaf chain walked from its other end.
     pub fn leaves(&self) -> Vec<Sector<'_>> {
-        use fmstore::pages::{KIND_LEAF, ascending_from, chain};
-        let pages: Vec<_> = match fmstore::tree::lowest_leaf(&self.bytes) {
-            Ok(first) => ascending_from(&self.bytes, first, KIND_LEAF).collect(),
-            Err(_) => chain(&self.bytes, KIND_LEAF)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect(),
+        use fmstore::pages::{KIND_LEAF, chain};
+        let pages: Vec<u32> = match fmstore::tree::leaf_starts(&self.bytes) {
+            Ok(leaves) => {
+                let mut seen = std::collections::HashSet::new();
+                let ids = leaves.into_iter().map(|(_, p)| p);
+                ids.filter(|p| seen.insert(*p)).collect()
+            }
+            Err(_) => {
+                let mut up: Vec<u32> = chain(&self.bytes, KIND_LEAF).map(|p| p.number()).collect();
+                up.reverse();
+                up
+            }
         };
-        pages.iter().map(|p| self.sector(p.number())).collect()
+        pages.into_iter().map(|p| self.sector(p)).collect()
     }
 
     /// Leaf sectors in use (not deleted) that [`File::leaves`] does not
-    /// reach: the chain stopped early, so every reader (and a rewrite
-    /// from [`File::leaves`]) misses their data. FileMaker's own files
-    /// have none (the 66 templates and `vis.fmp12`).
+    /// reach: every reader (and a rewrite from [`File::leaves`]) misses
+    /// their data. FileMaker's own files have none (the 66 templates and
+    /// `vis.fmp12`). An extra page full of zeros holds nothing (STO-01
+    /// C10) and does not count.
     pub fn unreached_leaves(&self) -> usize {
         let reached: std::collections::BTreeSet<u32> = self.leaves().iter().map(|s| s.id).collect();
         (2..=self.sector_count())
-            .map(|id| self.sector(id))
-            .filter(|s| s.level == 0 && !s.deleted && !reached.contains(&s.id))
+            .filter(|id| !reached.contains(id))
+            .filter_map(|id| fmstore::pages::Page::at(&self.bytes, id))
+            .filter(fmstore::pages::Page::lost_leaf)
             .count()
+    }
+
+    /// The data of leaf `id`, checked as it is used (STO-02 §2.5,
+    /// `fmstore::pages::Page::read`): a zeroed page, a wrong free-byte
+    /// count or a page of another kind is an error, never less data.
+    pub(crate) fn leaf_data(&self, id: u32) -> Result<&[u8], Error> {
+        use fmstore::pages::{KIND_LEAF, Page};
+        use fmstore::stream::FileError;
+        let p = Page::read(&self.bytes, id).map_err(FileError::from)?;
+        if p.kind() != KIND_LEAF {
+            return Err(Error::Store(FileError::Level {
+                page: id,
+                kind: p.kind(),
+                expected: KIND_LEAF,
+            }));
+        }
+        Ok(p.data())
     }
 
     /// Calls `f(path, chunk)` for every non-path chunk of every leaf.
@@ -539,8 +599,7 @@ impl File {
 
     /// The chunks of leaf `id`.
     fn chunks(&self, id: u32) -> Result<Vec<Chunk<'_>>, Error> {
-        let data = fmstore::pages::Page::at(&self.bytes, id).map_or(&[][..], |p| p.data());
-        chunk::parse(data).map_err(|e| Error::Sector {
+        chunk::parse(self.leaf_data(id)?).map_err(|e| Error::Sector {
             id,
             source: Box::new(e),
         })
@@ -623,7 +682,97 @@ mod tests {
         assert_eq!(fresh[0].fields[&k].indexing(), Indexing::None);
     }
 
-    /// A leaf chain cut after its first leaf leaves the others unreached.
+    /// STO-02 §2.5, K02, K04: links cut or leading elsewhere hide nothing,
+    /// and a page the index names that cannot be used is an error (K10,
+    /// K17), never a file with less in it.
+    #[test]
+    fn the_index_not_the_links_names_the_leaves() {
+        let bytes = schema_edit::new_file("T").unwrap();
+        let f = File::from_bytes(bytes.clone()).unwrap();
+        let all = write::entries(&f).unwrap();
+        let leaves: Vec<u32> = f.leaves().iter().map(|s| s.id).collect();
+        assert!(leaves.len() > 3, "{leaves:?}");
+        let at = |i: usize| leaves[i] as usize * SECTOR;
+        for to in [0, 999, leaves[3]] {
+            let mut cut = bytes.clone();
+            cut[at(1) + 8..at(1) + 12].copy_from_slice(&to.to_be_bytes());
+            let f = File::from_bytes(cut).unwrap();
+            assert_eq!(f.unreached_leaves(), 0);
+            assert!(write::entries_to_rewrite(&f).unwrap() == all, "{to}");
+            let read = |b: &[u8]| fmstore::tree::scan_items(b).unwrap();
+            assert!(read(f.bytes()) == read(&bytes), "{to}");
+        }
+        let mut zeroed = bytes.clone();
+        zeroed[at(1)..at(1) + SECTOR].fill(0);
+        let mut free = bytes;
+        free[at(1) + 14..at(1) + 16].copy_from_slice(&4076u16.to_be_bytes());
+        for bad in [zeroed, free] {
+            let f = File::from_bytes(bad).unwrap();
+            assert!(write::entries(&f).is_err() && schema_edit::Editor::open(&f).is_err());
+            let e = f.walk(|_, _| {}).unwrap_err();
+            assert!(e.to_string().ends_with("damaged; use Recover"), "{e}");
+            assert!(
+                e.alert("a.fmp12").unwrap().starts_with(
+                    "\u{201C}a.fmp12\u{201D} ne peut être ouvert car il est endommagé."
+                )
+            );
+        }
+    }
+
+    /// STO-01 C10: a page of zeros added at the end holds nothing; the
+    /// file is still rewritten.
+    #[test]
+    fn an_extra_zero_page_refuses_no_edit() {
+        let mut bytes = schema_edit::new_file("T").unwrap();
+        bytes.resize(bytes.len() + SECTOR, 0);
+        let f = File::from_bytes(bytes).unwrap();
+        let mut ed = schema_edit::Editor::open(&f).unwrap();
+        ed.add_table("U").unwrap();
+        let f = File::from_bytes(ed.finish().unwrap()).unwrap();
+        assert_eq!(schema::tables(&f).unwrap().len(), 2);
+        assert!(fmstore::recover::check(f.bytes()).ok());
+    }
+
+    /// STO-03a: an item `00 00` (an Omit request) that ends a page is read
+    /// and rewritten as one.
+    #[test]
+    fn an_empty_key_zero_ends_a_page() {
+        use fmstore::tree::{ItemKey, build_items, leaf_items, leaf_starts};
+        let k = |p: &[&[u8]]| p.iter().map(|k| k.to_vec()).collect::<Vec<_>>();
+        let bytes = schema_edit::new_file("T").unwrap();
+        let node = k(&[&[17], &[5], &[1], &[6], &[6], &[1]]);
+        let full = |s: u8| [&node[..], &[vec![s]]].concat();
+        let mut items = fmstore::tree::scan_items(&bytes).unwrap();
+        items.push((ItemKey::marker(node.clone()), vec![]));
+        items.push((ItemKey::value(full(0)), vec![]));
+        items.push((ItemKey::value(full(1)), vec![7; 4000]));
+        items.sort();
+        items.dedup();
+        fmstore::tree::declare_nodes(&mut items);
+        let h = fmstore::header::Header::parse(&bytes).unwrap();
+        let b = build_items(h, &items, Default::default()).unwrap();
+        // The next item does not fit: the page ends in `80 00 00`.
+        let ends = leaf_starts(&b).unwrap().iter().any(|(_, p)| {
+            let p = fmstore::pages::Page::at(&b, *p).unwrap();
+            let last = leaf_items(&p).unwrap().pop().unwrap();
+            last.0 == ItemKey::value(full(0)) && p.data().ends_with(&[0x80, 0, 0])
+        });
+        assert!(ends);
+        let f = File::from_bytes(b).unwrap();
+        let has = |f: &File| {
+            let mut n = 0;
+            f.walk(|p, c| n += usize::from(*p == node[..] && *c == Chunk::Data(&[0])))
+                .unwrap();
+            n
+        };
+        assert_eq!(has(&f), 1);
+        let es = write::entries_to_rewrite(&f).unwrap();
+        let again = write::build(&f.bytes()[..SECTOR], &es).unwrap();
+        assert_eq!(has(&File::from_bytes(again).unwrap()), 1);
+    }
+
+    /// Leaves with data that the index does not name are not dropped by a
+    /// rewrite.
     #[test]
     fn unreached_leaves_found() {
         let bytes = schema_edit::new_file("T").unwrap();
@@ -631,12 +780,11 @@ mod tests {
         assert_eq!(f.unreached_leaves(), 0);
         let leaves: Vec<u32> = f.leaves().iter().map(|s| s.id).collect();
         assert!(leaves.len() > 1, "{leaves:?}");
-        // fmstore's « previous » link (offset 8) leads to the next keys.
-        let mut cut = bytes;
-        let at = leaves[0] as usize * SECTOR + 8;
-        cut[at..at + 4].copy_from_slice(&[0; 4]);
-        let f = File::from_bytes(cut).unwrap();
-        assert_eq!(f.unreached_leaves(), leaves.len() - 1);
+        // A copy of a leaf at the end, in no index.
+        let at = leaves[1] as usize * SECTOR;
+        let more = [&bytes[..], &bytes[at..at + SECTOR]].concat();
+        let f = File::from_bytes(more).unwrap();
+        assert_eq!(f.unreached_leaves(), 1);
         // No rewrite then: it would drop them.
         assert!(matches!(
             write::entries_to_rewrite(&f),

@@ -102,6 +102,12 @@ impl Doc {
         // and the check logged in `Recuperer.log`; a damaged one is not
         // opened.
         let p = std::path::Path::new(path);
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        // A damaged file gets FileMaker's alert (STO-01 §2.3).
+        let said = |e: fmp12::Error| match e.alert(&name) {
+            Some(a) => a,
+            None => format!("{path}: {e}"),
+        };
         if let Some(r) = fmstore::session::recover_at_open(
             &mut fmstore::runtime::RealFs,
             p,
@@ -109,10 +115,6 @@ impl Doc {
             recover::now(),
         ) && !r.ok()
         {
-            let name = p
-                .file_name()
-                .map(|n| n.to_string_lossy())
-                .unwrap_or_default();
             return Err(fmstore::session::damaged_alert(&name));
         }
         // FileMaker calls a file without its format number damaged (STO-D3
@@ -121,7 +123,6 @@ impl Doc {
             && fmstore::header::Header::open(&bytes).is_ok()
             && fmstore::header::format_number(&bytes).is_none()
         {
-            let name = p.file_name().unwrap_or_default().to_string_lossy();
             return Err(fmstore::session::damaged_alert(&name));
         }
         let file = if fmp12::ear::is_encrypted(&bytes) {
@@ -130,7 +131,7 @@ impl Doc {
         } else {
             fmp12::File::from_bytes(bytes)
         }
-        .map_err(|e| format!("{path}: {e}"))?;
+        .map_err(said)?;
         calc::functions::set_encryption_state(file.encryption().map(|e| e.shared_id.clone()));
         let db = match login {
             Some(l) => Database::load_as(&file, &l.account, &l.password),
@@ -140,7 +141,7 @@ impl Doc {
             fmp12::Error::LoginRequired => {
                 format!("{path}: this file is protected: open it with --account NAME --password PW")
             }
-            e => format!("{path}: {e}"),
+            e => said(e),
         })?;
         let mut db = db;
         // Container files kept in open external storage next to the file.

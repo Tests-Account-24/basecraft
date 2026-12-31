@@ -118,6 +118,18 @@ All notable changes to BaseCraft are listed here. The format follows
 - A save that failed once, because the file was in use or the disk full, is tried again.
 - Scripts and the user share the find requests, and Modify Last Find gives the last find performed.
 - Object triggers run in Find mode.
+- **A damaged page no longer makes records disappear without a word.** The file is not opened, and the
+  message says to use Recover.
+- A wrong link between two pages no longer hides records, layouts or scripts.
+- Extra zeros at the end of a file no longer block changes to its tables, layouts and scripts.
+- Saving no longer erases data that a crash left out of the file's index: Recover can still bring it back.
+- Recover rebuilds every index, and removes one it cannot rebuild instead of leaving it empty. It is built
+  again when needed.
+- Recover can save the recovered file in another folder or under another name.
+- Arabic, Indic and other composed characters are indexed as FileMaker does. A text made only of line ends
+  is indexed as empty.
+- Repeating number, date, time and timestamp fields keep their index entry when another field changes.
+- On a busy Windows computer, a new file could get other date and number formats than the computer's.
 - Undo, inserting and typing in a global field no longer open or stamp the current record, in Table View too.
 - Omit Multiple that empties a sorted found set leaves it unsorted.
 - The Paste script step reads the system clipboard on Windows.

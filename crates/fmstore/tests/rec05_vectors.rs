@@ -662,7 +662,8 @@ fn a_missing_index_does_not_rebuild_the_others() {
     });
     ok(write_index(&mut f, tid, K, &k, lay));
 
-    ok(update_indexes(&mut f, tid, &BTreeSet::from([2]), lay));
+    let old = f.clone();
+    ok(update_indexes(&mut f, &old, tid, &BTreeSet::from([2]), lay));
     assert_eq!(ok(read_index(&f, tid, K)), k);
     for id in [e, w] {
         let diff = ok(verify_index(&f, tid, id, Lang::French));

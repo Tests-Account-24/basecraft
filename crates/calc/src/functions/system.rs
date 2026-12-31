@@ -113,7 +113,11 @@ fn region(tag: &str) -> Option<String> {
 /// The user's regional settings in Windows, as `reg` prints them.
 fn windows_formats() -> Option<&'static str> {
     static OUT: OnceLock<Option<String>> = OnceLock::new();
-    let read = || command("reg", &["query", r"HKCU\Control Panel\International"]);
+    // A busy computer can take more than `COMMAND_LIMIT` to start `reg`, and
+    // a file made meanwhile would keep other formats than the user's.
+    let limit = Duration::from_secs(30);
+    let args = ["query", r"HKCU\Control Panel\International"];
+    let read = || command_within("reg", &args, limit);
     OUT.get_or_init(read).as_deref()
 }
 

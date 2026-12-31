@@ -42,7 +42,8 @@
 //! - key [`EMPTY_KEY`] (`01`) is the set of the records whose field is
 //!   empty;
 //! - one key per record, that of the value written last
-//!   ([`record_keys`]);
+//!   ([`record_keys`]); after a full build, those of all its repetitions
+//!   (🔸 IDX-D1 R17);
 //! - « Afficher l'index »: [`index_lines`].
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -171,8 +172,7 @@ pub fn words(text: &str, lang: Lang) -> Vec<&str> {
 ///   a repeated line (`a¶a`) gives one posting ([`value_keys`] is a set),
 ///   and each line is cut at [`KEY_MAX`] on its own, as a whole value;
 /// - [`Sub::Words`]: one per [`words`] entry of every line (the return
-///   separates words in [`Lang::Unicode`] too). 🔸 A value of returns
-///   only has no key, as one of ignorable characters.
+///   separates words in [`Lang::Unicode`] too).
 pub fn index_key(text: &str, lang: Lang, sub: Sub) -> Result<Vec<IndexKey>, KeyError> {
     let lines = text.split('\r').filter(|l| !l.is_empty());
     match sub {
@@ -189,10 +189,11 @@ pub type Index = BTreeMap<(Sub, Key), BTreeSet<u32>>;
 
 /// The (sub-index, key) pairs a record whose value is `text` is listed
 /// under, [`TRUNCATED`] included; an empty text, [`EMPTY_KEY`] of the
-/// value index only (REC-05 v1.1 §2.1).
+/// value index only (REC-05 v1.1 §2.1), and so is a text of returns only,
+/// « an empty first value » (REC-03c §2.2, W12).
 pub fn value_keys(text: &str, lang: Lang) -> Result<BTreeSet<(Sub, Key)>, KeyError> {
     let mut out = BTreeSet::new();
-    if text.is_empty() {
+    if text.chars().all(|c| c == '\r') {
         out.insert((Sub::Whole, EMPTY_KEY.to_vec()));
         return Ok(out);
     }
@@ -515,8 +516,8 @@ pub fn typed_keys(text: &str, ty: DataType, el: &'static LocaleElements) -> Vec<
 /// repetitions `old` to `new` (repetition → text). The value written
 /// last wins: 🔸 within one write, the highest changed repetition with a
 /// value; when the write only clears, the highest repetition left;
-/// [`EMPTY_KEY`] when none is left. With `old` = `new` (a rebuild) this
-/// is the highest repetition with a value (🔸 untested in §2.5). `el`: the
+/// [`EMPTY_KEY`] when none is left. A full build does not know which was
+/// written last: [`every_key`]. `el`: the
 /// formats of the file the values are in ([`crate::locale_data::elements_of`]).
 pub fn record_keys(
     old: Option<&BTreeMap<u16, String>>,
@@ -532,6 +533,17 @@ pub fn record_keys(
         Some((_, v)) => typed_keys(v, ty, el),
         None => vec![EMPTY_KEY.to_vec()],
     }
+}
+
+/// The keys a full build gives a record whose `ty` field holds `reps`: those
+/// of every filled repetition (🔸 IDX-D1 R17, deduced), or [`EMPTY_KEY`].
+fn every_key(
+    reps: Option<&BTreeMap<u16, String>>,
+    ty: DataType,
+    el: &'static LocaleElements,
+) -> BTreeSet<Key> {
+    let texts = texts_or_empty(reps).into_iter();
+    texts.flat_map(|v| typed_keys(v, ty, el)).collect()
 }
 
 /// « Afficher l'index » of a `ty` field (§2.4): one line per key in key
@@ -596,7 +608,7 @@ pub(crate) fn texts_or_empty(reps: Option<&BTreeMap<u16, String>>) -> Vec<&str> 
 
 /// The index of `field` rebuilt from the records' values in `m` (every
 /// repetition), in `lang`; a REC-04 field ([`key_type`]) by
-/// [`record_keys`], its empty records under [`EMPTY_KEY`].
+/// [`every_key`].
 pub(crate) fn rebuild(m: &Items, t: &Key, field: u16, lang: Lang) -> Result<Index, IndexError> {
     let recs = join(std::slice::from_ref(t), &[&[RECORDS]]);
     let ids: BTreeSet<u32> = m
@@ -610,7 +622,7 @@ pub(crate) fn rebuild(m: &Items, t: &Key, field: u16, lang: Lang) -> Result<Inde
         for id in ids {
             let path = join(&recs, &[&key_number(id).unwrap_or_default()]);
             let reps = record_of(m, &path).fields.remove(&field);
-            for k in record_keys(reps.as_ref(), reps.as_ref(), ty, el) {
+            for k in every_key(reps.as_ref(), ty, el) {
                 idx.entry((Sub::Whole, k)).or_default().insert(id);
             }
         }
@@ -742,7 +754,7 @@ pub(crate) fn indexed_fields(m: &Items, t: &Key) -> BTreeSet<u16> {
 
 /// The fields [`rebuild_indexes`] visits: an index on disk or W4 index
 /// bits in the definition.
-fn rebuilt_fields(m: &Items, t: &Key) -> BTreeSet<u16> {
+pub(crate) fn rebuilt_fields(m: &Items, t: &Key) -> BTreeSet<u16> {
     let mut fields = indexed_fields(m, t);
     fields.extend(
         crate::fields::read_fc(m, t)
@@ -834,8 +846,14 @@ pub fn rebuild_indexes(
 /// bits but no index on disk (none built yet, or a word index without a
 /// word in any record, V8) has its own built from every record of the
 /// table. Returns the dropped fields.
+///
+/// `old`: the file before the change, for the key of a number, date, time
+/// or timestamp field, that of the value written last (REC-04 §2.5, r27).
+/// A field the change left as it was keeps its record's keys, when its
+/// repetitions give them all.
 pub fn update_indexes(
     file: &mut Vec<u8>,
+    old: &[u8],
     table: u32,
     records: &BTreeSet<u32>,
     layout: Layout,
@@ -884,8 +902,7 @@ pub fn update_indexes(
     let fc = read_fc(&before, &t);
     // The stored index without `records`, plus `fresh` (built from those
     // records alone: `before` holds no other; a missing one from `every`).
-    let merged = |node: &[Key], fresh: Index| -> Result<Index, IndexError> {
-        let mut idx = read_from(&before, node)?;
+    let merged = |mut idx: Index, fresh: Index| -> Index {
         for ids in idx.values_mut() {
             ids.retain(|id| !records.contains(id));
         }
@@ -893,7 +910,42 @@ pub fn update_indexes(
             idx.entry(k).or_default().extend(ids);
         }
         idx.retain(|_, ids| !ids.is_empty());
-        Ok(idx)
+        idx
+    };
+    let mut was = Items::new();
+    if fields.iter().any(|&f| key_type(&before, &t, f).is_some()) {
+        for items in crate::tree::scan_under_each(old, &prefixes[3..])? {
+            was.extend(items);
+        }
+    }
+    let el = elements_of(&before);
+    // The keys of `f` for each of `records` still in the file.
+    let typed = |f: u16, ty: DataType, idx: &Index| -> Index {
+        let mut stored: BTreeMap<u32, BTreeSet<Key>> = BTreeMap::new();
+        for ((_, k), ids) in idx {
+            for id in ids.intersection(records) {
+                stored.entry(*id).or_default().insert(k.clone());
+            }
+        }
+        let mut idx = Index::new();
+        for (&id, path) in records.iter().zip(&prefixes[3..]) {
+            let mut at = before.range(ItemKey::marker(path.clone())..);
+            if !at.next().is_some_and(|(k, _)| k.full.starts_with(path)) {
+                continue;
+            }
+            let [old, new] = [&was, &before].map(|m| record_of(m, path).fields.remove(&f));
+            let had = stored.remove(&id).unwrap_or_default();
+            let right =
+                !had.is_empty() && old == new && had.is_subset(&every_key(new.as_ref(), ty, el));
+            let keys = match right {
+                true => had.into_iter().collect(),
+                false => record_keys(old.as_ref(), new.as_ref(), ty, el),
+            };
+            for k in keys {
+                idx.entry((Sub::Whole, k)).or_default().insert(id);
+            }
+        }
+        idx
     };
     let mut m = before.clone();
     let mut dropped = Vec::new();
@@ -904,8 +956,14 @@ pub fn update_indexes(
         } else {
             &before
         };
-        if key_type(&before, &t, f).is_some() {
-            let idx = merged(&node, rebuild(from, &t, f, Lang::Unicode)?)?;
+        if let Some(ty) = key_type(&before, &t, f) {
+            let idx = if missing.contains(&f) {
+                rebuild(&every, &t, f, Lang::Unicode)?
+            } else {
+                read_from(&before, &node)?
+            };
+            let fresh = typed(f, ty, &idx);
+            let idx = merged(idx, fresh);
             write_to(&mut m, &node, &idx, true);
             continue;
         }
@@ -916,7 +974,7 @@ pub fn update_indexes(
             .and_then(|d| d.options().index_lang().lang());
         match lang.map(|l| rebuild(from, &t, f, l)) {
             Some(Ok(fresh)) => {
-                let mut idx = merged(&node, fresh)?;
+                let mut idx = merged(read_from(&before, &node)?, fresh);
                 keep_subs(&mut idx, &flagged_subs(&before, &t, u32::from(f)));
                 write_to(&mut m, &node, &idx, false);
             }

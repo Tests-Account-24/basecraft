@@ -55,10 +55,13 @@
 //!   `02/5D` (the STO-07 clone's remembered finds and import/export
 //!   settings). The other cached settings have no known storage: only
 //!   their log lines are written.
-//! - **Indexes**: *Maintenant* rebuilds every index on disk (REC-05 full
-//!   rebuild, in the field's index language; a language without a code is
-//!   left as is). *Plus tard* 🔸 drops them (`t/01`), to be rebuilt when
-//!   needed; the box off leaves them as they are.
+//! - **Indexes**: *Maintenant* rebuilds every index on disk or flagged in
+//!   its field's W4 (REC-05 full rebuild, in the field's index language),
+//!   whatever the damaged pages left of it. One that cannot be made exact
+//!   (a language without a code, a value with no key) is dropped with its
+//!   flags (REC-03b §2.2), and logged 🔸. *Plus tard* 🔸 drops them all that
+//!   way: a flag left without its index reads as an empty index (REC-03b
+//!   I1). The box off leaves them as they are.
 //! - **Boxes** 🔸: schema covers fonts, tables, occurrences and fields;
 //!   structure covers value lists, themes, layouts, scripts and menus. The
 //!   security catalogues (out of scope) are not listed. *Contourner…* has
@@ -70,10 +73,10 @@ use std::path::{Path, PathBuf};
 
 use crate::copies::{CopyKind, LOW_COUNTER, save_copy};
 use crate::english::shown;
-use crate::fields::{flagged_subs, read_fc};
+use crate::fields::{drop_index, flagged_subs, read_fc};
 use crate::header::{Header, PAGE_SIZE, max_page_stamp};
 use crate::index::{
-    Index, Lang, field_node, indexed_fields, keep_subs, key_type, read_from, rebuild, write_to,
+    Index, Lang, field_node, keep_subs, key_type, read_from, rebuild, rebuilt_fields, write_to,
 };
 use crate::pages::{DATA_LEN, KIND_LEAF, PAGE_HEADER_LEN, Page, ROOT_PAGE, page_count};
 use crate::runtime::FileSystem;
@@ -230,6 +233,11 @@ const KIND_FREE: u16 = 0xFFFF;
 pub(crate) fn page_sound(file: &[u8], p: u32) -> bool {
     Page::at(file, p)
         .is_none_or(|page| (p != ROOT_PAGE && zero_header(&page)) || structure_ok(file, &page))
+}
+
+/// Page `p` has a header of zeros.
+pub(crate) fn zeroed(file: &[u8], p: u32) -> bool {
+    Page::at(file, p).is_some_and(|page| zero_header(&page))
 }
 
 fn hex(key: &[u8]) -> String {
@@ -611,9 +619,20 @@ pub struct Report {
     pub compacted: bool,
     pub size: usize,
     pub lines: Vec<LogLine>,
+    /// Where the outcome starts in `lines`.
+    outcome: usize,
 }
 
 impl Report {
+    /// The log when the recovered file could not be written: the lines up
+    /// to the outcome, then the failure (§2.5).
+    pub fn unwritten_lines(&self, source: &str) -> Vec<LogLine> {
+        let mut lines = self.lines[..self.outcome].to_vec();
+        // 🔸 The code of a failed recovery (§2.4).
+        error(&mut lines, AS_IS_FAILED, failed(source));
+        lines
+    }
+
     fn main(&self) -> &'static str {
         let partial = self.options.mode != Mode::Rebuild || self.options.needs_confirmation();
         match (self.skipped.total() > 0, partial) {
@@ -704,20 +723,24 @@ fn failed(source: &str) -> String {
     format!("la récupération de '{source}' a échoué")
 }
 
-/// The sources locked by a failed as-is copy in this session (§2.4).
+/// The sources locked by a failed as-is copy in this session (§2.4), by
+/// their paths: a file of the same name in another folder is another file.
 #[derive(Debug, Clone, Default)]
-pub struct Locks(BTreeSet<String>);
+pub struct Locks(BTreeSet<PathBuf>);
 
 impl Locks {
-    /// [`recover`], refused with 300 while `source` is locked; a failure
-    /// that locks the source adds it.
+    /// [`recover_to`] of the file at `path`, refused with 300 while it is
+    /// locked; a failure that locks the source adds it.
     pub fn recover(
         &mut self,
-        source: &str,
+        path: &Path,
+        out_name: &str,
         file: &[u8],
         opts: &Options,
     ) -> Result<(Vec<u8>, Report), Error> {
-        if self.0.contains(source) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let source: &str = &name;
+        if self.is_locked(path) {
             let mut lines = Vec::new();
             info(
                 &mut lines,
@@ -731,17 +754,17 @@ impl Locks {
                 locks_source: true,
             });
         }
-        let r = recover(source, file, opts);
+        let r = recover_to(source, out_name, file, opts);
         if let Err(e) = &r
             && e.locks_source
         {
-            self.0.insert(source.to_string());
+            self.0.insert(path.to_path_buf());
         }
         r
     }
 
-    pub fn is_locked(&self, source: &str) -> bool {
-        self.0.contains(source)
+    pub fn is_locked(&self, path: &Path) -> bool {
+        self.0.iter().any(|p| crate::session::same_file(p, path))
     }
 }
 
@@ -893,8 +916,9 @@ fn clear_cache(m: &mut Items, lines: &mut Vec<LogLine>) {
     }
 }
 
-/// One rebuilt index: (field name, keys now, pairs changed).
-type IndexLine = (String, usize, usize);
+/// One rebuilt index: the field's name, and (keys now, pairs changed), or
+/// `None` when the index was dropped.
+type IndexLine = (String, Option<(usize, usize)>);
 
 fn pairs(i: &Index) -> BTreeSet<(crate::index::Sub, Key, u32)> {
     i.iter()
@@ -902,8 +926,8 @@ fn pairs(i: &Index) -> BTreeSet<(crate::index::Sub, Key, u32)> {
         .collect()
 }
 
-/// Rebuilds (or, *Plus tard*, drops) every index on disk; per table id,
-/// the log facts of each rebuilt index.
+/// Rebuilds (or, *Plus tard*, drops) every index on disk or flagged
+/// ([`rebuilt_fields`]); per table id, the log facts of each index.
 fn rebuild_indexes(m: &mut Items, timing: IndexTiming) -> BTreeMap<u32, Vec<IndexLine>> {
     let tables: Vec<u32> = read_cat(m, &base(&TABLES))
         .entries
@@ -915,34 +939,44 @@ fn rebuild_indexes(m: &mut Items, timing: IndexTiming) -> BTreeMap<u32, Vec<Inde
         let Some(t) = key_number(id) else {
             continue;
         };
+        let fc = read_fc(m, &t);
+        let fields = rebuilt_fields(m, &t);
         if timing == IndexTiming::Later {
+            // First what no field's definition covers.
             crate::tables::remove_under(m, &[t.clone(), vec![crate::index::INDEXES]]);
+            for f in fields {
+                let _ = drop_index(m, &t, u32::from(f));
+            }
             continue;
         }
-        let fc = read_fc(m, &t);
         let mut lines = Vec::new();
-        for f in indexed_fields(m, &t) {
+        for f in fields {
             let field = fc.fields.get(&u32::from(f));
-            let lang = if key_type(m, &t, f).is_some() {
+            let name = field.map(|x| x.name.clone()).unwrap_or_default();
+            let keyed = key_type(m, &t, f).is_some();
+            let lang = if keyed {
                 Some(Lang::Unicode)
             } else {
                 field.and_then(|x| x.options().index_lang().lang())
             };
-            let (Some(lang), Ok(node)) = (lang, field_node(&t, f)) else {
+            let Ok(node) = field_node(&t, f) else {
                 continue;
             };
-            let (Ok(old), Ok(mut new)) = (read_from(m, &node), rebuild(m, &t, f, lang)) else {
+            let Some(Ok(mut new)) = lang.map(|l| rebuild(m, &t, f, l)) else {
+                let _ = drop_index(m, &t, u32::from(f));
+                lines.push((name, None));
                 continue;
             };
             keep_subs(&mut new, &flagged_subs(m, &t, u32::from(f)));
-            let (a, b) = (pairs(&old), pairs(&new));
-            let diff = a.symmetric_difference(&b).count();
-            write_to(m, &node, &new, key_type(m, &t, f).is_some());
-            lines.push((
-                field.map(|x| x.name.clone()).unwrap_or_default(),
-                new.len(),
-                diff,
-            ));
+            // Only for the log: one that cannot be read counts as empty,
+            // and nothing of it is kept.
+            let old = read_from(m, &node).unwrap_or_else(|_| {
+                crate::tables::remove_under(m, &node);
+                Index::new()
+            });
+            let diff = pairs(&old).symmetric_difference(&pairs(&new)).count();
+            write_to(m, &node, &new, keyed);
+            lines.push((name, Some((new.len(), diff))));
         }
         out.insert(id, lines);
     }
@@ -1019,13 +1053,17 @@ fn log_catalogues(
     }
     if opts.indexes && opts.index_timing == IndexTiming::Now {
         for (id, _) in &tables {
-            for (name, n, d) in indexes.get(id).into_iter().flatten() {
-                info(
-                    lines,
-                    format!(
+            for (name, made) in indexes.get(id).into_iter().flatten() {
+                let line = match made {
+                    Some((n, d)) => format!(
                         "Index de valeurs reconstitué pour la rubrique '{name}' ; {n} élément(s) existe(nt) désormais et la différence par rapport à l'ancien index est {d}"
                     ),
-                );
+                    // 🔸 our wording.
+                    None => format!(
+                        "Index supprimé pour la rubrique '{name}' ; il sera reconstitué en fonction des besoins"
+                    ),
+                };
+                info(lines, line);
             }
         }
     } else if !opts.indexes {
@@ -1150,14 +1188,24 @@ fn compact(file: &[u8], m: Items) -> Option<Vec<u8>> {
     build_items(h, &items, Layout::default()).ok()
 }
 
+/// [`recover_to`] the default [`output_name`].
+pub fn recover(source: &str, file: &[u8], opts: &Options) -> Result<(Vec<u8>, Report), Error> {
+    recover_to(source, &output_name(source), file, opts)
+}
+
 /// *Récupérer…* of `file`, named `source` (the log's NomFichier), with
-/// `opts` (§2.3, §2.4). The output is named [`output_name`]. The source
+/// `opts` (§2.3, §2.4), for a file that will be named `out_name`, as the
+/// log's last line and the failure alert say (§2.4, §2.5). The source
 /// is never changed. Errors: 808 when the index names a missing page (no
 /// file), 807 when an as-is copy meets a damaged page (the source is
 /// then locked, see [`Locks`]), 300 when the logical copy cannot read the
 /// tree (after 20404).
-pub fn recover(source: &str, file: &[u8], opts: &Options) -> Result<(Vec<u8>, Report), Error> {
-    let out_name = output_name(source);
+pub fn recover_to(
+    source: &str,
+    out_name: &str,
+    file: &[u8],
+    opts: &Options,
+) -> Result<(Vec<u8>, Report), Error> {
     let mut lines = Vec::new();
     info(
         &mut lines,
@@ -1273,12 +1321,13 @@ pub fn recover(source: &str, file: &[u8], opts: &Options) -> Result<(Vec<u8>, Re
     log_catalogues(&out, opts, &indexes, &mut lines);
     lines.extend(cache_lines);
     let mut report = Report {
-        output_name: out_name.clone(),
+        output_name: out_name.to_string(),
         options: *opts,
         pages,
         skipped,
         compacted,
         size: out.len(),
+        outcome: lines.len(),
         lines: Vec::new(),
     };
     if skipped.total() > 0 {

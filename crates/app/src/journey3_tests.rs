@@ -2493,7 +2493,7 @@ fn journey_save_copy_and_recover() {
     crate::value_lists_ui::OPEN_FILE.with(|p| *p.borrow_mut() = Some(dir.join("copy.fmp12")));
     assert!(j.menu(&["File", "Recover…"]), "File › Recover…");
     assert!(j.click(recover_ui::t("Choose…")), "Choose…: {}", j.dump());
-    assert!(j.click(recover_ui::t("Open")), "Open");
+    assert!(j.click(recover_ui::t("Select")), "Select");
     let at = j
         .box_after(recover_ui::t("Recovered file name:"))
         .expect("the recovered file's name");

@@ -20,6 +20,7 @@ use fmstore::stream::{
     EncodeError, Event, FileError, Instr, Key, SLICE_LEN, SliceHeader, StreamErrorKind, decode,
     decode_index, encode, encode_pages, reassemble, slice_key, slice_value,
 };
+use fmstore::tree::{Start, encode_entries};
 
 /// A §2.4 cell as the spec writes it.
 #[derive(Debug, Clone, Copy)]
@@ -525,7 +526,7 @@ fn pages_property() {
 
 /// A file whose leaves are filled with `encode_pages`, the first stream
 /// page in page 2 (lowest keys, STO-03b §2.2) and the others along the
-/// previous links; page 1 holds only the sentinel.
+/// previous links; page 1 names them all.
 fn file_with(ev: &[Event]) -> (Vec<u8>, usize) {
     let pages = ok(encode_pages(ev, DATA_LEN));
     let n = pages.len() as u32 + 2;
@@ -535,7 +536,16 @@ fn file_with(ev: &[Event]) -> (Vec<u8>, usize) {
         Ok(w) => w,
         Err(e) => panic!("{e:?}"),
     };
-    ok(w.write_page(1, &[0x1B, 0, 1, 0, 0, 0, 2]));
+    let mut index = vec![(Start::LOWEST, 2)];
+    for (p, data) in order.iter().rev().zip(&pages).skip(1) {
+        let mut items = ok(decode(data)).into_iter();
+        let first = items.find_map(|i| match i.event {
+            Event::Value { key, .. } => Some([i.path, vec![key]].concat()),
+            _ => None,
+        });
+        index.push((Start::Key(first.unwrap_or_default()), *p));
+    }
+    ok(w.write_page(1, &ok(encode_entries(&index))));
     for (p, data) in order.iter().rev().zip(&pages) {
         ok(w.write_page(*p, data));
     }

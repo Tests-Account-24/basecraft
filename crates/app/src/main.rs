@@ -939,7 +939,16 @@ impl App {
         }
         match fmp12::File::from_bytes(bytes) {
             Ok(f) => self.open_file(name, f),
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.not_opened(&name, &e),
+        }
+    }
+
+    /// Says why the file `name` (without its extension) is not opened: with
+    /// FileMaker's alert when it is damaged (STO-01 §2.3).
+    pub(crate) fn not_opened(&mut self, name: &str, e: &fmp12::Error) {
+        match e.alert(&format!("{name}.fmp12")) {
+            Some(a) => self.messages.push((String::new(), a)),
+            None => self.error = Some(e.to_string()),
         }
     }
 
@@ -949,7 +958,7 @@ impl App {
             Ok(db) => self.opened(name, db, file),
             // A protected file: the login dialog opens it (`security_ui.rs`).
             Err(fmp12::Error::LoginRequired) => self.ask_login(name, file),
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.not_opened(&name, &e),
         }
     }
 
