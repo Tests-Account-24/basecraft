@@ -1153,7 +1153,9 @@ fn fields_dialog(ctx: &egui::Context, db: &engine::Database, e: &mut Edit, activ
         let two = f.second.is_some();
         let r = at(o, [11.0, 406.0, 216.0, 15.0]);
         let label = t("Show values only from second field");
-        wpf::check_in(ui, r, label, true, &mut f.second_only, two);
+        let only = wpf::check_in(ui, r, label, true, &mut f.second_only, two);
+        // FileMaker sorts by the field it shows, unless told otherwise after.
+        f.sort_by_second |= only.clicked() && f.second_only;
         wpf::text(ui, o, 11.0, 429.0, t("Sort values using:"), INK);
         let r = at(o, [166.0, 428.0, 114.0, 16.0]);
         if wpf::radio_in(ui, r, t("First field"), !f.sort_by_second, first) {
@@ -1457,11 +1459,16 @@ mod tests {
             to,
             field: Some(ft),
             second: Some((to, Some(fnum))),
-            sort_by_second: true,
             ..Default::default()
         };
         h.ctx.data_mut(|m| m.insert_temp(dialog_id(), dlg));
         h.run_steps(2);
+        // Showing only the second field sorts by it.
+        for only in [true, false] {
+            click(&mut h, "Afficher uniq. les valeurs de la 2e rub.");
+            let f = dialog(&h).unwrap().edit.unwrap().choosing.unwrap();
+            assert_eq!((f.second_only, f.sort_by_second), (only, true));
+        }
         click(&mut h, "OK");
         h.get_by_label("“fnd::t” et “fnd::n”");
         click(&mut h, "OK");

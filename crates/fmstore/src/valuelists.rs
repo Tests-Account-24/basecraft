@@ -247,9 +247,11 @@ impl VlDef {
         Some(out)
     }
 
-    /// Grouped and ordered by the second field (bit `02`, or `04`).
+    /// Grouped and ordered by the second field (bit `02`). A list that shows
+    /// only that field (bit `04`) still follows the first one without it
+    /// (FileMaker Pro 26).
     pub fn by_second(&self) -> bool {
-        self.second_options & (BY_SECOND | SECOND_ONLY) != 0 && !self.second.is_none()
+        self.second_options & BY_SECOND != 0 && !self.second.is_none()
     }
 }
 

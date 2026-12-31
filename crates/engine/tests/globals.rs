@@ -132,6 +132,45 @@ fn second_field_labels() {
     assert_eq!((&*texts["1"], &*texts["2"]), ("1 Rome", "2 Oslo"));
 }
 
+/// SCH-06: a list is in the order it is sorted by, whether it shows both
+/// fields or only the second one (FileMaker Pro 26.0.1).
+#[test]
+fn a_list_of_the_second_field_keeps_its_order() {
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Sizes").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let (t, to) = (db.tables[0].id, db.occurrences[0].id);
+    let [code, label] = ["Code", "Label"].map(|n| {
+        let f = FieldSpec::new(n, DataType::Text);
+        db.add_field(&mut file, t, &f).unwrap()
+    });
+    for (c, l) in [("1", "small"), ("2", "medium"), ("3", "large")] {
+        let r = db.new_record(t).unwrap();
+        db.set_values(t, r, &[(code, c.into()), (label, l.into())]);
+    }
+    for (second_only, sort_by_second, items) in [
+        (false, false, ["1", "2", "3"]),
+        (false, true, ["3", "2", "1"]),
+        (true, false, ["1", "2", "3"]),
+        (true, true, ["3", "2", "1"]),
+    ] {
+        let source = fmp12::valuelists::Source::Field {
+            to,
+            field: code,
+            second: Some((to, label)),
+            second_only,
+            sort_by_second,
+            related_from: None,
+            resort: None,
+        };
+        let name = format!("{second_only} {sort_by_second}");
+        let id = db.add_value_list(&mut file, &name, &source).unwrap();
+        assert_eq!(db.value_list_values(id), items, "{name}");
+        let formula = format!("ValueListItems ( Get ( FileName ) ; \"{name}\" )");
+        let got = db.eval_source(&formula, t, to, Some(0)).to_text();
+        assert_eq!(got, items.join("\r"), "{name}");
+    }
+}
+
 /// An unstored `Count ( Related::field )` with « do not evaluate if all
 /// referenced fields are empty »: the related field is read from the
 /// calculation's occurrence, so related records give a count, none give
