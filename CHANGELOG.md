@@ -53,6 +53,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - On a Mac, menus and dialogs use Helvetica Neue, easier to read. Thank you to [@rhaksw](https://github.com/rhaksw) (#108).
 - Keystroke triggers: the up arrow gives code 29 and the right arrow 30, as in FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#113).
 - On a Mac, the keypad's Enter saves the record, and "Go to next object using: Enter" works. Thank you to [@rhaksw](https://github.com/rhaksw) (#114).
+- Layout mode: popovers are closed, and a double-click on their button opens one. They no longer cover the layout. Thank you to [@GuenterBorg](https://github.com/GuenterBorg) (#2).
 - Replace Field Contents refuses an empty or wrong formula and changes nothing. Replace in Find/Replace acts only on the match still on screen.
 - Imported text files keep their accents when saved by Windows, also in Convert, in folder imports and with `basecraft-cli import`.
 - Excel import: text made of digits stays text in text and date fields. `.xlsm` files are read.

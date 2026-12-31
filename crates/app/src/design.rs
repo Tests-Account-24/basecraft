@@ -1074,6 +1074,10 @@ impl Designer {
             + 1;
         let p = crate::prefs::get();
         let view = crate::prefs::LAYOUT_VIEW.map(|k| p.flag(k));
+        // Issue 2: popovers are closed until their button is double-clicked.
+        let popovers = layout.objects.iter();
+        let popovers = popovers.filter(|o| o.kind == fmp12::layouts::kind::POPOVER);
+        let controls = controls_ui::Controls::hiding(popovers.map(|o| o.id).collect());
         Designer {
             index,
             saved: layout.clone(),
@@ -1133,7 +1137,7 @@ impl Designer {
             canvas_origin: Pos2::ZERO,
             extra: Default::default(),
             parts_ui: None,
-            controls: Default::default(),
+            controls,
         }
     }
 
@@ -1547,7 +1551,7 @@ impl Designer {
             .layout
             .objects
             .iter()
-            .filter(|o| o.parent.is_none())
+            .filter(|o| o.parent.is_none() && self.shown(&self.layout, o))
             .map(|o| o.id)
             .collect();
     }
@@ -4016,6 +4020,11 @@ impl Designer {
                     self.open_chart_setup(id, doc);
                 }
                 kind::BUTTON => self.open_button_setup(id, doc),
+                fmp12::layouts::kind::POPOVER_BUTTON => {
+                    if let Some(p) = o.popover {
+                        self.controls.hidden.remove(&p);
+                    }
+                }
                 kind::TAB_CONTROL => self.open_tab_setup(Some(id), Bounds::default()),
                 kind::TAB_PANEL => {
                     if let Some(c) = o.parent {

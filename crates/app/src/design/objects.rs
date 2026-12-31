@@ -1535,8 +1535,8 @@ impl Designer {
     }
 
     /// APP-09 v1.4 §2.10: whether `o` is a popover hidden in Layout mode,
-    /// or in one. 🔸 Kept while the layout is edited, not saved: a layout
-    /// opened shows its popovers.
+    /// or in one. Kept while the layout is edited, not saved: a layout
+    /// opened hides its popovers (issue 2).
     pub(super) fn in_hidden_popover(&self, l: &ly::Layout, o: &LayoutObject) -> bool {
         let hidden = &self.controls.hidden;
         !hidden.is_empty()
@@ -1571,7 +1571,8 @@ impl Designer {
     }
 
     /// §2.10 (B33): Format › Show Popover shows the popover of the button
-    /// (or the popover) selected; shown already, it stays so.
+    /// (or the popover) selected; shown already, it stays so. A double-click
+    /// on the button does too.
     pub fn show_popover(&mut self) {
         let of = |id: &u64| self.object(*id).and_then(|o| o.popover);
         let show: Vec<u64> = self

@@ -243,7 +243,7 @@ pub(crate) struct Controls {
     /// APP-09 v1.1 §2.5: the popover button whose « Configuration du
     /// bouton popover » is open.
     pub(crate) popover: Option<u64>,
-    /// APP-09 v1.4 §2.10: the popovers hidden by their ×.
+    /// APP-09 v1.4 §2.10: the popovers hidden, as at first or by their ×.
     pub(crate) hidden: std::collections::BTreeSet<u64>,
     /// The button bar whose « Configuration de la barre de boutons » is
     /// open, and the segment edited (from 0).
@@ -253,6 +253,16 @@ pub(crate) struct Controls {
     pub(crate) slide: Option<u64>,
     /// *Définir…* of a panel's calculation: (object, its dialog).
     panel_calc: Option<(u64, CalcEdit)>,
+}
+
+impl Controls {
+    /// With the popovers `hidden`.
+    pub(crate) fn hiding(hidden: std::collections::BTreeSet<u64>) -> Self {
+        Self {
+            hidden,
+            ..Default::default()
+        }
+    }
 }
 
 /// A tab label as its calculation: `"Un"`.
