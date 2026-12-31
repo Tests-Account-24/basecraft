@@ -3037,6 +3037,8 @@ impl Engine {
             (Pending::Alert, Answer::Continue) => {}
             (Pending::Alert, _) => {
                 run.alerts.clear();
+                // The user knows why it stops.
+                self.session.last_error = error::USER_CANCELED as u16;
                 Self::halt(run);
             }
             (Pending::Confirm, Answer::Cancel) => {

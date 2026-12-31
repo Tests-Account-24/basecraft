@@ -735,12 +735,12 @@ fn an_action_waits_for_the_revert_trigger() {
         assert!(!h.state_mut().quit());
         h.run_steps(2);
         h.get_by_label(tr("Don't Save")).click();
-        h.run_steps(3);
+        let quits = |h: &mut H| sent(h, ViewportId::ROOT).contains(&ViewportCommand::Close);
+        assert!(!quits(&mut h), "waits");
         assert!(h.state().active.is_some());
-        assert!(!h.state().leaving.quit, "waits");
         h.get_by_label(answer).click();
-        h.run_steps(3);
-        assert!(h.state().active.is_none() && h.state().leaving.quit);
+        assert!(quits(&mut h), "goes on");
+        assert!(h.state().active.is_none());
         assert_eq!(global(&h, "$$r"), "1");
     }
 }
@@ -801,6 +801,21 @@ fn cancel_in_a_step_alert() {
     assert_eq!(global(&h, "$$after"), "");
 }
 
+/// New Window from Find mode: the window left keeps its request.
+#[test]
+fn a_window_left_in_find_mode_keeps_its_request() {
+    let mut app = shop_app();
+    app.start_find();
+    app.request.insert(7, "abc".into());
+    let was = app.win.id;
+    app.new_window();
+    assert_eq!(app.request[&7], "abc", "copied");
+    app.request.clear();
+    app.select_id(was);
+    assert_eq!(app.mode(), Mode::Find);
+    assert_eq!(app.request[&7], "abc");
+}
+
 /// Any order of new, closed, hidden, shown, renamed and selected windows,
 /// by the user or by scripts: each window keeps its own state.
 #[test]
@@ -847,6 +862,10 @@ fn windows_at_random() {
             // Its page is marked once, as it opens.
             let front = h.state().win.id;
             marks.retain(|id, _| was.contains(id) && ids.contains(id));
+            // A script's window change does not bring the front panels back.
+            if what == 8 {
+                marks.remove(&front);
+            }
             marks.entry(front).or_insert_with(|| {
                 mark += 1;
                 h.state_mut().tabs.insert(9999, mark);
@@ -885,7 +904,6 @@ fn left_at(path: &std::path::Path) -> f64 {
 /// question about the layout comes; Cancel keeps all, Save writes it.
 #[test]
 fn the_close_box_of_a_window_behind_asks_about_its_layout() {
-    use egui::ViewportEvent;
     // As an OS window of its own, and as the application's first one,
     // whose close box quits.
     for first_os_window in [false, true] {
@@ -908,8 +926,7 @@ fn the_close_box_of_a_window_behind_asks_about_its_layout() {
         assert_ne!(h.state().win.id, first, "behind");
         for answer in ["Cancel", "Save"] {
             if first_os_window {
-                let root = h.input_mut().viewports.entry(ViewportId::ROOT);
-                root.or_default().events.push(ViewportEvent::Close);
+                assert!(!h.state_mut().quit());
             } else {
                 h.state_mut().wins.close = Some(first);
             }
@@ -967,26 +984,31 @@ fn windows_of_one_name_share_no_layout_change() {
 }
 
 /// What the user typed during a pause is written when the script then
-/// closes the last window.
+/// closes the last window; a value refused keeps the file open, with its
+/// alert.
 #[test]
 fn typed_during_a_pause_then_closed() {
-    let (app, path) = on_disk("paused");
-    let mut h = harness_for(app);
-    let d = h.state().doc.as_ref().unwrap();
-    let l = d.layouts.iter().position(|l| l.name == "Invoices").unwrap();
-    h.state_mut().layout = l;
-    h.run_steps(3);
-    let mut pause = Step::new(id::PAUSE_RESUME);
-    pause.params = StepParams::Pause(None);
-    run(&mut h, vec![pause, Step::new(id::CLOSE_WINDOW)]);
-    assert!(h.state().active.is_some());
-    crate::ui_tests::retype(&mut h, 2, "XS");
-    h.run_steps(2);
-    h.state_mut().answer(script::Answer::Continue, 0.0);
-    h.run_steps(4);
-    assert!(h.state().doc.is_none());
-    assert_eq!(size_at(&path), "XS");
-    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    for (typed, closes) in [("S", true), ("XS", false)] {
+        let (mut app, path) = on_disk("paused");
+        let d = app.doc.as_ref().unwrap();
+        app.layout = d.layouts.iter().position(|l| l.name == "Invoices").unwrap();
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        let mut pause = Step::new(id::PAUSE_RESUME);
+        pause.params = StepParams::Pause(None);
+        run(&mut h, vec![pause, Step::new(id::CLOSE_WINDOW)]);
+        assert!(h.state().active.is_some());
+        crate::ui_tests::retype(&mut h, 2, typed);
+        h.run_steps(2);
+        h.state_mut().answer(script::Answer::Continue, 0.0);
+        h.run_steps(4);
+        let a = h.state();
+        assert_eq!(a.doc.is_none(), closes);
+        assert_eq!((a.alert.is_some(), a.ask_close), (!closes, false));
+        assert_eq!(size_at(&path), if closes { "S" } else { "M" });
+        drop(h);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
 }
 
 /// Don't Save while a script is paused: the action goes on at once, not

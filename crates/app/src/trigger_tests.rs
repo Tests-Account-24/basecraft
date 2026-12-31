@@ -177,10 +177,10 @@ fn back_in_browse_mode_loads_the_record() {
     script(&mut app, 90, "log", "$$log & \"M\"", None);
     script(&mut app, 91, "log", "$$log & \"R\"", None);
     let l = app.doc.as_ref().unwrap().layouts[app.layout].id;
-    let both = vec![
-        trigger(event::MODE_ENTER, 90),
-        trigger(event::RECORD_LOAD, 91),
-    ];
+    // OnModeEnter runs in Find mode too, by default.
+    let mut enter = trigger(event::MODE_ENTER, 90);
+    enter.modes |= fmp12::triggers::mode::FIND;
+    let both = vec![enter, trigger(event::RECORD_LOAD, 91)];
     app.doc.as_mut().unwrap().triggers.layouts.insert(l, both);
     let mut h = harness_for(app);
     h.run_steps(3);

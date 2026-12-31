@@ -580,16 +580,29 @@ impl App {
         }
     }
 
-    /// The front window's sorts stay with it when a script's New Window
-    /// (a copy of it) takes its place.
-    pub(crate) fn leave_sorts(&mut self) {
-        let mut open = self.engine.iter().flat_map(|e| &e.windows);
-        if !open.any(|w| w.id == self.win.id) {
-            return;
+    /// The front window's requests, front panels and sorts stay with it when
+    /// a script's New Window (a copy of it) takes its place.
+    pub(crate) fn leave_front(&mut self) {
+        if self.bg_at(self.win.id).is_some() {
+            let x = self.copied_extras();
+            self.wins.extras.insert(self.win.id, x);
         }
-        let x = self.wins.extras.entry(self.win.id).or_default();
-        x.last_sort.clone_from(&self.last_sort);
-        x.kept_sorts.clone_from(&self.kept_sorts);
+    }
+
+    /// What a copy of the front window starts with: not its Layout mode.
+    fn copied_extras(&self) -> Extras {
+        Extras {
+            request: self.request.clone(),
+            omit: self.omit,
+            requests: self.requests.clone(),
+            req: self.req,
+            req_was: self.req_was.clone(),
+            tabs: self.tabs.clone(),
+            page: self.page,
+            last_sort: self.last_sort.clone(),
+            kept_sorts: self.kept_sorts.clone(),
+            ..Extras::default()
+        }
     }
 
     fn swap_extras(&mut self, x: &mut Extras) {
@@ -727,17 +740,8 @@ impl App {
         w.style = 0;
         w.parent = Some(front.id);
         e.windows.push(front.clone());
-        let mut x = Extras::default();
+        let mut x = self.copied_extras();
         self.swap_extras(&mut x);
-        self.request.clone_from(&x.request);
-        self.omit = x.omit;
-        self.requests.clone_from(&x.requests);
-        self.req = x.req;
-        self.req_was.clone_from(&x.req_was);
-        self.tabs.clone_from(&x.tabs);
-        self.page = x.page;
-        self.last_sort.clone_from(&x.last_sort);
-        self.kept_sorts.clone_from(&x.kept_sorts);
         self.designer = Some(fresh);
         self.wins.extras.insert(front.id, x);
         // APP-13 v1.2 §2.5: it opens maximised, as the first window.

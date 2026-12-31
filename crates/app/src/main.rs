@@ -1823,9 +1823,9 @@ impl App {
             Some((p.to, t.id, p.record, p.portal))
         });
         self.engine = Some(engine);
-        // New Window: the window left behind keeps its sorts.
+        // New Window: the window left behind keeps its state.
         if window.id != self.win.id {
-            self.leave_sorts();
+            self.leave_front();
         }
         self.view = window.view;
         (self.page, self.pages) = (window.page, window.pages);
