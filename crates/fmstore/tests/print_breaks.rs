@@ -5,8 +5,8 @@
 use fmfind::sort::{FoundSet, Order, SortKey, SortSpec, SortState};
 use fmfind::{FieldType, Language, MemTable};
 use fmstore::layouts::{
-    PART_PAGE_BREAK_AFTER as AFTER, PART_PAGE_BREAK_BEFORE as BEFORE,
-    PART_RESTART_PAGE_NUMBERS as RESTART,
+    PART_ALLOW_BREAK as MAY_BREAK, PART_PAGE_BREAK_AFTER as AFTER,
+    PART_PAGE_BREAK_BEFORE as BEFORE, PART_RESTART_PAGE_NUMBERS as RESTART,
 };
 use fmstore::paginate::{Page, PageSetup, PartKind, Placed, PlacedPart, ReportPart, paginate};
 
@@ -55,6 +55,11 @@ fn below(field: &str, height: f64, options: u64, every: u64) -> ReportPart {
 /// The pages of a report with `parts` between a header and a footer of 40
 /// points, on paper with 720 points between its margins.
 fn pages(parts: &[ReportPart]) -> Vec<Page> {
+    in_columns(parts, 1, false)
+}
+
+/// The same, printed in `columns`, `down` each first or across.
+fn in_columns(parts: &[ReportPart], columns: usize, down: bool) -> Vec<Page> {
     let mut mt = MemTable::new(fmlocale::fr_fr());
     mt.add_field("Kind", FieldType::Text, Language::French);
     mt.add_field("Bed", FieldType::Text, Language::French);
@@ -71,16 +76,18 @@ fn pages(parts: &[ReportPart]) -> Vec<Page> {
     let setup = PageSetup {
         height: 720.0,
         margin: 0.0,
+        columns,
+        down,
         ..PageSetup::default()
     };
     paginate(&all, &mt, &found, &setup)
 }
 
-/// What each page holds, in order: records, `+` and `-` before the group
-/// whose sub-summary stands above or below its records, `+all` and `-all`
-/// for the grand summaries.
-fn printed(parts: &[ReportPart]) -> Vec<String> {
-    let word = |p: &PlacedPart| match &p.placed {
+/// What a part shows: a record, `+` or `-` before the group whose sub-summary
+/// stands above or below its records, `+all` or `-all` for a grand summary;
+/// `None` for a header or footer.
+fn word(p: &PlacedPart) -> Option<String> {
+    match &p.placed {
         Placed::Body(r) => Some(PLANTS[*r as usize - 1].2.to_string()),
         Placed::SubSummary {
             field,
@@ -94,7 +101,11 @@ fn printed(parts: &[ReportPart]) -> Vec<String> {
         Placed::LeadingGrandSummary => Some("+all".into()),
         Placed::GrandSummary => Some("-all".into()),
         _ => None,
-    };
+    }
+}
+
+/// What each page holds, in order.
+fn printed(parts: &[ReportPart]) -> Vec<String> {
     let page = |p: &Page| {
         p.parts
             .iter()
@@ -103,6 +114,32 @@ fn printed(parts: &[ReportPart]) -> Vec<String> {
             .join(" ")
     };
     pages(parts).iter().map(page).collect()
+}
+
+/// What each page holds in two columns filled down first, `|` between them.
+fn down(parts: &[ReportPart]) -> Vec<String> {
+    let page = |p: &Page| {
+        let column = |c| {
+            let here = p.parts.iter().filter(|x| x.column == c);
+            here.filter_map(word).collect::<Vec<_>>().join(" ")
+        };
+        format!("{} | {}", column(0), column(1))
+    };
+    in_columns(parts, 2, true).iter().map(page).collect()
+}
+
+/// What each page holds in two columns filled across first: each part's
+/// column and top.
+fn across(parts: &[ReportPart]) -> Vec<String> {
+    let place = |x: &PlacedPart| Some(format!("{} {}:{}", word(x)?, x.column, x.y));
+    let page = |p: &Page| {
+        p.parts
+            .iter()
+            .filter_map(place)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    in_columns(parts, 2, false).iter().map(page).collect()
 }
 
 /// "Page break before each occurrence" starts a page for a part of any kind,
@@ -230,4 +267,73 @@ fn page_numbers_restart() {
     );
     let total = part(PartKind::GrandSummary, 40.0, BEFORE | RESTART, 0);
     assert_eq!(numbers(&[body, total]), [1, 2, 3, 4, 1]);
+}
+
+/// Down first, the sub-summaries and grand summaries stay in the columns with
+/// the records; a page break goes to the next column.
+#[test]
+fn columns_down_first() {
+    let body = |height, options, every| part(PartKind::Body, height, options, every);
+    let grand = |kind, height, options| part(kind, height, options, 1);
+    assert_eq!(
+        down(&[
+            grand(PartKind::LeadingGrandSummary, 60.0, 0),
+            body(60.0, 0, 0),
+            grand(PartKind::GrandSummary, 40.0, 0),
+        ]),
+        ["+all f1 f2 f3 f4 f5 m1 m2 m3 r1 | r2 r3 r4 -all"]
+    );
+    assert_eq!(
+        down(&[body(60.0, 0, 0), below("Kind", 40.0, 0, 0)]),
+        ["f1 f2 f3 f4 f5 -Fern m1 m2 m3 -Moss r1 | r2 r3 r4 -Reed"]
+    );
+    assert_eq!(
+        down(&[above("Kind", 40.0, BEFORE, 0), body(60.0, 0, 0)]),
+        [
+            "+Fern f1 f2 f3 f4 f5 | +Moss m1 m2 m3",
+            "+Reed r1 r2 r3 r4 | "
+        ]
+    );
+    assert_eq!(
+        down(&[body(60.0, AFTER, 3)]),
+        ["f1 f2 f3 | f4 f5 m1", "m2 m3 r1 | r2 r3 r4"]
+    );
+    assert_eq!(down(&[body(60.0, BEFORE, 0)])[..2], ["f1 | f2", "f3 | f4"]);
+    assert_eq!(
+        down(&[
+            grand(PartKind::LeadingGrandSummary, 60.0, AFTER),
+            body(60.0, 0, 0),
+            grand(PartKind::GrandSummary, 40.0, BEFORE),
+        ]),
+        ["+all | f1 f2 f3 f4 f5 m1 m2 m3 r1 r2", "r3 r4 | -all"]
+    );
+    // A record that may break isn't cut at the end of a column.
+    assert_eq!(
+        down(&[body(250.0, MAY_BREAK, 0)])[..2],
+        ["f1 f2 | f3 f4", "f5 m1 | m2 m3"]
+    );
+}
+
+/// Across first, the summaries keep the page's width. A record that breaks
+/// before each occurrence shares its page with the one beside it, and one that
+/// may break is cut in the first column, with nothing beside it.
+#[test]
+fn columns_across_first() {
+    let body = |height, options| part(PartKind::Body, height, options, 0);
+    assert_eq!(
+        across(&[above("Kind", 40.0, 0, 0), body(60.0, BEFORE)])[..4],
+        [
+            "+Fern 0:40",
+            "f1 0:40, f2 1:40",
+            "f3 0:40, f4 1:40",
+            "f5 0:40, +Moss 0:100"
+        ]
+    );
+    assert_eq!(
+        across(&[body(200.0, MAY_BREAK)])[..2],
+        [
+            "f1 0:40, f2 1:40, f3 0:240, f4 1:240, f5 0:440, m1 1:440, m2 0:640",
+            "m2 0:40, m3 0:200, r1 1:200, r2 0:400, r3 1:400, r4 0:600"
+        ]
+    );
 }
