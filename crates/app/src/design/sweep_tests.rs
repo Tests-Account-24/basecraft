@@ -415,6 +415,34 @@ pub(super) fn reopened(app: &mut App) -> App {
     back
 }
 
+/// docs/SLIDING.md: the part that holds an object with “Also resize
+/// enclosing part” says so in the file, and no longer once it holds none.
+#[test]
+fn part_says_that_an_object_resizes_it() {
+    use fmp12::layouts::{RESIZE_PART, SLIDE_UP, part};
+    let marked = |app: &App| -> Vec<u64> {
+        let parts = &app.designer.as_ref().unwrap().layout.parts;
+        let marked = |p: &&Part| p.options & fmstore::layouts::PART_RESIZED != 0;
+        parts.iter().filter(marked).map(|p| p.kind).collect()
+    };
+    let mut app = layout_app();
+    let l = &app.designer.as_ref().unwrap().layout;
+    let body = l.parts.iter().find(|p| p.kind == part::BODY).unwrap();
+    let inside = |o: &&LayoutObject| o.bounds.top >= body.top && o.parent.is_none();
+    let id = l.objects.iter().find(inside).unwrap().id;
+    for (options, parts) in [
+        (0, vec![]),
+        (RESIZE_PART, vec![]),
+        (SLIDE_UP | RESIZE_PART, vec![part::BODY]),
+        (SLIDE_UP, vec![]),
+    ] {
+        let o = app.designer.as_mut().unwrap().object_mut(id).unwrap();
+        o.options = o.options & !(SLIDE_UP | RESIZE_PART) | options;
+        app = reopened(&mut app);
+        assert_eq!(marked(&app), parts, "{options:#x}");
+    }
+}
+
 pub(super) fn look_of(app: &App, id: u64) -> look::Look {
     let ds = app.designer.as_ref().unwrap();
     let themes = &app.doc.as_ref().unwrap().db.themes;

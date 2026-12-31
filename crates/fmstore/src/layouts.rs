@@ -298,19 +298,28 @@ pub fn flags_from_xml(xml: u64) -> u64 {
 /// vers la gauche » bits.
 pub const OBJ_HIDE_WHEN_PRINTING: u64 = 0x0000_0200;
 pub const OBJ_SLIDE_LEFT: u64 = 0x0000_0020;
+/// The other options of an object that slides on paper: up, with the part's
+/// lower edge, and past the objects right above it only.
+pub const OBJ_SLIDE_UP: u64 = 0x0000_0010;
+pub const OBJ_RESIZE_PART: u64 = 0x0000_0040;
+pub const OBJ_SLIDE_DIRECTLY_ABOVE: u64 = 0x0000_8000;
 /// LAY-06 v1.6 §2.5: field 51 of a field object, its label's id.
 pub const OBJ_LABEL_KEY: u8 = 51;
 /// PRN-01 v1.2 §2.5 / v1.3 §2.6: a part's field 2 bits: « Saut de page
 /// avant chaque occurrence » (1), « Saut de page après *n* occurrence(s) »
 /// (2, *n* in field 3), « N° de page initial après chaque occurrence »
 /// (4), « Autoriser le chevauchement sur deux pages » (64) and « Ne pas
-/// placer le reste sur la page suivante » (256, stored with 64). The
-/// other bits are kept as read (🔸 the body's 128 and 1024).
+/// placer le reste sur la page suivante » (256, stored with 64), and
+/// [`PART_RESIZED`]. The other bits are kept as read (🔸 the body's 1024).
 pub const PART_PAGE_BREAK_BEFORE: u64 = 1;
 pub const PART_PAGE_BREAK_AFTER: u64 = 2;
 pub const PART_RESTART_PAGE_NUMBERS: u64 = 4;
 pub const PART_ALLOW_BREAK: u64 = 64;
 pub const PART_DISCARD_REMAINDER: u64 = 256;
+/// Set while an object of the part has « Also resize enclosing part »
+/// ([`OBJ_RESIZE_PART`]): FileMaker Pro 26 prints a part without it as tall
+/// as it is (docs/SLIDING.md).
+pub const PART_RESIZED: u64 = 128;
 /// LAY-06 §2.3: field 3 bits set with a hide condition (`8D`) and with
 /// conditional formatting (`8A`).
 pub const HAS_HIDE: u64 = 0x0000_0004;

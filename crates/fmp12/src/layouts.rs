@@ -1220,7 +1220,7 @@ pub fn paragraph_runs(b: &[u8]) -> Vec<(usize, u8)> {
 }
 
 /// The merge fields `<<…>>` of `text`, as byte ranges.
-fn merge_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+pub fn merge_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
     let mut fields = Vec::new();
     let mut from = 0;
     while let Some(a) = text[from..].find("<<") {
