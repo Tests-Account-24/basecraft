@@ -170,6 +170,16 @@ impl State {
     }
 }
 
+/// Whether the Enter key pressed is the keypad's. Only a Mac tells
+/// (`crate::mac`): elsewhere both are Return.
+pub(crate) fn keypad_enter() -> bool {
+    #[cfg(target_os = "macos")]
+    let keypad = crate::mac::keypad_enter();
+    #[cfg(not(target_os = "macos"))]
+    let keypad = false;
+    keypad
+}
+
 /// The Table view cell being edited.
 pub(crate) fn cell_id() -> egui::Id {
     egui::Id::NULL.with("bc_table_cell")
@@ -1134,6 +1144,51 @@ impl App {
         }
         let v = value_of(&d.db, t, lr, key);
         self.insert_text(ctx, f, &v);
+    }
+
+    /// Browse mode: the keypad's Enter leaves the field and commits the
+    /// record, as a click outside every field does. A field whose options
+    /// name *Enter* goes on to the next one
+    /// ([`crate::objects::tab_navigation`]), and an open list takes the key.
+    pub(crate) fn commit_key(&mut self, ctx: &egui::Context) {
+        use egui::{Event, Key};
+        if !keypad_enter()
+            || self.mode() != Mode::Browse
+            || self.active.is_some()
+            || crate::controls::drop_shown(ctx)
+        {
+            return;
+        }
+        let entered = |f: &Focus| f.record.is_some() && ctx.memory(|m| m.has_focus(f.id));
+        let Some(field) = last_focus(ctx).filter(entered) else {
+            return;
+        };
+        let goes_on = crate::edited_object(ctx).is_some_and(|(id, _)| {
+            let l = self.doc.as_ref().and_then(|d| d.layouts.get(self.layout));
+            let o = l.and_then(|l| l.objects.iter().find(|o| o.id == id));
+            o.is_some_and(|o| o.field_flags & fmp12::layouts::field_flags::FO_NEXT_ENTER != 0)
+        });
+        if goes_on {
+            return;
+        }
+        let enter = |e: &Event| {
+            matches!(e, Event::Key { key: Key::Enter, pressed: true, modifiers, .. }
+                if modifiers.is_none())
+        };
+        let text = |e: &Event| matches!(e, Event::Text(_) | Event::Paste(_) | Event::Ime(_));
+        let (pressed, typed) = ctx.input_mut(|i| {
+            let at = i.events.iter().position(enter);
+            (at.map(|n| i.events.remove(n)), i.events.iter().any(text))
+        });
+        let Some(pressed) = pressed else { return };
+        if typed {
+            // Text typed in this very frame goes into the field first.
+            self.edits.held = Some((self.win.id, vec![pressed]));
+            ctx.request_repaint();
+            return;
+        }
+        ctx.memory_mut(|m| m.surrender_focus(field.id));
+        self.commit();
     }
 
     /// Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) in or out of a field, taken before

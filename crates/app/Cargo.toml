@@ -59,7 +59,7 @@ clipboard-win = "5.4.3"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSCell", "NSEvent", "NSMenu", "NSMenuItem", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSScreen", "NSSpellChecker", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["block2", "NSApplication", "NSCell", "NSEvent", "NSMenu", "NSMenuItem", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSScreen", "NSSpellChecker", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["block2", "NSArray", "NSData", "NSGeometry", "NSNotification", "NSObject", "NSOperation", "NSRange", "NSString", "NSURL"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
