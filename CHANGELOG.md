@@ -6,6 +6,10 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-31
+
+This version is dedicated to [@rhaksw](https://github.com/rhaksw): most of what is new on a Mac and on paper is their work. Thank you.
+
 ### Added
 
 - On a Mac, an iPhone's photos (HEIC) and TIFF pictures show in containers, and then on every system. Thank you to [@rhaksw](https://github.com/rhaksw) (#118).
@@ -1418,7 +1422,8 @@ issue #1, among others:
   macOS and the web.
 - The builds are not code-signed.
 
-[Unreleased]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.5...main
+[Unreleased]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.6...main
+[0.1.6]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.2...v0.1.3
