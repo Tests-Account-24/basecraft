@@ -177,7 +177,8 @@ fn the_step_imports_a_folder() {
     s.arg = script::io::FOLDER;
     s.options &= !0x80;
     let bare = s.clone();
-    let path = format!("file:/{}/", dir.display().to_string().replace('\\', "/"));
+    let folder = dir.display().to_string().replace('\\', "/");
+    let path = format!("file:/{}/", folder.trim_start_matches('/'));
     let list = script::files::encode_path_list(&[path.as_str()]);
     s.raw_params.put(&[128], 130, list);
     s.raw_params
