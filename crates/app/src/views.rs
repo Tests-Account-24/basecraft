@@ -803,7 +803,8 @@ impl App {
                 });
             };
             // The title's words that fit on one line, in the middle.
-            let gap = (paper.parts[0].height - fmstore::pdf::LEADING * size) / 2.0;
+            let line = look::resolve(theme.as_deref(), &ObjectStyle::parse(&paper_style(&font)));
+            let gap = (paper.parts[0].height - crate::display::line_height(&line)) / 2.0;
             let room = |side, gap: f64| {
                 let gap = points(gap.max(0.0));
                 (theme::INNER_BORDER, prop::PADDING + side, gap)

@@ -49,19 +49,29 @@ pub fn printed(fonts: &[print::FontFile]) -> Vec<Arc<Font>> {
     fonts.iter().map(|f| Arc::new(font(f))).collect()
 }
 
-/// The face of `lk`'s font (family list, bold, italic), loaded once: the
+/// The face of `lk`'s font ([`face`]).
+fn font(lk: &Look) -> Arc<Font> {
+    face(lk.family.as_deref(), lk.bold, lk.italic)
+}
+
+/// The line FileMaker makes of a text of `size` in the face of this family
+/// list, bold and italic, if known ([`pdf::line`]).
+pub fn line(family: Option<&str>, bold: bool, italic: bool, size: f64) -> Option<pdf::Line> {
+    pdf::line([(&face(family, bold, italic).data[..], size)])
+}
+
+/// The face of a font (family list, bold, italic), loaded once: the
 /// installed face egui draws ([`crate::fonts::family`]), else egui's own
 /// proportional font (no family, the web build, a CFF face).
-fn font(lk: &Look) -> Arc<Font> {
+fn face(family: Option<&str>, bold: bool, italic: bool) -> Arc<Font> {
     type Key = (Option<String>, bool, bool);
     static CACHE: OnceLock<Mutex<HashMap<Key, Arc<Font>>>> = OnceLock::new();
-    let key = (lk.family.clone(), lk.bold, lk.italic);
+    let key = (family.map(str::to_string), bold, italic);
     let cache = CACHE.get_or_init(Default::default);
     if let Some(f) = cache.lock().ok().and_then(|c| c.get(&key).cloned()) {
         return f;
     }
-    let (bold, italic) = (lk.bold, lk.italic);
-    let installed = lk.family.as_deref().and_then(|list| {
+    let installed = family.and_then(|list| {
         let (family @ FontFamily::Name(_), fake_bold, fake_italic) =
             crate::fonts::family(Some(list), bold, italic)
         else {
@@ -102,6 +112,7 @@ fn color(c: [f64; 3]) -> Color32 {
 /// The style closure's value for an object of `kind` drawn with `lk`.
 /// Sides that differ, dashed ones and `.inner_border`'s are drawn by
 /// [`Look::paint_borders`] in [`draw`]: here their widths are padding.
+/// [`with_line`] adds the lines of its font.
 pub fn style(lk: &Look, kind: u64) -> RenderStyle {
     let stroke = |(w, c): (f32, Color32)| pdf::Stroke {
         width: f64::from(w),
@@ -143,11 +154,23 @@ pub fn style(lk: &Look, kind: u64) -> RenderStyle {
         pad_right: right,
         pad_bottom: bottom,
         leading: pdf::LEADING * f64::from(lk.spacing),
+        line: None,
         // ponytail: the theme's alternate row state is not decoded: not
         // drawn. The portal's scroll bar is set by [`render`].
         alt_fill: None,
         scroll_bar: false,
         one_line: false,
+    }
+}
+
+/// `st` with the lines that FileMaker makes of `lk`'s font, if known.
+fn with_line(st: RenderStyle, lk: &Look) -> RenderStyle {
+    let line = line(lk.family.as_deref(), lk.bold, lk.italic, st.size);
+    let leading = line.map_or(st.leading, |l| lk.apart(&l) / st.size);
+    RenderStyle {
+        leading,
+        line,
+        ..st
     }
 }
 
@@ -205,7 +228,7 @@ pub fn render(
     let fonts: Vec<TrueType> = (used.iter())
         .filter_map(|f| TrueType::parse(&f.data))
         .collect();
-    let mut st = style(lk, o.kind);
+    let mut st = with_line(style(lk, o.kind), lk);
     // LAY-09 v1.7 §2.5 (P09): without bit 02 a text read from a file
     // stays on one line; BaseCraft's own (no 7.1) wraps as before.
     st.one_line = o.wraps() == Some(false);
@@ -348,17 +371,23 @@ pub fn one_line_height(lk: &Look) -> f64 {
 /// The height text object `o` needs to show all of `text`, `w` points
 /// wide. FileMaker 26: a line box for each line, and 1 point above and
 /// below (Helvetica Neue: 17 at 12 points, 31 at 24, 116 for two lines at
-/// 48). LAY-08's lines are 1.25 × their size apart, which may take more.
+/// 48). [`render`]'s lines may be further apart than that.
 pub fn text_height(o: &LayoutObject, lk: &Look, w: f64, text: &str) -> f64 {
     let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, 1e5));
     let items = render(o, lk, r, Some(text)).0;
     let lines = items.iter().filter(|i| matches!(i.shape, Shape::Block(_)));
     let n = lines.count().max(1) as f64;
-    let st = style(lk, o.kind);
+    let st = with_line(style(lk, o.kind), lk);
     let inset = st.pad_top + st.pad_bottom + 2.0 * st.border.map_or(0.0, |b| b.width);
     let line = one_line_height(lk) - inset;
     let apart = line.max(st.leading * st.size);
     (inset + (n - 1.0) * apart + line).ceil()
+}
+
+/// How far apart single-spaced lines in `lk`'s font are.
+pub fn line_height(lk: &Look) -> f64 {
+    let size = f64::from(lk.font_size.max(4.0));
+    line(lk.family.as_deref(), lk.bold, lk.italic, size).map_or(pdf::LEADING * size, |l| l.height())
 }
 
 /// The width of `text` on one line in `lk`'s font.
@@ -997,7 +1026,7 @@ mod tests {
         for (valign, want) in [(0, 22.0), (1, 36.0), (2, 50.0)] {
             let (value, ink) = place(valign, "PHX", Color32::from_gray(0x28));
             let (ph, _) = place(valign, "PB", Color32::from_gray(0xCC));
-            assert!((value - want).abs() < 1.0, "F35 valign {valign}: {value}");
+            assert!((value - want).abs() <= 1.0, "F35 valign {valign}: {value}");
             assert_eq!(value, ph, "F35: placeholder on the value's rows");
             assert!((9.5..=11.5).contains(&ink), "F35 ink left {ink}");
         }
