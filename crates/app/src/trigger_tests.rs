@@ -169,6 +169,24 @@ fn object_keystroke_filters() {
     assert!(!after.contains('x') && after.contains('a') && after.contains('b'));
 }
 
+/// A keystroke trigger gets each arrow key's code as FileMaker's help on
+/// `Code` lists them.
+#[test]
+fn the_arrows_have_their_own_codes() {
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+    let mut app = shop_app();
+    let codes = "$$codes & Code ( Get ( TriggerKeystroke ) ) & \" \"";
+    script(&mut app, 90, "codes", codes, None);
+    on_layout(&mut app, trigger(event::LAYOUT_KEYSTROKE, 90));
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    for key in [ArrowLeft, ArrowUp, ArrowRight, ArrowDown] {
+        h.key_press(key);
+        h.run_steps(2);
+    }
+    assert_eq!(global(&h, "$$codes"), "28 29 30 31 ");
+}
+
 /// SCR-04 §2.2, G03: back in Browse mode from Find or Layout mode by hand,
 /// OnModeEnter then OnRecordLoad; not for a layout left to close the file.
 #[test]
