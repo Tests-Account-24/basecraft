@@ -3128,6 +3128,7 @@ fn file_of(h: &Harness<'_, App>) -> Vec<u8> {
 #[test]
 fn lay04_save_to_current_style() {
     use egui::Color32 as C;
+    use fmp12::layouts::setup;
     use fmstore::themes as th;
     let fill = |c| override_style((1, 1), fmstore::layouts::PROP_FILL, c);
     let (red, blue) = (fill([1.0, 0.0, 0.0, 1.0]), fill([0.0, 0.0, 1.0, 1.0]));
@@ -3184,10 +3185,16 @@ fn lay04_save_to_current_style() {
     assert_eq!(first.unwrap().style_raw, own, "only 613 left");
     assert_eq!(cat(&out), before);
     assert!(stored_layout(&out, other).styles_raw.is_empty());
-    // T32: reopened, in Browse and Preview mode, then Layout mode.
+    // T32: reopened, in Browse and Preview mode, then Layout mode. (With
+    // « Delineate fields on current record only » off, or Preview shows no
+    // field's fill.)
     let mut app = App::default();
     app.open("Shop".into(), out);
-    let d = app.doc.as_ref().unwrap();
+    let d = app.doc.as_mut().unwrap();
+    let both = d.layouts.iter_mut().chain(d.db.layouts.iter_mut());
+    for l in both.filter(|l| l.id == lid) {
+        l.options = setup::USUAL & !setup::DELINEATE;
+    }
     app.layout = d.layouts.iter().position(|l| l.id == lid).unwrap();
     let mut h = harness_for(app);
     h.run_steps(3);

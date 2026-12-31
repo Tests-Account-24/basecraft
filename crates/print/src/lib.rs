@@ -611,7 +611,17 @@ impl Ctx<'_> {
                     lk.borders = [(0.0, [0.0; 4]); 4];
                     lk.borders[2] = BLANK_LINE;
                 }
-                Appearance::AsFormatted | Appearance::Placeholder => return lk,
+                Appearance::AsFormatted | Appearance::Placeholder => {
+                    if self.unboxes() {
+                        // A condition's fill is not the field's own.
+                        let own = || resolve(self.theme, &ObjectStyle::parse(&o.style_raw));
+                        lk.background = lk
+                            .background
+                            .filter(|c| style != o.style_raw && own().background != Some(*c));
+                        lk.unboxed = true;
+                    }
+                    return lk;
+                }
             }
             lk.radii = [0.0; 4];
             lk.inner_borders = [(0.0, [0.0; 4]); 4];
@@ -620,6 +630,14 @@ impl Ctx<'_> {
             lk.fx.shadows = [None; 2];
         }
         lk
+    }
+
+    /// Whether fields print without their own fill and border: "Delineate
+    /// fields on current row only" shows them on the screen alone (measured
+    /// in FileMaker Pro 26.0.1). A table has cells of its own.
+    fn unboxes(&self) -> bool {
+        let on = self.layout.setup() & fmp12::layouts::setup::DELINEATE != 0;
+        on && !self.print.blank && self.print.table.is_none()
     }
 
     /// LAY-02 §2.3: the repetitions object `o` shows, from 8.2.3's, as many
@@ -1828,6 +1846,18 @@ fn align(a: u8) -> Align {
 /// (inside the bounds, LAY-08 §2.6). An oval has one border, the first
 /// side drawn.
 fn paint_shape(out: &mut Out, lk: &Look, r: Rect, oval: bool) {
+    if lk.unboxed {
+        if lk.background.is_some() {
+            let [t, ri, b, le] = lk.insets().map(f64::from);
+            let fill = Look {
+                background: lk.background,
+                ..Look::default()
+            };
+            let inner = (r.0 + le, r.1 + t, r.2 - le - ri, r.3 - t - b);
+            paint_shape(out, &fill, inner, false);
+        }
+        return;
+    }
     let fx = &lk.fx;
     let shape = |(_, _, w, h): Rect, less: f32| raster::Shape {
         size: (w as f32, h as f32),

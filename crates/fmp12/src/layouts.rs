@@ -878,6 +878,14 @@ impl Layout {
         self.flags & (setup::FOLDER | setup::FOLDER_END) != 0
     }
 
+    /// The options FileMaker goes by: [`setup::USUAL`] when none is stored.
+    pub fn setup(&self) -> u64 {
+        match self.options {
+            0 => setup::USUAL,
+            stored => stored,
+        }
+    }
+
     /// Takes the Table view of `now`, the same layout as the file has it.
     pub fn take_table(&mut self, now: &Self) {
         self.table.clone_from(&now.table);
@@ -889,10 +897,7 @@ impl Layout {
     /// Table view's columns are in an order of their own from now on
     /// ([`setup::TABLE_ORDER`]).
     pub fn order_table(&mut self) {
-        if self.options == 0 {
-            self.options = setup::USUAL;
-        }
-        self.options |= setup::TABLE_ORDER;
+        self.options = self.setup() | setup::TABLE_ORDER;
     }
 
     /// A separator of the layout list: `-` without parts (LAY-01 §2.1).
