@@ -1,9 +1,13 @@
 //! Resolves FileMaker theme styles into what egui needs to paint an object.
 
+use std::sync::Arc;
+
+use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use fmp12::layouts::CharStyle;
 use fmp12::theme::{INNER_BORDER, NORMAL, ObjectStyle, PropsExt, SELF, TEXT, Theme, Value, prop};
+use fmstore::pdf::Line;
 
 /// The height of a single line, per point of size.
 const LEADING: f64 = 1.2;
@@ -46,6 +50,8 @@ pub struct Look {
     pub faces: u16,
     /// Line spacing, in lines ([`print::look::line_spacing`]).
     pub spacing: f32,
+    /// The same in points, where the style gives points.
+    pub pitch: Option<f32>,
     /// Font family list from the font catalog, e.g. "arial,sans-serif"
     /// (`None`: egui's font).
     pub family: Option<String>,
@@ -81,6 +87,7 @@ impl Default for Look {
             italic: false,
             faces: 0,
             spacing: 1.0,
+            pitch: None,
             family: None,
             fonts: Default::default(),
             icon_color: None,
@@ -235,6 +242,7 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
     l.faces = print::look::text_faces(&p, &text);
     l.fx.highlight = print::look::highlight(&p, &text).unwrap_or(print::look::YELLOW);
     l.spacing = print::look::line_spacing(&p, &text, font_size, LEADING);
+    l.pitch = print::look::line_pitch(&p, &text);
     l.family = text
         .enum_value(prop::FONT_FAMILY)
         .or_else(|| p.enum_value(prop::FONT_FAMILY))
@@ -354,6 +362,12 @@ impl Look {
             .align(egui::Align2([h, egui::Align::Center]))
     }
 
+    /// How far below `line` the next one is ([`print::look::Look::apart`]).
+    pub fn apart(&self, line: &Line) -> f64 {
+        let spaced = line.height() * f64::from(self.spacing);
+        self.pitch.map_or(spaced, f64::from)
+    }
+
     /// The text box: the bounds less the borders and the padding (LAY-08
     /// §2.6), as [`crate::display::text_box`].
     pub fn content_rect(&self, r: Rect) -> Rect {
@@ -388,7 +402,7 @@ impl Look {
 
     /// No face but bold and italic, single line spacing.
     fn simple(&self) -> bool {
-        self.faces == 0 && self.spacing == 1.0
+        self.faces == 0 && self.spacing == 1.0 && self.pitch.is_none()
     }
 
     /// [`Self::paint_text`] clipped to `clip`; with `wrap` broken between
@@ -406,6 +420,8 @@ impl Look {
             [egui::Align::Min, egui::Align::Center, egui::Align::Max][self.valign as usize],
         ]);
         let (_, fake_bold, fake_italic) = self.face();
+        let (family, size) = (self.family.as_deref(), f64::from(self.font_size.max(4.0)));
+        let line = crate::display::line(family, self.bold, self.italic, size);
         let mut job = egui::text::LayoutJob::simple(
             text.replace('\r', "\n"),
             self.font(),
@@ -416,7 +432,11 @@ impl Look {
             s.format.italics = fake_italic;
         }
         job.halign = anchor.x();
-        let galley = painter.layout_job(job);
+        let made: Vec<_> = line
+            .map(|l| (text.chars().count(), l))
+            .into_iter()
+            .collect();
+        let (galley, _) = self.placed(painter.layout_job(job), &made);
         let mut at = anchor.anchor_size(egui::pos2(x, y), galley.size());
         // Text of several lines that does not fit starts at the top (P09;
         // LAY-08 §2.3: the first line of a field shows).
@@ -507,10 +527,10 @@ impl Look {
                 .into_iter()
                 .map(|(p, c)| (p.to_string(), c))
                 .collect();
-            let (mut job, _) = lk.styled_job(&pieces);
+            let (mut job, _, made) = lk.styled_job(&pieces);
             job.halign = h;
             job.keep_trailing_whitespace = true;
-            ui.fonts_mut(|f| f.layout_job(job))
+            lk.placed(ui.fonts_mut(|f| f.layout_job(job)), &made).0
         }
     }
 
@@ -530,7 +550,9 @@ impl Look {
             return self.paint_text_in(painter, r, clip, &text, wrap);
         }
         let c = self.content_rect(r);
-        let jobs: Vec<(LayoutJob, LayoutJob, u8)> = fmp12::layouts::filled_lines(text, runs, f)
+        // How much higher the last line is than its spacing makes it.
+        let mut more = 0.0;
+        let galleys: Vec<_> = fmp12::layouts::filled_lines(text, runs, f)
             .iter()
             .map(|&(i, ref p)| {
                 // FileMaker: 1 left, 2 centre, 3 right, 4 full (drawn left).
@@ -540,7 +562,7 @@ impl Look {
                     3 => 2,
                     _ => 0,
                 };
-                let (mut job, mut bold) = self.styled_job(p);
+                let (mut job, mut bold, made) = self.styled_job(p);
                 if wrap {
                     let h = [egui::Align::Min, egui::Align::Center, egui::Align::Max];
                     for j in [&mut job, &mut bold] {
@@ -548,14 +570,13 @@ impl Look {
                         j.halign = h[align as usize];
                     }
                 }
-                (job, bold, align)
+                let (bold, _) = self.placed(painter.layout_job(bold), &made);
+                let galley;
+                (galley, more) = self.placed(painter.layout_job(job), &made);
+                (galley, bold, align)
             })
             .collect();
-        let galleys: Vec<_> = jobs
-            .into_iter()
-            .map(|(j, b, a)| (painter.layout_job(j), painter.layout_job(b), a))
-            .collect();
-        let height: f32 = galleys.iter().map(|g| g.0.size().y).sum();
+        let height = more + galleys.iter().map(|g| g.0.size().y).sum::<f32>();
         let rows: usize = galleys.iter().map(|g| g.0.rows.len()).sum();
         let mut y = match self.valign {
             0 => c.top(),
@@ -575,12 +596,50 @@ impl Look {
         }
     }
 
-    /// The layout job of one paragraph, and a copy where only its pieces
-    /// in a font without a bold face are visible.
-    fn styled_job(&self, pieces: &[(String, CharStyle)]) -> (LayoutJob, LayoutJob) {
+    /// `galley` with the lines FileMaker makes of it, where they are known:
+    /// `made` says of how many characters each is. A line is as far from the
+    /// next as [`Self::apart`] says, with its letters at the top of that room;
+    /// egui puts them in the middle. Also how much higher the last line is on
+    /// its own than its spacing makes it.
+    fn placed(
+        &self,
+        galley: Arc<egui::Galley>,
+        made: &[(usize, Line)],
+    ) -> (Arc<egui::Galley>, f32) {
+        let Some(&(_, last)) = made.last() else {
+            return (galley, 0.0);
+        };
+        let mut g = Arc::unwrap_or_clone(galley);
+        let mut lines = (made.iter()).flat_map(|&(n, line)| std::iter::repeat_n(line, n));
+        let pixels = g.pixels_per_point;
+        let (mut top, mut more) = (0.0, 0.0);
+        g.mesh_bounds = Rect::NOTHING;
+        for row in &mut g.rows {
+            let line = lines.by_ref().take(row.glyphs.len()).reduce(Line::with);
+            let end = row.ends_with_newline.then(|| lines.next()).flatten();
+            let line = line.or(end).unwrap_or(last);
+            let apart = self.apart(&line);
+            let tall = (row.glyphs.iter()).max_by(|a, b| a.font_ascent.total_cmp(&b.font_ascent));
+            let up = tall.map_or(0.0, |g| line.ascent as f32 - g.pos.y);
+            row.pos.y = (top as f32 + up).round_to_pixels(pixels);
+            g.mesh_bounds |= row.visuals.mesh_bounds.translate(row.pos.to_vec2());
+            top += apart;
+            more = (line.height() - apart).max(0.0);
+        }
+        g.rect.max.y = top as f32;
+        (Arc::new(g), more as f32)
+    }
+
+    /// The layout job of one paragraph, a copy where only its pieces in a
+    /// font without a bold face are visible, and what [`Self::placed`] wants.
+    fn styled_job(
+        &self,
+        pieces: &[(String, CharStyle)],
+    ) -> (LayoutJob, LayoutJob, Vec<(usize, Line)>) {
         use fmp12::layouts::face;
         let mut job = LayoutJob::default();
         let mut bold = LayoutJob::default();
+        let mut made = Vec::new();
         for (s, st) in pieces {
             let f = st.faces(
                 self.faces
@@ -592,9 +651,14 @@ impl Look {
                 .font
                 .and_then(|id| print::look::family(&self.fonts, id as i64))
                 .or_else(|| self.family.clone());
-            let (family, fake_bold, fake_italic) =
-                crate::fonts::family(family.as_deref(), on(face::BOLD), on(face::ITALIC));
             let size = st.size.map_or(self.font_size, f32::from).max(4.0);
+            let faces = (on(face::BOLD), on(face::ITALIC));
+            let known = crate::display::line(family.as_deref(), faces.0, faces.1, f64::from(size));
+            let pitch = known.map_or(size * LEADING as f32 * self.spacing, |l| {
+                self.apart(&l) as f32
+            });
+            let (family, fake_bold, fake_italic) =
+                crate::fonts::family(family.as_deref(), faces.0, faces.1);
             let color = st.color.map_or(self.color, |[r, g, b, a]| {
                 Color32::from_rgba_unmultiplied(r, g, b, a)
             });
@@ -623,7 +687,7 @@ impl Look {
                 } else {
                     Color32::TRANSPARENT
                 },
-                line_height: Some(size * LEADING as f32 * self.spacing),
+                line_height: Some(pitch),
                 ..Default::default()
             };
             // Small text on the row's top reads as superscript (egui
@@ -638,6 +702,7 @@ impl Look {
                 fmt.extra_letter_spacing = 2.0;
             }
             let s = print::look::cased(s, f);
+            made.extend(known.map(|line| (s.chars().count(), line)));
             job.append(&s, 0.0, fmt.clone());
             if !fake_bold {
                 fmt.color = Color32::TRANSPARENT;
@@ -649,7 +714,7 @@ impl Look {
         }
         job.wrap.max_width = f32::INFINITY;
         bold.wrap.max_width = f32::INFINITY;
-        (job, bold)
+        (job, bold, made)
     }
 }
 
@@ -954,9 +1019,9 @@ mod tests {
             ..Default::default()
         };
         // The text box begins 4 points below the top and ends 3 above the
-        // bottom; the lines are 15 points apart in the drawing list and 14.4
-        // in egui's.
-        for (high, lines) in [(21.0, 1), (24.0, 2), (35.0, 2), (38.0, 3), (60.0, 3)] {
+        // bottom; the lines are 13 points apart on a Mac, elsewhere 15 in the
+        // drawing list and 14.4 in egui's.
+        for (high, lines) in [(20.0, 1), (24.0, 2), (33.0, 2), (38.0, 3), (60.0, 3)] {
             let r = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(100.0, high));
             let cut = high - 3.0;
             let (items, _) = crate::display::render(&field, &lk, r, Some(text));
@@ -997,7 +1062,7 @@ mod tests {
             ..Default::default()
         };
         for (high, border, pad, lines, inside, cut) in [
-            (16.0, 0.0, None, 1, 1.0, 15.0),
+            (15.0, 0.0, None, 1, 1.0, 14.0),
             (20.0, 0.0, None, 2, 1.0, 19.0),
             (30.0, 0.0, None, 2, 1.0, 29.0),
             (28.0, 0.0, Some(2.0), 2, 3.0, 25.0),
@@ -1046,6 +1111,73 @@ mod tests {
                 assert!(lines == 1 || shown == vec![cut; lines], "{case}: {shown:?}");
             }
         }
+    }
+
+    /// Measured in Browse mode of FileMaker Pro 26.0.1 on a Mac: the letters
+    /// of a line stand at its top, and the room that spacing adds is below
+    /// them; the last line is at least as high as it is single-spaced; a line
+    /// of two sizes has the larger ascent, descent and gap.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_macs_lines_on_the_screen() {
+        let ctx = egui::Context::default();
+        // How far below the top of a box of 100 points each baseline is.
+        let baselines = |lk: &Look, value: &engine::Styled| {
+            let r = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(200.0, 100.0));
+            assert_eq!(lk.content_rect(r), r);
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                lk.paint_value(ui.painter(), r, value);
+            });
+            out.textures_delta.clear();
+            let mut found = Vec::new();
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape
+                    && t.galley.job.sections.iter().any(|x| x.format.color.a() > 0)
+                {
+                    found.extend(
+                        (t.galley.rows.iter()).map(|r| t.pos.y + r.pos.y + r.glyphs[0].pos.y),
+                    );
+                }
+            }
+            found
+        };
+        let line = |size| crate::display::line(None, false, false, size).unwrap();
+        let (up, high) = (line(12.0).ascent as f32, line(12.0).height() as f32);
+        let lk = Look {
+            padding: [0.0; 4],
+            valign: 0,
+            ..Look::default()
+        };
+        let three = engine::Styled::plain("one\rtwo\rthree");
+        for (spacing, pitch, valign) in [
+            (1.0, None, 0),
+            (2.0, None, 0),
+            (2.0, None, 1),
+            (2.0, None, 2),
+            (1.0, Some(6.0), 2),
+        ] {
+            let lk = Look {
+                spacing,
+                pitch,
+                valign,
+                ..lk.clone()
+            };
+            let apart = pitch.unwrap_or(spacing * high);
+            let free = 100.0 - 2.0 * apart - apart.max(high);
+            let first = up + free * f32::from(valign) / 2.0;
+            let want = [first, first + apart, first + 2.0 * apart];
+            assert_eq!(baselines(&lk, &three), want, "{spacing} {pitch:?} {valign}");
+        }
+        let mut mixed = engine::Styled::plain("big small\rsmall");
+        let size = |size| {
+            let mut of = fmstore::styled::CharStyle::plain(size, [0, 0, 0, 255]);
+            of.set_mask(fmstore::styled::mask::SIZE);
+            of
+        };
+        mixed.chars = vec![(0, size(24)), (4, size(12))];
+        let both = line(24.0).with(line(12.0));
+        let want = [both.ascent as f32, both.height() as f32 + up];
+        assert_eq!(baselines(&lk, &mixed), want);
     }
 
     /// LAY-08 §2.3, §2.6 (G05, F6): a value with a styled word wraps in the

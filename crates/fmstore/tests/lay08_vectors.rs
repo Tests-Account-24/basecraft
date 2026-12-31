@@ -849,3 +849,57 @@ fn the_last_line_is_cut_at_the_text_box() {
         );
     }
 }
+
+/// Measured in FileMaker Pro 26.0.1 on a Mac: three lines of 12-point
+/// Helvetica Neue (11 + 3 points) in a text box of 98 points. The room that
+/// spacing adds is below a line, and the last line is at least as high as it
+/// is single-spaced.
+#[test]
+fn a_line_known_from_filemaker() {
+    let data = face();
+    let tt = TrueType::parse(&data).unwrap_or_else(|| panic!("synthetic font"));
+    let fonts = [tt];
+    let o = obj(OBJ_FIELD, 1, b(0.0, 0.0, 200.0, 98.0));
+    for (apart, middle, bottom) in [
+        (14.0, 39.0, 67.0),
+        (21.0, 28.5, 46.0),
+        (28.0, 18.0, 25.0),
+        (7.0, 46.0, 81.0),
+    ] {
+        for (valign, first) in [
+            (VAlign::Top, 11.0),
+            (VAlign::Middle, middle),
+            (VAlign::Bottom, bottom),
+        ] {
+            let items = render_layout(
+                std::slice::from_ref(&o),
+                &|_, _| Some("1\r2\r3".to_string()),
+                2,
+                &|_| vec![],
+                &fonts,
+                &|_| RenderStyle {
+                    border: None,
+                    pad_left: 0.0,
+                    pad_top: 0.0,
+                    pad_right: 0.0,
+                    pad_bottom: 0.0,
+                    valign,
+                    leading: apart / 12.0,
+                    line: Some(fmstore::pdf::Line {
+                        ascent: 11.0,
+                        descent: 3.0,
+                        gap: 0.0,
+                    }),
+                    ..RenderStyle::basecraft(OBJ_FIELD)
+                },
+            );
+            let lines = blocks(&items, 1);
+            assert_eq!(lines.len(), 3, "{apart} {valign:?}");
+            for (i, line) in lines.into_iter().enumerate() {
+                let want = first + i as f64 * apart;
+                let is = baseline(line, &fonts);
+                assert!((is - want).abs() < 1e-6, "{apart} {valign:?} {i}: {is}");
+            }
+        }
+    }
+}

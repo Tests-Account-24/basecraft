@@ -105,6 +105,59 @@ pub const LEADING: f64 = 1.25;
 pub fn line_box(asc: f64, desc: f64) -> (f64, f64) {
     (asc.ceil() + desc.ceil(), asc.ceil())
 }
+
+/// A line of text as FileMaker makes it, in points: how far its letters
+/// reach above and below the baseline, and the room left below them.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Line {
+    pub ascent: f64,
+    pub descent: f64,
+    pub gap: f64,
+}
+
+impl Line {
+    /// How far the next line is, single-spaced.
+    pub fn height(&self) -> f64 {
+        self.ascent + self.descent + self.gap
+    }
+
+    /// The line of this text and `other` side by side: the larger ascent, the
+    /// larger descent and the larger gap, each on its own.
+    pub fn with(self, other: Line) -> Line {
+        Line {
+            ascent: self.ascent.max(other.ascent),
+            descent: self.descent.max(other.descent),
+            gap: self.gap.max(other.gap),
+        }
+    }
+}
+
+/// The line FileMaker makes of `texts`, each its font file and its size, on
+/// the screen and on paper. `None` where its rule isn't known yet: there
+/// [`LEADING`] and [`line_box`] stand in for it.
+pub fn line<'a>(texts: impl IntoIterator<Item = (&'a [u8], f64)>) -> Option<Line> {
+    // 🔸 Windows: its own text metrics of the font (issue 87).
+    cfg!(target_os = "macos").then(|| {
+        hhea_line(texts.into_iter().filter_map(|(file, size)| {
+            let t = TrueType::parse(file)?;
+            let em = |v: i16| f64::from(v) / f64::from(t.units);
+            Some(([em(t.ascent), -em(t.descent), em(t.line_gap)], size))
+        }))
+    })
+}
+
+/// FileMaker's rule on macOS, from Preview of FileMaker Pro 26.0.1: the
+/// ascent, descent and line gap of the font's `hhea` table (here per point
+/// of size) times the size, each rounded to the nearest point.
+fn hhea_line(texts: impl Iterator<Item = ([f64; 3], f64)>) -> Line {
+    let lines = texts.map(|([ascent, descent, gap], size)| Line {
+        ascent: (ascent * size).round(),
+        descent: (descent * size).round(),
+        gap: (gap * size).round(),
+    });
+    lines.reduce(Line::with).unwrap_or_default()
+}
+
 /// §2.8.6: chart raster pixels per point.
 pub const CHART_PX_PER_PT: f64 = 4.0;
 /// §2.8.6: an icon's coordinate space (`0 0 24 24`).
@@ -253,10 +306,11 @@ pub struct Group {
 
 impl Group {
     /// Where a text line's top may be for it to be drawn ([`shown`]), from
-    /// the group's top.
+    /// the group's top. Its letters may begin up to half a point above the
+    /// line itself: their baseline is in whole points ([`Line`]).
     pub fn lines(&self) -> Range<f64> {
-        let top = if self.starts { f64::MIN } else { 0.0 };
-        top..self.cut.unwrap_or(self.bounds.bottom) - self.bounds.top
+        let top = if self.starts { f64::MIN } else { -0.5 };
+        top..self.cut.unwrap_or(self.bounds.bottom) - self.bounds.top - 0.5
     }
 }
 
@@ -3016,6 +3070,64 @@ mod tests {
         let tt = TrueType::parse(&data).unwrap();
         let glyphs = ['\u{1F5FF}', '\u{1F601}', '\u{1F603}', '\u{20001}', 'a'];
         assert_eq!(glyphs.map(|c| tt.glyph(c)), [0, 8, 0, 41, 0]);
+    }
+
+    /// Line to line in FileMaker Pro 26.0.1 on a Mac: ten fonts at ten sizes,
+    /// with their `hhea` ascent, descent and gap per em (issue 87).
+    #[test]
+    fn a_macs_lines() {
+        const SIZES: [f64; 10] = [9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 16.0, 18.0, 24.0, 36.0];
+        type Font = (&'static str, [f64; 3], [f64; 10]);
+        #[rustfmt::skip]
+        const SEEN: [Font; 10] = [
+            ("Helvetica Neue", [0.952, 0.213, 0.028], [11., 12., 12., 14., 15., 16., 18., 22., 29., 43.]),
+            ("Helvetica", [0.770, 0.230, 0.0], [9., 10., 11., 12., 13., 14., 16., 18., 24., 36.]),
+            ("Arial", [0.905, 0.212, 0.033], [10., 11., 12., 14., 15., 16., 18., 21., 28., 42.]),
+            ("Times New Roman", [0.891, 0.216, 0.042], [10., 11., 12., 15., 16., 16., 18., 21., 27., 42.]),
+            ("Verdana", [1.005, 0.210, 0.0], [11., 12., 13., 15., 16., 17., 19., 22., 29., 44.]),
+            ("Georgia", [0.917, 0.219, 0.0], [10., 11., 12., 14., 15., 16., 19., 21., 27., 41.]),
+            ("Courier New", [0.833, 0.300, 0.0], [10., 11., 12., 14., 15., 16., 18., 20., 27., 41.]),
+            ("Tahoma", [1.000, 0.207, 0.0], [11., 12., 13., 14., 16., 17., 19., 22., 29., 43.]),
+            ("Trebuchet MS", [0.939, 0.222, 0.0], [10., 11., 12., 14., 15., 16., 19., 21., 28., 42.]),
+            ("Avenir Next", [1.000, 0.366, 0.0], [12., 14., 15., 16., 18., 19., 22., 25., 33., 49.]),
+        ];
+        for (font, em, want) in SEEN {
+            let high = SIZES.map(|size| hhea_line([(em, size)].into_iter()).height());
+            assert_eq!(high, want, "{font}");
+        }
+        // Two texts in a line, 24-point Verdana and Courier New (31 points)
+        // and 16-point Arial with 12-point Avenir Next (19).
+        let line = |a: usize, b: usize, sizes: [f64; 2]| {
+            hhea_line([(SEEN[a].1, sizes[0]), (SEEN[b].1, sizes[1])].into_iter())
+        };
+        assert_eq!(line(4, 6, [24.0, 24.0]).height(), 31.0);
+        assert_eq!(line(2, 9, [16.0, 12.0]).height(), 19.0);
+    }
+
+    /// The letters of a line may begin up to half a point above it. They are
+    /// drawn on the page of their line, never on two pages.
+    #[test]
+    fn a_line_is_on_its_own_page() {
+        let piece = |starts, cut| Group {
+            bounds: Bounds {
+                top: 40.0,
+                left: 0.0,
+                bottom: 100.0,
+                right: 50.0,
+            },
+            shapes: Vec::new(),
+            cut,
+            starts,
+        };
+        // Page 1 is cut 50 points down, where a line begins; page 2 goes on.
+        let (first, rest) = (piece(true, Some(90.0)), piece(false, None));
+        for above in [-0.4, 0.0, 0.4] {
+            assert!(!shown(50.0 + above, &first.lines()), "{above}");
+            assert!(shown(above, &rest.lines()), "{above}");
+            // The line before it, 12 points higher.
+            assert!(shown(38.0 + above, &first.lines()), "{above}");
+            assert!(!shown(above - 12.0, &rest.lines()), "{above}");
+        }
     }
 
     /// A word of 200 000 letters in a wrapping text takes no longer for

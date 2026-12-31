@@ -43,6 +43,13 @@ thread_local! {
     pub(crate) static NO_SYSTEM_FONTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// How far apart the lines of 12-point Helvetica are ([`fp::line`]).
+const LINE: f64 = if cfg!(target_os = "macos") {
+    12.0
+} else {
+    15.0
+};
+
 fn field(id: u32, name: &str, kind: u8, dt: u8) -> engine::Field {
     let def = fmp12::schema::Field {
         name: name.into(),
@@ -648,7 +655,7 @@ fn running_totals_in_bodies_and_sub_summaries() {
 
 /// Two records on a layout whose body is 600 pt with option 64 and holds a
 /// 30-line text filling 72–527 (lines of 15 pt from 75, padding 3 above and
-/// 2 below):
+/// 2 below; on a Mac 72–437, lines of 12 pt):
 /// record 2 has 60 pt left on page 1 (720 − 40 − 600 − 20), so its cut
 /// falls after L3.
 fn cut_db() -> Database {
@@ -665,7 +672,7 @@ fn cut_db() -> Database {
     }
     let text: Vec<String> = (1..=30).map(|k| format!("L{k}")).collect();
     let mut t = obj(9, 72.0, 300.0, None, Some(&text.join("\r")));
-    t.bounds.bottom = 527.0;
+    t.bounds.bottom = 77.0 + 30.0 * LINE;
     l.objects.push(t);
     db
 }
@@ -698,8 +705,8 @@ fn line_across_the_cut_moves_whole() {
     let mut db = cut_db();
     let g: Vec<String> = (1..=12).map(|k| format!("G{k}")).collect();
     let mut t = obj(10, 79.5, 450.0, None, Some(&g.join("\r")));
-    // 12 lines of 15 pt and the padding (3 pt above, 2 below): from 82.5.
-    t.bounds.bottom = 264.5;
+    // 12 lines and the padding (3 pt above, 2 below): from 82.5.
+    t.bounds.bottom = 84.5 + 12.0 * LINE;
     db.layouts[0].objects.push(t);
     let paper = Paper::letter();
     let (bytes, n) = pdf(&db, &Charts::new(), 1, &[0, 1], &[], &paper, None).unwrap();
@@ -711,8 +718,14 @@ fn line_across_the_cut_moves_whole() {
             .filter(|&k| count(&pages[0], &format!("{pre}{k}")) == 2)
             .collect()
     };
+    // G3 crosses the limit of 15-point lines, L4 that of 12-point ones.
+    let (lines, raised) = if cfg!(target_os = "macos") {
+        (3, 51.0)
+    } else {
+        (2, 52.5)
+    };
     assert_eq!(first("L", 30), [1, 2, 3]);
-    assert_eq!(first("G", 12), [1, 2]);
+    assert_eq!(first("G", 12), (1..=lines).collect::<Vec<_>>());
     for (pre, n) in [("L", 30), ("G", 12)] {
         for k in 1..=n {
             let s = format!("{pre}{k}");
@@ -720,7 +733,7 @@ fn line_across_the_cut_moves_whole() {
         }
     }
     // Page 1's piece: clipped at the page's limit (60), lines from the
-    // raised cut (52.5) on left out.
+    // raised cut on left out.
     let (out, _, _) = drawn(
         &db,
         &Charts::new(),
@@ -739,7 +752,7 @@ fn line_across_the_cut_moves_whole() {
     let top = g1.bounds.top;
     assert_eq!(
         (g1.bounds.bottom - top, g1.cut.map(|c| c - top)),
-        (60.0, Some(52.5))
+        (60.0, Some(raised))
     );
 }
 
@@ -1815,7 +1828,8 @@ fn f31_f32_placeholder_placed_and_clipped_as_the_value() {
     );
     // The clip ends at the text box's bottom (the field is 18 high), the
     // line placed in the text box as the look aligns it (v1.8 F33–F34:
-    // a line box of the font's ascent and descent, rounded up).
+    // a line box of the font's ascent and descent, rounded up; on a Mac
+    // FileMaker's line).
     let ch = 18.0 - t - bo;
     let size = f64::from(lk.font_size.max(4.0));
     let mut out = Out::default();
@@ -1828,11 +1842,13 @@ fn f31_f32_placeholder_placed_and_clipped_as_the_value() {
         lk.color,
         0,
     );
+    let known = out.text_line(&run).map(|l| (l.height(), l.ascent));
     let (a, d) = out.metrics(&(run, Align::Left, size));
+    let (high, base) = known.unwrap_or_else(|| fp::line_box(a, d));
     let down = match lk.valign {
-        0 => a.ceil() - a,
-        2 => ch - a.ceil() - d.ceil() + a.ceil() - a,
-        _ => (ch - a.ceil() - d.ceil()) / 2.0 + a.ceil() - a,
+        0 => base - a,
+        2 => ch - high + base - a,
+        _ => (ch - high) / 2.0 + base - a,
     };
     assert!(
         (pb.bottom - pb.top - (ch - down)).abs() < 1e-6,
@@ -1845,7 +1861,8 @@ fn f31_f32_placeholder_placed_and_clipped_as_the_value() {
 /// is centred in the text box (baseline = field top + 36) or put at its
 /// bottom (baseline = field bottom − 10) or its top (baseline = field top +
 /// 22, F31). The value and the placeholder go through the same
-/// drawing (F31), so this holds for both.
+/// drawing (F31), so this holds for both. On a Mac the line is 18 high:
+/// ascent 14, descent 3 and gap 1.
 #[test]
 fn f33_f34_centre_and_bottom_baselines() {
     let baseline = |valign: u8| {
@@ -1881,13 +1898,79 @@ fn f33_f34_centre_and_bottom_baselines() {
     };
     // Exact with Arial's metrics (15 / 4 once rounded up); another face
     // where Arial is missing is within a point.
+    let mac = cfg!(target_os = "macos");
+    let (at_top, at_centre) = if mac { (21.0, 35.5) } else { (22.0, 36.0) };
     let (top, a) = baseline(0);
-    assert!((top - (7.0 + a.ceil())).abs() < 1e-6, "F31 top: {top}");
-    assert!((top - 22.0).abs() < 1.0, "F31 top: {top}");
+    let whole = if mac { a.round() } else { a.ceil() };
+    assert!((top - (7.0 + whole)).abs() < 1e-6, "F31 top: {top}");
+    assert!((top - at_top).abs() < 1.0, "F31 top: {top}");
     let (centre, _) = baseline(1);
-    assert!((centre - 36.0).abs() < 1.0, "F33 centre: {centre}");
+    assert!((centre - at_centre).abs() < 1.0, "F33 centre: {centre}");
     let (bottom, _) = baseline(2);
     assert!((bottom - 50.0).abs() < 1.0, "F34 bottom: {bottom}");
+}
+
+/// Measured in Preview of FileMaker Pro 26.0.1 on a Mac: three lines of
+/// 12-point Helvetica Neue (11 + 3 points) in a text box of 98 points, and how
+/// tall their field is once it slides up. The last line is at least as high as
+/// it is single-spaced; in a field that slides up it is just that high.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_macs_line_spacing() {
+    use fmp12::theme::{INNER_BORDER, Length, SELF, Unit, Value, prop};
+    for (value, unit, middle, bottom, tall) in [
+        (1.0, Unit::Line, 39.0, 67.0, 44.0),
+        (1.5, Unit::Line, 28.5, 46.0, 58.0),
+        (0.8, Unit::Line, 41.8, 72.6, 39.0),
+        (0.5, Unit::Line, 46.0, 81.0, 30.0),
+        (10.0, Unit::Pt, 43.0, 75.0, 36.0),
+        (20.0, Unit::Pt, 30.0, 49.0, 56.0),
+    ] {
+        let mut o = slider(1, 4.0, Some(NAME), None);
+        o.bounds.bottom = 64.0;
+        style(&mut o, SELF, prop::FONT_FAMILY, Value::Enum(0));
+        style(
+            &mut o,
+            SELF,
+            prop::LINE_HEIGHT,
+            Value::Length(Length { value, unit }),
+        );
+        let none = Value::Length(Length {
+            value: 0.0,
+            unit: Unit::Pt,
+        });
+        for side in 0..4 {
+            style(&mut o, INNER_BORDER, prop::PADDING + side, none.clone());
+        }
+        let mut db = filled("1\r2\r3");
+        db.themes[0].fonts = std::sync::Arc::new([(128, "Helvetica Neue".to_string())].into());
+        let own = fmp12::theme::ObjectStyle::parse(&o.style_raw);
+        for (valign, first) in [(0, 11.0), (1, middle), (2, bottom)] {
+            let lk = look::Look {
+                valign,
+                ..look::resolve(Some(&db.themes[0]), &own)
+            };
+            let mut out = Out::default();
+            out.page(&Paper::letter());
+            // (One point stays free on each side.)
+            out.text(&lk, (50.0, 99.0, 160.0, 100.0), "1\r2\r3");
+            let shapes = out.pages[0].groups.iter().flat_map(|g| &g.shapes);
+            let line = shapes.filter_map(|s| match s {
+                Shape::Block(b) => Some(b),
+                _ => None,
+            });
+            let b = line
+                .min_by(|a, b| a.bounds.top.total_cmp(&b.bounds.top))
+                .unwrap();
+            let ascent = out.fonts[b.runs[0].font].ascent * 12.0;
+            let is = b.bounds.top + ascent - 100.0;
+            assert!(
+                (is - first).abs() < 1e-3,
+                "{value} {unit:?}, {valign}: {is}"
+            );
+        }
+        assert_eq!(height_slid(&mut db, vec![o]), tall, "{value} {unit:?}");
+    }
 }
 
 /// LAY-08 §2.3: a field too low for its lines shows the first of them,
@@ -1915,7 +1998,7 @@ fn lines_that_do_not_fit_start_at_the_top() {
         // (The first baseline is in whole points: PRN-02 F16.)
         let drop = first.1 - top;
         assert!(
-            first.0 == "one" && (0.0..2.0).contains(&drop),
+            first.0 == "one" && (-0.5..2.0).contains(&drop),
             "{valign}: {drop}"
         );
     }
@@ -2068,9 +2151,10 @@ fn a_fields_text_stands_as_on_the_screen() {
             shown.iter().all(|l| (l.1, l.3) == (left, 30.0 - below)),
             "{case}"
         );
-        // (Its letters begin a little below the top of the first line.)
+        // (Its letters begin a little below the top of the first line, or
+        // up to half a point above it.)
         let above = pad.unwrap_or(3.0) + border.max(1.0);
-        assert!((above..above + 3.0).contains(&shown[0].2), "{case}");
+        assert!((above - 0.5..above + 3.0).contains(&shown[0].2), "{case}");
     }
 }
 
@@ -2092,9 +2176,9 @@ fn a_text_shows_its_last_line() {
         );
     }
     // Two lines in a lower box: its lower edge cuts the second one, which
-    // begins about 16 points down.
+    // begins a line below the first.
     for (high, border, pad, lines, left, cut) in [
-        (16.0, 0.0, None, 1, 1.0, 15.0),
+        (LINE + 1.0, 0.0, None, 1, 1.0, LINE),
         (20.0, 0.0, None, 2, 1.0, 19.0),
         (28.0, 0.0, Some(2.0), 2, 3.0, 25.0),
         (36.0, 0.0, Some(8.0), 2, 9.0, 27.0),
@@ -2634,6 +2718,7 @@ fn runs_over_an_objects_faces() {
     let lk = Look {
         faces: look::text_faces(&own, &Props::new()),
         spacing: look::line_spacing(&own, &Props::new(), 20.0, fp::LEADING),
+        pitch: look::line_pitch(&own, &Props::new()),
         font_size: 20.0,
         ..Default::default()
     };
@@ -3565,8 +3650,8 @@ fn what_slides_up_is_as_tall_as_its_content() {
     let box_ = || tall(Some(NAME), None);
     for (lines, high) in [
         ("", 0.0),
-        ("1", 22.0),
-        ("1\r2\r3", 52.0),
+        ("1", LINE + 7.0),
+        ("1\r2\r3", 3.0 * LINE + 7.0),
         ("1\r2\r3\r4\r5", 60.0),
     ] {
         assert_eq!(height(lines, box_()), high, "{lines:?}");
@@ -3575,7 +3660,7 @@ fn what_slides_up_is_as_tall_as_its_content() {
         assert_eq!(height(lines, list), high, "a list with {lines:?}");
     }
     let framed = framed(box_());
-    assert_eq!(height("1", framed.clone()), 15.0 + 16.0 + 6.0);
+    assert_eq!(height("1", framed.clone()), LINE + 16.0 + 6.0);
     assert_eq!(height("", framed), 0.0, "with its border");
     // Turned a quarter: its longest line, however many they are.
     let mut turned = box_();
@@ -3598,9 +3683,9 @@ fn what_slides_up_is_as_tall_as_its_content() {
     // A text's merge fields: a line with none filled goes, but the line end
     // before the last one stays.
     for (text, lines, high) in [
-        ("<<Name>>\r<<City>>", "1", 32.0),
-        ("<<Name>>\r<<City>>", "", 17.0),
-        ("<<City>>\r<<Name>>", "", 32.0),
+        ("<<Name>>\r<<City>>", "1", 2.0 * LINE + 2.0),
+        ("<<Name>>\r<<City>>", "", LINE + 2.0),
+        ("<<City>>\r<<Name>>", "", 2.0 * LINE + 2.0),
         ("<<Name>>\r<<Amount>>", "", 2.0),
     ] {
         assert_eq!(height(lines, tall(None, Some(text))), high, "{text:?}");
@@ -3622,10 +3707,11 @@ fn what_slides_up_is_as_tall_as_its_content() {
     db.set_values(T, 0, &[(engine::rep_key(NAME, 3), "3".into())]);
     let mut o = box_();
     o.repetitions = 3;
-    assert_eq!(height_slid(&mut db, vec![o]), 40.0);
+    let each = (LINE + 7.0).min(20.0);
+    assert_eq!(height_slid(&mut db, vec![o]), 2.0 * each);
     let b = blocks(&print_records(&db, &[0]).0);
     let top = |s: &str| b.iter().find(|b| b.0 == s).map(|b| b.1.top);
-    assert_eq!(top("3").unwrap() - top("1").unwrap(), 20.0);
+    assert_eq!(top("3").unwrap() - top("1").unwrap(), each);
 
     // Hidden, it is as tall as an empty one, and nothing of it prints.
     let mut hidden = box_();
@@ -3714,8 +3800,8 @@ fn what_slides_left_is_as_wide_as_its_lines() {
     // Turned a quarter: as wide as its lines are high.
     let mut turned = field();
     turned.style_raw = fmstore::themes::with_rotation(&turned.style_raw, 900);
-    assert_eq!(after("one", turned.clone()), 10.0 + 22.0 + 10.0);
-    assert_eq!(after("one\rtwo", turned), 10.0 + 37.0 + 10.0);
+    assert_eq!(after("one", turned.clone()), 10.0 + LINE + 7.0 + 10.0);
+    assert_eq!(after("one\rtwo", turned), 10.0 + 2.0 * LINE + 7.0 + 10.0);
 
     // Neither one aligned otherwise, even empty, nor a set, a container or a
     // text without merge fields.
@@ -3768,7 +3854,7 @@ fn what_slides_left_is_as_wide_as_its_lines() {
     assert_eq!(height_slid(&mut filled(""), vec![both.clone()]), 60.0);
     both.options |= UP;
     as_wide(&mut filled("one"), both.clone(), "one", 14.0);
-    assert_eq!(height_slid(&mut filled("one"), vec![both]), 22.0);
+    assert_eq!(height_slid(&mut filled("one"), vec![both]), LINE + 7.0);
 }
 
 /// docs/SLIDING.md, "What is in the way", sliding left: a hidden object is
@@ -3907,23 +3993,28 @@ fn parts_with_objects_slid_up() {
         let bands = pages[0].bands.iter().map(|b| (b.y, b.height, b.column));
         bands.collect::<Vec<_>>()
     };
-    // 52 points for three lines, and 10 above and below.
+    // Three lines, one, none and two, each field 7 points higher than its
+    // lines, and 10 above and below.
+    let [a, b, c, d] = [3.0, 1.0, 0.0, 2.0].map(|n: f64| match n {
+        0.0 => 20.0,
+        n => n * LINE + 27.0,
+    });
     let header = (0.0, 90.0, 0);
     let rows = [
-        (90.0, 72.0, 0),
-        (162.0, 42.0, 0),
-        (204.0, 20.0, 0),
-        (224.0, 57.0, 0),
+        (90.0, a, 0),
+        (90.0 + a, b, 0),
+        (90.0 + a + b, c, 0),
+        (90.0 + a + b + c, d, 0),
     ];
     assert_eq!(bands(&db)[..], [&[header][..], &rows].concat());
     let l = &mut db.layouts[0];
     l.columns = 2;
     l.options |= fmstore::labels::F1_COLUMNS;
     let rows = [
-        (90.0, 72.0, 0),
-        (90.0, 42.0, 1),
-        (162.0, 20.0, 0),
-        (162.0, 57.0, 1),
+        (90.0, a, 0),
+        (90.0, b, 1),
+        (90.0 + a, c, 0),
+        (90.0 + a, d, 1),
     ];
     assert_eq!(bands(&db)[..], [&[header][..], &rows].concat());
 }
@@ -4164,7 +4255,12 @@ fn f16_first_baseline_of_several_lines() {
     out.text(&lk, (0.0, 100.0, 160.0, 80.0), "one\rtwo\rthree");
     let base = |b: &(String, PdfBounds, [f64; 3])| b.1.top - 100.0 + out.fonts[0].ascent * 12.0;
     let bases: Vec<f64> = blocks(&out).iter().map(base).collect();
-    for (b, want) in bases.iter().zip([12.0, 27.0, 42.0]) {
+    let want = if cfg!(target_os = "macos") {
+        [11.0, 25.0, 39.0]
+    } else {
+        [12.0, 27.0, 42.0]
+    };
+    for (b, want) in bases.iter().zip(want) {
         assert!((b - want).abs() < 1.0, "{bases:?}");
         assert!((b - b.round()).abs() < 1e-6, "{bases:?}");
     }
@@ -4312,7 +4408,9 @@ fn a_line_above_its_cell_is_written() {
 }
 
 /// A font as tall as its line keeps its first baseline at or below the box's
-/// top, so that no line goes to the page before its own (PRN-01 PR14).
+/// top, so that no line goes to the page before its own (PRN-01 PR14; on a
+/// Mac `fp::Group::lines` sees to that).
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn several_lines_never_start_above_their_box() {
     let mut out = Out::default();

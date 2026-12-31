@@ -503,11 +503,11 @@ fn a_larger_text_has_a_higher_box() {
     assert!((30.0..40.0).contains(&line), "{line}");
     app.format_any(&ctx, &size(12));
     assert_eq!(high(&app), line);
-    // Wrapped in 90 points: three lines, 30 points apart.
+    // Wrapped in 90 points: three lines.
     low(&mut app, 290.0, fmstore::layouts::TEXT_WRAP);
     app.format_any(&ctx, &size(24));
     assert_eq!(object(&app, id).bounds.right, 290.0);
-    assert!(high(&app) >= 90.0, "{}", high(&app));
+    assert!(high(&app) > 2.5 * line, "{}", high(&app));
     // With room for one line it wraps in the same width too.
     low(&mut app, 600.0, fmstore::layouts::TEXT_WRAP);
     app.format_any(&ctx, &size(24));

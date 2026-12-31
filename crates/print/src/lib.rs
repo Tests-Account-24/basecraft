@@ -1367,17 +1367,34 @@ impl Out {
         } else {
             self.wrapped(lines, cw, wrap == Wrap::Field)
         };
+        // The lines FileMaker makes, where its rule is known.
+        let known: Vec<Option<fp::Line>> = (lines.iter())
+            .map(|(runs, _, size)| match runs.as_slice() {
+                [] => self.empty_line(lk, *size),
+                runs => self.text_line(runs),
+            })
+            .collect();
         let pitch = fp::LEADING * f64::from(lk.spacing);
-        let heights: Vec<f64> = lines.iter().map(|l| l.2 * pitch).collect();
+        let heights: Vec<f64> = (lines.iter().zip(&known))
+            .map(|(l, known)| known.map_or(l.2 * pitch, |k| lk.apart(&k)))
+            .collect();
         let block: f64 = heights.iter().sum();
+        // How much higher the last line is on its own than its spacing makes
+        // it. An object that slides up is as high as its lines with that, up
+        // to a whole point (less what a spacing of 1.2 is more, in an f32).
+        let more = (known.last().copied().flatten()).map(|l| l.height() - lk.apart(&l));
         if self.asked.is_some() {
             self.asked = Some(Lines {
                 width: self.widest(&lines),
-                height: block,
+                height: more.map_or(block, |more| (block + more - 1e-3).ceil()),
                 left: lines.iter().all(|l| matches!(l.1, Align::Left)),
             });
             return;
         }
+        let block = block + more.map_or(0.0, |more| more.max(0.0));
+        // FileMaker on macOS: every line's baseline is its ascent below its
+        // top, in whole points; the room that spacing adds is below the line.
+        //
         // PRN-02 v1.8 §2.1a (F31–F34): every alignment places one line in
         // a line box of the font's ascent and descent, each rounded up
         // (19 = 15 + 4 for Arial 16 pt), its baseline at the rounded
@@ -1387,26 +1404,24 @@ impl Out {
         // 12, 27… for Arial 12 pt).
         // ponytail: rounding up fits Arial 16 pt (F33); other fonts and
         // several lines 🔸.
-        let (lbox, shift) = match lines.as_slice() {
-            [one] => {
+        let (lbox, shift) = match (lines.as_slice(), known.as_slice()) {
+            (_, [Some(_), ..]) => (block, 0.0),
+            ([one], _) => {
                 let (a, d) = self.metrics(one);
                 let (h, base) = fp::line_box(a, d);
                 (h, base - a)
             }
-            [first, ..] => {
+            ([first, ..], _) => {
                 let (a, d) = self.metrics(first);
                 let lead = ((first.2 * fp::LEADING - a - d) / 2.0).max(0.0);
                 // (Never above the box: PRN-01 PR14 puts a line on the page
                 // that holds its top.)
                 (block, (a + lead).round().max(a) - a)
             }
-            [] => return,
+            ([], _) => return,
         };
-        let shift = if self.boxes && (lk.valign == 0 || lines.len() > 1) {
-            0.0
-        } else {
-            shift
-        };
+        let boxes = self.boxes && (lk.valign == 0 || lines.len() > 1);
+        let shift = if boxes { 0.0 } else { shift };
         let mut top = match lk.valign {
             0 => cy + shift,
             // Text of several lines that does not fit starts at the top
@@ -1416,7 +1431,8 @@ impl Out {
             _ => cy + (ch - lbox) / 2.0 + shift,
         };
         let bottom = cy + ch;
-        for (i, ((runs, align, _), lh)) in lines.into_iter().zip(heights).enumerate() {
+        let lines = lines.into_iter().zip(known).zip(heights);
+        for (i, (((runs, align, _), known), lh)) in lines.enumerate() {
             if wrap == Wrap::Object && i > 0 && top >= bottom {
                 break;
             }
@@ -1424,9 +1440,14 @@ impl Out {
                 // Another font's characters sit on the line's own baseline.
                 let ascent = |r: &Run| self.fonts[r.font].ascent * r.size;
                 let highest = runs.iter().map(ascent).fold(0.0, f64::max);
-                let top = top + self.metrics(&(runs.clone(), align, 0.0)).0 - highest;
+                let own = self.metrics(&(runs.clone(), align, 0.0)).0;
+                let base = known.filter(|_| !boxes).map_or(own, |k| k.ascent);
+                // (A line that begins below the box shows nothing.)
+                let begins = top < bottom;
+                let top = top + base - highest;
+                let high = if begins { bottom - top } else { 0.0 };
                 self.shape(Shape::Block(fp::TextBlock {
-                    bounds: bounds((cx, top, cw, (bottom - top).max(0.0))),
+                    bounds: bounds((cx, top, cw, high.max(0.0))),
                     runs,
                     align,
                     wrap: false,
@@ -1473,18 +1494,33 @@ impl Out {
         if runs.is_empty() {
             return (0.8 * size, 0.2 * size);
         }
-        let own = |r: &&Run| self.fonts.get(r.font).is_some_and(|f| !f.stand_in);
-        let all = !runs.iter().any(|r| own(&r));
-        runs.iter()
-            .filter(|r| all || own(r))
-            .filter_map(|r| {
-                self.fonts
-                    .get(r.font)
-                    .map(|f| (f.ascent * r.size, f.descent * r.size))
-            })
+        self.own_fonts(runs)
+            .map(|(f, size)| (f.ascent * size, f.descent * size))
             .fold((0.0, 0.0), |(a, d), (x, y)| {
                 (f64::max(a, x), f64::max(d, y))
             })
+    }
+
+    /// The fonts and sizes of a line's runs, without those of a
+    /// [`FontFile::stand_in`] when it has others.
+    fn own_fonts<'a>(&'a self, runs: &'a [Run]) -> impl Iterator<Item = (&'a FontFile, f64)> {
+        let font = |r: &Run| self.fonts.get(r.font);
+        let own = move |r: &Run| font(r).is_some_and(|f| !f.stand_in);
+        let all = !runs.iter().any(own);
+        (runs.iter())
+            .filter(move |r| all || own(r))
+            .filter_map(move |r| Some((font(r)?, r.size)))
+    }
+
+    /// The line that FileMaker makes of `runs`, if known ([`fp::line`]).
+    fn text_line(&self, runs: &[Run]) -> Option<fp::Line> {
+        fp::line(self.own_fonts(runs).map(|(f, size)| (&f.data[..], size)))
+    }
+
+    /// An empty line: as high as one in `lk`'s own font.
+    fn empty_line(&mut self, lk: &Look, size: f64) -> Option<fp::Line> {
+        let own = self.font(lk.family.as_deref(), lk.bold, lk.italic)?;
+        fp::line([(&self.fonts[own].data[..], size)])
     }
 
     /// Lines broken to `width` between words, with `split` in the words
@@ -2514,7 +2550,7 @@ fn turned(out: &mut Out, o: &LayoutObject, r: Rect, draw: impl FnOnce(&mut Out, 
 
 /// PRN-01 v1.7 (PR14): the text lines (top, bottom), from the part's top,
 /// of layout part `part` showing `record`, laid out as [`pdf`] draws them
-/// (`LEADING` × size tall), without those a field's text box hides;
+/// (without the room that spacing adds), less those a field's text box hides;
 /// charts left out. `out` keeps fonts and pictures from call to call.
 fn text_lines(
     out: &mut Out,
@@ -2554,7 +2590,8 @@ fn text_lines(
         .filter_map(|s| match s {
             Shape::Block(b) if b.bounds.bottom > b.bounds.top => {
                 let size = b.runs.iter().map(|r| r.size).fold(0.0, f64::max);
-                Some((b.bounds.top, b.bounds.top + size * fp::LEADING))
+                let high = (out.text_line(&b.runs)).map_or(size * fp::LEADING, |l| l.height());
+                Some((b.bounds.top, b.bounds.top + high))
             }
             _ => None,
         })
