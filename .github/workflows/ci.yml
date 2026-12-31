@@ -5,6 +5,10 @@ on:
   pull_request:
 permissions:
   contents: read
+env:
+  # Only a backtrace uses debug information, and with it the builds take
+  # longer and twice the room.
+  CARGO_PROFILE_DEV_DEBUG: 0
 jobs:
   test:
     strategy:
@@ -27,17 +31,24 @@ jobs:
           toolchain: stable
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
+      # Keeps the built outside packages for the next runs. Only main saves
+      # them; a pull request reads them.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.part }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - if: matrix.part != 'app'
         run: cargo fmt --all --check
       - if: matrix.part != 'app'
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      # The app's own tests take about as long as all the others.
+      # The app's own tests take about as long as all the others. A program
+      # that fails doesn't stop the next ones, so one run shows every failure.
       - if: matrix.part == 'app'
-        run: cargo test --locked -p basecraft
+        run: cargo test --locked --no-fail-fast -p basecraft
       - if: matrix.part == 'others'
-        run: cargo test --locked --workspace --exclude basecraft
+        run: cargo test --locked --no-fail-fast --workspace --exclude basecraft
       - if: matrix.part == 'all'
-        run: cargo test --locked --workspace
+        run: cargo test --locked --no-fail-fast --workspace
       # ODBC import is on by default only on Windows; check it against
       # unixODBC too.
       - if: runner.os == 'Linux' && matrix.part == 'others'
