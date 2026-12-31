@@ -2171,6 +2171,9 @@ impl Database {
             // As the index keys BaseCraft wrote up to 0.1.2 in a file whose
             // formats are not the French ones: once a session.
             let _ = fmstore::index::repair_typed_indexes(&mut out, Default::default());
+            // As the themes BaseCraft wrote up to 0.1.4, which FileMaker
+            // cannot read.
+            let _ = fmstore::themes::repair_private_themes(&mut out, Default::default());
         }
         // The records of `out`.
         self.saved.put(fingerprint(&out.as_slice()), prints, true);

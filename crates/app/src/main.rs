@@ -3623,7 +3623,7 @@ impl App {
         let row_ctx = |rec: Option<usize>| {
             let (frames, plain) = if mode == Mode::Browse {
                 let list = view == View::List;
-                layout_setup::field_marks(layout.options, list, rec, active, record)
+                layout_setup::field_marks(layout.usual_options(), list, rec, active, record)
             } else {
                 (false, false)
             };

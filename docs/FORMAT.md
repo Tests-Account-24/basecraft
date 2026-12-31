@@ -1404,7 +1404,9 @@ agree). `fmp12::layouts::setup`.
   then goes by `0xF_00F3_0801`, shows them in Layout Setup and writes them
   with its own first change. Once one is stored it takes the others as off:
   with `0x400_0000` alone the table has no headings. So BaseCraft writes
-  the usual ones with that bit (`setup::USUAL`).
+  the usual ones with the first one it stores (`setup::USUAL`). (A file
+  saved by BaseCraft 0.1.4 or older may hold a lone bit; nothing in it
+  tells whether the others were turned off.)
 
   New Layout/Report's Table in FileMaker Pro 26.0.1 gives a layout
   `0xF_14F3_4A07`, no objects, and a table with only added columns.
@@ -1713,6 +1715,12 @@ background (header field 5, type 20, local rules in header field 7).
 Field 1 holds the object's local overrides. Effective style = theme default
 for the type → named style → local rules; in each, the `:normal` rule
 applies first, then the requested state.
+
+BaseCraft 0.1.0 to 0.1.4 wrote its own themes in another form (top: field
+2 = `BaseCraft styles 1`, repeated 1 = `{1: type, 2: FM- id, 3: properties,
+4: name, 5: rules}`); FileMaker Pro 26.0.1 shows a layout with such a theme
+as an empty page. BaseCraft reads it converted and rewrites it with the
+first save (`fmstore::themes::repair_private_themes`).
 
 Value fields:
 

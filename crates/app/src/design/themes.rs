@@ -200,29 +200,6 @@ pub(crate) fn pick_source() -> Option<(String, Vec<u8>)> {
     None
 }
 
-/// Re-reads what the file's themes change: the layouts and the themes.
-fn reload(d: &mut Doc, bytes: Vec<u8>) -> Result<(), String> {
-    d.file = d.file.replaced(bytes).map_err(|e| err(&e))?;
-    d.db.layouts = fmp12::layouts::layouts(&d.file).map_err(|e| err(&e))?;
-    d.db.themes = fmp12::theme::themes(&d.file).map_err(|e| err(&e))?;
-    super::reload_layouts(d);
-    Ok(())
-}
-
-/// LAY-04 v1.5 §2.10: new layout `id` gets the file's default theme, or
-/// BaseCraft's in a file with none.
-pub(crate) fn theme_new_layout(d: &mut Doc, id: u32) -> Result<(), String> {
-    let mut bytes = d.file.bytes().to_vec();
-    let who = fmp12::save::AUTHOR;
-    let t = match th::default_theme(&bytes).map_err(|e| err(&e))? {
-        Some(t) => t,
-        None => th::add_theme(&mut bytes, &th::basecraft_theme(), who, storage())
-            .map_err(|e| err(&e))?,
-    };
-    fmstore::layouts::set_layout_theme(&mut bytes, id, t, who, storage()).map_err(|e| err(&e))?;
-    reload(d, bytes)
-}
-
 impl Designer {
     /// Layouts › Change Theme…
     pub fn open_change_theme(&mut self, d: &Doc) {

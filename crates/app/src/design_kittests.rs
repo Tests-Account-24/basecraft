@@ -2272,12 +2272,7 @@ fn lay04_delete_style_and_theme_changes() {
     assert!(raw.is_empty());
     let after = cat(&out);
     assert_eq!((after.id, &after.name), (before.id, &before.name));
-    let gone = |t: &th::Theme| {
-        t.styles()
-            .unwrap()
-            .iter()
-            .all(|s| s.custom.as_ref() != Some(&key))
-    };
+    let gone = |t: &th::Theme| !t.style.windows(key.len()).any(|w| w == key.as_bytes());
     assert!(!gone(&before) && gone(&after));
     select(&mut h);
     menu(&mut h, "Theme menu");
@@ -3400,7 +3395,8 @@ fn lay04_new_style_is_pending() {
     let mut bytes = app.doc.as_ref().unwrap().file.bytes().to_vec();
     let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
     let cat = th::read_theme_catalogue(&bytes).unwrap();
-    let plain = cat.values().find(|t| t.styles().is_none()).unwrap().id;
+    let plain = |t: &&th::Theme| t.internal_id == "org.basecraft.theme.plain";
+    let plain = cat.values().find(plain).unwrap().id;
     fmstore::layouts::set_layout_theme(&mut bytes, lid, plain, who, st).unwrap();
     app.open("Shop".into(), bytes);
     let d = app.doc.as_ref().unwrap();

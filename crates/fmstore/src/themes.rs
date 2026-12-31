@@ -8,15 +8,11 @@
 //! - [`basecraft_theme`]: BaseCraft's own default theme (own name, id,
 //!   family, neutral values, no preview). [`crate::layouts::create_layout`]
 //!   writes it when the file has no theme yet.
-//! - [`Style`], [`decode_styles`], [`encode_styles`]: BaseCraft's own
-//!   grammar for `16` (the spec leaves it to the implementation): field 2 =
-//!   [`STYLE_MAGIC`], repeated field 1 = one style `{1: class, 2: custom
-//!   style id, 3: property list, 4: name}`, properties as in LAY-05. A
-//!   theme whose `16` does not decode this way is not ours. Field 5 =
-//!   the override blocks saved into the style (v1.6), any part, state
-//!   and value. In field 3 lengths
-//!   (border widths [`PROP_BORDER_WIDTH`]…, radii [`PROP_RADIUS`]…, font
-//!   size, padding) are whole points; no element or state.
+//! - `16` and `17` are written in FileMaker's form (docs/FORMAT.md §12)
+//!   alone. BaseCraft 0.1.0 to 0.1.4 wrote its themes in a form of its own
+//!   ([`decode_styles`]), and FileMaker shows a layout with such a theme as
+//!   an empty page: they are read converted ([`file_form`]), and a save
+//!   converts those of the file ([`repair_private_themes`]).
 //! - [`ObjectStyle`]: an object's field 5 (5.1 local properties, 5.2 the
 //!   `FM-` id, 5.3 class, 5.4 the name, written twice); [`style_class`];
 //!   [`set_object_style`], [`set_local_bold`]. v1.2 §2.6: 5.1 is a list
@@ -31,7 +27,7 @@
 //! - [`Font`], [`read_fonts`], [`ensure_font`]: the font catalogue `19`.
 //! - [`with_new_style`]: *Enreg. sous Nv style…*, held by the layout;
 //!   [`save_style_to_theme`]: the same then *Enreg. modif. dans thème*,
-//!   in one operation. On our own themes and compiled ones alike.
+//!   in one operation.
 //! - ADD-02 v1.0: [`importable_themes`], [`import_themes`] (*Importer
 //!   thèmes…*), [`ThemeDialog`] (*Modifier le thème*: begin / import /
 //!   commit / cancel), [`fc03_now`]. No theme package: FileMaker's is
@@ -50,7 +46,7 @@
 //! - `16`, `17` and the `PNGf` stream are written as `00` = length then
 //!   1 000-byte parts (any size); other preview streams as single values;
 //! - our theme: `0B` = `00000006`, `0F` = `00000001`, language `fr`;
-//!   `19` = a copy of `0B`; `17` = `{2: magic, 1*: custom style names}`;
+//!   `19` = a copy of `0B`;
 //! - a file-personal theme's internal id is [`CUSTOM_ID_PREFIX`] + a GUID,
 //!   its family [`CUSTOM_FAMILY`]; a second save keeps them;
 //! - fonts: key `19/05/<2-byte id>` from `0000`; header `01/<sort key of
@@ -106,9 +102,11 @@ pub const CLASS_RECTANGLE: u64 = 51;
 /// The named styles of the shapes (50 to 53).
 pub const CLASS_SHAPES: u64 = 54;
 pub const CLASS_FIELD: u64 = 61;
+pub const CLASS_DROP_DOWN: u64 = 62;
 pub const CLASS_POPUP: u64 = 63;
 pub const CLASS_CHECKBOX: u64 = 64;
 pub const CLASS_RADIO: u64 = 65;
+pub const CLASS_CALENDAR: u64 = 66;
 pub const CLASS_TEXT: u64 = 70;
 pub const CLASS_BUTTON_BAR: u64 = 78;
 pub const CLASS_SEGMENT: u64 = 79;
@@ -169,8 +167,8 @@ pub const STATES: [(u64, &str); 6] = [
     (STATE_PLACEHOLDER, "placeholder"),
 ];
 
-/// Field 2 of our `16` and `17`.
-pub const STYLE_MAGIC: &[u8] = b"BaseCraft styles 1";
+/// Field 2 of `16` and `17` as BaseCraft 0.1.0 to 0.1.4 wrote them.
+const STYLE_MAGIC: &[u8] = b"BaseCraft styles 1";
 pub const BASECRAFT_NAME: &str = "BaseCraft";
 pub const BASECRAFT_ID: &str = "org.basecraft.theme.default";
 pub const BASECRAFT_FAMILY: &str = "BaseCraft";
@@ -471,41 +469,26 @@ pub fn set_local_bold(
 
 // ---------------------------------------------------------------- 16, 17
 
-/// One style of our `16`.
+/// A style of a theme, as BaseCraft 0.1.0 to 0.1.4 kept it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Style {
     pub class: u64,
     /// `FM-` + GUID; `None` for the class's default style.
     pub custom: Option<String>,
     pub name: Option<String>,
+    /// Block (1, 1). An [`Prop::Int`] of a length (border widths
+    /// [`PROP_BORDER_WIDTH`]…, radii [`PROP_RADIUS`]…, font size, padding
+    /// to height) is in whole points.
     pub props: BTreeMap<u64, Prop>,
     /// v1.6 §2.11: override blocks saved into the style, in the form of
     /// an object's 5.1, over [`Style::props`]; empty for none.
     pub rules: Vec<u8>,
 }
 
-/// Our `16` (module notes).
-pub fn encode_styles(styles: &[Style]) -> Vec<u8> {
-    let mut b = Block(vec![(2, Value::Bytes(STYLE_MAGIC.to_vec()))]);
-    for s in styles {
-        let mut r = Block(vec![(1, Value::Int(s.class))]);
-        if let Some(c) = &s.custom {
-            r.0.push((2, Value::Bytes(c.as_bytes().to_vec())));
-        }
-        r.0.push((3, nested(&encode_props(&s.props))));
-        if let Some(n) = &s.name {
-            r.0.push((4, Value::Bytes(n.as_bytes().to_vec())));
-        }
-        if !s.rules.is_empty() {
-            r.0.push((5, Value::Bytes(s.rules.clone())));
-        }
-        b.0.push((1, nested(&r)));
-    }
-    b.encode()
-}
-
-/// Reads our `16`; `None` for any other style data (a Claris theme).
-pub fn decode_styles(v: &[u8]) -> Option<Vec<Style>> {
+/// Reads a `16` BaseCraft 0.1.0 to 0.1.4 wrote: field 2 = the magic,
+/// repeated field 1 = `{1: class, 2: `FM-` id, 3: property list, 4: name,
+/// 5: override blocks}`; `None` for FileMaker's form.
+fn decode_styles(v: &[u8]) -> Option<Vec<Style>> {
     let b = Block::decode(v)?;
     (b.bytes(2)? == STYLE_MAGIC).then_some(())?;
     let text = |r: &Block, n| r.bytes(n).map(|b| String::from_utf8_lossy(b).into_owned());
@@ -524,13 +507,193 @@ pub fn decode_styles(v: &[u8]) -> Option<Vec<Style>> {
         .collect()
 }
 
-/// Our `17`: the magic, then each custom style's name.
-pub fn encode_metadata(styles: &[Style]) -> Vec<u8> {
-    let mut b = Block(vec![(2, Value::Bytes(STYLE_MAGIC.to_vec()))]);
-    for n in styles.iter().filter_map(|s| s.name.as_ref()) {
-        b.0.push((1, Value::Bytes(n.as_bytes().to_vec())));
+/// A length `{1: value, 2: unit, 3: 0}`; units as docs/FORMAT.md §12.
+fn length(value: f64, unit: u64) -> Block {
+    Block(vec![
+        (1, Value::Float(value)),
+        (2, Value::Int(unit)),
+        (3, Value::Int(0)),
+    ])
+}
+const PERCENT: u64 = 1;
+const PT: u64 = 6;
+const EM: u64 = 7;
+const LINE: u64 = 9;
+
+/// The property `{1: n, field: value}`.
+fn prop_as(n: u64, field: u8, value: &Block) -> Value {
+    nested(&Block(vec![(1, Value::Int(n)), (field, nested(value))]))
+}
+
+fn length_prop(n: u64, value: f64, unit: u64) -> Value {
+    prop_as(n, 6, &length(value, unit))
+}
+
+fn int_prop(n: u64, v: u64) -> Value {
+    layouts::prop_block(n, Prop::Int(v))
+}
+
+fn color_prop(n: u64, c: [f64; 4]) -> Value {
+    layouts::prop_block(n, Prop::Color(c))
+}
+
+/// Property `n` of [`Style::props`] in FileMaker's form.
+fn style_prop(n: u64, p: &Prop) -> Value {
+    match (n, p) {
+        (PROP_RADIUS..=35, &Prop::Int(v)) => {
+            let l = nested(&length(v as f64, PT));
+            prop_as(n, 13, &Block(vec![(1, l.clone()), (2, l)]))
+        }
+        (PROP_BORDER_WIDTH..=31 | 69 | 101..=110, &Prop::Int(v)) => length_prop(n, v as f64, PT),
+        _ => layouts::prop_block(n, p.clone()),
     }
-    b.encode()
+}
+
+/// The override blocks `{1: part, 2: state, 3: properties}`.
+fn rule_blocks(rules: Vec<(u64, u64, Vec<Value>)>) -> Block {
+    let block = |(part, state, props): (u64, u64, Vec<Value>)| {
+        let props = Block(props.into_iter().map(|p| (1, p)).collect());
+        let at = [(1, Value::Int(part)), (2, Value::Int(state))];
+        (
+            1,
+            nested(&Block([&at[..], &[(3, nested(&props))]].concat())),
+        )
+    };
+    Block(rules.into_iter().map(block).collect())
+}
+
+/// What the default style of `class` needs in FileMaker beside
+/// [`neutral_styles`]: the properties `org.basecraft.theme.plain` gives it
+/// (`fmp12/examples/mkblank.rs`; FileMaker draws no text without the
+/// `.text` box, and nothing of a field control without its rules), with
+/// the values BaseCraft draws when a style has none.
+/// 🔸 Not the font (64): BaseCraft draws its own where there is none.
+fn needed_rules(class: u64) -> Vec<(u64, u64, Vec<Value>)> {
+    const ICON: u64 = 4;
+    const CHECKED: u64 = 7;
+    const BLACK: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
+    // Top, right, bottom, position absolute, border-box.
+    let absolute = |right: f64| {
+        vec![
+            length_prop(117, 0.0, PT),
+            length_prop(118, right, PT),
+            length_prop(119, 0.0, PT),
+            int_prop(121, 3),
+            int_prop(123, 1),
+        ]
+    };
+    let mut own = vec![
+        int_prop(67, 1),
+        length_prop(69, 12.0, PT),
+        color_prop(70, BLACK),
+        length_prop(72, 1.0, LINE),
+        int_prop(74, 1),
+    ];
+    let full = |sides: &[u64]| {
+        let mut p: Vec<Value> = (sides.iter().map(|&n| length_prop(n, 100.0, PERCENT))).collect();
+        p.push(int_prop(123, 1));
+        (PART_TEXT, STATE_NORMAL, p)
+    };
+    let mut more = match class {
+        20 => {
+            own = vec![color_prop(layouts::PROP_FILL, [1.0; 4])];
+            vec![]
+        }
+        // The parts: the layout's background shows.
+        32 | 34 | 38 | 40 => {
+            own = vec![color_prop(layouts::PROP_FILL, [0.0; 4])];
+            vec![]
+        }
+        CLASS_FIELD | CLASS_TEXT => vec![full(&[110])],
+        // (A segment is a button.)
+        CLASS_BUTTON | CLASS_SEGMENT => {
+            own.push(int_prop(PROP_VERTICAL_ALIGN, 1));
+            vec![full(&[109, 110])]
+        }
+        // An arrow, or a calendar, on the right.
+        CLASS_DROP_DOWN | CLASS_POPUP | CLASS_CALENDAR => {
+            let mut text = absolute(17.0);
+            text.insert(3, length_prop(120, 0.0, PT));
+            let mut icon = absolute(0.0);
+            icon.insert(0, length_prop(109, 17.0, PT));
+            icon.push(int_prop(513, if class == CLASS_CALENDAR { 3 } else { 2 }));
+            icon.push(color_prop(514, BLACK));
+            vec![(PART_TEXT, STATE_NORMAL, text), (ICON, STATE_NORMAL, icon)]
+        }
+        // A 1 em box on the left, with a mark when checked.
+        CLASS_CHECKBOX | CLASS_RADIO => {
+            let mut text = absolute(0.0);
+            text.insert(0, length_prop(108, 0.33, EM));
+            text.insert(4, length_prop(120, 1.0, EM));
+            let grey = [0.6, 0.6, 0.6, 1.0];
+            let mut icon = vec![color_prop(layouts::PROP_FILL, [1.0; 4])];
+            icon.extend((20..24).map(|n| color_prop(n, grey)));
+            icon.extend((24..28).map(|n| int_prop(n, 5)));
+            icon.extend((28..32).map(|n| length_prop(n, 1.0, PT)));
+            if class == CLASS_RADIO {
+                let half = nested(&length(50.0, PERCENT));
+                let pair = Block(vec![(1, half.clone()), (2, half)]);
+                icon.extend((32..36).map(|n| prop_as(n, 13, &pair)));
+            }
+            icon.extend((101..105).map(|n| length_prop(n, 0.17, EM)));
+            icon.extend([109, 110].map(|n| length_prop(n, 1.0, EM)));
+            icon.push(length_prop(117, 0.1, EM));
+            icon.extend([119, 120].map(|n| length_prop(n, 0.0, PT)));
+            icon.extend([int_prop(121, 3), int_prop(123, 1)]);
+            let mark = if class == CLASS_CHECKBOX { 6 } else { 5 };
+            let mark = vec![int_prop(513, mark), color_prop(514, BLACK)];
+            vec![
+                (PART_TEXT, STATE_NORMAL, text),
+                (ICON, STATE_NORMAL, icon),
+                (ICON, CHECKED, mark),
+            ]
+        }
+        _ => return vec![],
+    };
+    more.insert(0, (PART_SELF, STATE_NORMAL, own));
+    more
+}
+
+/// `styles` as `16` and `17` in FileMaker's form (docs/FORMAT.md §12),
+/// each default style with what FileMaker needs ([`needed_rules`]); `17`
+/// is empty when no style has a name.
+fn compiled(styles: &[Style]) -> (Vec<u8>, Vec<u8>) {
+    let (mut top, mut names) = (Block::default(), Block::default());
+    for class in [20, 32, 34, 38, 40, CLASS_DROP_DOWN, CLASS_CALENDAR]
+        .into_iter()
+        .chain(styles.iter().map(|s| s.class))
+    {
+        merge_style(&mut top, "", class, &rule_blocks(needed_rules(class)));
+    }
+    for s in styles {
+        let key = s.custom.as_deref().unwrap_or_default();
+        let mut own: Vec<Value> = s.props.iter().map(|(&n, p)| style_prop(n, p)).collect();
+        if key.is_empty() {
+            // CSS draws no border without its line; BaseCraft a solid one.
+            let sides = (0..4).filter(|i| {
+                s.props.contains_key(&(PROP_BORDER_WIDTH + i))
+                    && !s.props.contains_key(&(PROP_BORDER_LINE + i))
+            });
+            own.extend(sides.map(|i| int_prop(PROP_BORDER_LINE + i, 5)));
+        }
+        let own = rule_blocks(vec![(PART_SELF, STATE_NORMAL, own)]);
+        merge_style(&mut top, key, s.class, &own);
+        let saved = Block::decode(&s.rules).unwrap_or_default();
+        merge_style(&mut top, key, s.class, &saved);
+        if let Some(n) = s.name.as_ref().filter(|_| !key.is_empty()) {
+            put_pair(&mut names, NAMED_STYLES, key, &text_value(n));
+        }
+    }
+    (top.encode(), names.encode())
+}
+
+/// A theme's `16` and `17` in FileMaker's form: as stored, but for one
+/// BaseCraft 0.1.0 to 0.1.4 wrote.
+pub fn file_form(style: Vec<u8>, metadata: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
+    match decode_styles(&style) {
+        Some(list) => compiled(&list),
+        None => (style, metadata),
+    }
 }
 
 /// Our neutral default styles: black text, bold and italic off, a white
@@ -612,9 +775,9 @@ pub struct Theme {
     pub k0f: Option<Vec<u8>>,
     /// `10`.
     pub internal_id: String,
-    /// `16`, raw ([`Theme::styles`]).
+    /// `16`, in FileMaker's form ([`file_form`]).
     pub style: Vec<u8>,
-    /// `17`, raw.
+    /// `17`, likewise.
     pub metadata: Vec<u8>,
     /// `18`: the base theme's internal id, on a file-personal theme.
     pub previous_id: Option<String>,
@@ -623,11 +786,6 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// `16` decoded; `None` when it is not ours.
-    pub fn styles(&self) -> Option<Vec<Style>> {
-        decode_styles(&self.style)
-    }
-
     /// Whether the theme was changed in this file (`18` present).
     pub fn personal(&self) -> bool {
         self.previous_id.is_some()
@@ -636,7 +794,7 @@ impl Theme {
 
 /// BaseCraft's default theme (no preview).
 pub fn basecraft_theme() -> Theme {
-    let styles = neutral_styles();
+    let (style, metadata) = compiled(&neutral_styles());
     Theme {
         id: 0,
         name: BASECRAFT_NAME.into(),
@@ -646,8 +804,8 @@ pub fn basecraft_theme() -> Theme {
         preview: Streams::new(),
         k0f: Some(vec![0, 0, 0, 1]),
         internal_id: BASECRAFT_ID.into(),
-        metadata: encode_metadata(&styles),
-        style: encode_styles(&styles),
+        style,
+        metadata,
         previous_id: None,
         k19: None,
     }
@@ -707,6 +865,8 @@ fn theme_at(m: &Items, id: u32) -> Result<Theme, ScriptError> {
             preview.insert(tag, v);
         }
     }
+    let long = |k: u8| Ok::<_, ScriptError>(read_cut(m, &join(&e, &[&[k]]))?.unwrap_or_default());
+    let (style, metadata) = file_form(long(STYLE)?, long(META)?);
     Ok(Theme {
         id,
         name: text(DISPLAY).unwrap_or_default(),
@@ -716,8 +876,8 @@ fn theme_at(m: &Items, id: u32) -> Result<Theme, ScriptError> {
         preview,
         k0f: raw(K0F),
         internal_id: text(NAME).unwrap_or_default(),
-        style: read_cut(m, &join(&e, &[&[STYLE]]))?.unwrap_or_default(),
-        metadata: read_cut(m, &join(&e, &[&[META]]))?.unwrap_or_default(),
+        style,
+        metadata,
         previous_id: text(PREVIOUS),
         k19: raw(K19),
     })
@@ -740,15 +900,7 @@ pub fn read_theme_catalogue(file: &[u8]) -> Result<BTreeMap<u32, Theme>, ScriptE
 /// made) and its name index key, `04`, metadata.
 fn put_theme(m: &mut Items, t: &Theme, who: Author<'_>) -> Result<(), ScriptError> {
     let e = theme_entry(t.id)?;
-    let h = join(&theme_base(), &[&[HEADER]]);
-    marker(m, &theme_base());
-    marker(m, &h);
-    marker(m, &join(&h, &[&[NAME_INDEX]]));
-    let idv = id_value(t.id).ok_or(TableError::NoId)?;
-    m.insert(
-        ItemKey::value(join(&h, &[&[NAME_INDEX], &collation_key(&t.internal_id).0])),
-        idv,
-    );
+    index(m, t.id, &t.internal_id)?;
     marker(m, &join(&theme_base(), &[&[ENTRIES]]));
     marker(m, &e);
     let texts = [
@@ -781,12 +933,52 @@ fn put_theme(m: &mut Items, t: &Theme, who: Author<'_>) -> Result<(), ScriptErro
             }
         }
     }
-    put_long(m, &join(&e, &[&[STYLE]]), &t.style)?;
-    put_long(m, &join(&e, &[&[META]]), &t.metadata)?;
+    put_styles(m, &e, t)?;
     m.entry(ItemKey::value(join(&e, &[&[UID]])))
         .or_insert_with(new_uid);
     touch(m, &e, who).map_err(TableError::from)?;
     Ok(())
+}
+
+/// Writes `t`'s `16` and `17` in its entry `e`; no `17` when it has none
+/// (as `org.basecraft.theme.plain`).
+fn put_styles(m: &mut Items, e: &[Key], t: &Theme) -> Result<(), ScriptError> {
+    put_long(m, &join(e, &[&[STYLE]]), &t.style)?;
+    let names = join(e, &[&[META]]);
+    match t.metadata.is_empty() {
+        true => remove_under(m, &names),
+        false => put_long(m, &names, &t.metadata)?,
+    }
+    Ok(())
+}
+
+/// Rewrites in FileMaker's form the themes BaseCraft 0.1.0 to 0.1.4 wrote
+/// in its own ([`file_form`]): their `16` and `17`, name index entry and
+/// place in the header; their ids, names and style keys stay, so do the
+/// layouts. Returns their number; `file` is untouched without any, or on
+/// an error.
+pub fn repair_private_themes(file: &mut Vec<u8>, storage: Storage) -> Result<usize, ScriptError> {
+    let before = crate::tables::items_under(file, &theme_base())?;
+    let mut m = before.clone();
+    let mut n = 0;
+    for (id, t) in themes_of(&before)? {
+        let e = theme_entry(id)?;
+        let raw = read_cut(&before, &join(&e, &[&[STYLE]]))?.unwrap_or_default();
+        if decode_styles(&raw).is_none() {
+            continue;
+        }
+        n += 1;
+        put_styles(&mut m, &e, &t)?;
+        unindex(&mut m, id)?;
+        index(&mut m, id, &t.internal_id)?;
+    }
+    if n > 0 {
+        put_header(&mut m)?;
+        let mut out = file.clone();
+        commit(&mut out, &before, &m, storage).map_err(TableError::from)?;
+        *file = out;
+    }
+    Ok(n)
 }
 
 fn header_key(k: u8) -> FullKey {
@@ -822,6 +1014,19 @@ fn put_ids(m: &mut Items, base: &[Key]) {
     for k in entry_keys(m, base) {
         m.insert(ItemKey::value(join(&at, &[&k])), Vec::new());
     }
+}
+
+/// Puts theme `id` in the name index under its identifier.
+fn index(m: &mut Items, id: u32, internal_id: &str) -> Result<(), ScriptError> {
+    let h = join(&theme_base(), &[&[HEADER]]);
+    marker(m, &theme_base());
+    marker(m, &h);
+    marker(m, &join(&h, &[&[NAME_INDEX]]));
+    m.insert(
+        ItemKey::value(join(&h, &[&[NAME_INDEX], &collation_key(internal_id).0])),
+        id_value(id).ok_or(TableError::NoId)?,
+    );
+    Ok(())
 }
 
 /// Removes theme `id` from the name index, whatever its key (BaseCraft
@@ -955,18 +1160,11 @@ pub fn import_themes(
             };
             import_font(&mut m, f).map(|n| Some(u64::from(n)))
         })?;
-        if style != t.style {
-            put_long(&mut m, &join(&to, &[&[STYLE]]), &style)?;
-        }
+        let t = Theme { style, ..t.clone() };
+        put_styles(&mut m, &to, &t)?;
         m.insert(ItemKey::value(join(&to, &[&[UID]])), new_uid());
         m.insert(ItemKey::value(join(&to, &[&[0xFC, 3]])), fc03_now());
-        let h = join(&theme_base(), &[&[HEADER]]);
-        marker(&mut m, &h);
-        marker(&mut m, &join(&h, &[&[NAME_INDEX]]));
-        m.insert(
-            ItemKey::value(join(&h, &[&[NAME_INDEX], &collation_key(&t.internal_id).0])),
-            id_value(id).ok_or(TableError::NoId)?,
-        );
+        index(&mut m, id, &t.internal_id)?;
         put_header(&mut m)?;
         out.push(id);
     }
@@ -992,7 +1190,7 @@ fn edit_nested(
     Ok(())
 }
 
-/// A theme's style data (ours or a compiled theme's) with each font
+/// A theme's style data with each font
 /// (property 64) replaced by what `font` gives for it; `None` takes the
 /// property out (a number with no font behind it would name another one
 /// in another file).
@@ -1017,15 +1215,9 @@ fn with_fonts(
             .retain(|(_, v)| !matches!(v, Value::Bytes(b) if b.is_empty()));
         Ok(())
     };
-    let ours = decode_styles(raw).is_some();
-    let fields: &[u8] = if ours { &[1] } else { &[1, 2] };
-    for &n in fields {
+    for n in [1, 2] {
         edit_nested(&mut top, n, &mut |s| {
-            if ours {
-                edit_nested(s, 3, &mut props)?;
-            }
-            // The override blocks: field 5 of our styles, 2 of the others.
-            edit_nested(s, if ours { 5 } else { 2 }, &mut |rules| {
+            edit_nested(s, 2, &mut |rules| {
                 edit_nested(rules, 1, &mut |r| edit_nested(r, 3, &mut props))
             })
         })?;
@@ -1297,21 +1489,6 @@ fn new_style(
 /// The override blocks of `t`'s named style `key`, of `class` if there
 /// are several.
 fn named_rules(t: &Theme, key: &[u8], class: u64) -> Block {
-    if let Some(list) = t.styles() {
-        let own = |s: &&Style| s.custom.as_ref().is_some_and(|c| c.as_bytes() == key);
-        let Some(s) = list.iter().find(own) else {
-            return Block::default();
-        };
-        // ponytail: a whole-point length of `props` stays a number here;
-        // only the class defaults have some, no named style.
-        let r = ObjectStyle {
-            local: s.props.clone(),
-            ..ObjectStyle::default()
-        };
-        let mut rules = r.encode().block(1).unwrap_or_default();
-        merge_rules(&mut rules, &Block::decode(&s.rules).unwrap_or_default());
-        return rules;
-    }
     let top = Block::decode(&t.style).unwrap_or_default();
     let is = |b: &Block| b.bytes(1) == Some(key);
     find_nested(&top, 2, |b| is(b) && b.int(3) == Some(class))
@@ -1811,37 +1988,8 @@ fn apply_changes(t: &mut Theme, styles: &[u8], names: &[u8]) -> Result<(), Scrip
     let held = Block::decode(styles).ok_or(malformed("layout key 21"))?;
     let renamed = Block::decode(names).ok_or(malformed("layout key 17"))?;
     let gone = deleted_styles(styles);
-    if let Some(mut list) = t.styles() {
-        for (key, class, rules) in style_changes(&held) {
-            let is = |s: &Style| s.class == class && s.custom.as_deref().unwrap_or("") == key;
-            let i = list.iter().position(is).unwrap_or_else(|| {
-                list.push(Style {
-                    class,
-                    custom: Some(key.clone()).filter(|k| !k.is_empty()),
-                    ..Style::default()
-                });
-                list.len() - 1
-            });
-            let mut own = Block::decode(&list[i].rules).unwrap_or_default();
-            merge_rules(&mut own, &rules);
-            list[i].rules = own.encode();
-        }
-        let new = style_names(names);
-        for s in &mut list {
-            if let Some(n) = s.custom.as_ref().and_then(|k| new.get(k)) {
-                s.name = Some(n.clone());
-            }
-        }
-        list.retain(|s| {
-            let key = s.custom.as_ref();
-            !key.is_some_and(|c| gone.iter().any(|g| g.0 == *c))
-        });
-        t.style = encode_styles(&list);
-        t.metadata = encode_metadata(&list);
-        return Ok(());
-    }
-    // A compiled theme: the layout's keys have its form (docs/FORMAT.md
-    // §12); whatever is not changed is kept as stored.
+    // The layout's keys have the theme's form (docs/FORMAT.md §12);
+    // whatever is not changed is kept as stored.
     let mut top = Block::decode(&t.style).ok_or(malformed("theme styles"))?;
     for (key, class, rules) in style_changes(&held) {
         merge_style(&mut top, &key, class, &rules);
@@ -1906,6 +2054,129 @@ mod tests {
         user: "user1ab",
         account: "Admin",
     };
+
+    /// `16` as BaseCraft 0.1.4 wrote it.
+    fn encode_styles(styles: &[Style]) -> Vec<u8> {
+        let mut b = Block::default();
+        for s in styles {
+            let mut r = Block(vec![(1, Value::Int(s.class))]);
+            if let Some(id) = &s.custom {
+                r.0.push((2, text_value(id)));
+            }
+            r.0.push((3, nested(&encode_props(&s.props))));
+            if let Some(n) = &s.name {
+                r.0.push((4, text_value(n)));
+            }
+            r.0.push((5, Value::Bytes(s.rules.clone())));
+            b.0.push((1, nested(&r)));
+        }
+        b.0.push((2, Value::Bytes(STYLE_MAGIC.to_vec())));
+        b.encode()
+    }
+
+    /// Theme `id` of `file` with `styles`, as BaseCraft 0.1.4 wrote it.
+    fn old_theme(file: &mut Vec<u8>, id: u32, styles: &[Style]) {
+        let mut t = read_theme_catalogue(file).unwrap().remove(&id).unwrap();
+        let mut names = Block(vec![(2, Value::Bytes(STYLE_MAGIC.to_vec()))]);
+        let own = styles.iter().filter_map(|s| s.name.as_ref());
+        names.0.extend(own.map(|n| (1, text_value(n))));
+        (t.style, t.metadata) = (encode_styles(styles), names.encode());
+        write_theme(file, &t, WHO, Storage::default()).unwrap();
+    }
+
+    /// Issue 62: every theme BaseCraft 0.1.4 wrote, the user's own and its
+    /// styles too, is rewritten in FileMaker's form, with what
+    /// `org.basecraft.theme.plain` has, and nothing else in the file; a
+    /// file without one is left as it is.
+    #[test]
+    fn private_themes_are_rewritten() {
+        let st = Storage::default();
+        let (mut f, l) = new_file();
+        let good = f.clone();
+        assert_eq!(repair_private_themes(&mut f, st).unwrap(), 0);
+        assert!(f == good);
+        let mut styles = neutral_styles();
+        styles.push(Style {
+            class: CLASS_FIELD,
+            custom: Some("FM-X".into()),
+            name: Some("X".into()),
+            props: BTreeMap::from([(69, Prop::Int(18))]),
+            rules: rule_blocks(vec![(PART_TEXT, 2, vec![int_prop(65, 2)])]).encode(),
+        });
+        let two = duplicate_theme(&mut f, 1, "Copy", WHO, st).unwrap();
+        old_theme(&mut f, 1, &neutral_styles());
+        old_theme(&mut f, two, &styles);
+        let old = items(&f).unwrap();
+        let cat = read_theme_catalogue(&f).unwrap();
+        assert_eq!(repair_private_themes(&mut f, st).unwrap(), 2);
+        let new = items(&f).unwrap();
+        let base = theme_base();
+        let data = |k: &ItemKey| {
+            k.full.starts_with(&base)
+                && k.full
+                    .get(3)
+                    .is_some_and(|k| matches!(k[..], [STYLE | META]))
+        };
+        let rest = |m: &Items| -> Items {
+            m.iter()
+                .filter(|(k, _)| !data(k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        };
+        assert!(rest(&old) == rest(&new), "only the styles are rewritten");
+        assert_eq!(read_theme_catalogue(&f).unwrap(), cat, "read alike");
+        for id in [1, two] {
+            let e = theme_entry(id).unwrap();
+            let raw = |k: u8| read_cut(&new, &join(&e, &[&[k]])).unwrap();
+            let top = Block::decode(&raw(STYLE).unwrap()).unwrap();
+            // Records of the two kinds alone, each whole.
+            for (n, v) in &top.0 {
+                let s = sub_block(v).unwrap();
+                match n {
+                    1 => assert!(s.int(1).is_some()),
+                    2 => assert_eq!((s.bytes(1), s.int(3)), (Some(&b"FM-X"[..]), Some(61))),
+                    _ => panic!("field {n}"),
+                }
+                for r in s.block(2).unwrap().all(1).filter_map(sub_block) {
+                    assert!(r.int(1).is_some() && r.int(2).is_some());
+                    for p in r.block(3).unwrap().all(1).filter_map(sub_block) {
+                        let id = p.int(1).unwrap();
+                        let form = match id {
+                            24..=27 | 65..=67 | 74 | 121 | 123 | 504 | 505 | 513 | 611 => 3,
+                            layouts::PROP_FILL | 20..=23 | 70 | 514 => 5,
+                            32..=35 => 13,
+                            _ => 6,
+                        };
+                        assert!(p.get(form).is_some() && p.0.len() == 2, "{id}: {p:?}");
+                    }
+                }
+            }
+            let rules = |class: u64| {
+                let s = find_nested(&top, 1, |b| b.int(1) == Some(class)).unwrap().1;
+                s.block(2).unwrap()
+            };
+            let part = |class, part| {
+                let at = |b: &Block| (b.int(1), b.int(2)) == (Some(part), Some(1));
+                find_nested(&rules(class), 1, at).is_some()
+            };
+            // The controls FileMaker draws nothing of without a default
+            // style, and the box it needs around a text.
+            for class in 61..=66 {
+                assert!(part(class, PART_SELF) && part(class, PART_TEXT), "{class}");
+                assert_eq!(part(class, 4), class != 61);
+            }
+            assert!(part(CLASS_TEXT, PART_TEXT) && part(CLASS_BUTTON, PART_TEXT));
+            let names = raw(META);
+            match id {
+                1 => assert_eq!(names, None),
+                _ => assert_eq!(style_names(&names.unwrap())["FM-X"], "X"),
+            }
+        }
+        assert_eq!(layouts::read_layouts(&f).unwrap()[&l].theme, Some(1));
+        let once = f.clone();
+        assert_eq!(repair_private_themes(&mut f, st).unwrap(), 0);
+        assert!(f == once);
+    }
 
     /// The points between two fields, as a FileMaker theme keeps them.
     #[test]
@@ -1972,7 +2243,7 @@ mod tests {
         let mut f = build_items(Header::new(0x1000), &[], st).unwrap();
         create_layout(&mut f, "CP", 1_065_089, NewKind::Form, true, None, WHO, st).unwrap();
         let (id, mut t) = read_theme_catalogue(&f).unwrap().pop_first().unwrap();
-        let mut styles = t.styles().unwrap();
+        let mut styles = neutral_styles();
         let key = new_style_id();
         styles.push(Style {
             class: CLASS_RECTANGLE,
@@ -1980,8 +2251,7 @@ mod tests {
             name: Some("Noir".into()),
             ..Style::default()
         });
-        t.style = encode_styles(&styles);
-        t.metadata = encode_metadata(&styles);
+        (t.style, t.metadata) = super::compiled(&styles);
         write_theme(&mut f, &t, WHO, st).unwrap();
         let before = read_theme_catalogue(&f).unwrap().remove(&id).unwrap();
         assert!(!before.personal());
@@ -1997,12 +2267,10 @@ mod tests {
             Some(before.internal_id.as_str())
         );
         assert_eq!(after.k19, Some(vec![0, 0, 0, 1]));
-        let left = after.styles().unwrap();
-        assert!(
-            left.iter()
-                .all(|s| s.custom.as_deref() != Some(key.as_str()))
-        );
-        assert_eq!(left.len(), styles.len() - 1);
+        let all = |t: &Theme| style_changes(&Block::decode(&t.style).unwrap());
+        let (was, left) = (all(&before), all(&after));
+        assert!(was.iter().any(|s| s.0 == key) && left.iter().all(|s| s.0 != key));
+        assert_eq!(left.len(), was.len() - 1);
         let m = items(&f).unwrap();
         let index = |n: &str| {
             let k = join(
@@ -2209,9 +2477,8 @@ mod tests {
         assert_eq!(fonts.len(), 4, "the bold face alone is added");
         assert_eq!(fonts[&3].face.as_deref(), Some("Arial-BoldMT"));
         let cat = read_theme_catalogue(&tgt).unwrap();
-        let s = &cat[&new[0]].styles().unwrap()[0];
-        assert_eq!(s.props[&64], Prop::Int(3));
-        let rules = look(&Block::decode(&s.rules).unwrap());
+        let rules = look(&named_rules(&cat[&new[0]], b"FM-X", 61));
+        assert_eq!(rules.local[&64], Prop::Int(3));
         assert_eq!(rules.states[&(3, 1)][&64], Prop::Int(2));
         assert_eq!(cat[&new[1]].style, compiled(&[(64, 3), (65, 2)]));
         assert_eq!(cat[&new[2]].style, compiled(&[(65, 2)]));
@@ -2269,9 +2536,7 @@ mod tests {
             save_theme_changes(&mut f, 1, &new.styles, &new.names, WHO, st).unwrap();
             let t = read_theme_catalogue(&f).unwrap().remove(&1).unwrap();
             check(&named_rules(&t, new.key.as_bytes(), 61));
-            if t.styles().is_none() {
-                assert_eq!(style_names(&t.metadata)[&new.key], "St2");
-            }
+            assert_eq!(style_names(&t.metadata)[&new.key], "St2");
             // Reverted.
             let back = without_new_style(&new.object, &new.styles).unwrap();
             let back = ObjectStyle::of_raw(&back).unwrap();

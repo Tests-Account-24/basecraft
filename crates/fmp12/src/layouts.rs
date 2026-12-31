@@ -855,11 +855,9 @@ pub mod setup {
     pub const TABLE_ORDER: u64 = 0x0400_0000;
     /// "Show current record indicator in List view" off.
     pub const NO_RECORD_INDICATOR: u64 = 0x1000_0000;
-    /// The options FileMaker Pro 26.0.1 goes by when the file stores none,
-    /// as in a layout made by BaseCraft: [`DELINEATE`], and Table view with
-    /// its headings. It writes them with its own first change; when only
-    /// another one is stored, it takes these as off.
-    pub const USUAL: u64 = 0xF_00F3_0801;
+    /// The options of a layout which stores none
+    /// ([`super::Layout::usual_options`]).
+    pub const USUAL: u64 = fmstore::layouts::F1_USUAL;
     /// The options FileMaker Pro 26.0.1 gives New Layout/Report's *Table*:
     /// Table view only, its columns in an order of their own.
     pub const TABLE_ONLY: u64 = 0xF_14F3_4A07;
@@ -886,13 +884,20 @@ impl Layout {
         }
     }
 
+    /// The layout's options, the usual ones when it stores none: what they
+    /// are read from, and what a change of one is made to, since FileMaker
+    /// takes the usual ones as off once another is stored.
+    pub fn usual_options(&self) -> u64 {
+        match self.options {
+            0 => setup::USUAL,
+            v => v,
+        }
+    }
+
     /// Table view's columns are in an order of their own from now on
     /// ([`setup::TABLE_ORDER`]).
     pub fn order_table(&mut self) {
-        if self.options == 0 {
-            self.options = setup::USUAL;
-        }
-        self.options |= setup::TABLE_ORDER;
+        self.options = self.usual_options() | setup::TABLE_ORDER;
     }
 
     /// A separator of the layout list: `-` without parts (LAY-01 §2.1).
@@ -921,7 +926,7 @@ impl Layout {
     pub fn set_default_view(&mut self, v: usize) {
         let mut views = fmstore::layouts::Views::decode(self.options);
         views.default = v.min(2) as u8;
-        self.options = views.encode(self.options);
+        self.options = views.encode(self.usual_options());
     }
 
     /// Bounds of an object in layout coordinates (adds its ancestors' origins).

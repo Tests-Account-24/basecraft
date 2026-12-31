@@ -134,7 +134,16 @@ struct Copies {
 
 fn copies(b: &[u8]) -> Copies {
     let desc: Vec<u32> = chain(b, KIND_LEAF).map(|p| p.number()).collect();
-    let i = desc.len() / 2;
+    // (The pages of the index alone have no value to change.)
+    let has_value = |p: u32| {
+        let instrs = ok(decode(page(b, p).data()));
+        let long = |e: &Event| matches!(e, Event::Value { value, .. } if value.len() > 4);
+        instrs[1..instrs.len() - 1].iter().any(|i| long(&i.event))
+    };
+    let i = (0..=desc.len() / 2)
+        .rev()
+        .find(|&i| has_value(desc[i]))
+        .unwrap_or_else(|| panic!("no page"));
     let (mid, z2) = (desc[i], desc[i + 2]);
     let (x, y) = (desc[i - 3], desc[i - 2]);
     let mut k01 = b.to_vec();
