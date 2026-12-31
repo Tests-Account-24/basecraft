@@ -659,6 +659,31 @@ fn a_minimized_windows_close_saves_or_asks() {
     assert_eq!(values(&h, "Bills", "Ville")[0], "Nice");
 }
 
+/// Window > Minimize Window, on a Mac: egui goes on taking the window for
+/// minimized when it is back from the Dock, and draws it once it is told.
+#[test]
+fn a_window_back_from_the_dock_is_drawn_again() {
+    use eframe::App as _;
+    use egui::{ViewportCommand as C, ViewportId};
+    let mut h = run(bills(2, 0, 1));
+    let place = egui::Rect::from_min_size(egui::pos2(40.0, 60.0), egui::vec2(800.0, 600.0));
+    let other = ViewportId::from_hash_of("other");
+    for (inner_rect, told) in [(None, None), (Some(place), Some(vec![C::Minimized(false)]))] {
+        let mut raw = egui::RawInput::default();
+        for id in [ViewportId::ROOT, other] {
+            let window = raw.viewports.entry(id).or_default();
+            (window.minimized, window.inner_rect) = (Some(true), inner_rect);
+        }
+        let mut frame = eframe::Frame::_new_kittest();
+        let ctx = h.ctx.clone();
+        let logic = |ctx: &egui::Context| h.state_mut().logic(ctx, &mut frame);
+        let asked = ctx.run_logic(&raw, logic).viewport_commands;
+        for id in [ViewportId::ROOT, other] {
+            assert_eq!(asked.get(&id), told.as_ref(), "{inner_rect:?}");
+        }
+    }
+}
+
 /// What a Mac's Quit must not end at once: a record being typed in, and
 /// Layout mode.
 #[cfg(target_os = "macos")]

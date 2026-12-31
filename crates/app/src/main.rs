@@ -7498,6 +7498,13 @@ impl eframe::App for App {
         for p in mac::files() {
             self.open_path(&p);
         }
+        // egui is not told that a Mac's window is back from the Dock, and
+        // would not draw it again. One that is in the Dock has no place.
+        for (id, w) in ctx.input(|i| i.raw.viewports.clone()) {
+            if w.minimized == Some(true) && w.inner_rect.is_some() {
+                ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Minimized(false));
+            }
+        }
         let window = ctx.input(|i| i.viewport().clone());
         if !window.close_requested() || !self.close_first(ctx) && self.quit() {
             return;
