@@ -29,6 +29,7 @@ This version is dedicated to [@rhaksw](https://github.com/rhaksw): most of what 
 ### Fixed
 
 - A file saved by BaseCraft ends as FileMaker's do. Before, FileMaker could store what it added to such a file in the wrong place, and the file could then no longer be read. **Before you change such a file in FileMaker, save it once with this version:** change anything in it here. A file that FileMaker has already changed isn't repaired. Thank you to [@GuenterBorg](https://github.com/GuenterBorg) (#2).
+- FileMaker opens a file again after a script was renamed in BaseCraft. For a file that FileMaker refuses since then, rename any of its scripts once more with this version. Beside a script that runs with full access privileges, renaming is refused, as adding one is. Thank you to [@GuenterBorg](https://github.com/GuenterBorg) (#2).
 - A field with several lines keeps its lines while it is edited: a click goes to its line, and Up and Down move between lines. Thank you to [@rhaksw](https://github.com/rhaksw) (#132).
 - On screen too, pop-up menus, checkbox sets and radio button sets show what their value lists show, and drop-down lists show the value itself. Thank you to [@rhaksw](https://github.com/rhaksw) (#134).
 - A value list that shows only its second field follows its own sort setting. Thank you to [@rhaksw](https://github.com/rhaksw) (#133).

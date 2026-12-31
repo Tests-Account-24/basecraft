@@ -588,7 +588,7 @@ impl fmt::Display for ScriptError {
 impl std::error::Error for ScriptError {}
 
 /// [`ScriptError::FullAccess`] in words.
-pub const FULL_ACCESS_REFUSED: &str = "A script of this file runs with full access privileges. Scripts, folders and separators cannot be added to it or deleted from it, and that option cannot be changed. Nothing was written.";
+pub const FULL_ACCESS_REFUSED: &str = "A script of this file runs with full access privileges. Scripts, folders and separators cannot be added, renamed or deleted in it, and that option cannot be changed. Nothing was written.";
 
 macro_rules! from {
     ($($t:ty),*) => {$(
