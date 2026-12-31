@@ -79,12 +79,19 @@ fn recover_never_writes_the_source() {
     let e = engine::Database::open(&src).err().unwrap().to_string();
     assert!(e.contains("use Recover"), "{e}");
 
-    let (ok, r) = cli(&["info", s]);
-    let said = r["error"].as_str().unwrap();
-    assert!(
-        !ok && said.starts_with("“Damaged.fmp12” cannot be opened because it is damaged."),
-        "{r}"
-    );
+    // FileMaker's alert, for a file left open (as this one) or closed.
+    let mut closed = fmp12::schema_edit::new_file("T").unwrap();
+    let leaf = fmstore::tree::leaf_starts(&closed).unwrap()[1].1 as usize;
+    closed[leaf * PAGE_SIZE..(leaf + 1) * PAGE_SIZE].fill(0);
+    for f in [&closed, &bytes] {
+        std::fs::write(&src, f).unwrap();
+        let (ok, r) = cli(&["info", s]);
+        let said = r["error"].as_str().unwrap();
+        assert!(
+            !ok && said.starts_with("“Damaged.fmp12” cannot be opened because it is damaged."),
+            "{r}"
+        );
+    }
 
     // An output that cannot be written (its folder is not there) is not
     // logged as made.
