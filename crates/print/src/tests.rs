@@ -2674,6 +2674,59 @@ fn portal_prints_sorted_rows() {
     assert!(has(&bytes, "(of Rome) Tj") && has(&bytes, "(of Oslo) Tj"));
 }
 
+/// A portal's rows print what their groups hold, at its place in the row,
+/// but not a group that hides when printing, nor a popover's objects.
+#[test]
+fn portal_rows_print_their_groups() {
+    let mut db = db(&PEOPLE);
+    let mut portal = obj(1, 10.0, 50.0, None, None);
+    (portal.kind, portal.bounds.bottom) = (9, 50.0);
+    portal.portal = Some((T as u64, 2, 1));
+    let held = |mut o: LayoutObject, by| {
+        o.parent = Some(by);
+        o
+    };
+    let group = |id, top, left, by| {
+        let mut g = held(obj(id, top, left, None, None), by);
+        g.kind = fmstore::layouts::OBJ_GROUP;
+        g
+    };
+    let mut popover = held(obj(7, 0.0, 0.0, None, None), 1);
+    popover.kind = fmp12::layouts::kind::POPOVER;
+    let objects = vec![
+        portal,
+        group(2, 1.0, 5.0, 1),
+        held(obj(3, 2.0, 10.0, Some(NAME), None), 2),
+        group(4, 0.0, 130.0, 2),
+        held(obj(5, 3.0, 20.0, None, Some("of <<City>>")), 4),
+        popover,
+        held(obj(8, 0.0, 0.0, None, Some("aside")), 7),
+    ];
+    body_only(&mut db, 100.0, objects);
+    let l = &db.layouts[0];
+    let cells = portal_cells(&db, l, &l.objects[0], [0.0; 4], 0, &[0, 1]);
+    let places = |id: u64| {
+        let of = |c: &&PortalCell| l.objects[c.object].id == id;
+        (cells.iter().filter(of).map(|c| (c.rect.0, c.rect.1))).collect::<Vec<_>>()
+    };
+    // Rows of 20 points.
+    assert_eq!(places(3), [(15.0, 3.0), (15.0, 23.0)]);
+    assert_eq!(places(5), [(155.0, 4.0), (155.0, 24.0)]);
+    assert!(places(8).is_empty(), "a popover's text");
+    let shown = |db: &Database| {
+        let texts = blocks(&print_records(db, &[0]).0).into_iter();
+        texts.map(|b| b.0).collect::<Vec<_>>()
+    };
+    let all = shown(&db);
+    assert!(all.contains(&"Ada".into()) && all.contains(&"of Rome".into()));
+    // The inner group, by its option; then the outer, by its calculation.
+    db.layouts[0].objects[3].options = HIDE_WHEN_PRINTING;
+    assert_eq!(shown(&db), ["Ada"]);
+    let hide = fmp12::calc::compile("1", 0, &NoNames).unwrap().tokens;
+    db.layouts[0].objects[1].hide = Some(hide);
+    assert!(shown(&db).is_empty());
+}
+
 /// An object style's faces other than bold and italic, and its line
 /// spacing, are printed.
 #[test]

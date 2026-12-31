@@ -2954,31 +2954,50 @@ fn portal_cells(
     let [bt, _, bb, bl] = inset.map(f64::from);
     let row_h = (o.bounds.bottom - o.bounds.top - bt - bb) / rows as f64;
     let shown = related.iter().skip(first.saturating_sub(1) as usize);
+    // A row's objects, those of its groups and button bars too, each after
+    // what holds it there. Popovers do not print (PRN-01 §2.5), nor does what
+    // hides when printing.
+    let up = |x: &&LayoutObject| {
+        let id = x.parent?;
+        layout.objects.iter().find(|p| p.id == id)
+    };
+    let in_rows = |(object, c)| {
+        let held: Vec<&LayoutObject> = (std::iter::successors(Some(c), up))
+            .take_while(|x| x.id != o.id)
+            .collect();
+        let prints = |x: &&LayoutObject| x.kind != 15 && x.options & HIDE_WHEN_PRINTING == 0;
+        let inside = held.last()?.parent == Some(o.id) && held.iter().all(prints);
+        inside.then_some((object, held))
+    };
+    let inside: Vec<_> = (layout.objects.iter().enumerate().rev())
+        .filter_map(in_rows)
+        .collect();
     let mut cells = Vec::new();
     for (row, &rr) in shown.take(rows).enumerate() {
         let drawn = &db.windows.drawn;
         drawn.set((layout_to(layout), Some(record)), (to, Some(rr)));
-        for (object, c) in layout.objects.iter().enumerate().rev() {
-            // PRN-01 §2.5, LAY-05: hidden when printing, or in this row.
+        for (object, held) in &inside {
+            // LAY-05: hidden in this row.
             let cx = objects::Context {
                 table,
                 to,
                 record: Some(rr),
                 found: None,
             };
-            if c.parent != Some(o.id)
-                || c.options & fmstore::layouts::OBJ_HIDE_WHEN_PRINTING != 0
-                || objects::hidden(db, c, cx)
-            {
+            if held.iter().any(|x| objects::hidden(db, x, cx)) {
                 continue;
             }
+            let from = |edge: fn(&fmp12::layouts::Bounds) -> f64| -> f64 {
+                held.iter().map(|x| edge(&x.bounds)).sum()
+            };
+            let own = &layout.objects[*object].bounds;
             cells.push(PortalCell {
-                object,
+                object: *object,
                 rect: (
-                    bl + c.bounds.left,
-                    bt + row as f64 * row_h + c.bounds.top,
-                    c.bounds.right - c.bounds.left,
-                    c.bounds.bottom - c.bounds.top,
+                    bl + from(|b| b.left),
+                    bt + row as f64 * row_h + from(|b| b.top),
+                    own.right - own.left,
+                    own.bottom - own.top,
                 ),
                 record: rr,
                 to,
