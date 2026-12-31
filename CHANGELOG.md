@@ -8,6 +8,7 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Added
 
+- On a Mac, an iPhone's photos (HEIC) and TIFF pictures show in containers, and then on every system. Thank you to [@rhaksw](https://github.com/rhaksw) (#118).
 - Manage Custom Menus: a menu item can be duplicated, and + in Select a Menu creates a menu.
 - Export: the fields of the table and of every related table. Import: choose each auto-enter option, and another delimiter.
 - Database Design Report: file options, script triggers, themes, menu sets and data sources.
@@ -23,6 +24,7 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Fields with FileMaker's Classic theme, as in converted files, no longer lose half of their text. Thank you to [@rhaksw](https://github.com/rhaksw) (#119).
 - Delete All Records does nothing in Find mode or when no record is found.
 - Rename File never replaces a file that already has the new name.
 - Set Field without a formula leaves the field as it is.
