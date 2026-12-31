@@ -844,11 +844,11 @@ fn normalize(p: &Path) -> PathBuf {
 
 /// SCH-05 §4: the local path of line `l`: `file:` from `dir`, the
 /// current file's folder (`..` allowed), `filewin:` absolute; `.fmp12`
-/// added to a name without extension when `ext`. `filemac:` (on
+/// added when `ext` to a name that does not end so. `filemac:` (on
 /// Windows), `fmnet:` and others: none.
 pub fn source_path(dir: &Path, l: &SourcePath, ext: bool) -> Option<PathBuf> {
     let mut name = l.name.clone();
-    if ext && Path::new(&name).extension().is_none() {
+    if ext && !name.to_ascii_lowercase().ends_with(".fmp12") {
         name.push_str(".fmp12");
     }
     let folder = l.folder();
@@ -888,12 +888,15 @@ pub fn source_candidates(
         } else {
             vec![p.clone()]
         };
-        out.extend(
-            lines
-                .iter()
-                .filter(|l| !l.is_variable())
-                .filter_map(|l| source_path(dir, l, ext)),
-        );
+        for l in lines.iter().filter(|l| !l.is_variable()) {
+            // A dot is part of a name as well (`Clients.2024`): the name as
+            // written first, then with the extension.
+            if ext && Path::new(&l.name).extension().is_some() {
+                out.extend(source_path(dir, l, false));
+            }
+            out.extend(source_path(dir, l, ext));
+        }
+        out.dedup();
     }
     (out, code)
 }
@@ -1759,7 +1762,9 @@ impl Runtime {
                 };
                 let chrome = self.window().chrome.child(crate::windows::step_style(step));
                 let name = name.unwrap_or_else(|| {
-                    windowsteps::new_window_name(&self.name_of(self.window()), self.windows.len())
+                    let open: Vec<String> = self.windows.iter().map(|w| self.name_of(w)).collect();
+                    let front = self.name_of(self.window());
+                    windowsteps::new_window_name(&front, &open, &self.file_name())
                 });
                 self.new_window();
                 let w = self.front();
@@ -1930,6 +1935,9 @@ impl Runtime {
                 }
                 0
             }
+            // 🔸 A script of another file is not run, nor one of this file in
+            // its place (SCH-D6 R8).
+            PERFORM_SCRIPT if step.source.is_some_and(|s| s != 0) => SCRIPT_MISSING,
             PERFORM_SCRIPT => {
                 let param = match self.eval(step, 0, calc) {
                     Some(Err(c)) => return Ok(Some(c)),
@@ -1952,7 +1960,7 @@ impl Runtime {
                     Some(Err(c)) => (None, c),
                     None => (None, 0),
                 };
-                self.ret(result)?;
+                self.ret(Some(result.unwrap_or_else(Value::empty)))?;
                 code
             }
             HALT_SCRIPT => {

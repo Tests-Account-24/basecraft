@@ -751,22 +751,27 @@ impl App {
             return Ok(());
         };
         crate::design::write_layouts(d)?;
-        let mut ed = fmp12::schema_edit::Editor::open(&d.file).map_err(|e| e.to_string())?;
+        let mut ed = d.db.editor(&d.file).map_err(|e| e.to_string())?;
         for id in &dlg.deleted {
             ed.delete_value_list(*id).map_err(|e| e.to_string())?;
         }
-        for r in dlg.rows.iter().filter(|r| r.changed) {
-            let mut r = r.clone();
+        let mut rows: Vec<_> = dlg.rows.iter().filter(|r| r.changed).cloned().collect();
+        for r in &mut rows {
             if let Source::External { source, .. } = &mut r.source
                 && let Some(id) = ids.get(source)
             {
                 *source = *id;
             }
-            match r.id {
-                Some(id) => ed.set_value_list(id, &r.name, &r.source),
-                None => ed.add_value_list(&r.name, &r.source).map(|_| ()),
-            }
-            .map_err(|e| format!("{}: {e}", r.name))?;
+        }
+        // Together: two lists may swap their names.
+        let changed: Vec<_> = rows
+            .iter()
+            .filter_map(|r| Some((r.id?, r.name.as_str(), &r.source)))
+            .collect();
+        ed.set_value_lists(&changed).map_err(|e| e.to_string())?;
+        for r in rows.iter().filter(|r| r.id.is_none()) {
+            ed.add_value_list(&r.name, &r.source)
+                .map_err(|e| format!("{}: {e}", r.name))?;
         }
         d.db.reload_schema(&mut d.file, ed.finish().map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;

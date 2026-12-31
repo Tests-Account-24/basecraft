@@ -129,6 +129,13 @@ fn cal02_vectors_through_calc() {
                 continue;
             }
             let want = if want == "(empty)" { "" } else { want };
+            // On a Mac `Asin` ends in another digit, in FileMaker too.
+            let mac = want.replace("8926E+29", "8815E+29");
+            let want = if cfg!(target_os = "macos") && id == "QC18" {
+                &mac
+            } else {
+                want
+            };
             let got = run(&src, locale);
             let line = format!("{id} [{loc}] {src}: want {want:?}, got {got:?}");
             if matches(&src, want, &got, &l02) {

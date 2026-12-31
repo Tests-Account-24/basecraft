@@ -1,0 +1,4 @@
+# A new version of a package waits a week: a harmful one is often found and
+# withdrawn sooner. CONTRIBUTING.md says how an urgent fix comes in at once.
+[registry]
+global-min-publish-age = "7 days"

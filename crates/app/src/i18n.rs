@@ -73,6 +73,8 @@ pub fn tr(key: &'static str) -> &'static str {
     match key {
         "<No Access>" => "<Accès refusé>",
         "<File Missing>" => "<Fichier manquant>",
+        "<Field Missing>" => "<Rubrique manquante>",
+        "<Table Missing>" => "<Table manquante>",
         "File" => "Fichier",
         "Edit" => "Edition",
         "View" => "Affichage",
@@ -165,6 +167,9 @@ pub fn tr(key: &'static str) -> &'static str {
         "Revert Field" => "Rétablir la rubrique",
         "This record cannot be modified in this window because it is already being modified in a different window." => {
             "L'enregistrement n'est pas modifiable dans cette fenêtre car il est déjà en cours de modification dans une autre fenêtre."
+        }
+        "This layout cannot be modified in this window because it has unsaved changes in a different window. Save or revert them there first." => {
+            "Ce modèle ne peut pas être modifié dans cette fenêtre, car une autre fenêtre contient des modifications non enregistrées de ce modèle. Enregistrez-les ou annulez-les d'abord dans cette fenêtre."
         }
         "The record being modified in this window was deleted. Its changes are lost." => {
             "L'enregistrement en cours de modification dans cette fenêtre a été supprimé. Ses modifications sont perdues."
@@ -778,6 +783,15 @@ pub fn save_layout_question() -> &'static str {
     }
 }
 
+/// Layouts › Revert Layout…'s question.
+pub fn revert_layout_question() -> &'static str {
+    if french() {
+        "Souhaitez-vous supprimer définitivement toutes les modifications de ce modèle depuis son dernier enregistrement\u{a0}?"
+    } else {
+        "Permanently discard all changes to this layout since last save?"
+    }
+}
+
 /// 🔸 Closing a file whose changes could not be written by themselves (a
 /// new file never saved, a read-only file, the browser). FileMaker names a
 /// file when it is created and writes as it goes, so it has no such
@@ -809,6 +823,16 @@ pub fn delete_layout_question() -> &'static str {
         "Souhaitez-vous supprimer définitivement ce modèle\u{a0}?"
     } else {
         "Permanently delete this layout?"
+    }
+}
+
+/// 🔸 File › Save while a script waits inside Open Transaction (REC-07
+/// §2.2; no spec gives a text: FileMaker has no Save).
+pub fn transaction_open() -> &'static str {
+    if french() {
+        "Impossible d'enregistrer le fichier tant qu'un script a une transaction ouverte."
+    } else {
+        "The file cannot be saved while a script has an open transaction."
     }
 }
 

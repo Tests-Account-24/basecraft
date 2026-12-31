@@ -367,7 +367,7 @@ pub fn rename_occurrence(
             .map(|o| o.name.as_str()),
     )?;
     if new.name != old {
-        rename_entry(&mut m, &occ_base(), id, &old, &new.name, who)?;
+        rename_entry(&mut m, &occ_base(), id, &new.name, who)?;
         commit(file, &before, &m, layout)?;
     }
     Ok(new)
@@ -504,19 +504,34 @@ pub struct DataSource {
     pub meta: Meta,
 }
 
-/// A 1-byte character count (UTF-16 units), then the text in SCSU
-/// XOR-5A; an empty text is the count `00` alone.
+/// A character count (UTF-16 units), then the text in SCSU XOR-5A; an
+/// empty text is the count `00` alone. The count takes 1 byte up to 127,
+/// then 2 (`8000` + it) up to 16,383, then `C2` and 2 bytes (🔸 only short
+/// ones were seen; SCH-D6 R6).
 fn push_counted(out: &mut Vec<u8>, text: &str) -> Option<()> {
-    out.push(u8::try_from(char_count(text)).ok()?);
+    let n = u16::try_from(char_count(text)).ok()?;
+    match n {
+        0..=0x7F => out.push(n as u8),
+        0x80..=0x3FFF => out.extend((0x8000 | n).to_be_bytes()),
+        _ => {
+            out.push(0xC2);
+            out.extend(n.to_be_bytes());
+        }
+    }
     out.extend(encode_text(text));
     Some(())
 }
 
 /// Reads a [`push_counted`] text: the shortest SCSU prefix that holds the
-/// counted characters (the byte length is not stored).
-fn take_counted(r: &mut &[u8]) -> Option<String> {
-    let (&n, rest) = r.split_first()?;
-    let n = usize::from(n);
+/// counted characters (the byte length is not stored). `short`: a count
+/// of 1 byte whatever it is.
+fn take_counted(r: &mut &[u8], short: bool) -> Option<String> {
+    let (n, rest) = match **r {
+        [n, ref rest @ ..] if n < 0x80 || short => (usize::from(n), rest),
+        [a @ 0x80..=0xBF, b, ref rest @ ..] => (usize::from(a & 0x3F) << 8 | usize::from(b), rest),
+        [0xC2, a, b, ref rest @ ..] => (usize::from(u16::from_be_bytes([a, b])), rest),
+        _ => return None,
+    };
     let end = if n == 0 {
         0
     } else {
@@ -530,7 +545,7 @@ fn take_counted(r: &mut &[u8]) -> Option<String> {
 /// The path list `82` (SCH-05 §2.2): a 4-byte count, then per line the
 /// scheme (a length byte, XOR-5A; `00` for a variable), the folder and
 /// the file name (each a character count, then SCSU XOR-5A). The colon is
-/// not stored. `None` for a part over 255 (🔸 never observed).
+/// not stored. `None` for a part over 65,535.
 pub fn encode_paths(paths: &[SourcePath]) -> Option<Vec<u8>> {
     let mut out = u32::try_from(paths.len()).ok()?.to_be_bytes().to_vec();
     for p in paths {
@@ -543,8 +558,13 @@ pub fn encode_paths(paths: &[SourcePath]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Reads an [`encode_paths`] value.
+/// Reads an [`encode_paths`] value, or one of BaseCraft 0.1.4 or earlier,
+/// whose counts were 1 byte up to 255.
 pub fn parse_paths(v: &[u8]) -> Option<Vec<SourcePath>> {
+    parse_counted(v, false).or_else(|| parse_counted(v, true))
+}
+
+fn parse_counted(v: &[u8], short: bool) -> Option<Vec<SourcePath>> {
     let (n, mut r) = v.split_at_checked(4)?;
     let n = u32::from_be_bytes(n.try_into().ok()?);
     let mut out = Vec::new();
@@ -553,8 +573,8 @@ pub fn parse_paths(v: &[u8]) -> Option<Vec<SourcePath>> {
         let (s, rest) = rest.split_at_checked(usize::from(l))?;
         r = rest;
         let scheme = decode_text(s).ok()?;
-        let dir = take_counted(&mut r)?;
-        let name = take_counted(&mut r)?;
+        let dir = take_counted(&mut r, short)?;
+        let name = take_counted(&mut r, short)?;
         out.push(SourcePath { scheme, dir, name });
     }
     r.is_empty().then_some(out)
@@ -646,7 +666,7 @@ pub fn set_source(
             .map(|s| s.name.as_str()),
     )?;
     if new.name != old.name {
-        rename_entry(&mut m, &src_base(), id, &old.name, &new.name, who)?;
+        rename_entry(&mut m, &src_base(), id, &new.name, who)?;
     }
     let v = encode_paths(paths).ok_or(EncodeError::KeyOverflow)?;
     let e = join(

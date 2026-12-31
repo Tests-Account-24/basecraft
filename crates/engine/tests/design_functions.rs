@@ -49,6 +49,13 @@ fn scripts_and_layout_objects_are_described() {
         bounds,
         ..Default::default()
     };
+    let held = |id: u64, kind: u64, parent: Option<u64>, name: &str| LayoutObject {
+        id,
+        kind,
+        parent,
+        name: name.into(),
+        ..Default::default()
+    };
     db.layouts[0].objects = vec![
         LayoutObject {
             field_flags: field_flags::FO_SCROLL_BAR,
@@ -86,6 +93,13 @@ fn scripts_and_layout_objects_are_described() {
             popover: Some(5),
             ..Default::default()
         },
+        // Tabs and segments are listed first to last (LAY-02 §2.9).
+        held(7, kind::TAB_CONTROL, None, ""),
+        held(8, kind::TAB_PANEL, Some(7), "p1"),
+        held(9, kind::TAB_PANEL, Some(7), "p2"),
+        held(10, kind::BUTTON_BAR, None, "n7"),
+        held(11, kind::BUTTON, Some(10), "n8"),
+        held(12, kind::BUTTON, Some(10), "n9"),
     ];
     let eval = |db: &Database, src: &str| {
         let v = db.eval_source(src, t, to, None);
@@ -94,7 +108,7 @@ fn scripts_and_layout_objects_are_described() {
     for (src, want) in [
         ("ScriptNames ( \"\" )", "S1|Été"),
         ("ScriptIDs ( \"\" )", "1|3"),
-        ("FieldNames ( \"\" ; \"P\" )", "t|C::t|n"),
+        ("FieldNames ( \"\" ; \"P\" )", "n|C::t|t"),
         ("FieldNames ( \"\" ; \"C\" )", "t|n"),
         (
             "FieldBounds ( \"\" ; \"P\" ; \"P::n\" )",
@@ -109,7 +123,7 @@ fn scripts_and_layout_objects_are_described() {
         ("FieldRepetitions ( \"\" ; \"P\" ; \"P::t\" )", "3 vertical"),
         (
             "LayoutObjectNames ( \"\" ; \"P\" )",
-            "po|<|>|fn|n5|<|n6|<|>|>",
+            "n7|<|n8|n9|>|p1|<|>|p2|<|>|n5|<|n6|<|>|>|fn|po|<|>",
         ),
     ] {
         assert_eq!(eval(&db, src), want, "{src}");

@@ -246,13 +246,17 @@ pub struct Group {
     pub bounds: Bounds,
     pub shapes: Vec<Shape>,
     pub cut: Option<f64>,
+    /// It starts its part: a line that begins above the clip (one centred in
+    /// a lower box) is on no page before it, and is drawn here.
+    pub starts: bool,
 }
 
 impl Group {
     /// Where a text line's top may be for it to be drawn ([`shown`]), from
     /// the group's top.
     pub fn lines(&self) -> Range<f64> {
-        0.0..self.cut.unwrap_or(self.bounds.bottom) - self.bounds.top
+        let top = if self.starts { f64::MIN } else { 0.0 };
+        top..self.cut.unwrap_or(self.bounds.bottom) - self.bounds.top
     }
 }
 
@@ -552,6 +556,7 @@ pub fn draw_pages(
                         },
                         shapes,
                         cut: (placed.clip > placed.height).then_some(placed.y + placed.height),
+                        starts: placed.from == 0.0,
                     })
                 })
                 .collect(),
@@ -846,12 +851,12 @@ fn content(page: &PdfPage, setup: &PageSetup, fonts: &mut [FontUse], sizes: Size
         sizes,
         ..Out::default()
     };
-    o.s += &rect(&Bounds {
+    o.s += &rect(&setup.printable.unwrap_or(Bounds {
         top: setup.margin,
         left: setup.margin,
         bottom: setup.height - setup.margin,
         right: setup.width - setup.margin,
-    });
+    }));
     for g in &page.groups {
         let b = &g.bounds;
         o.s += "q\r\n";
@@ -1809,7 +1814,7 @@ fn emit_fonts(w: &mut Writer, fonts: &[FontUse]) {
                 ("Type", "/Font".into()),
                 ("Subtype", "/CIDFontType2".into()),
                 ("BaseFont", name.clone()),
-                ("DW", "1000".into()),
+                ("DW", "750".into()),
                 ("W", wa),
                 ("CIDSystemInfo", r(info)),
                 ("FontDescriptor", r(desc)),

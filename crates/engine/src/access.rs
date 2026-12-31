@@ -708,7 +708,7 @@ impl Database {
         found: Option<crate::FoundSet>,
     ) -> Option<Value> {
         self.can_see(table, record, field)
-            .then(|| self.value_in(table, record, field, rep, found))
+            .then(|| self.number_kept(table, record, field, rep, found))
     }
 
     /// Value list access: a list with no access shows no values.

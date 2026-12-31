@@ -127,6 +127,8 @@ pub const CLASS_SLIDE_PANEL: u64 = 92;
 pub const PROP_FONT: u64 = 64;
 /// Border colour, top; right, bottom, left follow (LAY-05 numbering).
 pub const PROP_BORDER_COLOR: u64 = 20;
+/// Border line, top: 1 none, 5 solid; then 25–27.
+pub const PROP_BORDER_LINE: u64 = 24;
 /// Border width, top, whole points; then 29–31.
 pub const PROP_BORDER_WIDTH: u64 = 28;
 /// Corner radius, top right, whole points; then 33–35.
@@ -134,6 +136,8 @@ pub const PROP_RADIUS: u64 = 32;
 /// Property 613, always present in 5.1: the object's rotation in tenths
 /// of a degree, 0 when not rotated (LAY-02 v1.7, LAY-06 v1.6 §2.5).
 pub const PROP_ROTATION: u64 = 613;
+/// The vertical alignment: 0 top, 1 centre, 2 bottom.
+pub const PROP_VERTICAL_ALIGN: u64 = 611;
 
 /// v1.2 §2.6: the parts (5.1 sub-field 1) of a field object, with their
 /// CSS names.
@@ -1771,6 +1775,20 @@ pub fn style_names(raw: &[u8]) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// `kVerticalFieldSpacing` in `17` of a compiled theme: the points between
+/// two fields FileMaker puts one under the other.
+pub fn field_spacing(raw: &[u8]) -> Option<f64> {
+    let kept = pairs(&Block::decode(raw).unwrap_or_default());
+    let own =
+        |p: &&(String, String, Value)| p.0 == "layoutbuilder" && p.1 == "kVerticalFieldSpacing";
+    match &kept.iter().find(own)?.2 {
+        Value::Bytes(b) => {
+            (std::str::from_utf8(b).ok()?.parse().ok()).filter(|x: &f64| x.is_finite())
+        }
+        _ => None,
+    }
+}
+
 /// What *Enreg. modif. dans thème* leaves of a layout's keys `21` and
 /// `17`: the fields BaseCraft does not know (without any, both are empty,
 /// as FileMaker leaves them).
@@ -1888,6 +1906,34 @@ mod tests {
         user: "user1ab",
         account: "Admin",
     };
+
+    /// The points between two fields, as a FileMaker theme keeps them.
+    #[test]
+    fn space_between_fields() {
+        let mut b = Block::default();
+        put_pair(
+            &mut b,
+            NAMED_STYLES,
+            "kVerticalFieldSpacing",
+            &text_value("9"),
+        );
+        assert_eq!(field_spacing(&b.encode()), None);
+        put_pair(
+            &mut b,
+            "layoutbuilder",
+            "kVerticalFieldSpacing",
+            &text_value("4"),
+        );
+        assert_eq!(field_spacing(&b.encode()), Some(4.0));
+        // A damaged theme places no field at infinity.
+        put_pair(
+            &mut b,
+            "layoutbuilder",
+            "kVerticalFieldSpacing",
+            &text_value("inf"),
+        );
+        assert_eq!(field_spacing(&b.encode()), None);
+    }
 
     /// LAY-04 v1.9 §2.13: a default changed is the class's own record, not
     /// the one of a text inside that part (`[32, 70]`).

@@ -546,6 +546,15 @@ pub(crate) fn missing_tables() -> &'static str {
     )
 }
 
+/// 🔸 Our words: a relationship that deletes related records and has no
+/// match criterion.
+pub(crate) fn no_criterion() -> &'static str {
+    l(
+        "Impossible d'effectuer cette opération car un lien qui supprime les enregistrements liés n'a aucun critère.",
+        "This operation could not be completed because a relationship that deletes related records has no match criterion.",
+    )
+}
+
 pub(crate) fn chain_denied() -> &'static str {
     l(
         "Cette opération n'a pu être effectuée car vous ne disposez pas des autorisations d'accès requises pour un ou plusieurs enregistrements.",
@@ -1475,6 +1484,18 @@ impl App {
             Some(d) => *d |= fmp12::graph::external_source(t).is_none(),
             None => self.changed(t),
         }
+    }
+
+    /// Does `f` with [`App::dirty`] as it is between frames, also while the
+    /// layout is drawn, where it means typing in a field.
+    pub(crate) fn between_frames<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(was) = self.dirty_before.take() else {
+            return f(self);
+        };
+        let typing = std::mem::replace(&mut self.dirty, was);
+        let done = f(self);
+        self.dirty_before = Some(std::mem::replace(&mut self.dirty, typing));
+        done
     }
 
     fn open_external(&mut self, source: u32, path: &Path) {

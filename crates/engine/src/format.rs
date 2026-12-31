@@ -5,10 +5,10 @@
 //! › Texte* choice through the session's Use System Formats state (§2.9.8,
 //! LOC-01 §2.3).
 
-use cal01::display::{NumberStyle, TimeStyle};
+use cal01::display::{DateFormat, NumberStyle, TimeStyle};
 use calc::Value;
 use fmp12::formats::Format;
-use fmp12::schema::Locale;
+use fmp12::schema::{DataType, Locale};
 use fmstore::locale_data::keep;
 
 /// The file locale: its own stored names, quarters and long-date
@@ -55,19 +55,28 @@ pub(crate) fn readable(el: calc::Locale) -> calc::Locale {
 /// 22–24) when the number format asks for it. `None`: the value shows as
 /// stored.
 pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8; 3]>)> {
-    apply_stored(f, v, None, loc)
+    apply_stored(f, v, DataType::Text, None, loc)
 }
 
 /// [`apply`] given the record's stored text of `v` when the caller has
 /// it: « as entered » shows that text under the file's settings (LAY-03
 /// v1.10 §2.11 V56, v1.11 §2.11.1 V57, V63). Without it the text is
-/// produced again from `v` in the file's current form.
+/// produced again from `v` in the file's current form. `dt`: the field's
+/// type ([`crate::Database::shown_type`]): what is no value of it shows
+/// nothing but as entered (§2.2, §2.4).
 pub fn apply_stored(
     f: &Format,
     v: &Value,
+    dt: DataType,
     stored: Option<&str>,
     loc: &Locale,
 ) -> Option<(String, Option<[u8; 3]>)> {
+    // A result that keeps the text it was made from (CAL-15 SF01).
+    let stored = stored.or(match v {
+        Value::Shown { text, .. } => Some(text),
+        _ => None,
+    });
+    let v = v.plain_ref();
     let cf = &f.fmt;
     let el = elements(loc);
     let year = calc::value::cal_ctx(el).current_year;
@@ -78,6 +87,7 @@ pub fn apply_stored(
         cal01::display::display(&stored, ty, cf, year, el, system, use_system)
     };
     let time_as_entered = cf.time.style == TimeStyle::AsEntered;
+    let date_as_entered = cf.date == DateFormat::AsEntered;
     let text = |s: String| Some((s, None));
     // « As entered » dates and timestamps (LAY-03 §2.9.6, v1.4 §2.10,
     // v1.5–v1.6 §2.11) show through `cal01::display` in the active
@@ -120,7 +130,31 @@ pub fn apply_stored(
         // Under the file's settings the stored text, as stored.
         Value::Time(_) if time_as_entered && !use_system => stored.map(|s| (s.to_string(), None)),
         Value::Time(_) => text(show(v, "Time")),
+        // V62: where dates are never read, the time alone.
+        Value::Timestamp(_)
+            if use_system && loc.no_dates && (date_as_entered || time_as_entered) =>
+        {
+            let stored = stored.map_or_else(|| crate::stored_text(v, loc), str::to_string);
+            let cf = &Format::new_default().fmt;
+            text(cal01::display::display(
+                &stored, "Time", cf, year, el, system, use_system,
+            ))
+        }
         Value::Timestamp(_) => text(show(v, "Timestamp")),
+        // (🔸 The `?` of a calculation shows.)
+        Value::Text(t) if !t.trim().is_empty() && stored.unwrap_or(t) != "?" => {
+            let kept = match dt {
+                DataType::Number => matches!(
+                    cf.number.style,
+                    NumberStyle::AsEntered | NumberStyle::General
+                ),
+                DataType::Date => date_as_entered,
+                DataType::Time => time_as_entered,
+                DataType::Timestamp => date_as_entered || time_as_entered,
+                _ => true,
+            };
+            (!kept).then(|| (String::new(), None))
+        }
         _ => None,
     }
 }
@@ -128,9 +162,9 @@ pub fn apply_stored(
 /// The text an edit box shows for the stored text `raw` of a `dt` field: a
 /// date, a time, a timestamp or a number in the active locale's form (LAY-03
 /// v1.12 V66, LOC-01 §3.4), any other as stored.
-pub fn edit_text(raw: &str, dt: fmp12::schema::DataType, loc: &Locale) -> String {
+pub fn edit_text(raw: &str, dt: DataType, loc: &Locale) -> String {
     let v = crate::typed_in(raw, dt, loc);
-    apply_stored(&Format::new_default(), &v, Some(raw), loc).map_or_else(|| raw.into(), |x| x.0)
+    apply_stored(&Format::new_default(), &v, dt, Some(raw), loc).map_or_else(|| raw.into(), |x| x.0)
 }
 
 #[cfg(test)]
@@ -307,6 +341,23 @@ mod tests {
         assert_eq!(got.as_deref(), Some("05 janvier 2020 8:05:03"));
     }
 
+    /// LAY-03 §2.11.1 V62: with date-order byte 6, a timestamp stored as its
+    /// time shows that time under the system's settings.
+    #[test]
+    fn a_time_only_timestamp_shows_no_date() {
+        let loc = Locale {
+            no_dates: true,
+            ..Locale::default()
+        };
+        calc::functions::set_use_system_formats(true);
+        let shown = edit_text(" 1:45 PM", DataType::Timestamp, &loc);
+        assert_eq!(shown, "13:45");
+        calc::functions::set_use_system_formats(false);
+        let shown = edit_text(" 1:45 PM", DataType::Timestamp, &loc);
+        assert_eq!(shown, " 1:45 PM");
+        calc::functions::set_use_system_formats(true);
+    }
+
     /// LAY-03 v1.11 §2.11.1 (V57, V63): « as entered » objects of the
     /// English file `n9` show the record's stored text under the file's
     /// settings, the value again in the system's (French) form under the
@@ -320,7 +371,7 @@ mod tests {
         f.fmt.time.style = TimeStyle::AsEntered;
         let show = |raw: &str, dt| {
             let v = crate::typed_in(raw, dt, &en);
-            apply_stored(&f, &v, Some(raw), &en).map(|x| x.0)
+            apply_stored(&f, &v, dt, Some(raw), &en).map(|x| x.0)
         };
         calc::functions::set_use_system_formats(false);
         for (raw, dt) in [

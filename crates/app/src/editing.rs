@@ -180,7 +180,8 @@ fn new_edits_id() -> egui::Id {
 }
 
 /// A change typed into field `key` while drawing (collected by
-/// [`App::editing_frame`]): a cut or a paste this frame, else typing. Both
+/// [`App::editing_frame`]): a cut or a paste this frame, a selection
+/// cleared (Edit › Clear, the Delete key), else typing. Both
 /// texts as its edit box shows them; the history keeps them as they are
 /// stored, as a script's steps do.
 pub fn record(ctx: &egui::Context, key: FieldKey, before: FieldState, after: FieldState) {
@@ -188,6 +189,11 @@ pub fn record(ctx: &egui::Context, key: FieldKey, before: FieldState, after: Fie
         i.events.iter().find_map(|e| match e {
             egui::Event::Cut => Some(Action::Cut),
             egui::Event::Paste(_) => Some(Action::Paste),
+            egui::Event::Key {
+                key: egui::Key::Delete,
+                pressed: true,
+                ..
+            } if before.1.1 > 0 => Some(Action::Clear),
             _ => None,
         })
     });
@@ -427,9 +433,12 @@ impl App {
         let window = self.win.id;
         let typed = |at| ctx.data(|d| d.get_temp::<bool>(crate::modified_id(at)).is_some());
         // Its editor told that it was left.
-        self.edits
-            .typing
-            .take_if(|x| x.window == window && x.left.is_none() && !typed(x.at));
+        let left =
+            (self.edits.typing).take_if(|x| x.window == window && x.left.is_none() && !typed(x.at));
+        if left.is_some() {
+            // Its object may be hidden now.
+            ctx.request_repaint();
+        }
         if self.mode() == Mode::Browse
             && let Some(f) = last_focus(ctx).filter(|f| ctx.memory(|m| m.has_focus(f.id)))
             && let Some(at) = f.record
@@ -457,6 +466,14 @@ impl App {
         if self.edits.typing.as_ref().is_some_and(hidden) && self.typed_reads() {
             self.leave_once();
         }
+    }
+
+    /// The object typed in and its row, until its editor told that it was
+    /// left.
+    pub(crate) fn typed_in(&self, ctx: &egui::Context) -> Option<(u64, crate::RowKey)> {
+        let mut x = self.edits.typing.iter();
+        let x = x.find(|x| x.window == self.win.id && x.left.is_none())?;
+        crate::object_row(ctx, x.edit)
     }
 
     /// [`Self::leave_field`] for what is looked at in each frame: a trigger
@@ -500,6 +517,10 @@ impl App {
     /// OnObjectExit run. False when the entry is refused (its alert shows)
     /// or a trigger keeps the field or waits.
     pub(crate) fn leave_field(&mut self) -> bool {
+        // (So does the name typed in a heading of Table view.)
+        if !self.edits.stays && !self.end_naming(false, false) {
+            return false;
+        }
         // Drawn while another window has it, or for a script.
         if self.edits.stays
             || self
@@ -679,7 +700,7 @@ impl App {
     /// shortcut.
     pub(crate) fn end_field_first(&mut self, ctx: &egui::Context, keys: bool) {
         use egui::{Event, Key, Modifiers as M};
-        const LEAVE: [Key; 13] = [
+        const LEAVE: [Key; 14] = [
             Key::N,
             Key::D,
             Key::T,
@@ -691,6 +712,7 @@ impl App {
             Key::S,
             Key::W,
             Key::Q,
+            Key::P,
             Key::ArrowUp,
             Key::ArrowDown,
         ];
@@ -712,9 +734,16 @@ impl App {
         let Some(id) = focus.filter(|f| Some(*f) == field || Some(*f) == cell) else {
             return;
         };
+        // On a Mac the arrows take Control (`crate::menus::pressed_keys`);
+        // with Command they stay in the field's text.
+        let mac = ctx.os().is_mac();
+        let with = |k: &Key| match k {
+            Key::ArrowUp | Key::ArrowDown if mac => M::CTRL,
+            _ => M::COMMAND,
+        };
         let leaves = |e: &Event| {
             matches!(e, Event::Key { key, pressed: true, modifiers, .. }
-                if LEAVE.contains(key) && modifiers.matches_exact(M::COMMAND))
+                if LEAVE.contains(key) && modifiers.matches_exact(with(key)))
         };
         let held: Vec<Event> = ctx.input_mut(|i| {
             let (held, rest) = std::mem::take(&mut i.events).into_iter().partition(leaves);
@@ -762,9 +791,15 @@ impl App {
         if put_text(ctx, &mut d.db, (t, rec, key), here, text).is_none() {
             return;
         }
-        d.db.touch(t, rec);
+        // A global's value is the table's: no record is opened (REC-02 §2.2).
+        let global = d.db.table(t).is_some_and(|x| x.is_global(key));
+        if !global {
+            d.db.touch(t, rec);
+        }
         self.changed(t);
-        self.editing = self.layout_record().or(Some((t, rec)));
+        if !global {
+            self.editing = self.layout_record().or(Some((t, rec)));
+        }
         if let Some(f) = last_focus(ctx).filter(|f| f.record == Some((t, rec, key))) {
             use egui::text::{CCursor, CCursorRange};
             let mut st = egui::TextEdit::load_state(ctx, f.id).unwrap_or_default();
@@ -834,7 +869,8 @@ impl App {
         }
         let Some(d) = self.doc.as_mut() else { return };
         // The field could be modified before; a global opens no record.
-        if d.db.table(t).is_some_and(|x| !x.is_global(key)) {
+        let global = d.db.table(t).is_some_and(|x| x.is_global(key));
+        if !global {
             d.db.hold(t, rec);
         }
         let here = field_here(ctx) == f.record;
@@ -883,9 +919,13 @@ impl App {
                 *x = d.db.edit_text(t, key, x);
             }
         }
-        d.db.touch(t, rec);
+        if !global {
+            d.db.touch(t, rec);
+        }
         self.changed(t);
-        self.editing = Some((t, rec));
+        if !global {
+            self.editing = Some((t, rec));
+        }
         record(ctx, (t, rec, key), before, after);
     }
 
@@ -917,13 +957,6 @@ impl App {
             d.db.eval_source(&format!("Get ( {flag} )"), t, 0, Some(rec));
         let text = engine::stored_text(&v, &d.db.locale);
         self.insert_value(ctx, f, &text, Some(ty));
-    }
-
-    /// The find request field that has the insertion point (FND-01 §2.9).
-    pub(crate) fn find_target(&self, ctx: &egui::Context) -> Option<Focus> {
-        let focused = ctx.memory(|m| m.focused());
-        last_focus(ctx)
-            .filter(|f| self.mode() == Mode::Find && f.find.is_some() && Some(f.id) == focused)
     }
 
     /// The table and field whose index Insert › From Index… lists for
@@ -966,9 +999,12 @@ impl App {
         let shown: Vec<String> = if *words {
             let mut w: Vec<String> = values
                 .iter()
-                .flat_map(|v| v.split_whitespace().map(str::to_string))
+                .flat_map(|v| v.split(|c: char| !c.is_alphanumeric()))
+                .filter(|w| !w.is_empty())
+                .map(str::to_string)
                 .collect();
-            w.sort_by_key(|x| x.to_lowercase());
+            let lang = self.doc.as_ref().map(crate::file_language);
+            w.sort_by_cached_key(|x| (lang.map(|l| calc::collate::primary(l, x)), x.clone()));
             w.dedup();
             w
         } else {
@@ -1035,13 +1071,13 @@ impl App {
             }
             wpf::text(ui, o, 11.0, by + 18.0, tx("Re-sort values based on:"), INK);
             // The language menu button, cut by the right edge at this width.
-            // ponytail: no menu (the index is sorted in the file's order).
+            // ponytail: greyed, no menu (the index is sorted in the file's order).
             let lang = at(o, [256.0 + dw, by + 16.0, 22.0, 22.0]);
             wpf::tool_button(
                 ui,
                 lang,
                 "▸",
-                true,
+                false,
                 [
                     egui::Color32::from_rgb(0xDD, 0xDD, 0xDD),
                     egui::Color32::from_rgb(0x70, 0x70, 0x70),
@@ -1101,29 +1137,10 @@ impl App {
     }
 
     /// Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) in or out of a field, taken before
-    /// the field's text edit sees them, and the Insert menu's shortcuts.
+    /// the field's text edit sees them, and Ctrl+C; the other shortcuts are
+    /// the menus' ([`App::menu_keys`]).
     pub fn edit_keys(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers as M};
-        // FND-01 §2.9: the Insert shortcuts in a find request field.
-        if self.mode() == Mode::Find && self.active.is_none() && self.find_target(ctx).is_some() {
-            let key = |m: M, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-            if key(M::COMMAND, Key::Minus) {
-                self.insert_now(ctx, "Current Date");
-            } else if key(M::COMMAND, Key::Semicolon) {
-                self.insert_now(ctx, "Current Time");
-            } else if key(M::COMMAND | M::SHIFT, Key::N) {
-                self.insert_now(ctx, "Current User Name");
-            } else if key(M::COMMAND, Key::I) {
-                self.open_index(ctx);
-            }
-        }
-        // APP-11 §2.1: Format's shortcuts on the layout objects selected.
-        if self.active.is_none()
-            && self.layout_text_style().is_some()
-            && let Some(c) = format_key(ctx)
-        {
-            self.format_any(ctx, &c);
-        }
         crate::fmclip::flush_rtf(ctx);
         if self.mode() != Mode::Browse || self.active.is_some() {
             return;
@@ -1147,15 +1164,6 @@ impl App {
         {
             crate::fmclip::add_rtf_later(ctx, r);
         }
-        // Edit › Spelling › Correct Word… (Ctrl+Shift+Y), LOC-03 §2.1.
-        if field.is_some()
-            && focus == field
-            && self.field_text(true).is_some()
-            && key(M::COMMAND | M::SHIFT, Key::Y)
-        {
-            self.open_spelling(crate::spelling_ui::Scope::Word);
-            return;
-        }
         if focus.is_none() || focus == field {
             if key(M::COMMAND | M::SHIFT, Key::Z) || key(M::COMMAND, Key::Y) {
                 self.undo_redo(ctx, true);
@@ -1170,46 +1178,7 @@ impl App {
         {
             self.copy_record();
         }
-        // APP-11 §2.1: Format's shortcuts in the field entered (before
-        // Ctrl+I, which they would match too).
-        if let Some(f) = last_focus(ctx).filter(|f| f.record.is_some() && Some(f.id) == focus)
-            && let Some(c) = format_key(ctx)
-        {
-            self.format_text(ctx, f, &c);
-            return;
-        }
-        if self.insert_target(ctx).is_none() {
-            return;
-        }
-        if key(M::COMMAND, Key::Minus) {
-            self.insert_now(ctx, "Current Date");
-        } else if key(M::COMMAND, Key::Semicolon) {
-            self.insert_now(ctx, "Current Time");
-        } else if key(M::COMMAND | M::SHIFT, Key::N) {
-            self.insert_now(ctx, "Current User Name");
-        } else if key(M::COMMAND, Key::I) {
-            self.open_index(ctx);
-        } else if key(M::COMMAND, Key::Quote) {
-            self.insert_last_visited(ctx);
-        }
     }
-}
-
-/// The Format command whose shortcut is pressed this frame (taken).
-fn format_key(ctx: &egui::Context) -> Option<crate::textstyle::Fmt> {
-    use crate::textstyle::Fmt;
-    use egui::{Key, Modifiers as M};
-    use fmstore::styled::{align, attr};
-    [
-        (Key::P, Fmt::Plain),
-        (Key::B, Fmt::Face(attr::BOLD)),
-        (Key::I, Fmt::Face(attr::ITALIC)),
-        (Key::U, Fmt::Face(attr::UNDERLINE)),
-        (Key::L, Fmt::Align(align::LEFT)),
-    ]
-    .into_iter()
-    .find(|(k, _)| ctx.input_mut(|i| i.consume_key(M::COMMAND | M::SHIFT, *k)))
-    .map(|x| x.1)
 }
 
 /// Text of the value at `key` (field and repetition) of a record, in the

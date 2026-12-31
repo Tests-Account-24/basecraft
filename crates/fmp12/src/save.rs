@@ -241,12 +241,18 @@ pub fn read_record_set(
     p13: &[Vec<u8>],
 ) -> Result<Option<fmstore::postings::RecordSet>, Error> {
     let items = fmstore::tree::scan_under(file, p13)?;
+    Ok(record_set(&items, p13.len()))
+}
+
+/// The same, of the items under a node `depth` deep.
+pub(crate) fn record_set(
+    items: &[fmstore::tree::Item],
+    depth: usize,
+) -> Option<fmstore::postings::RecordSet> {
     let values = items
         .iter()
-        .filter(|(k, _)| k.kind == fmstore::tree::ItemKind::Value && k.full.len() == p13.len() + 1);
-    Ok(fmstore::postings::parse_set(
-        values.map(|(k, v)| (&k.full[p13.len()], v)),
-    ))
+        .filter(|(k, _)| k.kind == fmstore::tree::ItemKind::Value && k.full.len() == depth + 1);
+    fmstore::postings::parse_set(values.map(|(k, v)| (&k.full[depth], v)))
 }
 
 /// The record ids of the set at `p13` (`[T].[13]`), the union of its
@@ -591,7 +597,7 @@ fn save_edits(
             !counter
         });
         // Change counter and last record id.
-        let counter = table_counter(file, t)?.wrapping_add(1);
+        let counter = crate::graph::next_counter(file.bytes(), t, table_counter(file, t)?);
         entries.push(kv(
             [3, 16, 5]
                 .iter()
@@ -775,10 +781,8 @@ fn save_in_place(
             Some(v) if v.len() == 4 => u32::from_be_bytes([v[0], v[1], v[2], v[3]]),
             _ => 0,
         };
-        put(
-            &kv(cp, 251, counter.wrapping_add(1).to_be_bytes().to_vec()),
-            &mut ch,
-        )?;
+        let counter = crate::graph::next_counter(b, t, counter);
+        put(&kv(cp, 251, counter.to_be_bytes().to_vec()), &mut ch)?;
         let last = lookup(b, std::slice::from_ref(&tp), &[0]).ok()?;
         let last = last.and_then(|v| read_counter(&v)).unwrap_or(0);
         let last = last.max(e.after.last().copied().unwrap_or(0));
@@ -818,7 +822,7 @@ fn save_in_place(
     commit(&mut out, &ch, Layout::default()).ok()?;
     for e in edits {
         let ids = e.records.keys().copied().collect();
-        fmstore::index::update_indexes(&mut out, e.table.id, &ids, Layout::default()).ok()?;
+        fmstore::index::update_indexes(&mut out, b, e.table.id, &ids, Layout::default()).ok()?;
     }
     Some(out)
 }
@@ -975,13 +979,73 @@ pub(crate) fn marker(path: &[u32]) -> Entry {
     }
 }
 
-/// Calculation token stream of a text literal: `13 len text 00` (length in
-/// UTF-16 units, text XOR-ed SCSU), as in button labels.
+/// Calculation token stream of a text literal, as in button labels
+/// (`fmstore::containers::text_constant`), cut at the 32 767 UTF-16 units
+/// one holds.
 pub fn text_literal_tokens(s: &str) -> Vec<u8> {
-    let units = s.encode_utf16().count().min(255) as u8;
-    let mut out = vec![0x13, units];
-    out.extend(encode_text(s));
-    out.push(0);
+    let mut units = 0;
+    let fits = |c: &char| {
+        units += c.len_utf16();
+        units <= 0x7FFF
+    };
+    let s: String = s.chars().take_while(fits).collect();
+    fmstore::containers::text_constant(&s).unwrap_or_default()
+}
+
+/// Source form → executable form of the formulas read from layouts since
+/// the start ([`keep_exec`]).
+static EXECS: std::sync::Mutex<BTreeMap<Vec<u8>, Vec<u8>>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Remembers the executable form of a layout formula just read. The app
+/// holds source forms only, and may write one back into a file that no
+/// longer has it (undo after a save) or never had it (a copy into another
+/// file): [`exec_form`].
+pub(crate) fn keep_exec(source: &[u8], exec: &[u8]) {
+    let mut kept = EXECS.lock().unwrap_or_else(|e| e.into_inner());
+    // BaseCraft 0.1.4 and before wrote the source form in its place: any
+    // other is better.
+    if !exec.is_empty() && kept.get(source).is_none_or(|k| k == source && k != exec) {
+        kept.insert(source.to_vec(), exec.to_vec());
+    }
+}
+
+/// The executable form (key 6) of the source form `tokens`. When it cannot
+/// be derived (a plug-in's function…), the one read beside the same source
+/// form ([`keep_exec`], else anywhere in `file`); without one, an error:
+/// the source form is never written in its place, FileMaker would evaluate
+/// it.
+fn exec_form(file: &File, tokens: &[u8]) -> Result<Vec<u8>, Error> {
+    if tokens.is_empty() {
+        return Ok(Vec::new());
+    }
+    let e = match crate::calc::compiled(tokens) {
+        Ok(v) => return Ok(v),
+        Err(e) => e,
+    };
+    let kept = EXECS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(v) = kept.get(tokens) {
+        return Ok(v.clone());
+    }
+    drop(kept);
+    fmstore::layouts::stored_exec(file.bytes(), tokens)
+        .map_err(|e| Error::Layout(e.to_string()))?
+        .ok_or_else(|| Error::Layout(format!("a formula cannot be written: {}", e.message)))
+}
+
+/// Value `data` of key `key` at `path`, over [`INLINE_MAX`] cut under
+/// `[key]`: key 0 its length, keys 1… its slices (STO-03b §2.7).
+fn cut_entries(path: &[u32], key: u32, data: Vec<u8>) -> Vec<Entry> {
+    if data.len() <= INLINE_MAX {
+        return vec![kv_entry(path, key, data)];
+    }
+    let p: Vec<u32> = path.iter().copied().chain([key]).collect();
+    let len = (data.len() as u32).to_be_bytes().to_vec();
+    let mut out = vec![marker(&p), kv_entry(&p, 0, len)];
+    out.extend(
+        (1..)
+            .zip(data.chunks(INLINE_MAX))
+            .map(|(i, c)| kv_entry(&p, i, c.to_vec())),
+    );
     out
 }
 
@@ -999,7 +1063,8 @@ pub(crate) fn fresh_uuid(seed: u64) -> Vec<u8> {
         h.write_u64(half);
         out.extend_from_slice(&h.finish().to_be_bytes());
     }
-    out[6] = (out[6] & 0x0F) | 0x40;
+    // Bytes 6-7 are little-endian (REC-01 §2.8): the version is in byte 7.
+    out[7] = (out[7] & 0x0F) | 0x40;
     out[8] = (out[8] & 0x3F) | 0x80;
     out
 }
@@ -1062,7 +1127,8 @@ fn button_params(o: &crate::layouts::LayoutObject) -> Option<crate::scripts::Raw
 }
 
 /// Entries of a calculation node: (object, sub-path, token stream).
-type CalcEntries<'a> = dyn Fn(u64, &[u32], &[u8]) -> Vec<Entry> + 'a;
+type CalcEntries<'a> = dyn Fn(u64, &[u32], &[u8]) -> EntriesResult + 'a;
+type EntriesResult = Result<Vec<Entry>, Error>;
 
 /// Node entries of an object's conditional formats: `.[138]` key 4 = count,
 /// `.[138].[128 + i]`: key 1 / 6 = compared values (text), key 13 =
@@ -1071,10 +1137,10 @@ fn condition_entries(
     l: u32,
     o: &crate::layouts::LayoutObject,
     calc: &CalcEntries<'_>,
-) -> Vec<Entry> {
+) -> Result<Vec<Entry>, Error> {
     let base = [4, 5, l, 5, o.id as u32, 138];
     if o.conditions.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let mut out = vec![
         marker(&base),
@@ -1088,10 +1154,10 @@ fn condition_entries(
         out.push(kv_entry(&p, 6, encode_text(&c.value2)));
         out.push(kv_entry(&p, 13, c.format.clone()));
         if let Some(t) = &c.calc {
-            out.extend(calc(o.id, &[138, i, 5], t));
+            out.extend(calc(o.id, &[138, i, 5], t)?);
         }
     }
-    out
+    Ok(out)
 }
 
 /// A text object's text as `fmstore` writes it (LAY-02 v1.9 §2.4): plain
@@ -1241,21 +1307,18 @@ fn object_edits(
             .filter(|o| !alive.contains(&o.id))
             .map(|o| o.id as u32)
             .collect();
-        if !deleted.is_empty() {
-            edits.push(ObjectEdit::Delete(deleted));
-        }
+        let bounds = |n: &LayoutObject| Bounds {
+            top: n.bounds.top,
+            left: n.bounds.left,
+            bottom: n.bounds.bottom,
+            right: n.bounds.right,
+        };
         for n in &new.objects {
             if let Some(o) = olds.get(&n.id)
+                && o.parent == n.parent
                 && o.bounds != n.bounds
             {
-                let b = &n.bounds;
-                let to = Bounds {
-                    top: b.top,
-                    left: b.left,
-                    bottom: b.bottom,
-                    right: b.right,
-                };
-                edits.push(ObjectEdit::Bounds(n.id as u32, to));
+                edits.push(ObjectEdit::Bounds(n.id as u32, bounds(n)));
             }
         }
         // New objects, a container before what it holds.
@@ -1327,6 +1390,7 @@ fn object_edits(
                 record: r,
                 id: Some(id_of(n.id)),
                 name: Some(n.name.clone()).filter(|s| !s.is_empty()),
+                uses: portal_uses(n),
                 ..NewObject::default()
             };
             if let Some(t) = &n.text
@@ -1341,18 +1405,36 @@ fn object_edits(
             }
             edits.push(ObjectEdit::Add(Box::new(o), place));
         }
-        // LAY-14 §2.3: objects grouped or taken out of a group (after the
-        // group is added; their bounds are set above).
-        let group = |l: &crate::layouts::Layout, p: Option<u64>| {
-            p.is_some_and(|p| l.objects.iter().any(|x| x.id == p && x.kind == 8))
-        };
+        // LAY-14 §2.3, LAY-02 §2.6, §2.8: objects put into a container or
+        // taken out of one, once the new containers are there and before
+        // the deleted ones go: a deletion takes all a container holds.
         for n in &new.objects {
-            if let Some(o) = olds.get(&n.id)
-                && o.parent != n.parent
-                && (group(old, o.parent) || group(new, n.parent))
-            {
-                edits.push(ObjectEdit::Reparent(n.id as u32, n.parent.map(id_of)));
+            let Some(o) = olds.get(&n.id) else { continue };
+            let id = n.id as u32;
+            if o.parent != n.parent {
+                edits.push(ObjectEdit::Reparent(id, n.parent.map(id_of), bounds(n)));
             }
+            // LAY-02 §2.1: the field index.
+            let field = |o: &LayoutObject| match (o.field, o.portal) {
+                (Some((to, f, _)), _) => Some((to, f)),
+                (_, Some((to, ..))) => Some((to, 0)),
+                _ => None,
+            };
+            let shown = field(n)
+                .filter(|_| field(o) != field(n))
+                .and_then(|(to, f)| {
+                    Some(fmstore::scripts::FieldRef {
+                        occurrence: u32::try_from(to).ok()?,
+                        field: u32::try_from(f).ok()?,
+                    })
+                });
+            let uses = portal_uses(n);
+            if shown.is_some() || uses != portal_uses(o) {
+                edits.push(ObjectEdit::Uses(id, shown, uses));
+            }
+        }
+        if !deleted.is_empty() {
+            edits.push(ObjectEdit::Delete(deleted));
         }
         fmstore::layouts::edit_objects(&mut out, l, edits, AUTHOR, Default::default())
             .map_err(err)?;
@@ -1362,6 +1444,23 @@ fn object_edits(
         added_ids.insert(l, map.values().map(|&i| u64::from(i)).collect());
     }
     Ok(Some((out, written, added_ids)))
+}
+
+/// The fields a portal's sort and filter use, entered in the field index
+/// (LAY-02 §2.6); none for another object.
+fn portal_uses(o: &crate::layouts::LayoutObject) -> Vec<fmstore::scripts::FieldRef> {
+    if o.portal.is_none() {
+        return Vec::new();
+    }
+    let filter = o.portal_filter.as_deref();
+    let filter = filter.and_then(|t| crate::calc::fields(t).ok());
+    let sort = o.portal_sort.iter().map(|k| (k.to, k.field));
+    sort.chain(filter.into_iter().flatten())
+        .map(|(to, field)| fmstore::scripts::FieldRef {
+            occurrence: crate::valuelists::occ(to),
+            field,
+        })
+        .collect()
 }
 
 /// [`save_layouts`] after the button icons the layouts use are added to
@@ -1392,16 +1491,61 @@ pub fn save_layouts_with_icons(
     save_layouts(&File::from_bytes(bytes)?, &layouts)
 }
 
-/// Rebuilds `file` with edited layouts. Objects added, moved, resized and
+/// Rebuilds `file` with edited layouts: their forms, then the columns of
+/// their tables ([`fmstore::layouts::set_table_columns`]), as a new one is
+/// made like its field on the form.
+pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<Vec<u8>, Error> {
+    use fmstore::layouts::{TableColumn, set_table_columns};
+    let old = crate::layouts::layouts(file)?;
+    let table = |id| old.iter().find(|l| l.id == id).map(|l| &l.table);
+    let changed = |l: &&crate::layouts::Layout| table(l.id).is_some_and(|t| *t != l.table);
+    let changed: Vec<_> = layouts.iter().filter(changed).collect();
+    let mut forms = std::borrow::Cow::Borrowed(layouts);
+    if !changed.is_empty() {
+        for l in forms.to_mut() {
+            l.table = table(l.id).cloned().unwrap_or_default();
+        }
+    }
+    let mut bytes = save_forms(file, old, &forms)?;
+    for l in changed {
+        let columns = l.table.columns.iter().map(|c| TableColumn {
+            field: fmstore::scripts::FieldRef {
+                occurrence: c.field.0,
+                field: c.field.1,
+            },
+            width: c.width,
+            hidden: c.hidden,
+        });
+        let columns: Vec<_> = columns.collect();
+        // (FileMaker's with 12-point type.)
+        let heights = l.table.heights.unwrap_or((20.0, 17.0));
+        set_table_columns(
+            &mut bytes,
+            l.id,
+            &columns,
+            heights,
+            AUTHOR,
+            Default::default(),
+        )
+        .map_err(|e| Error::Layout(e.to_string()))?;
+    }
+    Ok(bytes)
+}
+
+/// The forms of [`save_layouts`]. Objects added, moved, resized and
 /// deleted go first through `fmstore` ([`object_edits`]); then each layout
 /// that differs from the file so written gets its records patched
 /// ([`crate::layouts::encode_objects`]), its per-object nodes (calculations,
 /// formats, button parameters; texts and names by `fmstore`), parts, name,
 /// table occurrence, width, tab order and triggers. Layouts not in the file
 /// are skipped (writing new layouts is not supported yet).
-pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<Vec<u8>, Error> {
+fn save_forms(
+    file: &File,
+    old_all: Vec<crate::layouts::Layout>,
+    layouts: &[crate::layouts::Layout],
+) -> Result<Vec<u8>, Error> {
     use crate::layouts::{self as ly, LayoutObject};
-    let old_all = ly::layouts(file)?;
+    let given = file;
     // Nothing to rewrite: the file as it is (a rebuild of a large file
     // costs seconds).
     if layouts.iter().all(|new| {
@@ -1419,10 +1563,23 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
     let edited: Vec<ly::Layout>;
     let (file, layouts, first, old_all, added_ids) = match object_edits(file, &old_all, layouts)? {
         None => (file, layouts, None, old_all, BTreeMap::new()),
-        Some((bytes, e, added)) => {
+        Some((bytes, mut e, added)) => {
             rewritten = File::from_bytes(bytes)?;
-            edited = e;
             let again = ly::layouts(&rewritten)?;
+            // Field 3's portal bit is the writer's: `fmstore` has set it
+            // from the containers, the app does not know it.
+            let bit = fmstore::layouts::IN_PORTAL;
+            for new in &mut e {
+                let stored = again.iter().find(|l| l.id == new.id);
+                let stored = stored.iter().flat_map(|l| &l.objects);
+                let bits: BTreeMap<u64, u64> = stored.map(|o| (o.id, o.options & bit)).collect();
+                for o in &mut new.objects {
+                    if let Some(b) = bits.get(&o.id) {
+                        o.options = o.options & !bit | b;
+                    }
+                }
+            }
+            edited = e;
             (&rewritten, &edited[..], Some(old_all), again, added)
         }
     };
@@ -1525,27 +1682,24 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                 },
             }
         });
-        let calc_entries = |id: u64, sub: &[u32], tokens: &[u8]| -> Vec<Entry> {
+        let calc_entries = |id: u64, sub: &[u32], tokens: &[u8]| -> Result<Vec<Entry>, Error> {
             let p: Vec<u32> = [4, 5, l, 5, id as u32].iter().chain(sub).copied().collect();
-            let compiled = crate::calc::compiled(tokens).unwrap_or_else(|_| tokens.to_vec());
+            let compiled = exec_form(given, tokens)?;
             // FileMaker marks every level of a sub-node (`.[128]` and
             // `.[128].[5]`); without them the file checks as damaged.
             let mut out: Vec<Entry> = (6..p.len()).map(|n| marker(&p[..n])).collect();
-            out.extend([
-                marker(&p),
-                kv_entry(&p, 4, vec![1, 0]),
-                kv_entry(&p, 5, tokens.to_vec()),
-                kv_entry(&p, 6, compiled),
-            ]);
-            out
+            out.extend([marker(&p), kv_entry(&p, 4, vec![1, 0])]);
+            out.extend(cut_entries(&p, 5, tokens.to_vec()));
+            out.extend(cut_entries(&p, 6, compiled));
+            Ok(out)
         };
         // Calculations and conditions of an object (all of them for a new one).
-        let node_entries = |n: &LayoutObject, o: Option<&LayoutObject>| -> Vec<Entry> {
+        let node_entries = |n: &LayoutObject, o: Option<&LayoutObject>| -> EntriesResult {
             let mut out = Vec::new();
             for sub in NODE_CALCS {
                 let Some(NodeCalc::Calc(new_calc)) = node_calc(n, sub) else {
                     if sub == 138 && o.is_none_or(|o| o.conditions != n.conditions) {
-                        out.extend(condition_entries(l, n, &calc_entries));
+                        out.extend(condition_entries(l, n, &calc_entries)?);
                     }
                     continue;
                 };
@@ -1557,7 +1711,7 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                 if let Some(t) = new_calc {
                     // A web viewer's address is one level down (`.[128].[5]`).
                     let path: &[u32] = if sub == 128 { &[128, 5] } else { &[sub] };
-                    out.extend(calc_entries(n.id, path, t));
+                    out.extend(calc_entries(n.id, path, t)?);
                 }
             }
             // LAY-09 v1.11 §2.1.4: `.[144].[i].[5]`, key 04 the context
@@ -1567,7 +1721,7 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                 for (i, t) in n.text_calcs.iter().enumerate() {
                     let i = i as u32;
                     let p = [4, 5, l, 5, n.id as u32, 144, i, 5];
-                    let mut e = calc_entries(n.id, &[144, i, 5], t);
+                    let mut e = calc_entries(n.id, &[144, i, 5], t)?;
                     e.retain(|x| {
                         ipath(x).as_deref() != Some(&p) || entry_kv(x).map(|k| k.0) != Some(4)
                     });
@@ -1580,13 +1734,12 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             {
                 out.push(kv_entry(&node(n.id), 13, f.encode()));
             }
-            // ponytail: the sort fields do not join the field index `[L].[1]`
-            // (`fmstore::layouts::add_object` enters them for a new portal).
+            // The sort fields joined the field index with [`object_edits`].
             if o.is_none_or(|o| o.portal_sort != n.portal_sort) && !n.portal_sort.is_empty() {
                 let b = crate::graph::sort_bytes(&n.portal_sort);
                 out.push(kv_entry(&node(n.id), 10, b));
             }
-            out
+            Ok(out)
         };
         for n in &new.objects {
             let Some(o) = olds.get(&n.id) else { continue };
@@ -1598,7 +1751,7 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
                     None => add.extend(text_entries(&node(n.id), t, &n.text_runs)),
                 }
                 if n.kind == 12 {
-                    add.extend(calc_entries(n.id, &[2], &text_literal_tokens(t)));
+                    add.extend(calc_entries(n.id, &[2], &text_literal_tokens(t))?);
                 }
             }
             if o.name != n.name {
@@ -1607,7 +1760,7 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             if let Some(p) = button_params(n).filter(|p| button_params(o).as_ref() != Some(p)) {
                 add.extend(p.entries(&[4, 5, l, 5, n.id as u32, 17]));
             }
-            add.extend(node_entries(n, Some(o)));
+            add.extend(node_entries(n, Some(o))?);
             // LAY-02 v1.10: no `D9` on a new object (FileMaker writes none).
         }
 
@@ -1769,7 +1922,10 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             }
             let any = old.table_occurrence != new.table_occurrence
                 || old.menu_set != new.menu_set
-                || header && (old.columns != new.columns || old.margins != new.margins);
+                || header
+                    && (old.columns != new.columns
+                        || old.column_width != new.column_width
+                        || old.margins != new.margins);
             if key != 2 || !any {
                 continue;
             }
@@ -1782,6 +1938,9 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
             }
             if old.menu_set != new.menu_set {
                 m.set(3, Varint(new.menu_set));
+            }
+            if header && old.column_width != new.column_width {
+                m.set(10, F64(new.column_width));
             }
             if header && old.columns != new.columns {
                 m.set(11, Varint(new.columns));
@@ -1889,7 +2048,8 @@ pub fn save_layouts(file: &File, layouts: &[crate::layouts::Layout]) -> Result<V
         fmstore::layouts::append_tab_order(&mut out, l, &ids, AUTHOR, storage()).map_err(err)?;
     }
     for (l, object, ts) in trigger_sets {
-        let ts: Vec<fmstore::triggers::Trigger> = ts.iter().map(store_trigger).collect();
+        let ts = ts.iter().map(|t| store_trigger(given, t));
+        let ts = ts.collect::<Result<Vec<_>, _>>()?;
         fmstore::triggers::set_triggers(&mut out, l, object, &ts, AUTHOR, storage())
             .map_err(err)?;
     }
@@ -1980,16 +2140,22 @@ fn write_chart(
 }
 
 /// A trigger as `fmstore::triggers` writes it (SCR-04 §2.5): its parameter
-/// with its compiled form.
-fn store_trigger(t: &crate::triggers::Trigger) -> fmstore::triggers::Trigger {
-    let param = t.parameter.as_ref().map(|p| fmstore::scripts::Calc {
-        source: p.0.clone(),
-        exec: crate::calc::compiled(&p.0).unwrap_or_else(|_| p.0.clone()),
+/// with its compiled form ([`exec_form`]).
+fn store_trigger(
+    file: &File,
+    t: &crate::triggers::Trigger,
+) -> Result<fmstore::triggers::Trigger, Error> {
+    let param = t.parameter.as_ref().map(|p| {
+        Ok::<_, Error>(fmstore::scripts::Calc {
+            source: p.0.clone(),
+            exec: exec_form(file, &p.0)?,
+        })
     });
-    fmstore::triggers::Trigger {
+    let param = param.transpose()?;
+    Ok(fmstore::triggers::Trigger {
         modes: t.modes as u8,
         ..fmstore::triggers::Trigger::new(t.event, t.script, param)
-    }
+    })
 }
 
 #[cfg(test)]
@@ -2235,6 +2401,46 @@ mod tests {
             let b = [b as u8];
             assert_eq!(items.get(&at(&[&b])), Some(&encode_text("new")));
             assert_eq!(items.get(&at(&[&b, &[0]])), None, "{in_place}");
+        }
+    }
+
+    /// FileMaker's lists of the records last found (FORMAT.md §13) can be
+    /// ahead of their table: a save, in place or not, passes them all.
+    #[test]
+    fn a_save_passes_the_record_lists() {
+        use crate::schema_edit::{Editor, FieldSpec};
+        use fmstore::tree::ItemKey;
+        let new = crate::schema_edit::new_file("T").unwrap();
+        let mut ed = Editor::open(&File::from_bytes(new).unwrap()).unwrap();
+        let t = ed.table_id("T").unwrap();
+        let spec = FieldSpec::new("A", schema::DataType::Text);
+        let a = ed.add_field(t, &spec).unwrap();
+        let other = ed.add_occurrence(t, "Other").unwrap();
+        let mut f = ed.finish().unwrap();
+        let now = table_counter(&File::from_bytes(f.clone()).unwrap(), t).unwrap();
+        let mut put = BTreeMap::new();
+        for (to, ahead) in [(129, 1), (other, 4)] {
+            let at = |k: &[&[u8]]| {
+                let list = [vec![0xD0, 0, (to - 128) as u8], vec![7], vec![1]].into_iter();
+                ItemKey::value(list.chain(k.iter().map(|k| k.to_vec())).collect())
+            };
+            put.insert(at(&[&[5], &[0]]), Some(vec![0x40, 0, 0, 0]));
+            let counter = u32::to_be_bytes(now + ahead).to_vec();
+            put.insert(at(&[&[254], &path_elem(t)]), Some(counter));
+        }
+        fmstore::update::commit(&mut f, &put, Default::default()).unwrap();
+        let f = File::from_bytes(f).unwrap();
+        let old = |f: &File| {
+            let lists = crate::graph::record_lists(f, &[(129, t), (other, t)]);
+            [129, other].map(|to| lists[&to].old)
+        };
+        assert_eq!(old(&f), [false, false]);
+        for in_place in [true, false] {
+            let data = [(t, [(1, [(a, "1".into())].into())].into())].into();
+            let out = save_records_in(&f, &data, &BTreeMap::new(), in_place).unwrap();
+            let out = File::from_bytes(out).unwrap();
+            assert_eq!(table_counter(&out, t).unwrap(), now + 5, "{in_place}");
+            assert_eq!(old(&out), [true, true], "{in_place}");
         }
     }
 

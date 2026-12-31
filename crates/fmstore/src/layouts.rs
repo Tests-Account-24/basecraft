@@ -164,6 +164,7 @@ use crate::tables::{
     join, key_number, marker, new_uid, parse_id_value, parse_key_number, read_cat, read_meta,
     remove_under, set_text, touch, under,
 };
+use crate::themes::ObjectStyle;
 use crate::tree::{ItemKey, ItemKind};
 use crate::update::Layout as Storage;
 
@@ -214,6 +215,16 @@ const OBJECT_NAME: u8 = 0x10;
 const SPATIAL: u8 = 0x0A;
 /// LAY-02 v1.9 §2.1: the object-name index.
 const NAME_INDEX: u8 = 0x08;
+/// [`TableView`].
+const TABLE: u8 = 0x0D;
+/// A column of a [`TableView`] that does not show (field 3): it keeps its
+/// bounds, and the next one starts where it does.
+pub const HIDDEN_COLUMN: u64 = 0x1000;
+/// A column of a [`TableView`] whose field is not on the form (field 3).
+pub const ADDED_COLUMN: u64 = 0x2000;
+/// Field 3 of every column, and the bit of the one that adds one, « + ».
+const COLUMN_FLAGS: u64 = 0x3000_0080;
+const PLUS_COLUMN: u64 = 0x0400_0000;
 
 /// Part types (LAY-01 §2.3, field 1).
 pub const PART_TITLE_HEADER: u64 = 0;
@@ -997,6 +1008,16 @@ pub fn read_layouts(file: &[u8]) -> Result<BTreeMap<u32, LayoutEntry>, ScriptErr
     layouts_of(&crate::tables::items_under(file, &base())?)
 }
 
+/// `0D`: a layout's Table View, a layout of its own. Its header is the
+/// column headings, its body a row; each column is a field object as wide as
+/// the column ([`HIDDEN_COLUMN`], [`ADDED_COLUMN`]). The object without a
+/// field is the column that adds one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableView {
+    pub parts: Vec<Part>,
+    pub objects: LayoutObjects,
+}
+
 /// The whole catalog `04` from one reading: its header, every entry, each
 /// entry's objects (LAY-02; empty for an entry without `07`) and the
 /// layout and object triggers (SCR-04).
@@ -1005,6 +1026,7 @@ pub struct LayoutCatalog {
     pub header: LayoutHeader,
     pub entries: BTreeMap<u32, LayoutEntry>,
     pub objects: BTreeMap<u32, LayoutObjects>,
+    pub tables: BTreeMap<u32, TableView>,
     pub triggers: crate::triggers::Triggers,
 }
 
@@ -1017,10 +1039,18 @@ pub fn read_layout_catalog(file: &[u8]) -> Result<LayoutCatalog, ScriptError> {
         .keys()
         .map(|&id| Ok((id, objects_of(&m, &entry_path(id)?)?)))
         .collect::<Result<_, ScriptError>>()?;
+    // A damaged one does not stop the file.
+    let table = |id: u32| {
+        let at = join(&entry_path(id).ok()?, &[&[TABLE]]);
+        let (parts, objects) = (parts_of(&m, &at).ok()??, objects_of(&m, &at).ok()?);
+        Some((id, TableView { parts, objects }))
+    };
+    let tables = entries.keys().filter_map(|&id| table(id)).collect();
     Ok(LayoutCatalog {
         header: header_of(&m),
         entries,
         objects,
+        tables,
         triggers: crate::triggers::triggers_in(&m),
     })
 }
@@ -1318,6 +1348,364 @@ pub fn set_layout_width(
         m.insert(at, b.encode());
         Ok(())
     })
+}
+
+/// A column of a [`TableView`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TableColumn {
+    /// Its field; the occurrence's last 12 bits count.
+    pub field: FieldRef,
+    /// Within [`COLUMN_WIDTHS`].
+    pub width: f64,
+    pub hidden: bool,
+}
+
+/// The widths a column can have.
+pub const COLUMN_WIDTHS: std::ops::RangeInclusive<f64> = 1.0..=10_000.0;
+
+/// What tells a column's field from the others'.
+fn short(f: FieldRef) -> (u32, u32) {
+    (f.occurrence & 0xFFF, f.field)
+}
+
+/// The columns of layout `id`'s [`TableView`], left to right, the hidden
+/// ones too: none without a table. `None`: it is not in the form
+/// [`set_table_columns`] writes.
+pub fn table_columns(file: &[u8], id: u32) -> Result<Option<Vec<TableColumn>>, ScriptError> {
+    let at = join(&entry_path(id)?, &[&[TABLE]]);
+    let m = crate::tables::items_under(file, &at)?;
+    Ok(known_columns(&m, &at))
+}
+
+/// Gives layout `id`'s [`TableView`] the `columns`, left to right, and
+/// leaves the rest of it as it is; all of it when it is not in the form
+/// [`table_columns`] knows. A column it lacks is made as FileMaker Pro 26.0.1
+/// makes one, like its field on the form, and one that `columns` lacks goes.
+/// A layout without a table gets one, its headings and rows `heights` high.
+pub fn set_table_columns(
+    file: &mut Vec<u8>,
+    id: u32,
+    columns: &[TableColumn],
+    heights: (f64, f64),
+    who: Author<'_>,
+    storage: Storage,
+) -> Result<(), ScriptError> {
+    // (Not `edit_layout`, which reads all the records too.)
+    let before = crate::tables::items_under(file, &base())?;
+    let e = entry_path(id)?;
+    let at = join(&e, &[&[TABLE]]);
+    if known_columns(&before, &at).is_none() {
+        return Ok(());
+    }
+    let mut m = before.clone();
+    fit_columns(&mut m, &e, columns, heights)?;
+    lay_columns(&mut m, &at, columns)?;
+    if m != before {
+        touch(&mut m, &e, who)?;
+    }
+    commit(file, &before, &m, storage).map_err(TableError::from)?;
+    Ok(())
+}
+
+/// The columns of the table at `at` when [`lay_columns`] writes them as
+/// they are there: not when it has lines, as with a summary's part, nor
+/// without its « + », nor with lists of another kind.
+fn known_columns(m: &Items, at: &[Key]) -> Option<Vec<TableColumn>> {
+    if crate::tables::under(m, at).next().is_none() {
+        return Some(vec![]);
+    }
+    let lists = [FIELD_INDEX, PARTS, PER_OBJECT, OBJECTS, SPATIAL, TAB_ORDER];
+    // (FileMaker's tables have an empty `08`, the names, too.)
+    let known = |k: &ItemKey| {
+        let list = k.full.get(at.len()).filter(|_| k.kind == ItemKind::Value);
+        list.is_none_or(|k| lists.iter().any(|x| k[..] == [*x]))
+    };
+    if !crate::tables::under(m, at).all(|(k, _)| known(k)) {
+        return None;
+    }
+    let objs = objects_of(m, at).ok()?;
+    let columns = objs.stacking.iter().map(|&id| {
+        let o = objs.get(id)?;
+        let b = o.bounds?;
+        let column = TableColumn {
+            field: o.field?.field,
+            width: b.right - b.left,
+            hidden: o.flags & HIDDEN_COLUMN != 0,
+        };
+        COLUMN_WIDTHS.contains(&column.width).then_some(column)
+    });
+    let mut columns: Vec<_> = columns.collect::<Option<_>>()?;
+    columns.pop().filter(|plus| plus.field.field == 0)?;
+    let node = |m: &Items| -> Items {
+        let all = crate::tables::under(m, at);
+        all.map(|(k, v)| (k.clone(), v.clone())).collect()
+    };
+    let before = node(m);
+    let mut again = before.clone();
+    lay_columns(&mut again, at, &columns).ok()?;
+    (node(&again) == before).then_some(columns)
+}
+
+/// Lays `columns` out from left to right in the table at `at`, with its
+/// « + » after them. A hidden one keeps its width, the next one starts where
+/// it does, and it is in the stacking order only.
+fn lay_columns(m: &mut Items, at: &[Key], columns: &[TableColumn]) -> Result<(), ScriptError> {
+    let none = || malformed("table columns");
+    let LayoutObjects {
+        mut block, objects, ..
+    } = objects_of(m, at)?;
+    let records = block.0.iter().enumerate().filter(|f| f.1.0 == 2);
+    let places: BTreeMap<(u32, u32), (usize, &Object)> = (records.map(|f| f.0).zip(&objects))
+        .filter_map(|(i, o)| Some((short(o.field?.field), (i, o))))
+        .collect();
+    // The « + » has no field: 0.
+    let b = places.get(&(0, 0)).and_then(|p| p.1.bounds);
+    let b = b.ok_or_else(none)?;
+    let plus = TableColumn {
+        field: FieldRef {
+            occurrence: 0,
+            field: 0,
+        },
+        width: b.right - b.left,
+        hidden: false,
+    };
+    remove_under(m, &join(at, &[&[SPATIAL]]));
+    // (An occurrence's marker stays when its last column goes, as FileMaker
+    // leaves it.)
+    let index = join(at, &[&[FIELD_INDEX]]);
+    m.retain(|k, _| !k.full.starts_with(&index) || k.full.len() < index.len() + 2);
+    let (mut left, mut order, mut shown) = (0.0, vec![], vec![]);
+    for (i, c) in (1..).zip(columns.iter().chain([&plus])) {
+        let (slot, o) = places.get(&short(c.field)).ok_or_else(none)?;
+        let field = o.field.ok_or_else(none)?.field;
+        let (_, Value::Bytes(record)) = &mut block.0[*slot] else {
+            return Err(none());
+        };
+        let mut r = Block::decode(record).ok_or_else(none)?;
+        let mut b = r.block(4).ok_or_else(none)?;
+        b.set(2, Value::Float(left));
+        b.set(4, Value::Float(left + c.width));
+        r.set(4, nested(&b));
+        let hidden = if c.hidden { HIDDEN_COLUMN } else { 0 };
+        r.set(3, Value::Int(o.flags & !HIDDEN_COLUMN | hidden));
+        *record = r.encode();
+        order.push(Value::Int(o.id.into()));
+        if c.hidden {
+            continue;
+        }
+        let (to, f) = (knum(field.occurrence)?, knum(field.field)?);
+        let index = join(at, &[&[FIELD_INDEX], &to, &f, &knum(o.id)?]);
+        insert_empty(m, index, vec![]);
+        // Here by its place in the stacking order, not by its id.
+        let key = spatial_key(bounds_of(&b).ok_or_else(none)?, i);
+        insert_empty(m, join(at, &[&[SPATIAL], &key]), index_ref(o.id)?);
+        shown.push(o.id);
+        left += c.width;
+    }
+    let stacking = block.0.iter_mut().filter(|f| f.0 == 1);
+    stacking.zip(order).for_each(|(f, id)| f.1 = id);
+    write_object_bytes(m, at, &block.encode())?;
+    let parts = parts_of(m, at)?.unwrap_or_default();
+    let body = parts.iter().position(|p| p.kind() == Some(PART_BODY));
+    write_part_list(m, at, body.ok_or_else(none)?, &shown)?;
+    remove_under(m, &join(at, &[&[TAB_ORDER]]));
+    for (pos, id) in (1..).zip(shown) {
+        put_tab_entry(m, at, pos, id, false)?;
+    }
+    Ok(())
+}
+
+/// Makes the objects the table of the layout at `e` lacks for `columns`,
+/// the table itself too, its headings and rows `heights` high, and drops
+/// the others; [`lay_columns`] then lays them out.
+fn fit_columns(
+    m: &mut Items,
+    e: &[Key],
+    columns: &[TableColumn],
+    (head, row): (f64, f64),
+) -> Result<(), ScriptError> {
+    let at = &join(e, &[&[TABLE]]);
+    let form = objects_of(m, e)?;
+    let own = get(m, join(e, &[&[PROPS]])).and_then(|v| occurrence_of(v));
+    let LayoutObjects {
+        mut block,
+        objects,
+        last_id,
+        ..
+    } = objects_of(m, at)?;
+    let is = |o: &Object, f| o.field.is_some_and(|x| short(x.field) == f);
+    // Those with another field, or no field but the « + »'s, go.
+    let kept = |o: &&Object| is(o, (0, 0)) || columns.iter().any(|c| is(o, short(c.field)));
+    let gone: BTreeSet<_> = objects.iter().filter(|o| !kept(o)).map(|o| o.id).collect();
+    let is_gone = |id| u32::try_from(id).is_ok_and(|id| gone.contains(&id));
+    block.0.retain(|f| match f {
+        (1, Value::Int(id)) => !is_gone(*id),
+        (2, Value::Bytes(r)) => !Block::decode(r).and_then(|r| r.int(2)).is_some_and(is_gone),
+        _ => true,
+    });
+    for id in &gone {
+        remove_under(m, &join(at, &[&[PER_OBJECT], &knum(*id)?]));
+    }
+
+    let mut new: Vec<(Block, Option<Vec<u8>>)> = vec![];
+    let plus = objects.iter().find(|o| is(o, (0, 0)));
+    let bounds = plus.and_then(|o| o.bounds).unwrap_or(Bounds {
+        top: head,
+        left: 0.0,
+        bottom: head + row,
+        right: 16.0,
+    });
+    // Nothing is entered in the « + » (`entry` 0).
+    let record = |field, entry| {
+        let mut r = field_record(bounds, field, DISPLAY_EDIT, None);
+        if let Some(mut f) = r.block(8) {
+            f.set(1, Value::Int(entry));
+            f.set(4, Value::Int(0));
+            r.set(8, nested(&f));
+        }
+        r
+    };
+    let lacks = |c: &(usize, &TableColumn)| !objects.iter().any(|o| is(o, short(c.1.field)));
+    for (i, c) in columns.iter().enumerate().filter(lacks) {
+        let (to, field) = short(c.field);
+        // Of a field on the form twice, the one in front.
+        let on_form = form.objects.iter();
+        let on_form = on_form.filter(|o| o.kind == OBJ_FIELD && is(o, (to, field)));
+        let like = on_form.max_by_key(|o| form.stacking.iter().position(|id| *id == o.id));
+        let field = FieldRef {
+            occurrence: own.unwrap_or(0) & !0xFFF | to,
+            field,
+        };
+        let mut r = record(field, 32);
+        let added = if like.is_none() { ADDED_COLUMN } else { 0 };
+        r.set(3, Value::Int(COLUMN_FLAGS | added));
+        if let Some(mut f) = like.and_then(|o| o.record.block(8)) {
+            // All its repetitions.
+            f.set(3, Value::Int(u64::MAX));
+            r.set(8, nested(&f));
+        }
+        let style = like.and_then(|o| ObjectStyle::of(&o.record));
+        r.set(5, nested(&column_style(style, i == 0).encode()));
+        new.push((r, like.and_then(|o| o.format.clone())));
+    }
+    if plus.is_none() {
+        empty_table(m, at, (head, row))?;
+        // The layout has both heights too. Without them FileMaker Pro 26.0.1
+        // draws rows as high as the headings and a row together.
+        let props = ItemKey::value(join(e, &[&[PROPS]]));
+        if let Some(mut b) = m.get(&props).and_then(|v| Block::decode(v)) {
+            b.set(13, Value::Float(row));
+            b.set(14, Value::Float(head));
+            m.insert(props, b.encode());
+        }
+        let none = FieldRef {
+            occurrence: 0,
+            field: 0,
+        };
+        let mut r = record(none, 0);
+        r.set(3, Value::Int(COLUMN_FLAGS | PLUS_COLUMN));
+        let mut style = column_style(None, false);
+        style.local.extend(plain_fill(0.671));
+        r.set(5, nested(&style.encode()));
+        new.push((r, None));
+    }
+
+    let ids = objects.iter().map(|o| o.id).chain(last_id);
+    let mut last = ids.max().unwrap_or(0);
+    for (mut r, format) in new {
+        last += 1;
+        r.set(2, Value::Int(last.into()));
+        let order = block.0.iter().position(|f| f.0 != 1);
+        let order = order.unwrap_or(block.0.len());
+        block.0.insert(order, (1, Value::Int(last.into())));
+        block.0.push((2, nested(&r)));
+        let format = format.or_else(|| new_format(OBJ_FIELD)).unwrap_or_default();
+        insert_empty(
+            m,
+            join(at, &[&[PER_OBJECT], &knum(last)?, &[FORMAT]]),
+            format,
+        );
+    }
+    insert_empty(m, join(at, &[&[PER_OBJECT], &[0]]), idv(last)?);
+    write_object_bytes(m, at, &block.encode())
+}
+
+/// A table without columns nor « + » at `at`.
+fn empty_table(m: &mut Items, at: &[Key], (head, row): (f64, f64)) -> Result<(), ScriptError> {
+    let class = |n| nested(&ints(&[(3, n)]));
+    let white = ObjectStyle {
+        class: Some(32),
+        local: plain_fill(1.0).into(),
+        states: BTreeMap::new(),
+        custom: None,
+        name: None,
+    };
+    let mut parts = [
+        Part::new(PART_HEADER, 0.0, head),
+        Part::new(PART_BODY, head, row).with_options(512),
+    ];
+    parts[0]
+        .block
+        .0
+        .extend([(10, nested(&white.encode())), (11, class(32))]);
+    parts[1].block.0.extend([(10, class(34)), (11, class(35))]);
+    marker(m, at);
+    write_parts(m, at, &parts)?;
+    marker(m, &join(at, &[&[NAME_INDEX]]));
+    Ok(())
+}
+
+/// A plain grey fill, 0 black to 1 white, without a picture or a shadow.
+fn plain_fill(grey: f64) -> [(u64, Prop); 3] {
+    let none = |n: u64, field: u8| {
+        let block = Block(vec![(1, Value::Int(n)), (field, nested(&ints(&[(1, 0)])))]);
+        (n, Prop::Other(block.encode()))
+    };
+    let fill = Prop::Color([grey, grey, grey, 1.0]);
+    [none(1, 18), (PROP_FILL, fill), none(36, 12)]
+}
+
+/// A column's style: its field's `own` on the form, with the table's square
+/// corners and its grey lines, at the right of a cell and below it, and
+/// also at the left of the `first` column's.
+fn column_style(own: Option<ObjectStyle>, first: bool) -> ObjectStyle {
+    use crate::themes::{self as th, PART_REPEAT_BORDER, PART_SELF, PROP_BORDER_COLOR as COLOR};
+    let mut s = own.unwrap_or_else(|| ObjectStyle::default_for(STYLE_FIELD));
+    let grey = |v: f64| Prop::Color([v, v, v, 1.0]);
+    let line = |side: u64, v: f64| {
+        let width = th::PROP_BORDER_WIDTH + side;
+        let point = crate::xmlcopy::css_length(width, "1pt").map(|w| (width, w));
+        let line = [
+            (COLOR + side, grey(v)),
+            (th::PROP_BORDER_LINE + side, Prop::Int(5)),
+        ];
+        line.into_iter().chain(point)
+    };
+    let zero = Block(vec![
+        (1, Value::Float(0.0)),
+        (2, Value::Int(6)),
+        (3, Value::Int(0)),
+    ]);
+    let zero = nested(&Block(vec![(1, nested(&zero)), (2, nested(&zero))]));
+    for side in 0..4 {
+        let corner = th::PROP_RADIUS + side;
+        let square = Block(vec![(1, Value::Int(corner)), (13, zero.clone())]);
+        s.local.insert(corner, Prop::Other(square.encode()));
+        if side == 0 || side == 3 && !first {
+            s.local.insert(th::PROP_BORDER_LINE + side, Prop::Int(1));
+        } else {
+            s.local.extend(line(side, 0.5));
+        }
+    }
+    let focus = [(COLOR + 1, grey(0.5)), (COLOR + 2, grey(0.5))];
+    let below = line(2, 0.75).collect::<Vec<_>>();
+    for (at, props) in [
+        ((PART_SELF, th::STATE_FOCUS), focus.into()),
+        ((PART_REPEAT_BORDER, th::STATE_NORMAL), below),
+    ] {
+        s.states.entry(at).or_default().extend(props);
+    }
+    s
 }
 
 /// Sets `fields` of layout `id`'s property block (`02`) in the entry,
@@ -2013,18 +2401,36 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
     })
 }
 
-/// A CAL-42a calculation node: `05` source, `06` executable.
+/// A CAL-42a calculation node: `05` source, `06` executable, either cut
+/// when it is long (STO-03b §2.7).
 fn calc_at(m: &Items, at: &[Key]) -> Option<Calc> {
-    let source = get(m, join(at, &[&[0x05]]))?.clone();
-    let exec = get(m, join(at, &[&[0x06]])).cloned().unwrap_or_default();
-    Some(Calc { source, exec })
+    // Most objects have none: one look-up, not one a key.
+    crate::tables::under(m, at).next()?;
+    let form = |k: u8| scripts::read_cut(m, &join(at, &[&[k]])).ok().flatten();
+    Some(Calc {
+        source: form(0x05)?,
+        exec: form(0x06).unwrap_or_default(),
+    })
 }
 
-/// Writes `calc` at node `at`: `04` = `01 00`, `05`, `06` (as SCR-01).
-fn put_calc(m: &mut Items, at: &[Key], calc: &Calc) {
+/// Writes `calc` at node `at`: `04` = `01 00`, `05`, `06` (as SCR-01),
+/// cut over 1 000 bytes (STO-03b §2.7).
+fn put_calc(m: &mut Items, at: &[Key], calc: &Calc) -> Result<(), ScriptError> {
     insert_empty(m, join(at, &[&[0x04]]), vec![0x01, 0x00]);
-    m.insert(ItemKey::value(join(at, &[&[0x05]])), calc.source.clone());
-    m.insert(ItemKey::value(join(at, &[&[0x06]])), calc.exec.clone());
+    scripts::write_cut(m, &join(at, &[&[0x05]]), &calc.source)?;
+    scripts::write_cut(m, &join(at, &[&[0x06]]), &calc.exec)
+}
+
+/// The executable form `file` holds beside a calculation's source form
+/// `source`, wherever that is: a writer that cannot derive it keeps
+/// FileMaker's.
+pub fn stored_exec(file: &[u8], source: &[u8]) -> Result<Option<Vec<u8>>, ScriptError> {
+    let m = items(file)?;
+    Ok(m.keys()
+        .filter(|k| k.full.last().is_some_and(|x| *x == [0x05]))
+        .filter_map(|k| calc_at(&m, &k.full[..k.full.len() - 1]))
+        .find(|c| c.source == source && !c.exec.is_empty())
+        .map(|c| c.exec))
 }
 
 fn object_bytes(m: &Items, e: &[Key]) -> Result<Option<Vec<u8>>, ScriptError> {
@@ -2282,9 +2688,16 @@ pub fn decode_format(v: &[u8]) -> Option<cal01::display::FieldFormat> {
             pm: text(174, 16),
             hour_lead: lead(153),
             minsec_lead: lead(154),
-            separator: ch(155),
+            separator: if early_separator(v) { ':' } else { ch(156) },
         },
     })
+}
+
+/// Whether key `0D` value `v` holds the time separator `:` one byte early,
+/// as BaseCraft wrote it up to 0.1.4: `00 3A` at 155–156, over the `3A`
+/// FileMaker had put at 157 or a zero.
+fn early_separator(v: &[u8]) -> bool {
+    matches!(v.get(155..158), Some([0, 0x3A, 0 | 0x3A]))
 }
 
 /// LAY-03 v1.2 §2.8: the key `0D` value of `f`. `base` (the value as
@@ -2296,7 +2709,7 @@ pub fn decode_format(v: &[u8]) -> Option<cal01::display::FieldFormat> {
 pub fn encode_format(f: &cal01::display::FieldFormat, base: Option<&[u8]>) -> Vec<u8> {
     let old = base.and_then(decode_format);
     let mut b = match (base, &old) {
-        (Some(b), Some(o)) if o == f => return b.to_vec(),
+        (Some(b), Some(o)) if o == f && !early_separator(b) => return b.to_vec(),
         (Some(b), Some(_)) => b.to_vec(),
         _ => {
             let mut b = vec![0; FORMAT_LEN];
@@ -2355,7 +2768,7 @@ pub fn encode_format(f: &cal01::display::FieldFormat, base: Option<&[u8]>) -> Ve
     }
     b[153] = lead(t.hour_lead);
     b[154] = lead(t.minsec_lead);
-    put_ch(&mut b, 155, t.separator);
+    put_ch(&mut b, 156, t.separator);
     put_text(&mut b, 158, 16, &t.am);
     put_text(&mut b, 174, 16, &t.pm);
     b
@@ -2636,7 +3049,7 @@ pub fn set_object_hide(
         let at = join(&object_node(m, e, object)?, &[&[HIDE]]);
         remove_under(m, &at);
         if let Some(c) = hide {
-            put_calc(m, &at, c);
+            put_calc(m, &at, c)?;
         }
         let bit = if hide.is_some() { HAS_HIDE } else { 0 };
         set_flag_bits(m, e, object, HAS_HIDE, bit)
@@ -2736,7 +3149,7 @@ pub fn set_conditions(
                 set_text(m, &text, &c.text)?;
             }
             if let Some(calc) = &c.calc {
-                put_calc(m, &join(&ci, &[&[0x05]]), calc);
+                put_calc(m, &join(&ci, &[&[0x05]]), calc)?;
             }
             let second = join(&ci, &[&[0x06]]);
             m.insert(ItemKey::value(second.clone()), vec![]);
@@ -2961,7 +3374,9 @@ pub fn set_text_flags(r: &mut Block, flags: u64) {
 }
 
 /// LAY-09 v1.5 §2.5: what a writer stores in 7.1 for `text`:
-/// [`TEXT_PLACEHOLDERS`] when it holds a placeholder, else 0.
+/// [`TEXT_PLACEHOLDERS`] when it holds a placeholder, else 0. `text` may be
+/// as typed, its fields and symbols by name: the callers store the
+/// identifiers later. 🔸 So a name that is none's sets the bit too.
 pub fn text_flags_for(text: &str) -> u64 {
     if crate::merge::has_placeholder(text) {
         TEXT_PLACEHOLDERS
@@ -3534,12 +3949,62 @@ pub fn in_spatial_index(objs: &LayoutObjects, id: u32) -> bool {
             .and_then(|p| objs.get(p))
             .is_some_and(|p| p.kind == OBJ_BUTTON_BAR)
     };
+    // Also inside a portal: what a group in one holds.
+    let in_portal = || {
+        holders(&holder_map(objs), id)
+            .iter()
+            .any(|&p| objs.get(p).is_some_and(|p| p.kind == OBJ_PORTAL))
+    };
     objs.get(id).is_some_and(|o| {
         matches!(
             o.kind,
             OBJ_FIELD | OBJ_BUTTON | OBJ_BUTTON_BAR | OBJ_TAB_CONTROL | OBJ_WEB_VIEWER
         ) && !o.in_portal()
     }) && !segment()
+        && !in_portal()
+}
+
+/// Each object a field 6 lists → the object listing it:
+/// [`LayoutObjects::parent`], or a portal.
+fn holder_map(objs: &LayoutObjects) -> BTreeMap<u32, u32> {
+    let mut map = BTreeMap::new();
+    for o in &objs.objects {
+        for v in o.record.all(6) {
+            if let Value::Int(c) = v
+                && let Ok(c) = u32::try_from(*c)
+            {
+                map.entry(c).or_insert(o.id);
+            }
+        }
+    }
+    map
+}
+
+/// What holds `id` by [`holder_map`], innermost first (at most one per
+/// object: a cyclic field 6 ends).
+fn holders(map: &BTreeMap<u32, u32>, id: u32) -> Vec<u32> {
+    let up = |id: &u32| map.get(id).copied();
+    std::iter::successors(up(&id), up).take(map.len()).collect()
+}
+
+/// The top left on the layout of each of `ids`, offset by each of its
+/// [`holders`].
+fn places(objs: &LayoutObjects, ids: &[u32]) -> BTreeMap<u32, (f64, f64)> {
+    let map = holder_map(objs);
+    let corners = objs.objects.iter();
+    let corners: BTreeMap<u32, (f64, f64)> = corners
+        .filter_map(|o| Some((o.id, o.bounds.map(|b| (b.top, b.left))?)))
+        .collect();
+    let place = |&id: &u32| {
+        let own = *corners.get(&id)?;
+        let up = holders(&map, id).into_iter();
+        let at = up.map(|p| corners.get(&p)).try_fold(own, |at, c| {
+            let c = c?;
+            Some((at.0 + c.0, at.1 + c.1))
+        })?;
+        Some((id, at))
+    };
+    ids.iter().filter_map(place).collect()
 }
 
 /// v1.10 §2.10: (re)writes the `0A` entry of each of `ids` at its absolute
@@ -3671,10 +4136,8 @@ fn merged_tab_order(objs: &LayoutObjects) -> Vec<u32> {
     let (mut order, mut free): (Vec<u32>, Vec<u32>) =
         objs.tab_order.iter().partition(|&&i| rank(i).is_some());
     order.sort_by_key(|&i| rank(i));
-    let at = |i: &u32| {
-        objs.absolute_bounds(*i)
-            .map_or((0.0, 0.0), |b| (b.top, b.left))
-    };
+    let at = places(objs, &free);
+    let at = |i: &u32| at.get(i).copied().unwrap_or_default();
     free.sort_by(|a, b| {
         at(a)
             .partial_cmp(&at(b))
@@ -3699,6 +4162,12 @@ fn new_format(kind: u64) -> Option<Vec<u8>> {
             .collect(),
         _ => None,
     }
+}
+
+/// Field 3 `flags` with [`IN_PORTAL`] as an object in a portal, or not in
+/// one, has it.
+fn portal_flag(flags: u64, inside: bool) -> u64 {
+    flags & !IN_PORTAL | if inside { IN_PORTAL } else { 0 }
 }
 
 /// Adds `obj` to the layout at `e` (v1.9 §2.10); returns its id.
@@ -3736,10 +4205,8 @@ fn add_in(
             i
         });
     record.set(2, Value::Int(u64::from(new)));
-    if portal.is_some() {
-        let f = record.int(3).unwrap_or(OBJ_FLAGS) | IN_PORTAL;
-        record.set(3, Value::Int(f));
-    }
+    let f = record.int(3).unwrap_or(OBJ_FLAGS);
+    record.set(3, Value::Int(portal_flag(f, portal.is_some())));
     let probe = object_of(&record.encode(), m, e)?;
     // 2. The object block. LAY-01 v1.5: an object inside a container is
     // not in the stacking order. Then the record, the container's field 6.
@@ -3752,10 +4219,9 @@ fn add_in(
     if let Some(p) = portal {
         let slot = record_slot(&mut objs.block, p).ok_or(TableError::NotFound(p))?;
         let mut pr = Block::decode(slot).ok_or(malformed("object record"))?;
-        if pr.int(6).is_none() {
-            pr.set(6, Value::Int(u64::from(new)));
-            *slot = pr.encode();
-        }
+        let at = pr.0.iter().rposition(|f| f.0 <= 6).map_or(0, |i| i + 1);
+        pr.0.insert(at, (6, Value::Int(u64::from(new))));
+        *slot = pr.encode();
     }
     if let Place::Container(c) = place {
         let slot = record_slot(&mut objs.block, c).ok_or(TableError::NotFound(c))?;
@@ -3791,28 +4257,28 @@ fn add_in(
     }
     if let Some(c) = &obj.step_calc {
         let part = obj.step_part.to_be_bytes();
-        put_calc(m, &join(&on, &[&[STEP_CALC], &part, &[0x05]]), c);
+        put_calc(m, &join(&on, &[&[STEP_CALC], &part, &[0x05]]), c)?;
     }
     if let Some(c) = &obj.filter {
-        put_calc(m, &join(&on, &[&[FILTER]]), c);
+        put_calc(m, &join(&on, &[&[FILTER]]), c)?;
     }
     if let Some(c) = &obj.acc_title {
-        put_calc(m, &join(&on, &[&[ACC_TITLE]]), c);
+        put_calc(m, &join(&on, &[&[ACC_TITLE]]), c)?;
     }
     if let Some(c) = &obj.acc_help {
-        put_calc(m, &join(&on, &[&[ACC_HELP]]), c);
+        put_calc(m, &join(&on, &[&[ACC_HELP]]), c)?;
     }
     if let Some(c) = &obj.placeholder {
-        put_calc(m, &join(&on, &[&[PLACEHOLDER]]), c);
+        put_calc(m, &join(&on, &[&[PLACEHOLDER]]), c)?;
     }
     if let Some(c) = &obj.entry_calc {
-        put_calc(m, &join(&on, &[&[ENTRY_CALC]]), c);
+        put_calc(m, &join(&on, &[&[ENTRY_CALC]]), c)?;
     }
     if let Some(c) = &obj.label {
-        put_calc(m, &join(&on, &[&[LABEL]]), c);
+        put_calc(m, &join(&on, &[&[LABEL]]), c)?;
     }
     if let Some(c) = &obj.address {
-        put_calc(m, &join(&on, &[&[0, 0], &[0x05]]), c);
+        put_calc(m, &join(&on, &[&[0, 0], &[0x05]]), c)?;
     }
     let mut uses = obj.uses.clone();
     if let Some(order) = &obj.sort {
@@ -3893,11 +4359,7 @@ fn bounds_in(m: &mut Items, e: &[Key], id: u32, b: Bounds) -> Result<(), ScriptE
     let o = objs.get(id).ok_or(TableError::NotFound(id))?.clone();
     let slot = record_slot(&mut objs.block, id).ok_or(TableError::NotFound(id))?;
     let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
-    let mut f = r.block(4).unwrap_or_default();
-    for (n, v) in [(1, b.top), (2, b.left), (3, b.bottom), (4, b.right)] {
-        f.set(n, Value::Float(v));
-    }
-    r.set(4, nested(&f));
+    set_bounds(&mut r, b);
     *slot = r.encode();
     write_object_bytes(m, e, &objs.block.encode())?;
     if o.bounds
@@ -3905,7 +4367,8 @@ fn bounds_in(m: &mut Items, e: &[Key], id: u32, b: Bounds) -> Result<(), ScriptE
     {
         return Ok(());
     }
-    respatial(m, e, &with_children(&objs, id))?;
+    let moved = with_children(&objs, id);
+    respatial(m, e, &moved)?;
     if let Some(mut parts) = parts_of(m, e)?
         && let Some(from) = parts.iter().position(|p| p.objects.contains(&id))
         && let Some(to) = part_at(&parts, b.top).filter(|&to| to != from)
@@ -3915,17 +4378,7 @@ fn bounds_in(m: &mut Items, e: &[Key], id: u32, b: Bounds) -> Result<(), ScriptE
         write_part_list(m, e, from, &parts[from].objects)?;
         write_part_list(m, e, to, &parts[to].objects)?;
     }
-    if with_children(&objs, id)
-        .iter()
-        .any(|i| objs.tab_order.contains(i))
-    {
-        let objs = objects_of(m, e)?;
-        let order = merged_tab_order(&objs);
-        if order != objs.tab_order {
-            write_tab_order(m, e, &objs, &order, false)?;
-        }
-    }
-    Ok(())
+    sort_tab_order(m, e, &moved)
 }
 
 /// Deletes `ids` and what their field 6 holds (panels, segments, a
@@ -4010,18 +4463,40 @@ fn delete_in(m: &mut Items, e: &[Key], ids: &[u32]) -> Result<(), ScriptError> {
     Ok(())
 }
 
-/// LAY-14 §2.3, *Ajouter au groupe* / *Supprimer du groupe*: `id` leaves
-/// its container's field 6 (or the stacking order and its part list) and
-/// joins `parent`'s field 6, or the stacking order just before its old
-/// container and the part holding its top (bounds then absolute, set by
-/// the caller).
-fn reparent_in(m: &mut Items, e: &[Key], id: u32, parent: Option<u32>) -> Result<(), ScriptError> {
+/// LAY-14 §2.3, *Ajouter au groupe* / *Supprimer du groupe*, and a drag
+/// into or out of a portal, panel or popover (LAY-02 §2.6, §2.8): `id`,
+/// now at `bounds` (relative to `parent`), leaves its container's field 6
+/// (or the stacking order and its part list) and joins `parent`'s field 6,
+/// or the stacking order just before its old container and the part
+/// holding its top. [`IN_PORTAL`] follows; when its place on the layout
+/// changes, the tab order does as in [`bounds_in`].
+fn reparent_in(
+    m: &mut Items,
+    e: &[Key],
+    id: u32,
+    parent: Option<u32>,
+    bounds: Bounds,
+) -> Result<(), ScriptError> {
     let mut objs = objects_of(m, e)?;
     objs.get(id).ok_or(TableError::NotFound(id))?;
-    let old = objs.parent(id);
-    if old == parent {
-        return Ok(());
+    let old = holder_map(&objs).get(&id).copied();
+    if old == parent && (parent.is_some() || objs.stacking.contains(&id)) {
+        return bounds_in(m, e, id, bounds);
     }
+    let place = |objs: &LayoutObjects| places(objs, &[id]).get(&id).copied();
+    let was = place(&objs);
+    let is_portal = |p: u32| objs.get(p).is_some_and(|p| p.kind == OBJ_PORTAL);
+    let portal = parent.is_some_and(is_portal);
+    let left = holders(&holder_map(&objs), id).into_iter().any(is_portal);
+    let slot = record_slot(&mut objs.block, id).ok_or(TableError::NotFound(id))?;
+    let mut r = Block::decode(slot).ok_or(malformed("object record"))?;
+    set_bounds(&mut r, bounds);
+    let f = r.int(3).unwrap_or(OBJ_FLAGS);
+    if portal || left {
+        // Else as it is: LAY-D2 R16 has the bit outside portals too.
+        r.set(3, Value::Int(portal_flag(f, portal)));
+    }
+    *slot = r.encode();
     let is_id = |v: &Value| matches!(v, Value::Int(i) if *i == u64::from(id));
     let b = &mut objs.block;
     b.0.retain(|(n, v)| !(*n == 1 && is_id(v)));
@@ -4067,7 +4542,85 @@ fn reparent_in(m: &mut Items, e: &[Key], id: u32, parent: Option<u32>) -> Result
         }
     }
     let objs = objects_of(m, e)?;
-    respatial(m, e, &with_children(&objs, id))
+    let moved = with_children(&objs, id);
+    respatial(m, e, &moved)?;
+    // The same place, but for the arithmetic of relative bounds.
+    let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
+    let still = matches!((was, place(&objs)), (Some(a), Some(b)) if near(a, b));
+    if still {
+        return Ok(());
+    }
+    sort_tab_order(m, e, &moved)
+}
+
+/// LAY-02 §2.10 (X05, X09–X10): the tab order merged again
+/// ([`merged_tab_order`]) after `moved` moved, when it holds one of them or
+/// what one holds (a portal's fields).
+fn sort_tab_order(m: &mut Items, e: &[Key], moved: &[u32]) -> Result<(), ScriptError> {
+    let objs = objects_of(m, e)?;
+    let map = holder_map(&objs);
+    let with = |i: &u32| moved.contains(i) || holders(&map, *i).iter().any(|p| moved.contains(p));
+    if !objs.tab_order.iter().any(with) {
+        return Ok(());
+    }
+    let order = merged_tab_order(&objs);
+    if order != objs.tab_order {
+        write_tab_order(m, e, &objs, &order, false)?;
+    }
+    Ok(())
+}
+
+/// Field 4 of record `r` = `b`.
+fn set_bounds(r: &mut Block, b: Bounds) {
+    let mut f = r.block(4).unwrap_or_default();
+    for (n, v) in [(1, b.top), (2, b.left), (3, b.bottom), (4, b.right)] {
+        f.set(n, Value::Float(v));
+    }
+    r.set(4, nested(&f));
+}
+
+/// §2.1, §2.6: the field index after object `id` shows another field, or
+/// a portal another occurrence (`shown`: a field 0 is a portal's): its old
+/// entry goes. The fields of `uses` (a portal's sort and filter) are added.
+/// 🔸 Those they no longer use stay, as each may still name them.
+fn uses_in(
+    m: &mut Items,
+    e: &[Key],
+    id: u32,
+    shown: Option<FieldRef>,
+    uses: &[FieldRef],
+) -> Result<(), ScriptError> {
+    let objs = objects_of(m, e)?;
+    objs.get(id).ok_or(TableError::NotFound(id))?;
+    let fi = join(e, &[&[FIELD_INDEX]]);
+    let key = |f: &FieldRef| -> Result<FullKey, ScriptError> {
+        let field = if f.field == 0 {
+            vec![0]
+        } else {
+            knum(f.field)?
+        };
+        Ok(join(&fi, &[&knum(f.occurrence)?, &field, &knum(id)?]))
+    };
+    if let Some(shown) = shown {
+        for x in objs.field_index.iter().filter(|x| x.object == id) {
+            if x.field == 0 || x.value.is_empty() {
+                m.remove(&ItemKey::value(key(&FieldRef {
+                    occurrence: x.occurrence,
+                    field: x.field,
+                })?));
+            }
+        }
+        prune(m, &fi);
+        let v = if shown.field == 0 { vec![0x09] } else { vec![] };
+        insert_empty(m, key(&shown)?, v);
+    }
+    for f in uses {
+        let at = key(f)?;
+        if get(m, at.clone()).is_none() {
+            insert_empty(m, at, vec![0x09]);
+        }
+    }
+    Ok(())
 }
 
 /// One change of [`edit_objects`].
@@ -4079,9 +4632,14 @@ pub enum ObjectEdit {
     Bounds(u32, Bounds),
     /// [`delete_objects`].
     Delete(Vec<u32>),
-    /// LAY-14 §2.3: an existing object into a container (`Some`, a group)
-    /// or back to the top level (`None`); its bounds are set apart.
-    Reparent(u32, Option<u32>),
+    /// LAY-14 §2.3, LAY-02 §2.6, §2.8: an existing object into a container
+    /// (`Some`: a group, a portal, a panel, a popover) or back to the top
+    /// level (`None`), at these bounds, relative to it.
+    Reparent(u32, Option<u32>, Bounds),
+    /// §2.1: the field index of an object that shows another field, or of a
+    /// portal that shows another occurrence (its field 0), and the fields
+    /// its sort and filter use.
+    Uses(u32, Option<FieldRef>, Vec<FieldRef>),
 }
 
 /// Applies `edits` in order to layout `id` in one write; returns the ids
@@ -4109,7 +4667,8 @@ pub fn edit_objects(
                 ObjectEdit::Add(o, p) => added.push(add_in(m, e, *o, p, floor)?),
                 ObjectEdit::Bounds(o, b) => bounds_in(m, e, o, b)?,
                 ObjectEdit::Delete(ids) => delete_in(m, e, &ids)?,
-                ObjectEdit::Reparent(o, p) => reparent_in(m, e, o, p)?,
+                ObjectEdit::Reparent(o, p, b) => reparent_in(m, e, o, p, b)?,
+                ObjectEdit::Uses(o, shown, uses) => uses_in(m, e, o, shown, &uses)?,
             }
         }
         Ok(())
@@ -4360,4 +4919,61 @@ pub fn set_object_text(
         let at = join(&object_node(m, e, object)?, &[&[TEXT]]);
         put_text(m, &at, styled.map_or(text, |s| &s.text), styled)
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// LAY-02 §2.6 and LAY-D2 R16: bit 20000 is set in a portal, cleared by
+    /// leaving one, and otherwise (a header's field, grouped) kept.
+    #[test]
+    fn the_portal_bit_outside_portals_is_kept() {
+        let mut f = include_bytes!("../../fmp12/assets/blank.fmp12").to_vec();
+        let all = read_layouts(&f).unwrap();
+        let l = *all.iter().find(|l| l.1.parts.is_some()).unwrap().0;
+        let (who, storage) = (
+            Author {
+                user: "u",
+                account: "a",
+            },
+            Storage::default(),
+        );
+        let b = Bounds {
+            top: 5.0,
+            left: 5.0,
+            bottom: 25.0,
+            right: 95.0,
+        };
+        let add = |record: Block| {
+            let o = NewObject {
+                record,
+                ..NewObject::default()
+            };
+            ObjectEdit::Add(Box::new(o), Place::Auto)
+        };
+        let new = vec![
+            add(text_record(b)),
+            add(shape_record(b, 8)),
+            add(portal_record(b, 1, 1, 1.0, 0)),
+        ];
+        let ids = edit_objects(&mut f, l, new, who, storage).unwrap();
+        let (text, group, portal) = (ids[0], ids[1], ids[2]);
+        let bit = |f: &[u8]| read_objects(f, l).unwrap().get(text).unwrap().in_portal();
+        edit_layout(&mut f, l, who, storage, |m, e| {
+            set_flag_bits(m, e, text, IN_PORTAL, IN_PORTAL)
+        })
+        .unwrap();
+        for (parent, want) in [
+            (Some(group), true),
+            (None, true),
+            (Some(portal), true),
+            (None, false),
+        ] {
+            let to = vec![ObjectEdit::Reparent(text, parent, b)];
+            edit_objects(&mut f, l, to, who, storage).unwrap();
+            assert_eq!(bit(&f), want, "{parent:?}");
+        }
+    }
 }

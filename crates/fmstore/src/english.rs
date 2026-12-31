@@ -14,6 +14,11 @@ pub fn set_english(on: bool) {
     ENGLISH.with(|e| e.set(on));
 }
 
+/// [`set_english`]'s setting.
+pub(crate) fn is_english() -> bool {
+    ENGLISH.with(Cell::get)
+}
+
 /// `text` in the interface's language.
 pub fn shown(text: &str) -> String {
     match ENGLISH.with(Cell::get) {
@@ -162,6 +167,23 @@ const TEXTS: &[(&str, &str)] = &[
     ("Coller le style de l'objet", "Paste Object Style"),
     ("Restaurer modif. dans Style", "Revert Changes to Style"),
     ("Dupliquer", "Duplicate"),
+    // The schema editor.
+    (
+        "La valeur doit être comprise entre 1 et 32767 inclus.",
+        "The value must be between 1 and 32767.",
+    ),
+    (
+        "Le nombre maximal de caractères ne peut pas dépasser 65535.",
+        "The maximum number of characters cannot exceed 65535.",
+    ),
+    (
+        "Les options de la rubrique « {} » ne peuvent pas être modifiées : BaseCraft ne sait pas lire l'un de ses calculs ({}).",
+        "The options of the field “{}” cannot be changed: BaseCraft cannot read one of its calculations ({}).",
+    ),
+    (
+        "Il ne peut y avoir plus d'un chemin d'accès relationnel entre deux tables du graphique. Une autre occurrence de l'une des tables doit être ajoutée au graphique.",
+        "There cannot be more than one relational path between two tables in the graph. Another occurrence of one of the tables must be added to the graph.",
+    ),
     // A formula that is not one (CAL-01 §2.5).
     (
         "La table indiquée est introuvable.",
@@ -316,6 +338,10 @@ const TEXTS: &[(&str, &str)] = &[
         "{} fichier(s) de “{}” n'ont pu être importés car ils ne sont pas du type spécifié.",
         "{} file(s) of “{}” could not be imported because they are not of the specified type.",
     ),
+    (
+        "Erreur de script personnalisée : [{}] {}",
+        "Custom script error: [{}] {}",
+    ),
     ("Texte", "Text"),
     ("Nom du fichier", "File name"),
     ("Chemin d'accès au fichier", "File path"),
@@ -367,6 +393,14 @@ const TEXTS: &[(&str, &str)] = &[
     (
         "“{}” ne peut être ouvert car il est endommagé. Utilisez la commande Récupérer pour récupérer le fichier.",
         "“{}” cannot be opened because it is damaged. Use the Recover command to recover the file.",
+    ),
+    (
+        "“{}” a été créé par la version {} de FileMaker et ne peut pas être ouvert par cette version. Utilisez la version {} pour afficher ce fichier.",
+        "“{}” was created by version {} of FileMaker and cannot be opened by this version. Use version {} to view this file.",
+    ),
+    (
+        "Le fichier “{}” n'a pu être ouvert car il doit être converti dans cette version de FileMaker Pro.",
+        "“{}” could not be opened because it is in an older format: convert it in FileMaker Pro first.",
     ),
     // Check Consistency and Recover (STO-06): what they show.
     (
@@ -587,6 +621,10 @@ const TEXTS: &[(&str, &str)] = &[
     (
         "Index de valeurs reconstitué pour la rubrique '{}' ; {} élément(s) existe(nt) désormais et la différence par rapport à l'ancien index est {}",
         "Value index rebuilt for field '{}'; it now has {} item(s) and differs from the old index by {}",
+    ),
+    (
+        "Index supprimé pour la rubrique '{}' ; il sera reconstitué en fonction des besoins",
+        "Index removed for field '{}'; it will be rebuilt as needed",
     ),
     (
         "Dernier format de page utilisé supprimé",

@@ -5,6 +5,8 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use fmstore::occurrences::{self, SourcePath};
+
 /// Error code a host returns when a write leaves the file's folder and
 /// the user has not confirmed it yet: the engine asks
 /// ([`crate::UiRequest::ConfirmFile`]) and runs the step again.
@@ -53,11 +55,30 @@ pub fn resolve(fm: &str, folder: Option<&Path>) -> Option<(PathBuf, bool)> {
     Some((p, inside))
 }
 
-/// A stored path list (parameter key 130, FORMAT.md §8): u32 count,
-/// then per path a u8-prefixed kind (`file`, empty for a variable such as
-/// `$path`) and a u16-prefixed path; the strings are XOR 0x5A. Each path
-/// as FileMaker shows it (`file:out.txt`, `$path`).
+/// A stored path list (parameter key 130, FORMAT.md §8), in the form of a
+/// data source's (SCH-05 §2.2). Each path as FileMaker shows it
+/// (`file:sub/out.txt`, `$path`).
 pub fn decode_path_list(b: &[u8]) -> Vec<String> {
+    let Some(list) = occurrences::parse_paths(b) else {
+        return old_path_list(b);
+    };
+    let shown = |p: SourcePath| {
+        // BaseCraft 0.1.4 or earlier wrote the whole path as a name in
+        // UTF-8, which reads as Latin-1 here.
+        let latin = |c: char| u8::try_from(u32::from(c)).ok();
+        let old = (p.dir.is_empty() && !p.name.is_ascii())
+            .then(|| p.name.chars().map(latin).collect::<Option<Vec<u8>>>())
+            .flatten()
+            .and_then(|b| String::from_utf8(b).ok());
+        let name = old.unwrap_or(p.name);
+        SourcePath { name, ..p }.display()
+    };
+    list.into_iter().map(shown).collect()
+}
+
+/// The form BaseCraft 0.1.4 or earlier wrote: per path its kind, then a
+/// 2-byte count and all the rest in UTF-8.
+fn old_path_list(b: &[u8]) -> Vec<String> {
     let s = |x: &[u8]| {
         String::from_utf8_lossy(&x.iter().map(|c| c ^ 0x5A).collect::<Vec<_>>()).into_owned()
     };
@@ -96,19 +117,19 @@ pub(crate) fn prefixed(p: &str) -> Option<(&'static str, &str)> {
     .find_map(|k| Some((k, p.strip_prefix(k)?.strip_prefix(':')?)))
 }
 
-/// The inverse of [`decode_path_list`]: `file:a.txt` is kind `file`,
-/// path `a.txt`; a path without a known prefix has no kind.
+/// The inverse of [`decode_path_list`]: `file:sub/a.txt` is kind `file`,
+/// folder `sub/`, name `a.txt`; a path without a known prefix has no kind.
+/// Empty for a path of more than 65,535 characters, which no system has.
 pub fn encode_path_list(paths: &[&str]) -> Vec<u8> {
-    let x = |v: &str| v.bytes().map(|c| c ^ 0x5A).collect::<Vec<u8>>();
-    let mut b = (paths.len() as u32).to_be_bytes().to_vec();
-    for p in paths {
-        let (kind, path) = prefixed(p).unwrap_or(("", p));
-        b.push(kind.len() as u8);
-        b.extend(x(kind));
-        b.extend((path.len() as u16).to_be_bytes());
-        b.extend(x(path));
-    }
-    b
+    let line = |p: &&str| match prefixed(p) {
+        Some(_) => SourcePath::parse(p),
+        None => SourcePath {
+            name: (*p).into(),
+            ..Default::default()
+        },
+    };
+    let list: Vec<SourcePath> = paths.iter().map(line).collect();
+    occurrences::encode_paths(&list).unwrap_or_default()
 }
 
 /// Every non-empty line of a FileMaker path list.
@@ -336,6 +357,43 @@ mod tests {
             candidates("\r file:a \n\nfile:b").collect::<Vec<_>>(),
             ["file:a", "file:b"]
         );
+    }
+
+    /// Paths with folders, in FileMaker's form (SCH-05 §2.2, X06) and in
+    /// the one BaseCraft 0.1.4 wrote.
+    #[test]
+    fn path_lists_with_folders() {
+        let x = |v: &[u8]| v.iter().map(|c| c ^ 0x5A).collect::<Vec<u8>>();
+        // Bytes FileMaker 26 wrote for `file:../ds/dsx.fmp12`.
+        let seen = [
+            0, 0, 0, 1, 4, 0x3C, 0x33, 0x36, 0x3F, 5, 0x41, 0x32, 0xDB, 0xDA, 0x3E, 0x29, 0xDA, 9,
+            0x3E, 0x29, 0x22, 0x74, 0x3C, 0x37, 0x2A, 0x6B, 0x68,
+        ];
+        assert_eq!(decode_path_list(&seen), ["file:../ds/dsx.fmp12"]);
+        assert_eq!(encode_path_list(&["file:../ds/dsx.fmp12"]), seen);
+        let long = format!("filewin:/C:/{}/été.csv", "d".repeat(200));
+        let list = [
+            "file:sub/a.txt",
+            "filewin:/C:/data/out.csv",
+            "filewin://srv/part/x",
+            "file:$dir/$name",
+            "image:photos/é.png",
+            "file:sub/",
+            &long,
+            "$p",
+        ];
+        assert_eq!(decode_path_list(&encode_path_list(&list)), list);
+
+        let old = |path: &str| {
+            let mut b = vec![0, 0, 0, 1, 4];
+            b.extend(x(b"file"));
+            b.extend((path.len() as u16).to_be_bytes());
+            b.extend(x(path.as_bytes()));
+            b
+        };
+        for p in ["sub/a.txt", "sub/été.csv", &"d/".repeat(200)] {
+            assert_eq!(decode_path_list(&old(p)), [format!("file:{p}")]);
+        }
     }
 
     /// A database open in a window is not written over, deleted or renamed

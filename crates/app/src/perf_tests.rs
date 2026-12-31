@@ -202,8 +202,14 @@ fn breakdown(d: &crate::Doc) {
     time("update_indexes (table 0, one record)", &|| {
         let mut b = f.bytes().to_vec();
         let one = [5].into();
-        fmstore::index::update_indexes(&mut b, t0, &one, fmstore::update::Layout::default())
-            .unwrap();
+        fmstore::index::update_indexes(
+            &mut b,
+            f.bytes(),
+            t0,
+            &one,
+            fmstore::update::Layout::default(),
+        )
+        .unwrap();
     });
 }
 

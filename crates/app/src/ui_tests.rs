@@ -1615,6 +1615,7 @@ fn records_menu_and_m8_dialogs() {
     h.run_steps(2);
 
     // Replace Field Contents with serial numbers.
+    click_input(&mut h, 0);
     menu(&mut h, "Records", "Replace Field Contents…");
     h.get_by_label(t("Replace with serial numbers:")).click();
     h.run_steps(1);
@@ -2474,7 +2475,7 @@ fn scroll_window_steps() {
         h.state_mut().pending_script = Some(next);
         h.run_steps(6);
         let a = h.state();
-        let id = windows::body_scroll_id(a.wins.file, &a.front_name());
+        let id = windows::body_scroll_id(a.wins.file, a.win.id);
         h.ctx.data(|d| d.get_temp::<[f64; 3]>(id)).unwrap()
     };
     const SCROLL: u16 = 81;
@@ -2595,7 +2596,7 @@ fn new_window_styles_run() {
         let mut h = harness_for(shop_app());
         h.run_steps(3);
         let page = h.ctx.content_rect();
-        let parent = h.state().front_name();
+        let (parent, parent_id) = (h.state().front_name(), h.state().win.id);
         let app = h.state_mut();
         let d = app.doc.as_ref().unwrap();
         let names = script::text::Names {
@@ -2636,7 +2637,7 @@ fn new_window_styles_run() {
         let want = if k == 3 { "33" } else { &format!("{k}1") };
         assert_eq!(global(&h, "$$style").as_deref(), Some(want), "style {k}");
         assert_eq!(h.state().front_name(), "S");
-        let blocked = h.state().modal_child(&parent).is_some();
+        let blocked = h.state().modal_child(parent_id).is_some();
         assert_eq!(blocked, k >= 2, "style {k}");
         let windows: Vec<_> = h
             .get_all_by_role(egui::accesskit::Role::Window)
@@ -2874,6 +2875,52 @@ fn print_setup_dialog() {
     h.run_steps(2);
     assert!(h.state().steps_ui.page_setup.is_none());
     assert!(setup(&h).landscape);
+}
+
+/// A file that stores no page setup prints on the usual paper of the
+/// computer's region, which Print Setup shows; one that stores its own
+/// keeps it.
+#[test]
+fn a_file_without_a_page_setup_has_the_regions_paper() {
+    use crate::script_ui::PrintChoice;
+    let printed = |file: &[u8]| {
+        let mut app = App::default();
+        app.open("Clients".into(), file.to_vec());
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        clients(&mut h);
+        h.state_mut().open_page_setup();
+        let shown = h.state_mut().steps_ui.page_setup.take().unwrap();
+        h.state_mut().steps_ui.print_dialog = Some(PrintChoice::default());
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        let (path, _) = h.state().steps_ui.printed.clone().expect("printed");
+        let b = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let at = b.windows(9).position(|w| w == b"/MediaBox").unwrap();
+        let page = b[at..].split(|c| *c == b']').next().unwrap();
+        let page = String::from_utf8_lossy(page);
+        format!("{} {}", shown.name(false), page.trim())
+    };
+    let new = shop_app().doc.unwrap().file.bytes().to_vec();
+    let mut a4 = new.clone();
+    let lay = fmstore::update::Layout::default();
+    fmstore::file_options::write_page_setup(&mut a4, (595.0, 842.0), false, lay).unwrap();
+    let letter = "Letter /MediaBox [ 0 0 612 792";
+    let is_a4 = "A4 /MediaBox [ 0 0 595 842";
+    // Not told the region, as every other test here.
+    assert_eq!(printed(&new), is_a4);
+    for (region, usual) in [
+        (Some("US"), letter),
+        (Some("FR"), is_a4),
+        (Some("MX"), letter),
+        (None, is_a4),
+    ] {
+        print::set_region(region);
+        assert_eq!(printed(&new), usual, "{region:?}");
+        assert_eq!(printed(&a4), is_a4, "{region:?}");
+    }
 }
 
 /// PRN-02 v1.5 §2.1b: Print's stored page setup (value `87`, cut in
@@ -5241,6 +5288,90 @@ fn closing_a_new_file_asks() {
     assert!(h.state().doc.is_none());
 }
 
+/// FileMaker 26: File › Close in Layout mode asks about a changed layout,
+/// then closes the window, and the file with its last one. Cancel stays in
+/// Layout mode.
+#[test]
+fn closing_in_layout_mode_closes_the_window() {
+    let (dir, p, _) = shop_on_disk("layout_close");
+    let invoices = || {
+        let mut app = App::default();
+        app.open_path(&p);
+        let d = app.doc.as_ref().unwrap();
+        app.layout = d.layouts.iter().position(|l| l.name == "Invoices").unwrap();
+        app
+    };
+    // In Layout mode, the first object moved by `dx`.
+    let open = |dx: f64| {
+        let mut app = invoices();
+        app.enter_layout();
+        let ds = app.designer.as_mut().unwrap();
+        ds.select([ds.layout.objects[0].id]);
+        ds.nudge(dx, 0.0);
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        h
+    };
+    let close = |h: &mut Harness<'_, App>, answer: Option<&'static str>| {
+        // (Each window has a menu bar of its own.)
+        if h.state().window_names().len() == 1 && h.state().others.is_empty() {
+            menu(h, "File", "Close");
+        } else {
+            h.state_mut().close_window();
+            h.run_steps(3);
+        }
+        assert_eq!(
+            h.query_by_label(i18n::save_layout_question()).is_some(),
+            answer.is_some()
+        );
+        if let Some(answer) = answer {
+            h.get_by_label(tr(answer)).click();
+            h.run_steps(3);
+        }
+    };
+    // Where the object is in the file.
+    let left = || {
+        let app = invoices();
+        let l = &app.doc.as_ref().unwrap().layouts[app.layout];
+        l.objects[0].bounds.left
+    };
+    let was = left();
+    let mut h = open(0.0);
+    close(&mut h, None);
+    assert!(h.state().doc.is_none(), "nothing changed: closed at once");
+    let mut h = open(7.0);
+    close(&mut h, Some("Cancel"));
+    assert_eq!(h.state().mode(), Mode::Layout);
+    close(&mut h, Some("No"));
+    assert!(h.state().doc.is_none());
+    assert_eq!(left(), was);
+    let mut h = open(7.0);
+    close(&mut h, Some("Save"));
+    assert!(h.state().doc.is_none());
+    assert_eq!(left(), was + 7.0);
+
+    // As in Browse mode: the file's other window stays, …
+    let mut h = open(0.0);
+    h.state_mut().new_window();
+    h.run_steps(3);
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select([ds.layout.objects[0].id]);
+    ds.nudge(7.0, 0.0);
+    let other = h.state().window_names()[1].clone();
+    close(&mut h, Some("No"));
+    assert_eq!(h.state().window_names(), [other]);
+    // … and another file takes the place of the one closed.
+    let bytes = fmp12::schema_edit::new_file("Other").unwrap();
+    h.state_mut().open_more("Other".into(), bytes);
+    h.run_steps(3);
+    assert_eq!(h.state().mode(), Mode::Layout);
+    close(&mut h, None);
+    assert_eq!(h.state().doc.as_ref().unwrap().name, "Other");
+    assert!(h.state().others.is_empty());
+    drop(h);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A read-only file is not overwritten: the commit's write fails, and
 /// File › Close asks instead of dropping the edit.
 #[test]
@@ -5359,8 +5490,11 @@ fn file_changed_by_another_program() {
         }
         let theirs = std::fs::read(&p).unwrap();
         app.write_failed = false;
+        app.write_missed = None;
         set(&mut app, "mine");
-        assert!(app.dirty && app.write_failed && app.error.is_some());
+        assert!(app.dirty && app.error.is_some());
+        // Held is for a moment only: it is tried again.
+        assert_eq!(app.write_failed, !held);
         assert!(std::fs::read(&p).unwrap() == theirs, "overwritten");
     }
     drop(other);
@@ -6254,6 +6388,25 @@ fn a_layout_without_access_shows_nothing() {
     let real = a.elevated(true, |a| a.pdf_bytes_as(None, &c)).unwrap();
     assert!(letter_b(&real), "Bob");
     assert!(a.no_access() && a.pdf_bytes_as(None, &c).is_none());
+    // Its own dialog, answered later, keeps that access.
+    let ctx = h.ctx.clone();
+    let r = script::UiRequest::SavePdf {
+        path: None,
+        dialog: true,
+        append: false,
+        source: 0,
+        first_page: 1,
+        pages: None,
+    };
+    let path = std::env::temp_dir().join(format!("bc-access-{}.pdf", std::process::id()));
+    crate::launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(path.clone()));
+    h.state_mut().elevated(true, |a| a.ui_request(&ctx, &r));
+    h.run_steps(2);
+    h.get_all_by_label("OK").last().unwrap().click();
+    h.run_steps(1);
+    let b = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(letter_b(&b), "Bob");
     h.run_steps(2);
     let after = drawn(&h);
     assert!(!after.iter().any(|x| x.contains("Ada")), "{after:?}");
@@ -6537,7 +6690,13 @@ fn formula_errors_in_the_interfaces_language() {
         h.run_steps(3);
         let shown = crate::lay02_tests::painted(&h);
         i18n::set_french(None);
-        assert!(shown.iter().any(|x| x.contains(&want[..20])), "{shown:?}");
+        // CAL-01 §2.6: the Data Viewer has its own short text.
+        let short = if fr {
+            "<Table manquante>"
+        } else {
+            "<Table Missing>"
+        };
+        assert!(shown.iter().any(|x| x == short), "{shown:?}");
     }
 }
 
@@ -7220,6 +7379,8 @@ fn find_mode_from_index() {
         h.state_mut().request.remove(&size)
     };
     assert_eq!(pick(&mut h, true, "Bleu").as_deref(), Some("Bleu"));
+    // Words are cut at every sign, not at spaces alone.
+    assert_eq!(pick(&mut h, true, "euf").as_deref(), Some("euf"));
     assert_eq!(pick(&mut h, false, "Neuf").as_deref(), Some("Neuf"));
     let v = pick(&mut h, false, "@euf").unwrap();
     assert_eq!(v, "@euf");

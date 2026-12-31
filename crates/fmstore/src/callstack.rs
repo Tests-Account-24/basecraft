@@ -171,11 +171,11 @@ impl<V, B> Stack<V, B> {
     }
 
     /// *Fin de script*, or the last step: the top call goes and its caller
-    /// reads `result` as `Get ( ScriptResult )` (SCR-02 §2.2; empty without
-    /// *Fin de script*, 🔸 §5).
+    /// reads `result` as `Get ( ScriptResult )` (SCR-02 §2.2); without *Fin
+    /// de script* (`None`) it keeps the one it had (v1.1.2 §2.7).
     pub fn ret(&mut self, result: Option<V>) -> Option<Frame<V, B>> {
         let f = self.frames.pop();
-        if let Some(caller) = self.frames.last_mut() {
+        if let Some(caller) = self.frames.last_mut().filter(|_| result.is_some()) {
             caller.result = result;
         }
         f

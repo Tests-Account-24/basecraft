@@ -30,7 +30,7 @@ fn base(len: usize) -> Vec<u8> {
     v[64..66].copy_from_slice(&[0x00, 0x2F]);
     v[151] = 0x9F;
     v[154] = 1;
-    v[155..157].copy_from_slice(&[0x00, 0x3A]);
+    v[156..158].copy_from_slice(&[0x00, 0x3A]);
     v
 }
 
@@ -222,7 +222,7 @@ fn lay03_storage() {
     );
 
     // Round trip: unchanged values come back as read, 🔸 bytes included.
-    let mut odd = with(179, &[(4, 0x55), (152, 0x33), (157, 0x44)]);
+    let mut odd = with(179, &[(4, 0x55), (152, 0x33), (155, 0x44)]);
     odd[61] = 0x66;
     check(
         "179 unchanged",
@@ -266,14 +266,14 @@ fn lay03_storage() {
             && b[22..26] == [0xDD, 0, 0, 0]
             && b[27] == 2
             && b[151] == 0x9F
-            && b[155..157] == [0x00, 0x3A]
+            && b[156..158] == [0x00, 0x3A]
             && zero(8..18)
             && b[4] == 0
             && b[26] == 0
             && b[61] == 0
             && b[150] == 0
             && b[152] == 0
-            && b[157] == 0
+            && b[155] == 0
             && zero(190..213)
             && dec(&b)
                 == FieldFormat {

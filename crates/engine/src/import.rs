@@ -226,6 +226,10 @@ fn source_table(
                         let raw = t.raw(r, rep_key(f.id, n)).map_or("", String::as_str);
                         return converted(raw, f.data_type, &src.locale, locale);
                     }
+                    if f.data_type == DataType::Number {
+                        let text = src.field_text(t.id, r, f.id, n);
+                        return converted(&text, f.data_type, &src.locale, locale);
+                    }
                     let v = src.value_rep(t.id, r, f.id, n);
                     if let calc::Value::Container(c) = &v
                         && c.path.is_empty()

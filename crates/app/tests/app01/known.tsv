@@ -12,7 +12,6 @@ layout	Format > Interligne > Autre...	unchecked	check marks of the active text i
 preview	Format > Interligne > Autre...	unchecked	check marks of the active text in the annex; nothing is selected in the test
 browse	Enregistrements > Rafraîchir fenêtre	grey	BaseCraft lacks it: no hosted files, so nothing to refresh
 preview	Enregistrements > Rafraîchir fenêtre	grey	BaseCraft lacks it: no hosted files, so nothing to refresh
-browse	Enregistrements > Recherches enregistrées > Enregistrer la recherche active...	grey	greyed until a find was done
 browse	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	greyed while the file has no recent finds (the test file has none)
 preview	Enregistrements > Recherches enregistrées > Effacer toutes les recherches récentes	grey	greyed while the file has no recent finds (the test file has none)
 *	Aide > Raccourcis clavier	grey	BaseCraft has no page for it (APP-15 §2.2: its web items open BaseCraft's own pages)
@@ -40,7 +39,6 @@ layout	Affichage > Objets > Onglet Rubriques	checked	BaseCraft opens Layout mode
 layout	Modèles > Supprimer le modèle...	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Suivant	grey	the test file has one layout
 layout	Modèles > Activer le Modèle > Précédent	grey	the test file has one layout
-browse	Enregistrements > Remplacer...	enabled	with no field active, the Replace Field Contents dialog asks which field
 *	Fichier > Se connecter à Claris ID...	missing	BaseCraft product name
 *	Fichier > Partage > Partager avec clients FileMaker...	missing	BaseCraft product name
 *	Fichier > Partage > Configurer pour FileMaker WebDirect...	missing	BaseCraft product name

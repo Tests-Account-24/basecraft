@@ -659,7 +659,10 @@ mod tests {
             ),
             (
                 "select M2",
-                script(vec![select_window(Target::named(calc("M2")))]),
+                script(vec![select_window(Target {
+                    this_file: false,
+                    ..Target::named(calc("M2"))
+                })]),
             ),
         ];
         d.file = d.file.replaced(b).unwrap();

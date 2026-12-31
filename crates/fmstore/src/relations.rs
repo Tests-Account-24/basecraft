@@ -833,7 +833,7 @@ struct Oriented {
 
 /// Every criterion holds (AND). Multi-line keys: a criterion holds when
 /// any line of one side and any line of the other satisfy it (V04, V05;
-/// 🔸 with the order operators).
+/// 🔸 with the order operators). Without a criterion, nothing matches.
 fn matches(
     cs: &[Oriented],
     s: &Record,
@@ -842,20 +842,21 @@ fn matches(
     d_t: &TableData,
     locale: &Locale,
 ) -> bool {
-    cs.iter().all(|c| {
-        // REC-02 §2.5: a global on the target side matches every target
-        // record, whatever its value (🔸 chosen for every operator).
-        if c.op == Op::All || is_global(d_t, c.dst) {
-            return true;
-        }
-        let ty = common(type_of(s_t, c.src), type_of(d_t, c.dst));
-        let theirs = lines(d_t, d, c.dst);
-        lines(s_t, s, c.src).iter().any(|a| {
-            theirs
-                .iter()
-                .any(|b| compare(a, b, ty, locale).is_some_and(|o| c.op.holds(o)))
+    !cs.is_empty()
+        && cs.iter().all(|c| {
+            // REC-02 §2.5: a global on the target side matches every target
+            // record, whatever its value (🔸 chosen for every operator).
+            if c.op == Op::All || is_global(d_t, c.dst) {
+                return true;
+            }
+            let ty = common(type_of(s_t, c.src), type_of(d_t, c.dst));
+            let theirs = lines(d_t, d, c.dst);
+            lines(s_t, s, c.src).iter().any(|a| {
+                theirs
+                    .iter()
+                    .any(|b| compare(a, b, ty, locale).is_some_and(|o| c.op.holds(o)))
+            })
         })
-    })
 }
 
 /// Sorts `recs` (stable) by `sort`, each value as its field's type. An

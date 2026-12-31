@@ -558,7 +558,8 @@ fn t_q01() -> R {
     }
 }
 
-/// Wider identifiers (🔸 §5): a 2-byte key number in the reference.
+/// Wider identifiers: the key's own length stands before it, 2 from 128
+/// on (CAL-42b §2.3), for a field too. BaseCraft up to 0.1.4 wrote 1 there.
 fn t_wide_id() -> R {
     let t = [Tok::Custom {
         flag: codes::CALL,
@@ -566,8 +567,21 @@ fn t_wide_id() -> R {
         id: 300,
     }];
     let b = e(encode(&t, Form::Exec))?;
-    eq("id 300", &b, &h("1C 0000 1403 01 80AC", false))?;
-    roundtrip(&b, Form::Exec).map(|_| ())
+    eq("id 300", &b, &h("1C 0000 1403 02 80AC", false))?;
+    roundtrip(&b, Form::Exec)?;
+    let again = |old: &str| {
+        let t = e(decode(&h(old, false), Form::Exec))?;
+        e(encode(&t, Form::Exec))
+    };
+    eq("id 300 of old", &again("1C 0000 1403 01 80AC")?, &b)?;
+    let field = h("16 00 04 03 D00001 03 02 8005 0001", false);
+    let t = e(decode(&field, Form::Exec))?;
+    if !matches!(t[..], [Tok::Field { r, .. }] if r.field == 133) {
+        return Err(format!("field 133: {t:?}"));
+    }
+    let old = again("16 00 04 03 D00001 03 01 8005 0001")?;
+    eq("field 133 of old", &old, &field)?;
+    roundtrip(&field, Form::Exec).map(|_| ())
 }
 
 const ALL: &[(&str, fn() -> R)] = &[

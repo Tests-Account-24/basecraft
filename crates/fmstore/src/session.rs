@@ -403,8 +403,14 @@ impl Recovery {
         let n = page_count(file) as u32;
         let mut before = Vec::new();
         let mut max_stamp = 0;
+        let named: BTreeSet<u32> = crate::tree::referenced_pages(file)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
         for p in 1..n {
-            if recover::page_sound(file, p) {
+            // A page the index names holds data: one full of zeros (a
+            // file grown before a power cut) lost it.
+            if recover::page_sound(file, p) && !(named.contains(&p) && recover::zeroed(file, p)) {
                 max_stamp = max_stamp.max(stamp_of(file, p));
             } else {
                 before.push(LogLine {
@@ -521,6 +527,8 @@ impl<I: PageIo> Session<I> {
     pub fn open(mut io: I) -> Result<Self, SessionError> {
         let mut image = io.read_all()?;
         let header = Header::open(&image).map_err(SessionError::Open)?;
+        // Never written: a format that is not this one (STO-D3 R2).
+        crate::header::check_format(&image).map_err(SessionError::Open)?;
         // Trailing bytes after the last full page are ignored (STO-01 M07)
         // and left on disk until a write changes the page count.
         image.truncate(page_count(&image) * PAGE_SIZE);

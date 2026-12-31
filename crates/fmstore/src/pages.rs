@@ -78,13 +78,17 @@ impl<'a> Page<'a> {
 
     /// Page `number` checked as it is about to be used (§2.5): it must be
     /// present, have a kind that fits its position (page 1: 1 or more; any
-    /// other page: below page 1's kind), and have a free-byte count
+    /// other page: below page 1's kind), a header that is not all zeros
+    /// (K10: every written page has a stamp), and a free-byte count
     /// whose tail is all zeros (§2.1 data length). Spec silent on the exact
     /// test FileMaker runs (it depends on decoding the data, STO-03); this
     /// catches K05 when the shifted end held data. The reserved field and
     /// the stamp are not checked (K06, K07).
     pub fn read(file: &'a [u8], number: u32) -> Result<Self, PageError> {
         let p = Self::at(file, number).ok_or(PageError::Missing(number))?;
+        if p.bytes[..PAGE_HEADER_LEN].iter().all(|&b| b == 0) {
+            return Err(PageError::Zeroed { page: number });
+        }
         let fits = if number == ROOT_PAGE {
             p.kind() != KIND_LEAF
         } else {
@@ -147,6 +151,11 @@ impl<'a> Page<'a> {
     pub fn stamp(&self) -> u32 {
         self.u32(STAMP)
     }
+    /// Whether this page, which the index does not name, is a leaf in use:
+    /// a page of zeros (STO-01 C10) or a deleted one holds nothing.
+    pub fn lost_leaf(&self) -> bool {
+        self.kind() == KIND_LEAF && self.bytes[0] == 0 && self.bytes.iter().any(|&b| b != 0)
+    }
     /// The whole 4076-byte data area.
     pub fn data_area(&self) -> &'a [u8] {
         &self.bytes[PAGE_HEADER_LEN..]
@@ -174,6 +183,8 @@ pub enum PageError {
     Free { page: u32, free: u16 },
     /// Non-zero bytes after the data.
     Tail { page: u32 },
+    /// A header of zeros: nothing FileMaker wrote.
+    Zeroed { page: u32 },
 }
 
 impl From<PageError> for HeaderError {
@@ -194,6 +205,7 @@ impl fmt::Display for PageError {
             Self::Kind { page, kind } => write!(f, "page {page} has kind {kind}"),
             Self::Free { page, free } => write!(f, "page {page} has {free} free bytes"),
             Self::Tail { page } => write!(f, "page {page} has data after its end"),
+            Self::Zeroed { page } => write!(f, "page {page} is filled with zeros"),
         }
     }
 }
@@ -231,7 +243,7 @@ pub fn ascending(file: &[u8]) -> Chain<'_> {
 
 /// Walks level `level`'s chain in ascending key order from page `start`
 /// along the previous links. Any page may hold the lowest keys (STO-03c
-/// §2.3, M6); [`crate::tree::scan`] finds it through the index.
+/// §2.3, M6): [`crate::tree::lowest_leaf`].
 pub fn ascending_from(file: &[u8], start: u32, level: u16) -> Chain<'_> {
     Chain::new(file, start, level, false)
 }

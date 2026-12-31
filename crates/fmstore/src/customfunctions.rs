@@ -283,7 +283,7 @@ pub fn update_custom_function(
         let others = all.values().filter(|f| f.id != id);
         let name = check_name(&def.name, others.map(|f| f.def.name.as_str()))?.name;
         // Touches the entry and the header.
-        rename_entry(&mut m, &base(), id, &old.def.name, &name, who)?;
+        rename_entry(&mut m, &base(), id, &name, who)?;
         set_header_name(&mut m, id, &name)?;
     } else if m != before {
         touch(&mut m, &e, who)?;

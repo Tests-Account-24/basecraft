@@ -342,6 +342,19 @@ fn on_orders(j: &mut J, main: &Path) -> u32 {
     table
 }
 
+/// Table view's « + » leaves the other file's fields alone, and says so.
+#[test]
+fn a_tables_plus_on_another_files_table() {
+    let (mut j, main, _) = start("ext_plus", Some(orders(None)));
+    on_orders(&mut j, &main);
+    assert!(j.menu(&["View", "View as Table"]));
+    assert!(j.click("Create Field"));
+    j.run(2);
+    let why = "This table is in another file. Open that file to create or rename its fields.";
+    assert!(shows(&j, why), "{:?}", painted(&j));
+    assert!(j.app().manage_db.is_none());
+}
+
 /// Main opened, a portal on the other file's Amount drawn on its layout.
 fn orders_portal(j: &mut J, main: &Path) {
     open(j, main);

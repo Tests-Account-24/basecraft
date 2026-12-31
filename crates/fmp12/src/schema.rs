@@ -375,11 +375,13 @@ impl Field {
     /// fraction of total is subtotaled by.
     pub fn summary_by(&self) -> Option<u32> {
         let b = &self.summary_raw;
-        b.get(1).filter(|f| **f & 0x01 != 0)?;
-        if self.summary_population() {
-            return None;
-        }
-        slot_field(b, 22)
+        // FND-06 §2.2: `04` and `10` for a restart (sRR `14`), `01` else.
+        let used = match (b.first()?, b.get(1)?) {
+            (1 | 3, f) => f & 0x14 == 0x14,
+            (2 | 7, f) => f & 0x01 != 0,
+            _ => false,
+        };
+        slot_field(b, 22).filter(|_| used)
     }
 
     /// The summary's second field as stored (FND-06 §2.2, bytes 22–29),
@@ -527,10 +529,19 @@ fn read_tables(file: &File) -> Result<Vec<Table>, Error> {
     // the records.
     let catalog = fmstore::tables::read_catalog(file.bytes(), &fmstore::tables::TABLES)?;
     let mut raw: BTreeMap<(u32, u32), Field> = BTreeMap::new();
+    // Keys 11 and 24 as nodes (STO-04 §2.4): their pieces, by number.
+    let mut long: BTreeMap<(u32, u32, u32), BTreeMap<u32, Vec<u8>>> = BTreeMap::new();
     file.walk_where(
         |a, b| a >= 128 && b == Some(3),
         |path, c| {
             let p = int_path(path);
+            if let (Some([t, 3, 5, f, k @ (11 | 24)]), Chunk::Kv { key: n @ 1.., data }) =
+                (p.as_deref(), c)
+            {
+                let parts = long.entry((*t, *f, *k)).or_default();
+                parts.insert(*n, data.to_vec());
+                return;
+            }
             let (Some([t, 3, 5, f]), Chunk::Kv { key, data }) = (p.as_deref(), c) else {
                 return;
             };
@@ -548,6 +559,16 @@ fn read_tables(file: &File) -> Result<Vec<Table>, Error> {
             }
         },
     )?;
+    for ((t, f, k), parts) in long {
+        let field = raw.entry((t, f)).or_default();
+        let to = match k {
+            11 => &mut field.lookup_constant,
+            _ => &mut field.message,
+        };
+        if to.is_empty() {
+            *to = text(&parts.into_values().flatten().collect::<Vec<u8>>());
+        }
+    }
     let mut out = Vec::new();
     for e in catalog.entries.into_values() {
         let id = store_id(e.id);
@@ -560,11 +581,13 @@ fn read_tables(file: &File) -> Result<Vec<Table>, Error> {
             .filter(|f| !f.name.is_empty())
             .map(|f| {
                 let fid = store_id(f.id);
-                let field = Field {
+                let next = f.side.next_serial;
+                let missing = next.is_none();
+                let mut field = Field {
                     name: f.name,
                     comment: f.comment.unwrap_or_default(),
                     options: f.definition.map(|d| d.0.to_vec()).unwrap_or_default(),
-                    serial_next: f.side.next_serial.unwrap_or_default(),
+                    serial_next: next.unwrap_or_default(),
                     auto_data: f.side.data.unwrap_or_default(),
                     range: (
                         f.side.range_low.unwrap_or_default(),
@@ -572,6 +595,10 @@ fn read_tables(file: &File) -> Result<Vec<Table>, Error> {
                     ),
                     ..raw.remove(&(id, fid)).unwrap_or_default()
                 };
+                if missing && field.auto_serial() {
+                    // SCH-03 S01: the first number is 1.
+                    field.serial_next = "1".into();
+                }
                 (fid, field)
             })
             .collect();

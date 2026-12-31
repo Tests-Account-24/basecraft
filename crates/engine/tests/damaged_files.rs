@@ -461,3 +461,127 @@ fn endless_formulas() {
         assert_eq!(r.join().unwrap().ok().as_deref(), want);
     }
 }
+
+/// What a file shows: its records, layouts and scripts; the first error.
+fn shown(bytes: &[u8]) -> Result<(String, Database, File), String> {
+    let e = |e: fmp12::Error| e.to_string();
+    let f = File::from_bytes(bytes.to_vec()).map_err(e)?;
+    let db = Database::load(&f).map_err(e)?;
+    let mut all = String::new();
+    for t in &db.tables {
+        for r in &t.records {
+            all += &format!(
+                "{} {} {:?}
+",
+                t.id, r.id, r.values
+            );
+        }
+    }
+    all += &format!("{:?}", fmp12::layouts::layouts(&f).map_err(e)?);
+    all += &format!("{:?}", fmp12::scripts::scripts(&f).map_err(e)?);
+    Ok((all, db, f))
+}
+
+/// STO-02 §2.5: a leaf of zeros or with a wrong free count, and links that
+/// lead anywhere: the file shows all it holds, or is not opened, with an
+/// error that says to use Recover.
+#[test]
+fn a_damaged_leaf_is_said_and_links_hide_nothing() {
+    // Scripts over many leaves.
+    let f = File::from_bytes(sample()).unwrap();
+    let one = fmp12::scripts::scripts(&f).unwrap().remove(0);
+    let many: Vec<Script> = (1..=60)
+        .map(|id| Script {
+            id,
+            name: format!("Go {id}"),
+            steps: vec![one.steps[0].clone(); 10],
+            ..one.clone()
+        })
+        .collect();
+    let good = fmp12::scripts_save::save_scripts(&f, &many).unwrap();
+    let (all, ..) = shown(&good).unwrap();
+    let leaves = fmstore::tree::leaf_starts(&good).unwrap();
+    let n = good.len() / PAGE;
+    for &(_, p) in &leaves {
+        let at = p as usize * PAGE;
+        for to in [0, 1, p as usize, n / 2, n + 7] {
+            for link in [4, 8] {
+                let mut f = good.clone();
+                f[at + link..at + link + 4].copy_from_slice(&(to as u32).to_be_bytes());
+                let got = shown(&f).unwrap_or_else(|e| panic!("page {p}, link {link}, {to}: {e}"));
+                assert!(got.0 == all, "page {p}, link {link}, {to}");
+            }
+        }
+        let mut zeroed = good.clone();
+        zeroed[at..at + PAGE].fill(0);
+        let mut empty = good.clone();
+        empty[at + 14..at + 16].copy_from_slice(&4076u16.to_be_bytes());
+        for f in [zeroed, empty] {
+            // At opening: the app takes scripts it cannot read for none.
+            let f = File::from_bytes(f).and_then(|f| Database::load(&f));
+            let e = f
+                .err()
+                .unwrap_or_else(|| panic!("page {p}: less without a word"));
+            assert!(e.to_string().contains("use Recover"), "page {p}: {e}");
+        }
+    }
+}
+
+/// A leaf the index does not name (a commit cut by a crash, damage): Recover
+/// reads it, and a save in place keeps it as it is.
+#[test]
+fn a_leaf_out_of_the_index_is_never_erased() {
+    let good = sample();
+    let (all, ..) = shown(&good).unwrap();
+    let root = fmstore::pages::Page::at(&good, 1).unwrap();
+    assert_eq!(root.kind(), 1);
+    let entries = fmstore::tree::index_entries(&root).unwrap();
+    let mut saved = 0;
+    for gone in 1..entries.len() {
+        let page = entries[gone].child;
+        let mut kept: Vec<_> = entries.iter().map(|e| (e.start.clone(), e.child)).collect();
+        kept.remove(gone);
+        let data = fmstore::tree::encode_entries(&kept).unwrap();
+        let mut f = good.clone();
+        f[PAGE + 14..PAGE + 16].copy_from_slice(&((PAGE - 20 - data.len()) as u16).to_be_bytes());
+        f[PAGE + 20..2 * PAGE].fill(0);
+        f[PAGE + 20..PAGE + 20 + data.len()].copy_from_slice(&data);
+        let o = fmstore::recover::Options::default();
+        let (out, _) = fmstore::recover::recover("f.fmp12", &f, &o).unwrap();
+        assert!(shown(&out).unwrap().0 == all, "page {page}: recovered");
+        let there = |f: &[u8]| {
+            let data = &good[page as usize * PAGE + 20..][..PAGE - 20];
+            f.chunks(PAGE).any(|p| p[20..] == *data)
+        };
+        // Any writer of `fmstore`, and one that frees the pages it added.
+        let k = |i: u8| ItemKey::value(vec![vec![2], vec![0x77, i]]);
+        let mut b = f.clone();
+        for i in 0..40 {
+            put(&mut b, k(i), vec![1; 1000], Pages::default()).unwrap();
+        }
+        assert!(there(&b), "page {page}: {}", b.len());
+        b.extend_from_within(page as usize * PAGE..(page as usize + 1) * PAGE);
+        b[page as usize * PAGE..(page as usize + 1) * PAGE].fill(0);
+        for i in 0..40 {
+            fmstore::update::delete(&mut b, &k(i), Pages::default()).unwrap();
+        }
+        assert!(b.len() < f.len() + 5 * PAGE && there(&b), "page {page}");
+        // It may hold what every reading needs.
+        let Ok((_, mut db, file)) = shown(&f) else {
+            continue;
+        };
+        let t = db.tables[0].id;
+        let name = db.tables[0].fields.iter().find(|x| x.name == "Name");
+        let Some(name) = name.map(|x| x.id) else {
+            continue;
+        };
+        let r = db.new_record(t).unwrap();
+        db.set_values(t, r, &[(name, "new".into())]);
+        // The records are saved, unless what the save needs is missing.
+        if let Ok(b) = db.save(&file) {
+            saved += 1;
+            assert!(there(&b), "page {page}: erased");
+        }
+    }
+    assert!(saved > 0);
+}

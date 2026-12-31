@@ -30,12 +30,14 @@ use calc::Value;
 use fmp12::schema::{DataType, FieldKind};
 use fmp12::schema_edit::{CustomFunctionSpec, EditError, Editor, FieldSpec, RelationshipSpec};
 pub use fmstore::records::When;
+use fmstore::runtime::callstack;
 
 /// Why [`Database::entered_text`] refuses an entry, with the example of the
 /// form asked for (LAY-03 v1.12 §2.11.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     Date(String),
+    Time(String),
     Timestamp(String),
 }
 
@@ -129,6 +131,9 @@ pub struct Table {
     pub held_globals: Tracked<BTreeMap<u32, String>>,
     /// APP-11: style runs of the global values, as [`Record::styles`].
     pub global_styles: BTreeMap<u32, Styled>,
+    /// The styled results stored in global fields, as
+    /// [`Record::calc_styles`].
+    pub(crate) global_calc_styles: BTreeMap<u32, (Value, Option<Styled>)>,
     next_record_id: u32,
 }
 
@@ -401,6 +406,7 @@ impl Table {
             globals: Tracked::default(),
             held_globals: Tracked::default(),
             global_styles: BTreeMap::new(),
+            global_calc_styles: BTreeMap::new(),
             next_record_id: 0,
         }
     }
@@ -472,6 +478,9 @@ pub struct Database {
     /// Folders outside the database's own where the user agreed to keep
     /// container files ([`Database::outside_container_folders`]).
     pub container_folders: Vec<std::path::PathBuf>,
+    /// The folder each (table, field) with open storage keeps its files in,
+    /// under the base folder (REC-08 §2.1), when it is a text constant.
+    pub open_folders: BTreeMap<(u32, u32), String>,
     /// The file is protected with encryption at rest (FORMAT.md §17): new
     /// secure-storage containers then take AES-256 keys (`REMO` flag 2).
     pub encrypted_at_rest: bool,
@@ -536,6 +545,8 @@ pub struct Typed {
 pub struct Windows {
     pub file: String,
     pub all: Vec<(String, String)>,
+    /// The files open without a window (SCH-05 §2.4), for `DatabaseNames`.
+    pub hidden: Vec<String>,
     /// The front window as last drawn, for calculations no script runs
     /// (layout calculations, calculation fields): CAL-21
     /// GetLayoutObjectAttribute, the window's `Get` flags.
@@ -551,6 +562,9 @@ pub struct Windows {
     pub portal_row: Option<(u32, usize)>,
     /// The portal row being drawn, for its objects' fields and calculations.
     pub drawn: DrawnRow,
+    /// The related records made and not committed yet, as (table, record
+    /// id): see [`Database::is_uncommitted`].
+    pub made: Vec<(u32, u32)>,
 }
 
 /// A row of a portal on occurrence `to`, on `record` ([`CREATION_ROW`]: the
@@ -706,6 +720,19 @@ impl Windows {
             .collect();
         names.join("\r")
     }
+
+    /// `DatabaseNames` (CAL-20 §2.2): `first`, then every open file, the
+    /// hidden ones last, each once.
+    fn files(&self, first: &str) -> String {
+        let mut out: Vec<&str> = Vec::new();
+        let open = self.all.iter().map(|(f, _)| f).chain(&self.hidden);
+        for f in first.split('\r').chain(open.map(String::as_str)) {
+            if !f.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(f)) {
+                out.push(f);
+            }
+        }
+        out.join("\r")
+    }
 }
 
 /// Fingerprints of the records of the last file images loaded or saved
@@ -719,8 +746,9 @@ impl Windows {
 #[derive(Debug, Clone, Default)]
 pub struct SavedRecords(std::sync::Arc<std::sync::Mutex<Vec<(u64, Prints, bool)>>>);
 
-/// Per table, record id → fingerprint of its stored values.
-type Prints = BTreeMap<u32, std::collections::HashMap<u32, u64>>;
+/// Per table, record id → fingerprint of its stored values, and its
+/// modification count (REC-01 §4: a commit that changes no value counts).
+type Prints = BTreeMap<u32, std::collections::HashMap<u32, (u64, u32)>>;
 
 impl SavedRecords {
     /// The fingerprints of image `file` (a fingerprint of its bytes), and
@@ -789,6 +817,40 @@ fn record_print(values: &BTreeMap<u32, String>, styles: &BTreeMap<u32, Styled>) 
     }
 }
 
+/// [`Database::open_folders`] of `file`.
+fn open_folders(
+    file: &fmp12::File,
+    tables: &[fmp12::schema::Table],
+) -> Result<BTreeMap<(u32, u32), String>, fmp12::Error> {
+    let mut out = BTreeMap::new();
+    for t in tables {
+        let open = |f: &&fmp12::schema::Field| {
+            f.external_storage() == Some(fmp12::containers::Storage::Open)
+        };
+        let mut catalog = None;
+        for (id, _) in t.fields.iter().filter(|(_, f)| open(f)) {
+            // The table's catalog alone: its records may be many.
+            let c = match &catalog {
+                Some(c) => c,
+                None => catalog.insert(file.subset(|a, b| a == t.id && b == Some(3))?),
+            };
+            let folder = fmstore::containers::external_folder(c.bytes(), t.id, *id);
+            if let Ok(Some(mut dir)) = folder {
+                if !dir.is_empty() && !dir.ends_with('/') {
+                    dir.push('/');
+                }
+                out.insert((t.id, *id), dir);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What [`Prints`] keeps of `r`.
+fn print_of(r: &Record) -> (u64, u32) {
+    (record_print(&r.values, &r.styles), r.modifications)
+}
+
 /// The file's custom functions, as listed and as the calculation engine
 /// calls them.
 #[derive(Debug, Clone, Default)]
@@ -825,7 +887,7 @@ impl CustomFunctions {
     }
 }
 
-pub use external::{ExternalFiles, Further, Origin, Reached, TABLES_MISSING};
+pub use external::{ExternalFiles, Further, NO_CRITERION, Origin, Reached, TABLES_MISSING};
 
 pub use access::{
     ADMIN_ACCOUNT, Action, DENIED_MESSAGE, FIELD_DENIED, NO_ACCESS_TEXT, NO_ACCOUNT, PRIVILEGES,
@@ -1076,6 +1138,7 @@ impl Database {
                 globals: globals.0.into(),
                 held_globals: Tracked::default(),
                 global_styles: globals.1,
+                global_calc_styles: BTreeMap::new(),
             });
         }
         let saved = SavedRecords::default();
@@ -1083,10 +1146,7 @@ impl Database {
             .iter()
             .filter(|t| !kept.contains(&t.id))
             .map(|t| {
-                let p = t
-                    .records
-                    .iter()
-                    .map(|r| (r.id, record_print(&r.values, &r.styles)));
+                let p = t.records.iter().map(|r| (r.id, print_of(r)));
                 (t.id, p.collect())
             })
             .collect();
@@ -1132,6 +1192,7 @@ impl Database {
             base_folder: fmstore::containers::base_folder(file.bytes()).unwrap_or_default(),
             container_dir: None,
             container_folders: Vec::new(),
+            open_folders: open_folders(file, &schema)?,
             encrypted_at_rest: file.is_encrypted(),
             pictures: fmp12::containers::layout_pictures(file)?,
             access: Access {
@@ -1207,12 +1268,21 @@ impl Database {
         self.edit_file(file, edit)
     }
 
+    /// The schema editor of `file`, its changes signed as FileMaker does
+    /// (SCH-01 §2.4): the user name and the session's account.
+    pub fn editor(&self, file: &fmp12::File) -> Result<Editor, fmp12::Error> {
+        let mut ed = Editor::open(file)?;
+        let account = self.session().map_or("Admin", |s| s.account_name());
+        ed.sign(&calc::functions::user_name(), account);
+        Ok(ed)
+    }
+
     fn edit_file<T>(
         &mut self,
         file: &mut fmp12::File,
         edit: impl FnOnce(&mut Editor) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
-        let mut ed = Editor::open(file)?;
+        let mut ed = self.editor(file)?;
         let out = edit(&mut ed)?;
         self.reload(file, ed.finish()?)?;
         Ok(out)
@@ -1275,6 +1345,7 @@ impl Database {
                 .filter(|f| {
                     old.field(f.id).is_none_or(|o| {
                         o.kind != f.kind
+                            || o.data_type != f.data_type
                             || reworded(f)
                             || o.def.stored() != f.def.stored()
                             || o.def.global() != f.def.global()
@@ -1286,7 +1357,18 @@ impl Database {
                 .map(|f| f.id)
                 .collect();
             defined.push((t.id, changed));
-            let ids: BTreeSet<u32> = t.fields.iter().map(|f| f.id).collect();
+            // The results of a calculation made unstored go (GLB-D1 R12).
+            let ids: BTreeSet<u32> = (t.fields.iter())
+                .filter(|f| {
+                    let stored = |f: &Field| f.def.stored() || f.def.global();
+                    f.kind != FieldKind::Calculated
+                        || stored(f)
+                        || old
+                            .field(f.id)
+                            .is_none_or(|o| o.kind != f.kind || !stored(o))
+                })
+                .map(|f| f.id)
+                .collect();
             t.records = std::mem::take(&mut old.records);
             for r in t.records.iter_mut() {
                 r.values.retain(|f, _| ids.contains(&split_rep_key(*f).0));
@@ -1328,6 +1410,9 @@ impl Database {
                 .filter(|(k, _)| t.is_global(*k))
                 .collect::<BTreeMap<_, _>>()
                 .into();
+            t.global_styles = std::mem::take(&mut old.global_styles);
+            t.global_styles.retain(|k, _| t.globals.contains_key(k));
+            t.global_calc_styles = std::mem::take(&mut old.global_calc_styles);
             // Serial next values advanced in memory (REC-06 §2.2) stay,
             // unless the edit set the field's next value itself.
             let mut before_fields = None;
@@ -1346,7 +1431,8 @@ impl Database {
                     .fields
                     .get(&f.id)
                     .and_then(|x| x.side.next_serial.clone());
-                if before.as_deref() == Some(f.def.serial_next.as_str()) {
+                // (A missing one counts as 1, SCH-03 S01, and an edit writes it.)
+                if before.as_deref().unwrap_or("1") == f.def.serial_next {
                     f.def.serial_next = o.def.serial_next.clone();
                 }
             }
@@ -1429,9 +1515,14 @@ impl Database {
                 if s.uid.is_none() && s.external_data.is_some() {
                     continue;
                 }
-                if let Some(p) = x.path() {
-                    s.external_data =
-                        read(p).filter(|b| b.len() as u64 == x.size && md5(b) == x.md5);
+                if x.path().is_some() {
+                    let whole = |x: fmp12::containers::External| {
+                        read(x.path()?).filter(|b| b.len() as u64 == x.size && md5(b) == x.md5)
+                    };
+                    let previews = s.outside_previews().into_iter();
+                    s.external_previews =
+                        previews.filter_map(|(k, x)| Some((k, whole(x)?))).collect();
+                    s.external_data = whole(x);
                     continue;
                 }
                 s.external_data = s
@@ -1468,6 +1559,35 @@ impl Database {
 
     fn container_places(&self, dir: &std::path::Path) -> ContainerPlaces {
         ContainerPlaces::new(dir, &self.base_folder, &self.container_folders)
+    }
+
+    /// The containers whose files a copy of the database to `dir`, not the
+    /// folder it was read from, would leave behind: they were not read
+    /// (missing, changed, or in a folder the user did not agree to), so
+    /// [`Self::write_external_containers`] has nothing to write. Their paths
+    /// under the base folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn containers_left_behind(&self, dir: &std::path::Path) -> Vec<String> {
+        let root = self.container_places(dir).root;
+        let own = self.container_dir.as_ref();
+        if own.is_none_or(|d| full_path(&d.join(".")) == root) {
+            return Vec::new();
+        }
+        let all = self.tables.iter().flat_map(|t| t.containers.values());
+        all.filter(|s| s.streams.contains_key(b"REMO"))
+            .flat_map(|s| {
+                let content = s.external_data.is_none().then(|| {
+                    let path = s.external().and_then(|x| x.path());
+                    path.or_else(|| s.secure_path())
+                        .unwrap_or_else(|| s.name.clone())
+                });
+                let previews = s.outside_previews().into_iter();
+                let previews = previews.filter(|(k, _)| !s.external_previews.contains_key(k));
+                content
+                    .into_iter()
+                    .chain(previews.filter_map(|(_, x)| x.path()))
+            })
+            .collect()
     }
 
     /// The first file that would keep a container's from its place when the
@@ -1507,6 +1627,17 @@ impl Database {
             };
             if !same {
                 return Ok(Some(path));
+            }
+        }
+        for s in self.tables.iter().flat_map(|t| t.containers.values()) {
+            for (k, x) in s.outside_previews() {
+                let path = x.path().and_then(|p| places.at(&p).ok());
+                let path = path.filter(|p| p.exists());
+                if let (Some(path), Some(data)) = (path, s.external_previews.get(&k))
+                    && std::fs::read(&path)? != *data
+                {
+                    return Ok(Some(path));
+                }
             }
         }
         Ok(None)
@@ -1596,6 +1727,23 @@ impl Database {
                 // Never a partial file under the final name.
                 fmstore::session::write_atomic(&path, &data)?;
                 out.push((path, old));
+            }
+            // The previews go with their content (CNT-D2 R4); its folder was
+            // refused above when theirs is.
+            for s in t.containers.values() {
+                for (k, x) in s.outside_previews() {
+                    let Some(path) = x.path().and_then(|p| places.at(&p).ok()) else {
+                        continue;
+                    };
+                    let Some(data) = s.external_previews.get(&k).filter(|_| !path.exists()) else {
+                        continue;
+                    };
+                    if let Some(folder) = path.parent() {
+                        std::fs::create_dir_all(folder)?;
+                    }
+                    fmstore::session::write_atomic(&path, data)?;
+                    out.push((path, None));
+                }
             }
         }
         taken.map_or(Ok(()), Err)
@@ -1819,9 +1967,7 @@ impl Database {
             };
             let known = saved.get(&t.id);
             // A record whose values are those of the file is unchanged.
-            let same = |r: &Record| {
-                known.is_some_and(|k| k.get(&r.id) == Some(&record_print(&r.values, &r.styles)))
-            };
+            let same = |r: &Record| known.is_some_and(|k| k.get(&r.id) == Some(&print_of(r)));
             let same: Vec<bool> = t.records.iter().map(same).collect();
             // The file's values of the other records.
             let old = match known {
@@ -1835,17 +1981,17 @@ impl Database {
                         .collect();
                     fmp12::schema::records_of(original, s, &ids)?
                 }
+                None => BTreeMap::new(),
+            };
+            let (old, mut print) = match known {
+                Some(k) => (old, k.clone()),
                 None => fmp12::schema::records_counted(original, s)?
                     .into_iter()
-                    .map(|(r, (v, _, st))| (r, (v, st)))
-                    .collect(),
-            };
-            let mut print: std::collections::HashMap<u32, u64> = match known {
-                Some(k) => k.clone(),
-                None => old
-                    .iter()
-                    .map(|(r, (v, st))| (*r, record_print(v, st)))
-                    .collect(),
+                    .map(|(r, (v, n, st))| {
+                        let print = (record_print(&v, &st), n);
+                        ((r, (v, st)), (r, print))
+                    })
+                    .unzip(),
             };
             let calcs: Vec<&Field> = t
                 .fields
@@ -1867,6 +2013,19 @@ impl Database {
                 };
                 if !old.get(&r.id).is_some_and(|(o, _)| typed(o)) {
                     for c in &calcs {
+                        // One the file stores but this model does not (it
+                        // reads a related field through Lookup, or in a
+                        // custom function): the file's result stays, which
+                        // evaluated now may be another (SCH-D4 R5, SCH-D7
+                        // R13).
+                        if let Some((o, _)) = old.get(&r.id)
+                            && !self.is_stored(t.id, c.id)
+                        {
+                            values.retain(|k, _| split_rep_key(*k).0 != c.id);
+                            let own = o.iter().filter(|(k, _)| split_rep_key(**k).0 == c.id);
+                            values.extend(own.map(|(k, v)| (*k, v.clone())));
+                            continue;
+                        }
                         // Results the record keeps are read at once: the
                         // check hashes the whole record, too much for each
                         // of 32 000 repetitions.
@@ -1878,11 +2037,15 @@ impl Database {
                             if held && values.get(&key).is_none_or(String::is_empty) {
                                 continue;
                             }
-                            let v = match held {
-                                true => self.raw_value(t.id, i, c.id, n),
-                                false => self.value_rep(t.id, i, c.id, n),
+                            // The text kept, as it is (CAL-15 SF01).
+                            let v = match values.get(&key).filter(|_| held) {
+                                Some(v) => v.clone(),
+                                // Whoever is logged in, as `stored::run`.
+                                None => {
+                                    let _file = access::ForFile::enter();
+                                    self.field_text(t.id, i, c.id, n)
+                                }
                             };
-                            let v = stored_text(&v, &self.locale);
                             // Refused by the writer below, but only after
                             // the others (up to 65535, minutes).
                             if n > import::LAST_REPETITION && !v.is_empty() {
@@ -1899,11 +2062,12 @@ impl Database {
                     o.iter().filter(|(_, s)| !s.is_empty()).eq(values.iter())
                 };
                 let styles = fitted(&values, &r.styles);
+                let counted = print.get(&r.id).is_some_and(|p| p.1 >= r.modifications);
                 if !old
                     .get(&r.id)
-                    .is_some_and(|(o, st)| stored(o) && fitted(o, st) == styles)
+                    .is_some_and(|(o, st)| counted && stored(o) && fitted(o, st) == styles)
                 {
-                    print.insert(r.id, record_print(&values, &r.styles));
+                    print.insert(r.id, (record_print(&values, &r.styles), r.modifications));
                     changed.insert(r.id, Some(values));
                     styled.entry(t.id).or_default().insert(r.id, styles);
                 }
@@ -1972,14 +2136,29 @@ impl Database {
                     .and_then(|x| x.side.next_serial.clone());
                 // An emptied next value (Set Next Serial Value `""`) is
                 // written: `0C` present, empty (REC-06 v1.2 V03).
-                if next.as_deref() != Some(f.def.serial_next.as_str())
-                    && (next.is_some() || !f.def.serial_next.is_empty())
-                {
+                // A missing one counts as 1 (SCH-03 S01).
+                if next.as_deref().unwrap_or("1") != f.def.serial_next {
                     moves.push((t.id, f.id, f.def.serial_next.clone()));
                 }
             }
         }
         let mut out = saved.bytes().to_vec();
+        // Record ids given to records deleted since are not given again
+        // (REC-01 §2.2.1).
+        for t in &self.tables {
+            if t.next_record_id > 0
+                && schema.iter().any(|s| s.id == t.id)
+                && t.next_record_id > fmp12::save::last_record_id(&saved, t.id)?
+            {
+                // A damaged file where that cannot be done is saved as it is.
+                let _ = fmstore::records::raise_last_id(
+                    &mut out,
+                    t.id,
+                    t.next_record_id,
+                    Default::default(),
+                );
+            }
+        }
         for (t, f, next) in moves {
             fmstore::records::set_next_serial_value(&mut out, t, f, &next, Default::default())
                 .map_err(fmp12::Error::Record)?;
@@ -2005,24 +2184,27 @@ impl Database {
         if let Some(r) = fmp12::layouts::merge_ref(name) {
             return Some(r);
         }
-        let (to_name, field) = name.split_once("::").unwrap_or(("", name));
-        let to = self
-            .occurrences
-            .iter()
-            .find(|o| o.name.eq_ignore_ascii_case(to_name))
-            .map_or(layout_to, |o| o.id);
+        let (to, field) = match name.split_once("::") {
+            Some((to, field)) => {
+                let to = to.to_lowercase();
+                let named = |o: &&fmp12::graph::TableOccurrence| o.name.to_lowercase() == to;
+                (self.occurrences.iter().find(named)?.id, field)
+            }
+            None => (layout_to, name),
+        };
         Some((to, self.table_of(to)?.field_by_name(field)?.id))
     }
 
     /// `text` with its stored merge references spelled as Layout mode
     /// shows them: `<<Field>>` for a field of `layout_to`, else
-    /// `<<TO::Field>>`. Merge fields by name and unknown ones stay as is
+    /// `<<TO::Field>>`, as for one written so (§2.4, second character
+    /// U+0002). Merge fields by name and unknown ones stay as is
     /// (LAY-09 §2.3, placeholders found by `fmstore::merge::scan`).
     pub fn merge_names(&self, text: &str, layout_to: u32) -> String {
         fmstore::merge::scan(text, |open, inner| {
             let (to, f) = fmp12::layouts::merge_ref(inner).filter(|_| open == '<')?;
             let field = &self.table_of(to)?.field(f)?.name;
-            if to == layout_to {
+            if to == layout_to && !inner.starts_with("\u{1}\u{2}") {
                 return Some(format!("<<{field}>>"));
             }
             let o = self.occurrences.iter().find(|o| o.id == to)?;
@@ -2144,6 +2326,24 @@ impl Database {
         rep: u32,
         found: Option<FoundSet>,
     ) -> Value {
+        match self.worked_out(table, record, field, rep, found) {
+            Value::Shown { value, .. } if matches!(*value, Value::Number(_)) => *value,
+            v => v,
+        }
+    }
+
+    /// [`Database::open_value`], the number an unstored calculation gives
+    /// with the text it was read from (`6,35¶4,2`), which a record does not
+    /// hold: what computes with a value takes the number alone, what shows
+    /// or copies it that text ([`Database::text_kept`]).
+    fn worked_out(
+        &self,
+        table: u32,
+        record: usize,
+        field: u32,
+        rep: u32,
+        found: Option<FoundSet>,
+    ) -> Value {
         work::read();
         // Another file's field is that file's to evaluate, as the account
         // logged in there.
@@ -2153,7 +2353,14 @@ impl Database {
             {
                 return Value::empty();
             }
-            return db.value_in(table, record, field, rep, found);
+            return match db.worked_out(table, record, field, rep, found) {
+                Value::Shown { value, text } if matches!(*value, Value::Number(_)) => {
+                    let to = self.locale.decimal;
+                    let text = external::with_decimal(&text, db.locale.decimal, to);
+                    Value::Shown { value, text }
+                }
+                v => v,
+            };
         }
         let found = found.filter(|f| f.table == table);
         let Some(t) = self.table(table) else {
@@ -2162,18 +2369,25 @@ impl Database {
         let Some(f) = t.field(field) else {
             return Value::empty();
         };
-        if rep == 0 || rep > repetitions(f) {
-            return Value::empty();
-        }
-        if f.kind == FieldKind::Summary {
+        if f.kind == FieldKind::Summary && rep > 0 {
+            let at = |set: &[usize], sort: &[u32]| match rep {
+                1 => summary::kept_at(self, (table, field), record, set, sort),
+                // ponytail: worked out again each time; keep them as the
+                // first ones are if layouts show many.
+                _ if rep > summary::results(self, table, field) => Value::empty(),
+                _ => summary::repetition_at(self, (table, field, rep), record, set, sort),
+            };
             return match found {
-                Some(fs) => summary::kept_at(self, (table, field), record, fs.records, fs.sort),
+                Some(fs) => at(fs.records, fs.sort),
                 None => {
                     let all: Vec<usize> = (0..t.records.len()).collect();
                     let _held = list(&all);
-                    summary::kept_at(self, (table, field), record, &all, &[])
+                    at(&all, &[])
                 }
             };
+        }
+        if rep == 0 || rep > repetitions(f) {
+            return Value::empty();
         }
         // A stored calculation's result is read from the record (CAL-03
         // §2.2); an unstored one is evaluated.
@@ -2203,6 +2417,14 @@ impl Database {
                 }
                 let v = calc::evaluate(src, &mut ctx).unwrap_or_else(|_| Value::text("?"));
                 match calc_result(v, f.data_type, &self.locale) {
+                    v if f.data_type == DataType::Number => match v.plain_ref() {
+                        Value::Number(_) | Value::Container(_) => v,
+                        // As a record that holds the text gives it.
+                        _ => {
+                            let s = v.to_text();
+                            with_text(typed_in(&s, f.data_type, &self.locale), &s, &self.locale)
+                        }
+                    },
                     Value::Text(s) => typed_in(&s, f.data_type, &self.locale),
                     v => v.plain(),
                 }
@@ -2212,7 +2434,8 @@ impl Database {
     }
 
     /// [`Database::value_in`] for a calculation: a number field's value
-    /// also has the text it holds (`01234`, `A8`; REC-06 §2.4).
+    /// also has the text it holds (`01234`, `A8`; REC-06 §2.4) or that its
+    /// calculation gives, a date or a time what [`with_text`] keeps of it.
     pub(crate) fn text_kept(
         &self,
         table: u32,
@@ -2221,16 +2444,34 @@ impl Database {
         rep: u32,
         found: Option<FoundSet>,
     ) -> Value {
-        let v = self.value_in(table, record, f.id, rep, found);
-        if f.data_type != DataType::Number
-            || !(f.kind == FieldKind::Normal || self.holds(table, record, f.id))
-        {
+        if self.reads_empty(table, record, f.id) {
+            return self.value_in(table, record, f.id, rep, found);
+        }
+        let v = self.worked_out(table, record, f.id, rep, found);
+        if !(f.kind == FieldKind::Normal || self.holds(table, record, f.id)) {
             return v;
         }
         let raw = (self.table(table)).and_then(|t| t.raw(record, rep_key(f.id, rep)));
         match raw {
-            Some(raw) => number_with_text(v, raw, &self.locale),
+            Some(raw) => with_text(v, raw, &self.locale),
             None => v,
+        }
+    }
+
+    /// [`Database::value_in`] to be shown: a number has its text
+    /// ([`Database::text_kept`]).
+    pub(crate) fn number_kept(
+        &self,
+        table: u32,
+        record: usize,
+        field: u32,
+        rep: u32,
+        found: Option<FoundSet>,
+    ) -> Value {
+        let f = self.table(table).and_then(|t| t.field(field));
+        match f.filter(|f| f.data_type == DataType::Number) {
+            Some(f) => self.text_kept(table, record, f, rep, found),
+            None => self.value_in(table, record, field, rep, found),
         }
     }
 
@@ -2290,10 +2531,16 @@ impl Database {
                     )
                     .unwrap_or_else(|| Stored::new(&c.name, c.data.clone()))
                 } else if storage == Some(Storage::Open) {
-                    // ponytail: FileMaker's default folder ("Table/Field/");
-                    // a folder calculation of the field is not evaluated.
-                    let fname = t.field(field).map(|f| f.name.clone()).unwrap_or_default();
-                    let dir = format!("{}/{}/", t.name, fname);
+                    // ponytail: the field's own folder when it is a text
+                    // constant (REC-08 §2.1); another calculation is not
+                    // evaluated: FileMaker's default one ("Table/Field/").
+                    let dir = match self.open_folders.get(&(table, field)) {
+                        Some(dir) => dir.clone(),
+                        None => {
+                            let name = t.field(field).map(|f| f.name.clone());
+                            format!("{}/{}/", t.name, name.unwrap_or_default())
+                        }
+                    };
                     let on_disk = known.map(|_| &places);
                     let file = external_name(t, on_disk, &dir, &c.name, &c.data);
                     match places.at(&format!("{dir}{file}")) {
@@ -2307,13 +2554,43 @@ impl Database {
                 // of the same name and bytes can be the same.
                 // ponytail: still looks at each entry's name and size; an
                 // index by hash if tables of 100,000 files get slow.
+                let inside = |o: &Stored| !o.streams.contains_key(b"REMO");
                 let same = |o: &Stored| {
                     o.streams.get(b"FNAM") == s.streams.get(b"FNAM")
                         && o.data() == s.data()
                         && o.hash() == s.hash()
+                        // A copy of a PDF or a TIFF kept with its preview: the
+                        // entry it came from, which a new one is less than.
+                        || !c.preview.is_empty()
+                            && inside(o)
+                            && inside(&s)
+                            && o.name == s.name
+                            && o.data() == s.data()
+                            && o.preview() == c.preview
                 };
-                let id = match t.containers.iter().find(|(_, o)| same(o)) {
-                    Some((id, _)) => *id,
+                // Key `04` alone finds an entry whose file is lost (§2.3):
+                // the file is put back in its place.
+                let lost = |o: &Stored| {
+                    o.external_data.is_none()
+                        && o.uid.is_some_and(|u| u == s.hash())
+                        && (o.external().and_then(|x| x.path()))
+                            .is_some_and(|p| places.at(&p).is_ok_and(|p| !p.exists()))
+                };
+                let found = t.containers.iter().find(|(_, o)| same(o));
+                let found = found.or_else(|| {
+                    let known = known.filter(|_| s.external_data.is_some());
+                    known.and_then(|_| t.containers.iter().find(|(_, o)| lost(o)))
+                });
+                let id = match found.map(|(id, _)| *id) {
+                    Some(id) => {
+                        if let Some(o) = t.containers.get_mut(&id)
+                            && o.external_data.is_none()
+                            && s.external_data.is_some()
+                        {
+                            (o.external_data, o.uid) = (s.external_data, None);
+                        }
+                        id
+                    }
                     None => {
                         // ponytail: a store id freed by FileMaker above the
                         // highest one kept may be handed out again.
@@ -2342,7 +2619,7 @@ impl Database {
     /// system's form and written in the file's (V59). With date-order
     /// byte 6–255 a date stores nothing and a timestamp its time after a
     /// space; under the file's settings both are refused (V62). Text that
-    /// does not read is kept.
+    /// does not read is refused (V76).
     pub fn entered_text(&self, table: u32, key: u32, typed: &str) -> Result<String, Refusal> {
         use cal15::text as ct;
         let kept = Ok(typed.to_string());
@@ -2384,23 +2661,33 @@ impl Database {
         };
         // The examples are 12/25/2013 11:09:03 PM, in the file's form
         // under the file's settings, the system's under the system's (V64).
-        let day = calc::value::day_number(2013, 12, 25);
+        let refuse = || {
+            let secs = calc::num::int(23 * 3600 + 9 * 60 + 3);
+            let day = calc::value::day_number(2013, 12, 25);
+            let (v, why): (_, fn(String) -> Refusal) = match dt {
+                DataType::Date => (Value::Date(day), Refusal::Date),
+                DataType::Time => (Value::Time(secs), Refusal::Time),
+                _ => {
+                    let ts = Value::Timestamp(calc::value::make_ts(day, &secs));
+                    (ts, Refusal::Timestamp)
+                }
+            };
+            let mut example = if system {
+                self.plain_text(&v)
+            } else {
+                stored_text(&v, loc)
+            };
+            if !system && loc.no_dates && dt == DataType::Timestamp {
+                example.insert(0, ' ');
+            }
+            Err(why(example))
+        };
+        // Formats that read no time at all (LOC-01 §2.7) refuse none.
+        let no_times = dt != DataType::Date && ctx.locale.time_sep == ctx.locale.decimal_sep;
         let date = typed.trim().split(char::is_whitespace).next().unwrap_or("");
         let date_only = date.len() == typed.trim().len() && ct::parse_date(typed, &ctx).is_some();
         if dt == DataType::Timestamp && (date_only || !system && loc.no_dates) {
-            let ts = Value::Timestamp(calc::value::make_ts(
-                day,
-                &calc::num::int(23 * 3600 + 9 * 60 + 3),
-            ));
-            let example = if system {
-                format::apply_stored(&fmp12::formats::Format::new_default(), &ts, None, loc)
-                    .map_or_else(|| stored_text(&ts, loc), |x| x.0)
-            } else if loc.no_dates {
-                format!(" {}", stored_text(&ts, loc))
-            } else {
-                stored_text(&ts, loc)
-            };
-            return Err(Refusal::Timestamp(example));
+            return refuse();
         }
         if system {
             // `12/25/2026` on a day-first computer: with its year's four
@@ -2425,26 +2712,19 @@ impl Database {
                     Ok(format!(" {}", stored_text(&v, loc)))
                 }
                 Some(v) => Ok(stored_text(&v, loc)),
-                // 🔸 Not observed: kept, the file would read another day
-                // (`31/4/12`, year first).
-                None if dt != DataType::Time && ct::parse_date(date, &own).is_some() => {
-                    let day = Value::Date(calc::value::day_number(2013, 12, 25));
-                    let example = self.plain_text(&day);
-                    Err(match dt {
-                        DataType::Date => Refusal::Date(example),
-                        _ => Refusal::Timestamp(example),
-                    })
-                }
+                // Kept, the file could read another day (`31/4/12`, year
+                // first).
+                None if !no_times || ct::parse_date(date, &own).is_some() => refuse(),
                 None => kept,
             };
+        }
+        if dt == DataType::Date && loc.no_dates || parsed.is_none() && !no_times {
+            return refuse();
         }
         // A time is kept as typed, out of the clock too (`25:00`, `8:75`:
         // durations, v1.12 §2.11.2 V65), and never written again.
         if dt == DataType::Time {
             return kept;
-        }
-        if dt == DataType::Date && loc.no_dates {
-            return Err(Refusal::Date(stored_text(&Value::Date(day), loc)));
         }
         let groups: Vec<&str> = date
             .split(|c: char| !c.is_ascii_digit())
@@ -2473,11 +2753,12 @@ impl Database {
         }
     }
 
-    /// The stored text of repetition `rep` of a normal field, as the
-    /// record keeps it; `None` for other fields.
+    /// The stored text of repetition `rep` of a normal field or of a
+    /// calculation whose result the record holds (a date keeps its
+    /// separator there, CAL-15 SF01); `None` for other fields.
     pub fn stored_rep(&self, table: u32, record: usize, field: u32, rep: u32) -> Option<&str> {
         let t = self.table(table)?;
-        if t.field(field)?.kind != FieldKind::Normal {
+        if t.field(field)?.kind != FieldKind::Normal && !self.holds(table, record, field) {
             return None;
         }
         t.raw(record, rep_key(field, rep)).map(String::as_str)
@@ -2488,7 +2769,7 @@ impl Database {
     /// as it is, it is the same value. Empty where the account may not see
     /// the value, as [`Database::value_in`].
     pub fn field_text(&self, table: u32, record: usize, field: u32, rep: u32) -> String {
-        let v = self.value_rep(table, record, field, rep);
+        let v = self.number_kept(table, record, field, rep, None);
         match self.stored_rep(table, record, field, rep) {
             Some(s) if !v.is_empty() && !matches!(v, Value::Container(_)) => s.to_string(),
             _ => stored_text(&v, &self.locale),
@@ -2546,7 +2827,16 @@ impl Database {
     pub fn plain_text(&self, v: &Value) -> String {
         let raw = stored_text(v, &self.locale);
         let f = fmp12::formats::Format::new_default();
-        format::apply_stored(&f, v.plain_ref(), Some(&raw), &self.locale).map_or(raw, |x| x.0)
+        format::apply_stored(&f, v, DataType::Text, Some(&raw), &self.locale).map_or(raw, |x| x.0)
+    }
+
+    /// The type a field object's data formats apply to: that of its field
+    /// (occurrence reference, field, repetition), text for a summary.
+    pub fn shown_type(&self, field: Option<(u64, u64, u64)>) -> DataType {
+        field
+            .and_then(|(to, f, _)| self.table_of((to & 0xFFF) as u32)?.field(f as u32))
+            .filter(|f| f.kind != FieldKind::Summary)
+            .map_or(DataType::Text, |f| f.data_type)
     }
 
     /// Whether `typed` is in field `f`'s « in range » bounds: typed values
@@ -2602,30 +2892,49 @@ impl Database {
         v
     }
 
-    /// Insert › From Index: the distinct non-empty values of `field` of
-    /// `table`, in the order of the field's index (a text field's
-    /// collation key in its index language, REC-03c; other types by
-    /// value), values with equal keys in text order.
+    /// Insert › From Index: one line per key of `field`'s index, in key
+    /// order, written as the first value that gives it, `?` for what does
+    /// not read (REC-04 §2.4). A text field's keys are its lines' (REC-05
+    /// §2.6), by its index language.
+    // ponytail: every repetition is listed; FileMaker's index holds the
+    // last one written (REC-04 §2.5), which the records do not tell.
     pub fn index_values(&self, table: u32, field: u32) -> Vec<String> {
-        let n = self.table(table).map_or(0, |t| t.records.len());
+        use fmstore::fields::DataType as Ty;
+        let Some((t, f)) = self.table(table).and_then(|t| Some((t, t.field(field)?))) else {
+            return Vec::new();
+        };
         let lang = find::text_language(self, table, field);
-        let mut v: Vec<(Value, String)> = (0..n)
-            .filter_map(|r| {
-                let v = self.shown_value(table, r, field, 1, None)?;
-                Some((v, self.field_text(table, r, field, 1)))
-            })
-            .filter(|(_, t)| !t.is_empty())
-            .collect();
-        v.sort_by(|(a, x), (b, y)| {
-            match lang {
-                Some(l) => calc::collate::primary(l, x).cmp(&calc::collate::primary(l, y)),
-                None => calc::eval::compare(a, b),
+        let mut texts = Vec::new();
+        for r in 0..t.records.len() {
+            for n in 1..=repetitions(f) {
+                if self.shown_value(table, r, field, n, None).is_some() {
+                    texts.push(self.field_text(table, r, field, n));
+                }
             }
-            .then_with(|| x.cmp(y))
-        });
-        let mut out: Vec<String> = v.into_iter().map(|(_, t)| t).collect();
-        out.dedup();
-        out
+        }
+        let ty = match f.data_type {
+            DataType::Number => Ty::Number,
+            DataType::Date => Ty::Date,
+            DataType::Time => Ty::Time,
+            DataType::Timestamp => Ty::Timestamp,
+            _ => {
+                let mut by_key: BTreeMap<Vec<u8>, &str> = BTreeMap::new();
+                for line in texts.iter().flat_map(|t| t.split(['\r', '\n'])) {
+                    let key = lang.map_or_else(Vec::new, |l| calc::collate::primary(l, line));
+                    // Without a weight (`-`): told by itself.
+                    let key = match key.is_empty() {
+                        true => line.to_lowercase().into_bytes(),
+                        false => key,
+                    };
+                    by_key.entry(key).or_insert(line);
+                }
+                return (by_key.into_values().filter(|l| !l.is_empty()))
+                    .map(String::from)
+                    .collect();
+            }
+        };
+        let texts = texts.iter().map(String::as_str);
+        fmstore::index::index_lines(texts, ty, format::elements(&self.locale))
     }
 
     /// Values of value list `id`: custom values, or the distinct values of
@@ -3487,7 +3796,7 @@ impl Database {
             Some(f) if f.kind == FieldKind::Normal => {
                 t.raw(record, field).cloned().unwrap_or_default()
             }
-            _ => stored_text(&self.value(table, record, field), &self.locale),
+            _ => self.field_text(table, record, field, 1),
         }
     }
 
@@ -3603,7 +3912,7 @@ impl Database {
         let mut out: Vec<usize> = records.iter().copied().filter(|&r| may(table, r)).collect();
         // Another file has its own account.
         let full = self.full_access();
-        if full && self.alone() {
+        if self.deletes_freely() {
             return out;
         }
         let asked: BTreeSet<usize> = out.iter().copied().collect();
@@ -3663,7 +3972,7 @@ impl Database {
         cascade: bool,
     ) -> Vec<(u32, usize, u32)> {
         let may;
-        let records = if cascade && !(self.full_access() && self.alone()) {
+        let records = if cascade && !self.deletes_freely() {
             may = self.deletable(table, records);
             if may.len() < records.len() {
                 self.access.denied = Some(self.delete_error(table, records));
@@ -4138,7 +4447,7 @@ impl Database {
             Rule::Calculation => f.validation_calc.as_ref().is_some_and(|src| {
                 let scope = Scope {
                     found: None,
-                    self_value: Some(number_with_text(typed.clone(), text, &self.locale)),
+                    self_value: Some(with_text(typed.clone(), text, &self.locale)),
                 };
                 !self
                     .eval_source_in(src, t.id, f.context, Some(record), &scope)
@@ -4227,11 +4536,11 @@ impl Database {
         self.active_record(from, record, to, &v)
     }
 
-    /// 🔸 An occurrence of the same table without a relationship stands for
-    /// the record itself.
+    /// Whether a field of `to` is one of a record of `from` itself. Another
+    /// occurrence of the same table without a relationship shows nothing
+    /// (SCR-12 v1.6 F21).
     pub fn same_record(&self, from: u32, to: u32) -> bool {
-        let table = |o| self.table_of(o).map(|t| t.id);
-        from == to || table(from) == table(to) && !self.is_related(from, to)
+        from == to
     }
 
     /// [`Self::field_record`] without the active portal row: what a field
@@ -4372,10 +4681,31 @@ impl Database {
         Some(v.unwrap_or_else(Value::empty))
     }
 
+    /// Whether record `r` of `table` was made through a relationship and is
+    /// not committed yet.
+    pub fn is_uncommitted(&self, table: u32, r: usize) -> bool {
+        if fmp12::graph::external_source(table).is_some() {
+            return self.is_new_foreign(table, r);
+        }
+        let mut made = self.windows.made.iter().filter(|m| m.0 == table);
+        let id = || Some(self.table(table)?.records.get(r)?.id);
+        made.any(|m| Some(m.1) == id())
+    }
+
+    /// Whether `table` may have such records.
+    pub fn any_uncommitted(&self, table: u32) -> bool {
+        match fmp12::graph::external_source(table) {
+            Some(_) => self.foreign_pending(),
+            None => self.windows.made.iter().any(|m| m.0 == table),
+        }
+    }
+
     /// Keeps the related records `rows` a portal shows, in its order: its
     /// filter when it is on, its sort. In the filter, a field of the
     /// layout's occurrence is that of its record `layout`, not of the first
-    /// record the row is related to.
+    /// record the row is related to. Until they are committed, the records
+    /// just made are shown whatever the filter says, last and as they were
+    /// made (REL-D2 R13).
     pub fn filter_portal(
         &self,
         o: &fmp12::layouts::LayoutObject,
@@ -4386,6 +4716,10 @@ impl Database {
         let Some(t) = self.table_of(to).map(|t| t.id) else {
             return;
         };
+        let mut made = Vec::new();
+        if self.any_uncommitted(t) {
+            (made, *rows) = rows.iter().partition(|&&r| self.is_uncommitted(t, r));
+        }
         if o.portal_flags & fmp12::layouts::portal_flags::FILTER != 0
             && let Some(f) = &o.portal_filter
         {
@@ -4408,6 +4742,8 @@ impl Database {
         if !o.portal_sort.is_empty() {
             sort_stored(self, to, rows, &o.portal_sort, false);
         }
+        made.sort_unstable();
+        rows.append(&mut made);
     }
 
     /// Whether a relationship path leads from occurrence `from` to `to`.
@@ -4549,7 +4885,8 @@ impl Database {
         let (Some(ta), Some(tb)) = (self.table_of(a), self.table_of(b)) else {
             return Vec::new();
         };
-        if !self.follows(rel) {
+        // Without a criterion no record is related, rather than all.
+        if rel.predicates.is_empty() || !self.follows(rel) {
             return Vec::new();
         }
         let forward = rel.left == a;
@@ -4895,6 +5232,7 @@ fn container_value(t: &Table, raw: &str) -> Value {
         Some(s) => calc::value::Container {
             name: s.name.clone(),
             data: s.data().to_vec(),
+            preview: s.preview().to_vec(),
             path: String::new(),
             remote: remote_text(s),
         },
@@ -4908,7 +5246,7 @@ fn container_value(t: &Table, raw: &str) -> Value {
 
 /// `GetAsText` of a file in open external storage (REC-08 §2.6, the form
 /// of `fmstore::containers::get_as_text`, which reads a saved file):
-/// `remote:<name>¶[size:<w>,<h>¶]<TAG>:<folder><file>`; empty for any
+/// `remote:<name>¶[size:<w>,<h>¶][DPI:<x>¶]<TAG>:<folder><file>`; empty for any
 /// other storage (secure storage is not in the spec).
 fn remote_text(s: &Stored) -> String {
     use fmstore::containers::{SIZE, swap_case};
@@ -4926,8 +5264,12 @@ fn remote_text(s: &Stored) -> String {
         ),
         _ => String::new(),
     };
+    let dpi = match s.streams.get(b"DPI_").map(Vec::as_slice) {
+        Some(&[a, b, ..]) => format!("DPI:{}\r", u16::from_be_bytes([a, b])),
+        _ => String::new(),
+    };
     let tag = String::from_utf8_lossy(&swap_case(tag)).into_owned();
-    format!("remote:{}\r{size}{tag}:{}{}", s.name, x.dir, x.file)
+    format!("remote:{}\r{size}{dpi}{tag}:{}{}", s.name, x.dir, x.file)
 }
 
 /// `v` as a field of type `dt` holds it (CAL-02 §2.10, CAL-15 §2.3): a
@@ -4959,9 +5301,13 @@ fn as_type(v: Value, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
 /// The result `v` of a calculation of type `dt`: [`as_type`], a text
 /// result as text, and `?` where a date, time or timestamp cannot be had
 /// (CAL-04 §2.5).
+/// The separator or the 12-hour form a date or a time keeps from the text
+/// it was read in is kept in a text and in a value of its type (CAL-15
+/// §2.1, SF01, SF02, SF08, SF09).
 fn calc_result(v: Value, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
     let v = match as_type(v, dt, loc) {
-        Value::Shown { value, .. } if !matches!(*value, Value::Number(_)) => *value,
+        Value::Shown { text, .. } if dt == DataType::Text => return Value::Text(text),
+        Value::Shown { value, .. } if loc.no_dates && !matches!(*value, Value::Number(_)) => *value,
         v => v,
     };
     match (dt, v.plain_ref()) {
@@ -5000,12 +5346,16 @@ pub fn typed_in(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
         return unread();
     }
     // As the file's own formats read it, which is what its indexes hold
-    // (`fmstore::index::typed_keys`: a day without its year, a date with a
-    // time after it); else a time more freely ([`to_us`]), as with AM or PM
-    // in a file of 24 hours.
-    let ctx = || calc::value::cal_ctx(format::elements(loc));
+    // (`fmstore::index::typed_keys`): `1.5e3` is 153 where the comma is the
+    // decimal separator, `2:30 PM` no time in a file of 24 hours.
+    let el = format::elements(loc);
+    let ctx = || calc::value::cal_ctx(el);
     let seconds = calc::value::seconds;
     let own = match dt {
+        DataType::Number => {
+            let _file = calc::value::LocaleScope::enter(el);
+            Value::text(raw).to_num().map(Value::Number)
+        }
         DataType::Date => cal15::text::parse_date(raw, &ctx()).map(|(d, _)| Value::Date(d)),
         DataType::Time => {
             cal15::text::parse_time(raw, &ctx()).map(|(us, _)| Value::Time(seconds(us)))
@@ -5018,11 +5368,17 @@ pub fn typed_in(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> Value {
     if let Some(v) = own {
         return v;
     }
-    match typed(&to_us(raw, dt, loc), dt) {
+    match dt {
         // A date field's text that is no date (CAL-04 §2.5, FE07): `?`,
         // its text as text.
-        Value::Text(_) if dt == DataType::Date && !raw.trim().is_empty() => unread(),
-        v => v,
+        DataType::Date if !raw.trim().is_empty() => unread(),
+        // Where the time separator is the decimal one too, the file's
+        // formats read no time (LOC-01 §2.7), not even those written in
+        // them.
+        DataType::Time | DataType::Timestamp if el.time_sep == el.decimal_sep => {
+            typed(&to_us(raw, dt, loc), dt)
+        }
+        _ => Value::text(raw),
     }
 }
 
@@ -5032,11 +5388,25 @@ pub fn system_day(typed: &str) -> Option<i64> {
     cal15::text::parse_date(typed, &ctx).map(|(day, _)| day)
 }
 
-/// A number `v` read from the text `raw`, showing that text when it is not
-/// the number's own.
-fn number_with_text(v: Value, raw: &str, loc: &fmp12::schema::Locale) -> Value {
-    let Value::Number(n) = &v else {
-        return v;
+/// A value `v` read from the text `raw`, showing what it keeps of it: a
+/// number that text, when it is not the number's own; a date its separator,
+/// a time its 12-hour form (CAL-15 §2.1, SF01, SF08).
+fn with_text(v: Value, raw: &str, loc: &fmp12::schema::Locale) -> Value {
+    let n = match &v {
+        Value::Number(n) => n,
+        Value::Date(_) | Value::Time(_) | Value::Timestamp(_) if !loc.no_dates => {
+            let get = match &v {
+                Value::Date(_) => "GetAsDate",
+                Value::Time(_) => "GetAsTime",
+                _ => "GetAsTimestamp",
+            };
+            let el = format::elements(loc);
+            let text = [cal15::Value::Text(raw.to_string())];
+            let got = cal15::call(get, &text, &calc::value::cal_ctx(el));
+            let got = calc::value::from_cal(got, el);
+            return got.ok().filter(|g| *g.plain_ref() == v).unwrap_or(v);
+        }
+        _ => return v,
     };
     let plain = |b: &[u8]| b.len() < 16 && b[0] != b'0' && b.iter().all(u8::is_ascii_digit);
     if raw.is_empty()
@@ -5051,8 +5421,17 @@ fn number_with_text(v: Value, raw: &str, loc: &fmp12::schema::Locale) -> Value {
     }
 }
 
-/// Rewrites a stored value from the file's formats into the US formats
-/// `typed` reads (M/D/Y dates, `.` decimal point, AM/PM).
+/// The value `v` where a number is written as one (JSON): not the digits of
+/// several lines taken for one number.
+pub fn as_number(v: &Value) -> &Value {
+    match v {
+        Value::Shown { text, .. } if text.contains(['\r', '\n']) => v,
+        v => v.plain_ref(),
+    }
+}
+
+/// Rewrites a stored time or timestamp from the file's formats into the US
+/// formats `typed` reads (M/D/Y dates, `.` decimal point, AM/PM).
 fn to_us(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> String {
     let date = |d: &str| {
         if d.trim().is_empty() {
@@ -5082,12 +5461,6 @@ fn to_us(raw: &str, dt: DataType, loc: &fmp12::schema::Locale) -> String {
         t.to_string()
     };
     match dt {
-        DataType::Number if loc.decimal != '.' => raw
-            .chars()
-            .filter(|c| *c != '.')
-            .map(|c| if c == loc.decimal { '.' } else { c })
-            .collect(),
-        DataType::Date => date(raw),
         DataType::Time => time(raw),
         DataType::Timestamp => match raw.trim().split_once(' ') {
             Some((d, t)) => format!("{} {}", date(d), time(t)),
@@ -5177,7 +5550,7 @@ struct RecordContext<'a, 'e> {
     record: usize,
     /// Repetition of a repeating calculation being evaluated (1 otherwise).
     rep: u32,
-    vars: BTreeMap<(String, usize), Value>,
+    vars: callstack::Vars<Value>,
     env: Option<&'e mut dyn Env>,
     found: Option<FoundSet<'a>>,
     self_value: Option<Value>,
@@ -5209,7 +5582,7 @@ impl<'a, 'e> RecordContext<'a, 'e> {
             to,
             record: record.unwrap_or(usize::MAX),
             rep: 1,
-            vars: BTreeMap::new(),
+            vars: callstack::Vars::new(),
             env,
             found: scope.found.filter(|f| f.table == table),
             self_value: scope.self_value.clone(),
@@ -5261,7 +5634,7 @@ impl<'a, 'e> RecordContext<'a, 'e> {
             }
             // 0 unsorted, 1 sorted (2, semi-sorted, after records were added).
             "sortstate" => int(self.found.is_some_and(|f| !f.sort.is_empty()) as usize),
-            "layoutcount" => int(self.db.layouts.len()),
+            "layoutcount" => int(self.db.layouts.iter().filter(|l| !l.is_folder()).count()),
             // Outside a script.
             "lasterror"
             | "errorcapturestate"
@@ -5331,7 +5704,8 @@ impl RecordContext<'_, '_> {
         let missing = |what: &str| calc::EvalError::new(102, format!("{what} missing"));
         let (t, records, own) = match table {
             Some(to_name) => {
-                let to = self.db.to_named(to_name).ok_or_else(|| missing(to_name))?;
+                let no_table = || calc::EvalError::new(106, format!("table {to_name} missing"));
+                let to = self.db.to_named(to_name).ok_or_else(no_table)?;
                 if to.id == self.to || (self.to == 0 && to.base_table == self.table) {
                     (to.base_table, vec![self.record], true)
                 } else {
@@ -5394,6 +5768,9 @@ impl RecordContext<'_, '_> {
             Some(to) => (self.db).active_record(self.to, self.record, to.id, &records),
             None => records.first().copied(),
         };
+        // A global field's value is its table's, related record or not
+        // (CAL-D4 R12, CAL-D10 R5).
+        let pick = pick.or_else(|| f.def.global().then_some(0));
         let Some(r) = pick.as_ref() else {
             return Ok(Value::empty());
         };
@@ -5472,7 +5849,10 @@ impl calc::Context for RecordContext<'_, '_> {
 
     fn repetitions(&mut self, table: Option<&str>, name: &str) -> usize {
         self.resolve(table, name)
-            .map_or(1, |(_, _, f, _)| repetitions(f) as usize)
+            .map_or(1, |(t, _, f, _)| match f.kind {
+                FieldKind::Summary => summary::results(self.db, t, f.id) as usize,
+                _ => repetitions(f) as usize,
+            })
     }
 
     /// An occurrence other than the current one (or another occurrence of
@@ -5593,26 +5973,28 @@ impl calc::Context for RecordContext<'_, '_> {
         summary: (Option<&str>, &str),
         break_field: (Option<&str>, &str),
     ) -> Result<Value, calc::EvalError> {
-        let t = self
-            .db
-            .table(self.table)
-            .ok_or_else(|| calc::EvalError::new(106, "table missing"))?;
-        let field = |n: &str| {
-            t.field_by_name(n)
-                .map(|f| f.id)
-                .ok_or_else(|| calc::EvalError::new(102, format!("field {n} missing")))
-        };
-        let (sf, bf) = (field(summary.1)?, field(break_field.1)?);
+        let (_, _, s, own) = self.resolve(summary.0, summary.1)?;
+        let (t, _, b, own_break) = self.resolve(break_field.0, break_field.1)?;
+        // CAL-17 §2.10 (GS05): an error whatever the sort.
+        if s.kind != FieldKind::Summary {
+            return Err(calc::EvalError::new(1216, "not a summary field"));
+        }
+        // GS06: a related break field groups nothing (🔸 nor does this
+        // table's group a related summary field).
+        if !(own && own_break) {
+            return Ok(Value::empty());
+        }
+        let (sf, bf) = (s.id, b.id);
         let found = self.found_records();
         let _held = list(&found);
         let sort = self.found.map_or(&[][..], |f| f.sort);
         if sf == bf {
-            return Ok(summary::kept_over(self.db, (t.id, sf), &found, sort));
+            return Ok(summary::kept_over(self.db, (t, sf), &found, sort));
         }
         let Some(level) = sort.iter().position(|f| *f == bf) else {
             return Ok(Value::empty());
         };
-        let at = (t.id, sf);
+        let at = (t, sf);
         Ok(summary::kept_group(
             self.db,
             at,
@@ -5676,8 +6058,18 @@ impl calc::Context for RecordContext<'_, '_> {
         name: &str,
         args: &[Value],
     ) -> Option<Result<Value, calc::EvalError>> {
-        if let Some(r) = self.env.as_mut().and_then(|e| e.host_function(name, args)) {
-            return Some(r);
+        let r = self.env.as_mut().and_then(|e| e.host_function(name, args));
+        // Every open file, to those a script's own data sources opened.
+        let w = &self.db.windows;
+        if name == "DatabaseNames" && !(w.all.is_empty() && w.hidden.is_empty()) {
+            let own = match &r {
+                Some(Ok(v)) => v.to_text(),
+                _ => w.file.clone(),
+            };
+            return Some(Ok(Value::text(w.files(&own))));
+        }
+        if r.is_some() {
+            return r;
         }
         if let Some(v) = with_front(self.db, |w| w.function(self.db, self.at(), name, args)) {
             return Some(Ok(v));
@@ -5692,7 +6084,6 @@ impl calc::Context for RecordContext<'_, '_> {
             }));
         }
         // SCH-05 v1.4: every open file's windows, a calculation field too.
-        let w = &self.db.windows;
         (name == "WindowNames" && !w.all.is_empty()).then(|| {
             let file = args.first().map(Value::to_text);
             Ok(Value::text(w.names(file.as_deref())))
@@ -5706,13 +6097,16 @@ impl calc::Context for RecordContext<'_, '_> {
         let w = &self.db.windows;
         let global =
             || fmstore::runtime::callstack::variable(&w.globals, None, name, repetition as i64);
-        (self.vars.get(&(name.to_string(), repetition)).cloned())
-            .or_else(|| {
-                name.starts_with("$$")
-                    .then(|| w.set.get(name, repetition))?
-            })
-            .or_else(|| global().cloned())
-            .unwrap_or_else(Value::empty)
+        (self
+            .vars
+            .get(&callstack::key(name, repetition as i64))
+            .cloned())
+        .or_else(|| {
+            name.starts_with("$$")
+                .then(|| w.set.get(name, repetition))?
+        })
+        .or_else(|| global().cloned())
+        .unwrap_or_else(Value::empty)
     }
 
     fn set_variable(&mut self, name: &str, repetition: usize, value: Value) {
@@ -5724,7 +6118,8 @@ impl calc::Context for RecordContext<'_, '_> {
             self.known.clear();
             return self.db.windows.set.set(name, repetition, value);
         }
-        self.vars.insert((name.to_string(), repetition), value);
+        self.vars
+            .insert(callstack::key(name, repetition as i64), value);
     }
 }
 
@@ -6058,6 +6453,7 @@ pub(crate) mod tests {
             base_folder: String::new(),
             container_dir: None,
             container_folders: Vec::new(),
+            open_folders: BTreeMap::new(),
             encrypted_at_rest: false,
             pictures: BTreeMap::new(),
             saved: Default::default(),
@@ -6075,6 +6471,41 @@ pub(crate) mod tests {
         }
     }
 
+    /// CAL-17 §2.10, GS05, GS06: a first field that is no summary is error
+    /// 1216; a related break field gives nothing.
+    #[test]
+    fn get_summary_reads_its_fields() {
+        let mut db = sample();
+        summary_field(&mut db, fmp12::schema::SummaryOp::Total, AMOUNT);
+        db.tables[PETS as usize - T as usize].fields[0].name = "City".into();
+        let ev = |sort: &[u32], src: &str| {
+            let scope = Scope {
+                found: Some(FoundSet {
+                    table: T,
+                    records: &[0, 2, 1],
+                    sort,
+                }),
+                self_value: None,
+            };
+            db.eval_source_in(src, T, T, Some(0), &scope)
+                .map_or_else(|e| format!("error {}", e.code), |v| v.to_text())
+        };
+        for sort in [&[][..], &[CITY]] {
+            let bad = "EvaluationError ( Evaluate ( \"GetSummary ( Name ; City )\" ) )";
+            assert_eq!(ev(sort, bad), "1216");
+            assert_eq!(ev(sort, "GetSummary ( Total ; Pets::City )"), "");
+        }
+        assert_eq!(ev(&[CITY], "GetSummary ( People::Total ; City )"), "40");
+    }
+
+    /// LAY-09 §2.4, MF03: a field written with its occurrence shows it.
+    #[test]
+    fn merge_names_keep_the_occurrence_written() {
+        let db = sample();
+        let text = db.merge_stored("<<Name>> <<People::Name>>", T);
+        assert_eq!(db.merge_names(&text, T), "<<Name>> <<People::Name>>");
+    }
+
     #[test]
     fn merge_names_spell_references() {
         let db = sample();
@@ -6085,6 +6516,11 @@ pub(crate) mod tests {
             "Hi <<Name>>, <<Pets::Owner>> <<Nope>>"
         );
         assert_eq!(db.merge_field(&r(PETS, 1), T), Some((PETS, 1)));
+        // LAY-09 §2.2: a name before `::` that is no occurrence's finds
+        // nothing, not the layout's own field.
+        assert_eq!(db.merge_field("people::Name", T), db.merge_field("Name", T));
+        assert!(db.merge_field("Name", T).is_some());
+        assert_eq!(db.merge_field("Nobody::Name", T), None);
         // LAY-09 v1.2 MF03: typed names stored with U+0001 / U+0002.
         assert_eq!(
             db.merge_stored("Hi <<Name>>, <<Pets::Owner>> <<Nope>> <<$$v>>", T),

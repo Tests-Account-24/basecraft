@@ -350,10 +350,13 @@ fn scr02_call_stack() {
             sv("$$c", r#""c2""#),
         ],
     );
+    // v1.1.2 §2.7: without *Fin de script*, `cB`'s result stays.
+    let quiet = er.script("cQ", vec![sv("$$q", r#""D""#)]);
     let ce = er.script(
         "cE",
         vec![
             perform_script(cb, None),
+            perform_script(quiet, None),
             sv("$$R2", r#"Get ( ScriptResult ) & "||" & $$inB"#),
         ],
     );

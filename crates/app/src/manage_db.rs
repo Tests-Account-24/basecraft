@@ -581,7 +581,10 @@ fn lost(before: &Database, after: &Database, deleted: &[Gone]) -> Option<String>
 fn unique<'a>(base: &str, used: impl Iterator<Item = &'a str> + Clone) -> String {
     std::iter::once(base.to_string())
         .chain((2..).map(|n| format!("{base} {n}")))
-        .find(|n| !used.clone().any(|u| u.eq_ignore_ascii_case(n)))
+        .find(|n| {
+            let n = n.to_lowercase();
+            !used.clone().any(|u| u.to_lowercase() == n)
+        })
         .unwrap_or_default()
 }
 
@@ -629,6 +632,24 @@ fn odd_name_message() -> &'static str {
     )
 }
 
+/// Manage Database's question about such a name, asked over a table's
+/// heading: whether to go on, once answered.
+pub(crate) fn ask_odd_name(ctx: &egui::Context) -> Option<bool> {
+    let mut go = None;
+    egui::Modal::new(egui::Id::NULL.with("odd_name")).show(ctx, |ui| {
+        ui.set_max_width(480.0);
+        ui.label(odd_name_message());
+        ui.horizontal(|ui| {
+            for (b, yes) in [(l("Annuler", "Cancel"), false), ("OK", true)] {
+                if ui.button(b).clicked() {
+                    go = Some(yes);
+                }
+            }
+        });
+    });
+    go
+}
+
 fn date_message() -> &'static str {
     // The product's name in place of FileMaker's (APP-01).
     l(
@@ -650,6 +671,18 @@ fn content_message(container: bool) -> &'static str {
             "If the field becomes a Calculation or Summary field, its contents will be replaced by the result of the formula. Continue anyway?",
         )
     }
+}
+
+/// FND-03 §2.6: what is said when a calculation asked stored cannot be.
+fn unstored_message(name: &str) -> String {
+    lf(
+        format!(
+            "Le calcul \"{name}\" ne peut pas être indexé ni stocké car il fait référence à une rubrique liée, une rubrique de type Statistique, une rubrique de type Calcul non stockée ou une rubrique utilisant le stockage global."
+        ),
+        format!(
+            "The calculation “{name}” cannot be indexed or stored because it refers to a related field, a summary field, an unstored calculation field or a field with global storage."
+        ),
+    )
 }
 
 fn cancel_all_message() -> &'static str {
@@ -710,6 +743,8 @@ fn unquote(formula: &str) -> Option<String> {
 pub(crate) fn standard_fields() -> Vec<FieldSpec> {
     let mut key = FieldSpec::new(l("Clé primaire", "PrimaryKey"), DataType::Text);
     key.auto_enter.calculation = Some("Get ( UUID )".into());
+    // LOC-02 G06: Unicode, whatever the file's language.
+    key.index_language = Some(2);
     key.auto_enter.prohibit_modification = true;
     key.validation.not_empty = true;
     key.validation.unique = true;
@@ -777,7 +812,7 @@ impl Dialog {
     ) -> Option<T> {
         let table = self.tab == Tab::Tables;
         let r = (|| {
-            let mut ed = Editor::open(&self.file)?;
+            let mut ed = self.db.editor(&self.file)?;
             let v = edit(&mut ed)?;
             let bytes = ed.finish()?;
             if !self.unread.is_empty() {
@@ -1527,10 +1562,10 @@ impl Dialog {
                 crate::fmclip::paste(&mut bytes, &xml, target, &db).map_err(EditError::Invalid)?;
             let mut file = fmp12::File::from_bytes(bytes)?;
             file.set_external_tables(external);
-            Ok((Editor::open(&file)?, out))
+            Ok((db.editor(&file)?, out))
         };
         let r = (|| {
-            let (ed, out) = paste(Editor::open(&self.file)?)?;
+            let (ed, out) = paste(self.db.editor(&self.file)?)?;
             let bytes = ed.finish()?;
             if !self.unread.is_empty() {
                 let new = self.file.replaced(bytes.clone())?;
@@ -1632,14 +1667,25 @@ impl Dialog {
         let Some(f) = self.field_sel else {
             return false;
         };
-        let Some(mut spec) = self.spec(f) else {
+        let Some((was, old)) = self.field(f).map(|x| (x.name.clone(), Some(Ty::of(x)))) else {
             return false;
         };
         let name = self.name.trim().to_string();
-        if name != spec.name && !self.check_name(&name, Target::ModifyField, warned) {
+        if name != was && !self.check_name(&name, Target::ModifyField, warned) {
             return false;
         }
-        let old = self.field(f).map(Ty::of);
+        let t = self.table;
+        if old == Some(self.ty) {
+            // Nothing else is written, and the definition need not be one
+            // BaseCraft can show (a plug-in's function).
+            let comment = self.comment.clone();
+            return self
+                .edit(move |ed| ed.label_field(t, f, &name, Some(&comment)))
+                .is_some();
+        }
+        let Some(mut spec) = self.spec(f) else {
+            return false;
+        };
         let content = match (old, self.ty) {
             (Some(Ty::Calc | Ty::Summary) | None, _) | (Some(Ty::Container), Ty::Container) => None,
             (_, Ty::Calc | Ty::Summary) => Some(false),
@@ -1656,7 +1702,6 @@ impl Dialog {
         }
         spec.name = name;
         spec.comment = self.comment.clone();
-        let t = self.table;
         match (self.ty, &spec.field_type) {
             (Ty::Calc, FieldType::Calculated { .. }) | (Ty::Summary, FieldType::Summary { .. }) => {
             }
@@ -1667,7 +1712,8 @@ impl Dialog {
                     context: None,
                     skip_empty: true,
                 };
-                spec.data_type = DataType::Text;
+                // SCH-02 §2.9.
+                spec.data_type = DataType::Number;
                 self.open_options(Some(f), spec);
                 return false;
             }
@@ -3065,7 +3111,7 @@ impl Dialog {
             self.db
                 .occurrences
                 .iter()
-                .any(|o| o.id != to && o.name.eq_ignore_ascii_case(n))
+                .any(|o| o.id != to && o.name.to_lowercase() == n.to_lowercase())
         };
         std::iter::once(base.to_string())
             .chain((2..).map(|i| format!("{base} {i}")))
@@ -3311,6 +3357,8 @@ impl Dialog {
                     m => delocalize(m, loc),
                 }
                 let t = self.table;
+                let asked = matches!(spec.field_type, FieldType::Calculated { stored: true, .. })
+                    .then(|| spec.name.clone());
                 let written = match o.field {
                     None => self.edit(move |ed| ed.add_field(t, &spec)),
                     Some(f) => self.edit(move |ed| ed.set_field(t, f, &spec)).map(|_| f),
@@ -3331,7 +3379,11 @@ impl Dialog {
                 }
                 self.calc_err = None;
                 match written {
-                    Some(f) => self.select_field(f),
+                    Some(f) => {
+                        let stored = self.field(f).is_none_or(|x| x.def.stored());
+                        self.alert = asked.filter(|_| !stored).map(|n| unstored_message(&n));
+                        self.select_field(f)
+                    }
                     None => self.options = Some(o),
                 }
             }
@@ -4082,8 +4134,9 @@ fn summary_page(ui: &mut egui::Ui, o_: egui::Pos2, o: &mut Options, db: &Databas
     ];
     for (i, (x, w)) in ops.into_iter().enumerate() {
         let y = [102.0, 125.0, 148.0, 170.0, 193.0, 216.0, 239.0, 262.0][i];
-        if wpf::radio_in(ui, at(o_, [17.0, y, w, 14.0]), op_label(x), *op == x, true) {
-            *op = x;
+        if wpf::radio_in(ui, at(o_, [17.0, y, w, 14.0]), op_label(x), *op == x, true) && *op != x {
+            // What the other operation had checked is not this one's.
+            (*op, *running, *by) = (x, false, None);
         }
     }
     // The fields: rows 20 px from y 106, names at x 200.
@@ -4120,7 +4173,10 @@ fn summary_page(ui: &mut egui::Ui, o_: egui::Pos2, o: &mut Options, db: &Databas
         list(ui, 410.0, b, "md_sum_by");
     }
     let r = at(o_, [188.0, 287.0, 180.0, 15.0]);
-    wpf::check_in(ui, r, l("Progressif", "Running total"), true, running, true);
+    let label = l("Progressif", "Running total");
+    if wpf::check_in(ui, r, label, true, running, true).clicked() && !*running {
+        *by = None;
+    }
     let mut restart = by.is_some();
     let r = at(o_, [188.0, 305.0, 307.0, 15.0]);
     let label = l(
@@ -4137,10 +4193,19 @@ fn summary_page(ui: &mut egui::Ui, o_: egui::Pos2, o: &mut Options, db: &Databas
         335.0,
         l("Récapituler les répétitions :", "Summarize repetitions:"),
     );
-    // ponytail: repetitions are summarised all together only (`summary.rs`).
-    let all = l("Toutes ensemble", "All together");
+    // ponytail: repetitions are summarised all together only (`summary.rs`):
+    // the other choice is listed for a field that has it.
+    let one = o.spec.repetitions_individually;
+    let names = [
+        l("Toutes ensemble", "All together"),
+        l("Individuellement", "Individually"),
+    ];
+    let items = [(false, names[0], !one), (true, names[1], one)];
     let r = at(o_, [188.0, 332.0, 133.0, 21.0]);
-    wpf::combo(ui, r, "md_sum_reps", all, true, &[(0u8, all, true)]);
+    let items = &items[..1 + usize::from(one)];
+    if let Some(x) = wpf::combo(ui, r, "md_sum_reps", names[usize::from(one)], true, items) {
+        o.spec.repetitions_individually = x;
+    }
 }
 
 /// A white search box named `name` over `r`, its magnifier at `glass`.
@@ -5091,7 +5156,7 @@ fn validation_page(
         v.max_chars.is_some(),
     );
     if let (Some(m), Ok(x)) = (v.max_chars.as_mut(), n.trim().parse::<u32>()) {
-        *m = x.max(1);
+        *m = x.clamp(1, 65535);
     }
     chrome::line(ui, at(o, [35.0, 367.0, 386.0, 1.0]), sep);
     // The message goes with a requirement.
@@ -5283,6 +5348,11 @@ impl App {
         if !self.or_later(ok, Self::open_manage_database) {
             return;
         }
+        // The file OK writes would have the open transaction's records.
+        if self.in_transaction() {
+            self.error = Some(crate::i18n::transaction_open().into());
+            return;
+        }
         self.flush();
         let table = self.table();
         let dirty = self.dirty;
@@ -5413,9 +5483,22 @@ impl App {
                 self.manage_db = Some(dlg);
             }
             Some(true) => {
-                if let Err(e) = self.commit_manage_database(&dlg) {
-                    dlg.alert = Some(e);
-                    self.manage_db = Some(dlg);
+                let tables = self.doc.iter().flat_map(|d| &d.db.tables);
+                let had = tables
+                    .map(|t| (t.id, t.fields.iter().map(|f| f.id).collect()))
+                    .collect();
+                match self.commit_manage_database(&dlg) {
+                    Ok(()) => {
+                        // Unsaved layout edits hold back the next write.
+                        if self.designer.is_some() {
+                            self.flush();
+                        }
+                        self.place_new_fields(&had);
+                    }
+                    Err(e) => {
+                        dlg.alert = Some(e);
+                        self.manage_db = Some(dlg);
+                    }
                 }
             }
             Some(false) if dlg.changed => {
@@ -5425,6 +5508,54 @@ impl App {
             Some(false) => {}
             None if dlg.discard => {}
             None => self.manage_db = Some(dlg),
+        }
+    }
+
+    /// APP-03 §5, *Add newly defined fields to current layout* (on by
+    /// default): the fields each table has besides those it `had` go on the
+    /// layout shown, when it is on that table. A new table's go on the
+    /// layout made with it, without the standard ones (both as FileMaker Pro
+    /// 26.0.1). In Layout mode they are one more change to save.
+    fn place_new_fields(&mut self, had: &BTreeMap<u32, BTreeSet<u32>>) {
+        let p = crate::prefs::get();
+        if !(p.flag("update_layout") && p.flag("add_fields_to_layout")) {
+            return;
+        }
+        let shown = self.layout;
+        let Some(d) = self.doc.as_mut() else { return };
+        for i in 0..d.layouts.len() {
+            let to = (d.layouts[i].table_occurrence & 0xFFF) as u32;
+            // Another file's table has none defined here.
+            let own = |t: &&engine::Table| d.db.tables.iter().any(|x| x.id == t.id);
+            let Some(t) = d.db.table_of(to).filter(own) else {
+                continue;
+            };
+            let before = had.get(&t.id);
+            if i != shown && before.is_some() {
+                continue;
+            }
+            let standard = standard_fields();
+            let new: Vec<u32> = (t.fields.iter())
+                .filter(|f| match before {
+                    Some(b) => !b.contains(&f.id),
+                    None => !standard.iter().any(|s| s.name == f.name),
+                })
+                .map(|f| f.id)
+                .collect();
+            if new.is_empty() {
+                continue;
+            }
+            let id = d.layouts[i].id;
+            match self.designer.as_mut().filter(|ds| ds.layout.id == id) {
+                Some(ds) => ds.add_new_fields(d, &new),
+                None => {
+                    let mut ds = crate::design::Designer::new(d, i);
+                    ds.add_new_fields(d, &new);
+                    ds.apply(d);
+                    // Undoing a step kept from Layout mode would take them away.
+                    self.edits.layout.take_if(|(l, _)| l.id == id);
+                }
+            }
         }
     }
 
@@ -5474,10 +5605,58 @@ impl App {
         Ok(Some((t, report)))
     }
 
-    /// OK: the working copy's schema replaces the file's; records stay.
+    /// A name typed in a heading of Table view: field `f` of table `t`
+    /// takes it, or a new text field, by this dialog's rules (`sure`: its
+    /// question about an awkward name is answered), but the labels on the
+    /// layouts stay. The field (`None`: an open record could not be
+    /// committed, whose alert says why), or what refuses the name (`None`:
+    /// that question).
+    pub(crate) fn name_field(
+        &mut self,
+        t: u32,
+        f: Option<u32>,
+        name: &str,
+        sure: bool,
+    ) -> Result<Option<u32>, Option<String>> {
+        self.open_manage_database();
+        let Some(mut dlg) = self.manage_db.take() else {
+            return Ok(None);
+        };
+        (dlg.tab, dlg.table, dlg.field_sel) = (Tab::Fields, t, f);
+        let target = f.map_or(Target::CreateField, |_| Target::ModifyField);
+        if !dlg.check_name(name, target, sure) {
+            return Err(dlg.alert.take());
+        }
+        let name = name.to_string();
+        let named = dlg.edit(move |ed| match f {
+            Some(f) => ed.rename_field(t, f, &name).map(|()| f),
+            None => ed.add_field(t, &FieldSpec::new(&name, DataType::Text)),
+        });
+        let Some(f) = named else {
+            return Err(dlg.alert.take());
+        };
+        let tables = self.doc.iter().flat_map(|d| &d.db.tables);
+        let had = tables
+            .map(|t| (t.id, t.fields.iter().map(|f| f.id).collect()))
+            .collect();
+        self.commit_schema(&dlg).map_err(Some)?;
+        self.place_new_fields(&had);
+        Ok(Some(f))
+    }
+
+    /// OK: [`Self::commit_schema`], and the layouts follow the fields.
+    pub(crate) fn commit_manage_database(&mut self, dlg: &Dialog) -> Result<(), String> {
+        let d = self.doc.as_ref().ok_or("no file")?;
+        let names = crate::design::field_labels::names(&d.db);
+        self.commit_schema(dlg)?;
+        self.layouts_follow(&names);
+        Ok(())
+    }
+
+    /// The working copy's schema replaces the file's; records stay.
     /// Nothing is written without a change, nor when the working copy
     /// lost something the user did not delete ([`lost`]).
-    pub(crate) fn commit_manage_database(&mut self, dlg: &Dialog) -> Result<(), String> {
+    fn commit_schema(&mut self, dlg: &Dialog) -> Result<(), String> {
         if !dlg.changed {
             return Ok(());
         }
@@ -5494,7 +5673,7 @@ impl App {
         }
         // The same edits on the whole file (records and indexes included).
         let base = dlg.base.as_ref().unwrap_or(&d.file);
-        let edited = Editor::open(base).map_err(EditError::from).and_then(|ed| {
+        let edited = d.db.editor(base).map_err(EditError::from).and_then(|ed| {
             let ed = dlg.log.iter().try_fold(ed, |ed, e| e(ed))?;
             Ok(ed.finish()?)
         });
@@ -5508,11 +5687,13 @@ impl App {
             .into());
         }
         let table = |d: &crate::Doc, o: crate::Occ| d.db.table_of(o.0).map(|t| t.id);
-        let was: Vec<_> = self.found.keys().map(|o| (*o, table(d, *o))).collect();
+        // The last sort is known of those not shown yet too.
+        let known = self.found.keys().chain(self.kept_sorts.keys());
+        let was: Vec<_> = known.map(|o| (*o, table(d, *o))).collect();
         d.db.reload_schema(&mut d.file, new.bytes().to_vec())
             .map_err(|e| e.to_string())?;
         crate::design::reload_layouts(d);
-        // An occurrence now on another table loses its found set.
+        // An occurrence now on another table loses its found set and sort.
         for (o, _) in was.into_iter().filter(|(o, t)| table(d, *o) != *t) {
             self.found.remove(&o);
             self.current.remove(&o);
@@ -6965,6 +7146,172 @@ mod tests {
         }
     }
 
+    /// APP-03 §5: the fields defined go on the layout shown, one under the
+    /// other below the body's lowest object, each with its label; the body
+    /// grows to hold them. A new table's go on its own layout; with the
+    /// setting off, none does.
+    #[test]
+    fn new_fields_on_the_current_layout() {
+        use fmp12::layouts::{Layout, kind, part};
+        fn table<'a>(d: &'a crate::Doc, l: &Layout) -> &'a engine::Table {
+            d.db.table_of((l.table_occurrence & 0xFFF) as u32).unwrap()
+        }
+        // Top, left, height and right of the field named `n`, then of the
+        // label with its name.
+        fn places(d: &crate::Doc, l: &Layout, n: &str) -> Option<[[f64; 4]; 2]> {
+            let id = u64::from(table(d, l).field_by_name(n)?.id);
+            let at = |b: &fmp12::layouts::Bounds| [b.top, b.left, b.bottom - b.top, b.right];
+            let own = |o: &&fmp12::layouts::LayoutObject| o.field.is_some_and(|f| f.1 == id);
+            let field = l.objects.iter().find(own)?;
+            let label = (l.objects.iter())
+                .find(|o| o.kind == kind::TEXT && Some(o.id) == field.label_key)
+                .filter(|o| o.text.as_deref() == Some(n))?;
+            Some([at(&field.bounds), at(&label.bounds)])
+        }
+        fn all(l: &Layout) -> Vec<fmp12::layouts::Bounds> {
+            l.objects.iter().map(|o| o.bounds.clone()).collect()
+        }
+        fn body(l: &Layout) -> (usize, f64, f64) {
+            let i = l.parts.iter().position(|p| p.kind == part::BODY).unwrap();
+            (i, l.parts[i].top, l.parts[i].top + l.parts[i].height)
+        }
+        fn doc<'a>(h: &'a Harness<'_, App>) -> &'a crate::Doc {
+            h.state().doc.as_ref().unwrap()
+        }
+        let define = |h: &mut Harness<'_, App>, fields: &[(&str, Ty)]| {
+            if h.state().manage_db.is_none() {
+                h.state_mut().open_manage_database();
+                h.run_steps(12);
+            }
+            for (n, ty) in fields {
+                create(h, n, *ty);
+            }
+            click(h, "OK");
+            assert!(h.state().manage_db.is_none(), "Manage Database is closed");
+        };
+
+        let mut h = harness();
+        let (i, top, end) = body(&doc(&h).layouts[0]);
+        define(
+            &mut h,
+            &[
+                ("Name", Ty::Text),
+                ("Seeds", Ty::Number),
+                ("Photo", Ty::Container),
+            ],
+        );
+        let d = doc(&h);
+        let l = &d.layouts[0];
+        let [name, label] = places(d, l, "Name").unwrap();
+        let line = name[2];
+        assert_eq!(name, [top, 138.0, line, 391.0]);
+        assert_eq!(label[3], 127.0, "the label ends before the field");
+        assert!(label[0] >= top && label[0] + label[2] <= top + line);
+        // Its text is drawn whole.
+        let drawn = |s: &str| {
+            let same = |c: &egui::epaint::ClippedShape| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text() == s);
+            h.output().shapes.iter().any(same)
+        };
+        for name in ["Name", "Seeds", "Photo"] {
+            assert!(drawn(name), "{name}");
+        }
+        assert_eq!(
+            places(d, l, "Seeds").unwrap()[0],
+            [top + line, 138.0, line, 239.0]
+        );
+        assert_eq!(
+            places(d, l, "Photo").unwrap()[0],
+            [top + 2.0 * line, 138.0, 125.0, 391.0]
+        );
+        assert_eq!(body(l).2, end, "room enough");
+        assert_eq!(l.objects.len(), 6, "a label and a field each");
+        let (seeds, under) = (places(d, l, "Seeds"), l.parts.get(i + 1).map(|p| p.top));
+        let photo = u64::from(table(d, l).field_by_name("Photo").unwrap().id);
+        // Kept by the file.
+        let d = h.state_mut().doc.as_mut().unwrap();
+        let bytes = crate::saved_bytes(d, None).unwrap();
+        let again = fmp12::layouts::layouts(&d.file.replaced(bytes).unwrap()).unwrap();
+        assert_eq!(places(d, &again[0], "Seeds"), seeds);
+
+        // Below the lowest object, here near the body's end: the body grows,
+        // the parts under it move down.
+        for l in [&mut d.layouts[0], &mut d.db.layouts[0]] {
+            let o = l
+                .objects
+                .iter_mut()
+                .find(|o| o.field.is_some_and(|f| f.1 == photo));
+            o.unwrap().bounds.bottom = end - 10.0;
+        }
+        h.state_mut().dirty = true;
+        define(&mut h, &[("Sown", Ty::Date), ("Seen", Ty::Timestamp)]);
+        let l = &doc(&h).layouts[0];
+        assert_eq!(
+            places(doc(&h), l, "Sown").unwrap()[0],
+            [end - 10.0, 138.0, line, 259.0]
+        );
+        assert_eq!(
+            places(doc(&h), l, "Seen").unwrap()[0],
+            [end - 10.0 + line, 138.0, line, 379.0]
+        );
+        assert_eq!(body(l).2, end - 10.0 + 2.0 * line);
+        assert_eq!(
+            l.parts.get(i + 1).map(|p| p.top),
+            under.map(|y| y - 10.0 + 2.0 * line)
+        );
+
+        // A new table's fields go on the layout made with it, without the
+        // standard ones.
+        let was = all(&doc(&h).layouts[0]);
+        h.state_mut().open_manage_database();
+        h.run_steps(12);
+        click(&mut h, "Tables");
+        dlg(&mut h).table_name = "Beds".into();
+        h.run_steps(1);
+        click(&mut h, self::l("Créer", "Create"));
+        let beds = dlg(&mut h).table_sel.unwrap();
+        click(&mut h, self::l("Rubriques", "Fields"));
+        dlg(&mut h).table = beds;
+        h.run_steps(1);
+        define(&mut h, &[("Soil", Ty::Text)]);
+        let d = doc(&h);
+        assert_eq!(all(&d.layouts[0]), was, "the layout shown is left alone");
+        let its = d.layouts.iter().find(|l| table(d, l).id == beds).unwrap();
+        assert_eq!(
+            places(d, its, "Soil").unwrap()[0][..2],
+            [body(its).1, 138.0]
+        );
+        assert_eq!(its.objects.len(), 2);
+
+        // With the setting off, the layout stays as it is.
+        crate::prefs::set_flag("add_fields_to_layout", false);
+        h.state_mut().layout = 0;
+        let long = "Depth of its roots below ground";
+        define(&mut h, &[(long, Ty::Number)]);
+        assert_eq!(all(&doc(&h).layouts[0]), was);
+        crate::prefs::set_flag("add_fields_to_layout", true);
+
+        // A theme's own space above each field.
+        let d = h.state_mut().doc.as_mut().unwrap();
+        for t in &mut d.db.themes {
+            t.field_spacing = 4.0;
+        }
+        let mut ds = crate::design::Designer::new(d, 0);
+        let low = body(&ds.layout).2;
+        let depth = table(d, &ds.layout).field_by_name(long).unwrap().id;
+        let sown = table(d, &ds.layout).field_by_name("Sown").unwrap().id;
+        ds.add_new_fields(d, &[depth, sown]);
+        let tops: Vec<f64> = (ds.layout.objects.iter())
+            .filter(|o| o.field.is_some())
+            .take(2)
+            .map(|o| o.bounds.top)
+            .collect();
+        assert_eq!(tops, [low + line + 8.0, low + 4.0]);
+        // A long label starts at the edge and ends under its field.
+        let label = (ds.layout.objects.iter()).find(|o| o.text.as_deref() == Some(long));
+        let label = label.unwrap().bounds.clone();
+        assert!(label.left == 0.0 && label.right > 138.0);
+    }
+
     /// The task's scenario: Create › Blank, a table, fields of every
     /// kind, an auto-enter serial; OK; a record shows the serial and the
     /// calculation.
@@ -7770,8 +8117,7 @@ mod tests {
         assert_eq!(lost(&before, &after, &[Gone::Relationship(r)]), None);
     }
 
-    /// A file whose leaf chain stops early (its last sector out of reach,
-    /// as a reading that finds table names and no fields): Manage
+    /// A file with a sector of data that its index does not name: Manage
     /// Database does not open on a copy that would drop that sector, and
     /// the file is not rewritten.
     #[test]
@@ -7780,9 +8126,8 @@ mod tests {
         let f = fmp12::File::from_bytes(bytes.clone()).unwrap();
         let leaves: Vec<u32> = f.leaves().iter().map(|s| s.id).collect();
         let mut cut = bytes;
-        // fmstore's « previous » link (offset 8) leads to the next keys.
-        let at = leaves[leaves.len() - 2] as usize * 4096 + 8;
-        cut[at..at + 4].copy_from_slice(&[0; 4]);
+        let at = leaves[leaves.len() - 2] as usize * 4096;
+        cut.extend_from_within(at..at + 4096);
         let mut app = App::default();
         app.open("cut".into(), cut.clone());
         app.open_manage_database();
@@ -7871,5 +8216,96 @@ mod tests {
             assert_eq!(d.table, if delete { first } else { b });
             d.options = None;
         }
+    }
+
+    /// CAL-42b shape E: a field whose calculation BaseCraft cannot show (a
+    /// plug-in's function) is renamed and commented like another; its
+    /// options say why they do not open, and the calculation stays.
+    #[test]
+    fn a_field_with_an_unreadable_calculation_is_renamed() {
+        use fmstore::tree::ItemKey;
+        let mut h = harness();
+        let t = dlg(&mut h).table;
+        let mut s = FieldSpec::new("plug", DataType::Text);
+        s.auto_enter.calculation = Some("Get ( UUID )".into());
+        let f = dlg(&mut h).edit(move |ed| ed.add_field(t, &s)).unwrap();
+        let tokens = [t, 3, 5, f, 5, 5].map(|n| fmstore::tables::key_number(n).unwrap());
+        let tokens = ItemKey::value(tokens.to_vec());
+        let plug = vec![0x1D, 0, 0, 0x15, 0x12, 0x34, 0x56, 0x78, 0, 1];
+        let d = dlg(&mut h);
+        let mut b = d.file.bytes().to_vec();
+        let change = [(tokens.clone(), Some(plug.clone()))].into();
+        fmstore::update::commit(&mut b, &change, Default::default()).unwrap();
+        d.db.reload_schema(&mut d.file, b).unwrap();
+        d.select_field(f);
+        d.name = "renamed".into();
+        d.comment = "note".into();
+        assert!(d.modify_field(false, false), "{:?}", d.alert);
+        let x = d.field(f).unwrap();
+        assert_eq!((x.name.as_str(), &*x.def.comment), ("renamed", "note"));
+        let items = fmstore::tree::scan_items(d.file.bytes()).unwrap();
+        assert!(items.contains(&(tokens, plug)));
+        assert!(d.spec(f).is_none());
+        assert!(alert(&mut h).unwrap().contains("renamed"));
+    }
+
+    /// FND-03 §2.6: a calculation asked stored that cannot be is made
+    /// unstored, and FileMaker's alert says so.
+    #[test]
+    fn a_calculation_made_unstored_is_announced() {
+        let mut h = harness();
+        let t = dlg(&mut h).table;
+        let g = FieldSpec::new("n", DataType::Number);
+        let n = dlg(&mut h).edit(move |ed| ed.add_field(t, &g)).unwrap();
+        let g = FieldSpec::summary("total", SummaryOp::Total, n);
+        dlg(&mut h).edit(move |ed| ed.add_field(t, &g)).unwrap();
+        for (name, formula, stored) in [("a", "n * 2", true), ("b", "total * 2", false)] {
+            create(&mut h, name, Ty::Calc);
+            *calc_of(&mut h).0 = formula.into();
+            h.run_steps(1);
+            click(&mut h, "OK");
+            assert!(dlg(&mut h).options.is_none());
+            let f = dlg(&mut h).field_by(name);
+            assert_eq!(dlg(&mut h).field(f).unwrap().def.stored(), stored);
+            let said = (!stored).then(|| unstored_message(name));
+            assert_eq!(alert(&mut h), said);
+            dlg(&mut h).alert = None;
+            h.run_steps(1);
+        }
+    }
+
+    /// FND-06 §2.2: a summary FileMaker restarts for each group is shown so;
+    /// « Progressif » unchecked, or another operation, takes the restart
+    /// away instead of refusing OK.
+    #[test]
+    fn a_restarting_summary_becomes_a_plain_one() {
+        let mut h = harness();
+        let t = dlg(&mut h).table;
+        let g = FieldSpec::new("n", DataType::Number);
+        let n = dlg(&mut h).edit(move |ed| ed.add_field(t, &g)).unwrap();
+        let mut s = FieldSpec::summary("total", SummaryOp::Total, n);
+        s.field_type = FieldType::Summary {
+            op: SummaryOp::Total,
+            field: n,
+            running: true,
+            by: Some(n),
+        };
+        let f = dlg(&mut h).edit(move |ed| ed.add_field(t, &s)).unwrap();
+        dlg(&mut h).select_field(f);
+        h.run_steps(2);
+        click(&mut h, l("Options...", "Options…"));
+        click(&mut h, l("Progressif", "Running total"));
+        click(&mut h, "OK");
+        assert_eq!(alert(&mut h), None);
+        assert!(dlg(&mut h).options.is_none());
+        let spec = dlg(&mut h).spec(f).unwrap();
+        assert!(matches!(
+            spec.field_type,
+            FieldType::Summary {
+                running: false,
+                by: None,
+                ..
+            }
+        ));
     }
 }

@@ -211,6 +211,9 @@ struct Tree {
     /// Next page number to append.
     next: u32,
     freed: Vec<u32>,
+    /// Leaves with data that no index entry names, now and once written: a
+    /// commit cut by a crash leaves some, damage too. Kept for Recover.
+    lost: Vec<(u32, u32)>,
 }
 
 /// Offset of an entry's 4-byte child page number in its page's data.
@@ -278,10 +281,14 @@ impl Tree {
             }
             levels[k] = level;
         }
+        let lost = (2..page_count(file) as u32)
+            .filter(|&p| !seen[p as usize])
+            .filter(|&p| Page::at(file, p).is_some_and(|x| x.lost_leaf()));
         Ok(Self {
             levels,
             next: page_count(file) as u32,
             freed: Vec::new(),
+            lost: lost.map(|p| (p, p)).collect(),
         })
     }
 
@@ -489,6 +496,7 @@ pub(crate) fn build(
         levels: vec![Vec::new()],
         next: 2,
         freed: Vec::new(),
+        lost: Vec::new(),
     };
     let new = pages.into_iter().map(|(s, d)| (s, leaf_node(d))).collect();
     let entries = t.replace(0, 0, 0, new);
@@ -695,6 +703,9 @@ fn change(file: &mut Vec<u8>, changes: &Changes, layout: Layout) -> Result<Writt
             e.1 = rename(e.1);
         }
     }
+    for l in &mut t.lost {
+        l.1 = rename(l.1);
+    }
     let moved = movers
         .iter()
         .zip(&holes)
@@ -758,6 +769,14 @@ fn write(
             p[12..14].copy_from_slice(&(k as u16).to_be_bytes());
             p[14..16].copy_from_slice(&((DATA_LEN - data.len()) as u16).to_be_bytes());
             p[PAGE_HEADER_LEN..][..data.len()].copy_from_slice(&data);
+        }
+    }
+    for &(from, to) in &t.lost {
+        if let Some(s) = Page::at(old, from) {
+            let p = &mut out[to as usize * PAGE_SIZE..][..PAGE_SIZE];
+            p.copy_from_slice(s.bytes());
+            // Links to pages that may be gone or others now.
+            p[4..12].fill(0);
         }
     }
     let mut dirty = Vec::new();
