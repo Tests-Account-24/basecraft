@@ -243,10 +243,7 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
     l.fx.highlight = print::look::highlight(&p, &text).unwrap_or(print::look::YELLOW);
     l.spacing = print::look::line_spacing(&p, &text, font_size, LEADING);
     l.pitch = print::look::line_pitch(&p, &text);
-    l.family = text
-        .enum_value(prop::FONT_FAMILY)
-        .or_else(|| p.enum_value(prop::FONT_FAMILY))
-        .and_then(|i| print::look::family(&th.fonts, i + 128));
+    l.family = print::look::text_family(&th.fonts, &p, &text);
     l.fonts = th.fonts.clone();
     l.valign = p
         .enum_value(prop::VERTICAL_ALIGN)
@@ -912,6 +909,24 @@ mod tests {
         assert!(l.bold);
         assert_eq!(l.borders[0].0, 0.0);
         assert_eq!(l.inner_borders, [(1.0, Color32::BLACK); 4]);
+    }
+
+    /// An object is in the font it names; one that names none, in the
+    /// first of the file's.
+    #[test]
+    fn an_object_without_a_font_takes_the_files_first() {
+        let fonts = [(128, "Georgia".into()), (129, "arial,sans-serif".into())];
+        let theme = Theme {
+            fonts: std::sync::Arc::new(fonts.into()),
+            ..Default::default()
+        };
+        let mut style = ObjectStyle::default();
+        let l = resolve(Some(&theme), &style);
+        assert_eq!(l.family.as_deref(), Some("Georgia"));
+        let own = style.local.entry((SELF, NORMAL)).or_default();
+        own.insert(prop::FONT_FAMILY, Value::Enum(1));
+        let l = resolve(Some(&theme), &style);
+        assert_eq!(l.family.as_deref(), Some("arial,sans-serif"));
     }
 
     /// An object style's underline, case and line spacing reach the drawn
