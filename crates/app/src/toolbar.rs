@@ -1848,9 +1848,18 @@ impl App {
                 if m == Mode::Find {
                     self.drop_requests();
                 }
-                self.mode = Some(Mode::Browse);
-                self.fire(event::MODE_ENTER);
+                self.back_to_browse();
             }
+        }
+    }
+
+    /// Back in Browse mode by hand: OnModeEnter, then OnRecordLoad (SCR-04
+    /// §2.2).
+    pub(crate) fn back_to_browse(&mut self) {
+        self.mode = Some(Mode::Browse);
+        self.fire(event::MODE_ENTER);
+        if self.current_record().is_some() {
+            self.fire(event::RECORD_LOAD);
         }
     }
 
@@ -1859,8 +1868,7 @@ impl App {
             return;
         }
         self.drop_requests();
-        self.mode = Some(Mode::Browse);
-        self.fire(event::MODE_ENTER);
+        self.back_to_browse();
     }
 
     /// Requests › Delete Request.

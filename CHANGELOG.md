@@ -70,6 +70,24 @@ All notable changes to BaseCraft are listed here. The format follows
   [@rhaksw](https://github.com/rhaksw) (#74).
 - In Layout mode, the shortcuts of the View, Layouts and Arrange menus work. Thank you to
   [@rhaksw](https://github.com/rhaksw) (#73).
+- In Table View, the "Modify..." window shows, hides, moves and adds columns. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#76).
+- **Close File, Close Window on the last window and Exit Application no longer lose unsaved changes.** Close
+  File and Close Window leave the other files open.
+- Closing a window that is behind asks about its unsaved layout changes.
+- Quitting or closing a file runs OnWindowClose for each window, then OnLastWindowClose. False keeps the file
+  open.
+- Two windows with the same name no longer mix their state, and New Window keeps the find request and tab
+  panels of the window you leave.
+- Open File and Close File on a data source work from any open file.
+- The window size and position functions follow the real window. Move/Resize Window, New Window and Adjust
+  Window place it by its outer size.
+- OnRecordRevert runs after Revert Record and can no longer refuse it (not yet for the script step).
+- Going back to Browse mode runs OnModeEnter, then OnRecordLoad.
+- Failed finds, an import folder with no matching file and the PDF steps show their alert when error capture
+  is off. Cancel stops the script without a second message.
+- Save Records as PDF asks which records to save, how a blank record looks and the first page number.
+- Export Field Contents always writes UTF-16. Open URL opens the address as you edited it.
 - In Layout mode, a new text starts empty; it started with the word "Text". Thank you to
   [@rhaksw](https://github.com/rhaksw) (#75).
 - In Layout mode, a text's box grows with its type. Thank you to [@rhaksw](https://github.com/rhaksw) (#72).

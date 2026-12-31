@@ -1575,9 +1575,9 @@ fn a_scripts_sort_ends_the_kept_one_of_its_table() {
     assert!(!w.saved[&b.id].sorted_now);
 }
 
-/// OnRecordRevert's script deletes the record being reverted: the next
-/// record keeps its values, and what was typed in the portal is settled,
-/// not left to that record's Revert.
+/// OnRecordRevert's script deletes the record reverted: the next record
+/// keeps its values, and what was typed in the portal went back before
+/// (SCR-04 §2.4), not left to that record's Revert.
 #[test]
 fn a_revert_trigger_may_delete_the_record() {
     use fmp12::scripts::{Script, Step, StepParams, id};
@@ -1604,9 +1604,10 @@ fn a_revert_trigger_may_delete_the_record() {
     enter(&mut h, 100, 0);
     retype(&mut h, "Bad");
     h.state_mut().revert_record();
+    h.run_steps(3);
     assert_eq!(values(&h, "Bills", "Nom"), ["B2", "B3"]);
-    assert_eq!(values(&h, "Lines", "Item"), ["L1", "New"]);
-    assert_eq!(values(&h, "Lines", "Ser"), ["", "7"], "committed");
+    assert_eq!(values(&h, "Lines", "Item"), ["L1"]);
+    assert_eq!(values(&h, "Lines", "Ser"), [""]);
     let a = h.state();
     assert!(a.editing.is_none() && a.m8.lines.is_empty());
 }
@@ -2296,7 +2297,7 @@ fn the_wheel_over_a_portal() {
         };
         let at = field(&h).center();
         wheel(&mut h, at, -40.0);
-        let id = windows::body_scroll_id(h.state().wins.file, &h.state().front_name());
+        let id = windows::body_scroll_id(h.state().wins.file, h.state().win.id);
         let body = h.ctx.data(|d| d.get_temp::<[f64; 3]>(id)).unwrap()[0];
         let rows = h.state().m8.portal_scroll.values().map(|s| s.1);
         let rows = rows.fold(0.0, f32::max);

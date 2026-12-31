@@ -2475,7 +2475,7 @@ fn scroll_window_steps() {
         h.state_mut().pending_script = Some(next);
         h.run_steps(6);
         let a = h.state();
-        let id = windows::body_scroll_id(a.wins.file, &a.front_name());
+        let id = windows::body_scroll_id(a.wins.file, a.win.id);
         h.ctx.data(|d| d.get_temp::<[f64; 3]>(id)).unwrap()
     };
     const SCROLL: u16 = 81;
@@ -2596,7 +2596,7 @@ fn new_window_styles_run() {
         let mut h = harness_for(shop_app());
         h.run_steps(3);
         let page = h.ctx.content_rect();
-        let parent = h.state().front_name();
+        let (parent, parent_id) = (h.state().front_name(), h.state().win.id);
         let app = h.state_mut();
         let d = app.doc.as_ref().unwrap();
         let names = script::text::Names {
@@ -2637,7 +2637,7 @@ fn new_window_styles_run() {
         let want = if k == 3 { "33" } else { &format!("{k}1") };
         assert_eq!(global(&h, "$$style").as_deref(), Some(want), "style {k}");
         assert_eq!(h.state().front_name(), "S");
-        let blocked = h.state().modal_child(&parent).is_some();
+        let blocked = h.state().modal_child(parent_id).is_some();
         assert_eq!(blocked, k >= 2, "style {k}");
         let windows: Vec<_> = h
             .get_all_by_role(egui::accesskit::Role::Window)
@@ -6388,6 +6388,25 @@ fn a_layout_without_access_shows_nothing() {
     let real = a.elevated(true, |a| a.pdf_bytes_as(None, &c)).unwrap();
     assert!(letter_b(&real), "Bob");
     assert!(a.no_access() && a.pdf_bytes_as(None, &c).is_none());
+    // Its own dialog, answered later, keeps that access.
+    let ctx = h.ctx.clone();
+    let r = script::UiRequest::SavePdf {
+        path: None,
+        dialog: true,
+        append: false,
+        source: 0,
+        first_page: 1,
+        pages: None,
+    };
+    let path = std::env::temp_dir().join(format!("bc-access-{}.pdf", std::process::id()));
+    crate::launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(path.clone()));
+    h.state_mut().elevated(true, |a| a.ui_request(&ctx, &r));
+    h.run_steps(2);
+    h.get_all_by_label("OK").last().unwrap().click();
+    h.run_steps(1);
+    let b = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(letter_b(&b), "Bob");
     h.run_steps(2);
     let after = drawn(&h);
     assert!(!after.iter().any(|x| x.contains("Ada")), "{after:?}");

@@ -635,6 +635,8 @@ impl Engine {
                     }
                     self.select_window(host, &name)?;
                 }
+                // Hidden by Adjust Window, it shows again.
+                host.window().hidden = false;
                 Ok(Flow::Next)
             })(),
             CLOSE_WINDOW => (|| {
@@ -2017,7 +2019,9 @@ impl Engine {
         let base = host.window().name.clone();
         let name = if name.is_empty() {
             // The back windows and the front one are open.
-            windowsteps::new_window_name(&base, self.windows.len() + 1)
+            let back = self.windows.iter().map(|w| w.name.as_str());
+            let open: Vec<&str> = back.chain([base.as_str()]).collect();
+            windowsteps::new_window_name(&base, &open, &host.window().host.file_name)
         } else {
             name
         };

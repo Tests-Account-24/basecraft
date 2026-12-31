@@ -158,17 +158,34 @@ fn an_open_transaction_is_not_saved() {
     let _ = std::fs::remove_dir_all(p.parent().unwrap());
 }
 
-/// Quitting ends the script that waits inside a transaction, which is
-/// reverted (REC-07 §2.7); what was committed before it is saved.
+/// Quitting, or closing the file or its last window, ends the script that
+/// waits inside a transaction, which is reverted (REC-07 §2.7); what was
+/// committed before it is saved.
 #[test]
 fn quitting_reverts_an_open_transaction() {
-    let (p, mut h) = in_a_transaction("quit");
-    assert!(h.state_mut().quit(), "nothing to ask");
-    let a = h.state();
-    assert!(!a.in_transaction() && a.active.is_none() && !a.dirty);
-    assert_eq!(size_in(&p), "S");
-    drop(h);
-    let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    type Way = (&'static str, fn(&mut App));
+    let ways: [Way; 4] = [
+        ("quit", |a| assert!(a.quit(), "nothing to ask")),
+        ("close_all", App::close_all),
+        ("close_window", App::close_window),
+        // Close File of another file's script.
+        ("asked", |a| {
+            let p = a.doc.as_ref().unwrap().path.clone().unwrap();
+            a.others.push(shop_app());
+            a.others[0].other_files_changed(&[], &[p]);
+        }),
+    ];
+    for (way, close) in ways {
+        let (p, mut h) = in_a_transaction(way);
+        close(h.state_mut());
+        h.run_steps(2);
+        let a = h.state();
+        assert!(!a.in_transaction() && a.active.is_none() && !a.dirty);
+        assert_eq!(a.doc.is_some(), matches!(way, "quit" | "asked"), "{way}");
+        assert_eq!(size_in(&p), "S", "{way}");
+        drop(h);
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
 }
 
 /// REC-07 §2.1: File › Save refuses the Script Workspace's unbalanced

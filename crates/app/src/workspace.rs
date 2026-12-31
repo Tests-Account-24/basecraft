@@ -483,10 +483,13 @@ impl Workspace {
                 }
                 if ui.button(tr("Cancel")).clicked() {
                     self.ask_close = false;
+                    crate::windows::forget_closing();
                 }
             });
         });
         let Some(save) = answer else { return };
+        // Closing does not go on by itself: a new try.
+        crate::windows::forget_closing();
         self.ask_close = false;
         self.open = false;
         if save {

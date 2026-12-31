@@ -169,6 +169,49 @@ fn object_keystroke_filters() {
     assert!(!after.contains('x') && after.contains('a') && after.contains('b'));
 }
 
+/// SCR-04 §2.2, G03: back in Browse mode from Find or Layout mode by hand,
+/// OnModeEnter then OnRecordLoad; not for a layout left to close the file.
+#[test]
+fn back_in_browse_mode_loads_the_record() {
+    let mut app = shop_app();
+    script(&mut app, 90, "log", "$$log & \"M\"", None);
+    script(&mut app, 91, "log", "$$log & \"R\"", None);
+    let l = app.doc.as_ref().unwrap().layouts[app.layout].id;
+    // OnModeEnter runs in Find mode too, by default.
+    let mut enter = trigger(event::MODE_ENTER, 90);
+    enter.modes |= fmp12::triggers::mode::FIND;
+    let both = vec![enter, trigger(event::RECORD_LOAD, 91)];
+    app.doc.as_mut().unwrap().triggers.layouts.insert(l, both);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let mut was = global(&h, "$$log");
+    let mut now = |h: &mut Harness<'static, App>, more: &str| {
+        h.run_steps(4);
+        was += more;
+        assert_eq!(global(h, "$$log"), was);
+    };
+    h.state_mut().start_find();
+    now(&mut h, "M");
+    h.state_mut().browse_mode();
+    now(&mut h, "MR");
+    h.state_mut().start_find();
+    now(&mut h, "M");
+    h.state_mut().cancel_find();
+    now(&mut h, "MR");
+    h.state_mut().enter_layout();
+    now(&mut h, "");
+    h.state_mut().browse_mode();
+    now(&mut h, "MR");
+    h.state_mut().enter_layout();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.insert_new_text("x".into(), 0);
+    assert!(!h.state_mut().quit());
+    now(&mut h, "");
+    h.get_by_label(tr("No")).click();
+    now(&mut h, "");
+    assert_eq!(h.state().mode(), Mode::Browse);
+}
+
 /// OnModeExit returning False keeps Browse mode (Ctrl+F does nothing).
 #[test]
 fn mode_exit_cancels() {
@@ -199,11 +242,18 @@ fn mode_exit_cancels() {
     assert_eq!(h.state().mode(), Mode::Find);
 }
 
-/// OnRecordRevert runs before Revert Record…; False keeps the changes.
+/// SCR-04 §2.4: OnRecordRevert runs once the values are back; False keeps
+/// nothing.
 #[test]
 fn record_revert_trigger() {
     let mut app = shop_app();
-    script(&mut app, 90, "reverts", "$$reverts + 1", Some("$$allow"));
+    script(
+        &mut app,
+        90,
+        "reverts",
+        "$$reverts & Invoices::Size",
+        Some("$$allow"),
+    );
     on_layout(&mut app, trigger(event::RECORD_REVERT, 90));
     app.engine
         .as_mut()
@@ -234,8 +284,8 @@ fn record_revert_trigger() {
         h.run_steps(3);
     };
     revert(&mut h);
-    assert_eq!(global(&h, "$$reverts"), "1");
-    assert_eq!(invoice(&h, "Size"), "L");
+    assert_eq!(global(&h, "$$reverts"), "M");
+    assert_eq!(invoice(&h, "Size"), "M");
     h.state_mut()
         .engine
         .as_mut()
@@ -244,7 +294,7 @@ fn record_revert_trigger() {
         .globals
         .insert(("$$allow".into(), 1), calc::Value::int(1));
     revert(&mut h);
-    assert_eq!(global(&h, "$$reverts"), "2");
+    assert_eq!(global(&h, "$$reverts"), "MM");
     assert_eq!(invoice(&h, "Size"), "M");
 }
 
@@ -562,13 +612,18 @@ fn web_calls_run_in_their_window() {
     h.get_by_label(tr("New Window")).click();
     h.run_steps(4);
     let a = h.state_mut();
-    let names = a.window_names();
+    // Both have one name.
+    let name = "Same".to_string();
+    a.win.name.clone_from(&name);
+    let first = a.engine.as_ref().unwrap().windows[0].id;
+    a.engine.as_mut().unwrap().windows[0].name.clone_from(&name);
+    let second = a.win.id;
+    a.select_id(first);
     let root = egui::ViewportId::ROOT;
-    let first = a.window_at(root, root, false).unwrap();
-    let second = names.into_iter().find(|n| *n != first).unwrap();
-    let vp = egui::ViewportId::from_hash_of(("bc_window", a.wins.file, second.as_str()));
-    assert_eq!(a.window_at(root, root, true), Some(a.front_name()));
-    assert_eq!(a.window_at(vp, root, false), Some(second.clone()));
+    let vp = egui::ViewportId::from_hash_of(("bc_window", a.wins.file, second));
+    assert_eq!(a.window_at(root, root, false), Some(first));
+    assert_eq!(a.window_at(root, root, true), Some(first));
+    assert_eq!(a.window_at(vp, root, false), Some(second));
     assert_eq!(
         a.window_at(egui::ViewportId::from_hash_of("x"), root, false),
         None
@@ -576,8 +631,8 @@ fn web_calls_run_in_their_window() {
     crate::webview::put_back((vp, "Trigger 90".into(), String::new()));
     a.web_calls(false);
     h.run_steps(4);
-    assert_eq!(h.state().front_name(), second);
-    assert_eq!(global(&h, "$$mark"), second);
+    assert_eq!(h.state().win.id, second);
+    assert_eq!(global(&h, "$$mark"), name);
 }
 
 /// APP-02 through the file: key `02 18` written by `fmstore::file_options`
@@ -875,7 +930,8 @@ fn a_keystroke_waits_for_a_dialog() {
     assert_eq!(global(&h, "$$x"), "", "the field was not left");
 }
 
-/// OnRecordRevert's script asks: the values stay until Yes.
+/// OnRecordRevert's script asks: the values are back already (SCR-04
+/// §2.4), whatever the answer.
 #[test]
 fn revert_waits_for_a_dialog() {
     let mut app = shop_app();
@@ -883,17 +939,18 @@ fn revert_waits_for_a_dialog() {
     on_layout(&mut app, trigger(event::RECORD_REVERT, 90));
     let mut h = harness_for(app);
     h.run_steps(3);
-    retype(&mut h, 2, "S");
-    h.key_press(egui::Key::Tab);
-    h.run_steps(3);
-    for (answer, size) in [("No", "S"), ("Yes", "M")] {
-        h.state_mut().revert_record();
+    for answer in ["No", "Yes"] {
+        retype(&mut h, 2, "S");
+        h.key_press(egui::Key::Tab);
         h.run_steps(3);
         assert_eq!(invoice(&h, "Size"), "S");
+        h.state_mut().revert_record();
+        h.run_steps(3);
+        assert_eq!(invoice(&h, "Size"), "M");
         choose(&mut h, answer);
-        assert_eq!(invoice(&h, "Size"), size);
+        assert_eq!(invoice(&h, "Size"), "M");
+        assert!(h.state().editing.is_none());
     }
-    assert!(h.state().editing.is_none());
     assert_eq!(global(&h, "$$r"), "2");
 }
 

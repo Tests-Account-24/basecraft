@@ -923,7 +923,7 @@ fn the_current_record_comes_into_sight() {
 
         // A script goes to a record, then to the top.
         h.state_mut().go_to(150);
-        let front = h.state().front_name();
+        let front = h.state().win.id;
         let home = (front, fmstore::scripts::SCROLL_HOME);
         h.state_mut().wins.scroll.push(home);
         h.run_steps(4);

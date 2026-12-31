@@ -1824,9 +1824,9 @@ impl App {
             Some((p.to, t.id, p.record, p.portal))
         });
         self.engine = Some(engine);
-        // New Window: the window left behind keeps its sorts.
+        // New Window: the window left behind keeps its state.
         if window.id != self.win.id {
-            self.leave_sorts();
+            self.leave_front();
         }
         self.view = window.view;
         (self.page, self.pages) = (window.page, window.pages);
@@ -2112,9 +2112,7 @@ impl App {
             webview::put_back((vp, name, parameter));
             return;
         }
-        if window != app.front_name() {
-            app.select_window(&window);
-        }
+        app.select_id(window);
         if let Some(id) = app.engine.as_ref().and_then(|e| e.script_named(&name)) {
             let p = calc::Value::text(parameter);
             app.start_run(move |e, h| e.start(h, id, Some(p)));
@@ -3039,6 +3037,8 @@ impl App {
                 self.mode = Some(Mode::Browse);
                 if then == design::Then::Close {
                     self.close_window();
+                } else if !self.leaves_to_close() {
+                    self.back_to_browse();
                 }
             }
             // APP-01 §2.3: the same layout and record; Preview at page 1.
@@ -3174,7 +3174,7 @@ impl App {
         ctx: &egui::Context,
         of: Option<windows::RowOf>,
     ) -> Option<windows::RowOf> {
-        let id = windows::body_scroll_id(self.wins.file, &self.front_name()).with("row");
+        let id = windows::body_scroll_id(self.wins.file, self.win.id).with("row");
         ctx.data_mut(|d| {
             let last = d.remove_temp(id);
             if let Some(of) = of {
@@ -5053,7 +5053,7 @@ impl script::Host for AppHost<'_> {
         if s.id == script_ui::PRINT && code == engine::PRIVILEGES {
             return vec![script_ui::alert(security_ui::denied(), &["OK"])];
         }
-        script_ui::error_alerts(code)
+        script_ui::step_alerts(s, code)
     }
     fn other_windows(&mut self) -> Vec<(String, String, u64)> {
         self.other_windows.clone()
@@ -7753,7 +7753,7 @@ impl App {
         // A modal dialog or alert open: the keys are its own.
         let modal = ctx.memory(|m| m.top_modal_layer().is_some());
         let keys = keys && !busy && !modal;
-        let window = egui::Id::NULL.with(("bc_window", self.wins.file, self.front_name()));
+        let window = egui::Id::NULL.with(("bc_window", self.wins.file, self.win.id));
         let browse = self.mode() == Mode::Browse;
         let record = self.layout_record().filter(|_| browse);
         container::follow(&ctx, window, record.map(|r| (self.layout, r)));
@@ -7966,11 +7966,11 @@ impl App {
             };
             // Scroll Window (SCR-16 v1.3 §2.5), one step a frame: from the
             // offset, window and content heights of the last frame.
-            let me = self.front_name();
-            let seen = windows::body_scroll_id(self.wins.file, &me);
+            let me = self.win.id;
+            let seen = windows::body_scroll_id(self.wins.file, me);
             let mut area = area;
             let mut to = ctx.data_mut(|d| d.remove_temp::<f32>(seen.with("to")));
-            let step = self.wins.scroll.iter().position(|(n, _)| *n == me);
+            let step = self.wins.scroll.iter().position(|(id, _)| *id == me);
             if let Some(i) = step {
                 let op = self.wins.scroll.remove(i).1;
                 let [o, p, c] = ctx.data(|d| d.get_temp(seen)).unwrap_or([0.0; 3]);
