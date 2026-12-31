@@ -381,12 +381,42 @@ pub fn in_place_saves() -> bool {
 pub fn set(prefs: Prefs) {
     apply(&prefs);
     if let Some(f) = path() {
-        if let Some(dir) = f.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(f, prefs.to_text());
+        write(&f, &prefs);
     }
     PREFS.with(|p| *p.borrow_mut() = Some(prefs));
+}
+
+fn write(file: &std::path::Path, prefs: &Prefs) {
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(file, prefs.to_text());
+}
+
+/// Keeps `key` of [`Prefs::extra`] in the settings file, without the user
+/// asking for it: the file's other settings stay as they are now, since
+/// another BaseCraft may have changed them.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn keep(key: &str, value: &str) {
+    let mut p = get();
+    p.extra.insert(key.into(), value.into());
+    PREFS.set(Some(p));
+    if let Some(f) = path() {
+        keep_in(&f, key, value);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn keep_in(file: &std::path::Path, key: &str, value: &str) {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // Not to be read: not to be replaced.
+        Err(_) => return,
+    };
+    let mut p = Prefs::from_text(&text);
+    p.extra.insert(key.into(), value.into());
+    write(file, &p);
 }
 
 fn apply(p: &Prefs) {
@@ -843,6 +873,42 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What BaseCraft keeps by itself leaves the file's other settings as
+    /// another BaseCraft wrote them, and a file it cannot read.
+    #[test]
+    fn keeping_a_setting_leaves_the_others() {
+        let dir = std::env::temp_dir().join(format!("basecraft-keep-{}", std::process::id()));
+        let file = dir.join("preferences.txt");
+        keep_in(&file, "window", "1");
+        assert_eq!(
+            Prefs::from_text(&std::fs::read_to_string(&file).unwrap()),
+            Prefs {
+                extra: [("window".into(), "1".into())].into(),
+                ..Default::default()
+            }
+        );
+        let other = Prefs {
+            user: "Ada".into(),
+            recent: vec!["Plants.fmp12".into()],
+            extra: [
+                ("later".into(), "yes".into()),
+                ("window".into(), "1".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        std::fs::write(&file, other.to_text()).unwrap();
+        keep_in(&file, "window", "2");
+        let now = Prefs::from_text(&std::fs::read_to_string(&file).unwrap());
+        assert_eq!(now.value("window"), "2");
+        assert_eq!((now.user, now.recent), (other.user, other.recent));
+        assert_eq!(now.extra["later"], "yes");
+        std::fs::write(&file, b"user=\xff\n").unwrap();
+        keep_in(&file, "window", "3");
+        assert_eq!(std::fs::read(&file).unwrap(), b"user=\xff\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn text_round_trip() {
