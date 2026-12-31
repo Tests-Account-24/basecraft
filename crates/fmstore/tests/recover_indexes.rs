@@ -204,7 +204,7 @@ fn a_full_build_lists_every_repetition() {
         mine.map(|((_, key), _)| key).collect()
     };
     let [k7, k8, k9] = [0x81, 0x91, 0xA1].map(|d| vec![0x80, 0x03, d, 0x10]);
-    assert_eq!(keys(&f), [k9.clone()]);
+    assert_eq!(keys(&f), std::slice::from_ref(&k9));
     let (mut f, _) = run(&f, IndexTiming::Now);
     let all = [k7.clone(), k8, k9];
     assert_eq!(keys(&f), all);
