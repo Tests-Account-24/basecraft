@@ -3409,6 +3409,49 @@ fn what_a_hidden_object_holds_does_not_print() {
     assert_eq!(shapes(&out), 0, "a chart's frame");
 }
 
+/// « Hide when printing » on a tab control, a slide control or a group hides
+/// what it holds, however deep.
+#[test]
+fn what_hides_when_printing_prints_nothing_it_holds() {
+    use fmp12::layouts::kind::{SLIDE_CONTROL, SLIDE_PANEL, TAB_CONTROL, TAB_PANEL};
+    let group = fmstore::layouts::OBJ_GROUP;
+    for (kind, panel) in [
+        (TAB_CONTROL, Some(TAB_PANEL)),
+        (SLIDE_CONTROL, Some(SLIDE_PANEL)),
+        (group, None),
+    ] {
+        let mut db = db(&PEOPLE[..1]);
+        let mut holder = obj(1, 0.0, 0.0, None, None);
+        holder.kind = kind;
+        let mut objects = vec![holder];
+        if let Some(kind) = panel {
+            let mut panel = obj(2, 0.0, 0.0, None, None);
+            (panel.kind, panel.parent) = (kind, Some(1));
+            objects.push(panel);
+        }
+        let mut name = obj(3, 0.0, 0.0, Some(NAME), None);
+        name.parent = Some(panel.map_or(1, |_| 2));
+        // A group in it, and beside it a field of its own.
+        let mut inner = obj(4, 0.0, 0.0, None, None);
+        (inner.kind, inner.parent) = (group, name.parent);
+        let mut word = obj(5, 0.0, 130.0, None, Some("deep"));
+        word.parent = Some(4);
+        let city = obj(6, 30.0, 0.0, Some(CITY), None);
+        objects.extend([name, inner, word, city]);
+        body_only(&mut db, 60.0, objects);
+        let shown = |db: &Database| {
+            let mut texts: Vec<_> = (blocks(&print_records(db, &[0]).0).into_iter())
+                .map(|b| b.0)
+                .collect();
+            texts.sort();
+            texts
+        };
+        assert_eq!(shown(&db), ["Ada", "Rome", "deep"], "kind {kind}");
+        db.layouts[0].objects[0].options = HIDE_WHEN_PRINTING;
+        assert_eq!(shown(&db), ["Rome"], "kind {kind}");
+    }
+}
+
 /// A JPEG of no size, or of a number of colours a PDF does not have, is not
 /// put in the PDF.
 #[test]

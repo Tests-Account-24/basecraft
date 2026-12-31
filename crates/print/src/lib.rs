@@ -639,7 +639,8 @@ impl Ctx<'_> {
     }
 
     /// Hidden behind another tab or slide, a panel or popover itself (popovers
-    /// do not print), or drawn by its portal.
+    /// do not print), drawn by its portal, or in a group, tab or slide control
+    /// that hides when printing.
     fn skipped(&self, o: &LayoutObject) -> bool {
         if matches!(o.kind, 12 | 15 | 17) {
             return true;
@@ -647,7 +648,7 @@ impl Ctx<'_> {
         let mut p = o.parent;
         while let Some(id) = p {
             let Some(a) = self.find(id) else { break };
-            if matches!(a.kind, 9 | 15) {
+            if matches!(a.kind, 9 | 15) || a.options & HIDE_WHEN_PRINTING != 0 {
                 return true;
             }
             if matches!(a.kind, 12 | 17) {
