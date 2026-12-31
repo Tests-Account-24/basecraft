@@ -75,6 +75,8 @@ All notable changes to BaseCraft are listed here. The format follows
 - **Close File, Close Window on the last window and Exit Application no longer lose unsaved changes.** Close
   File and Close Window leave the other files open.
 - Closing a window that is behind asks about its unsaved layout changes.
+- The close box of the first window closes only that window while another one is open; it quit BaseCraft.
+  Thank you to [@rhaksw](https://github.com/rhaksw) for checking FileMaker (#57).
 - Quitting or closing a file runs OnWindowClose for each window, then OnLastWindowClose. False keeps the file
   open.
 - Two windows with the same name no longer mix their state, and New Window keeps the find request and tab

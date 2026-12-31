@@ -373,7 +373,7 @@ extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: &AnyObject) -> R
     };
     // In front, for what it may ask.
     ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
-    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+    crate::windows::ask_quit(&ctx);
     Reply::TerminateCancel
 }
 

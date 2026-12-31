@@ -83,6 +83,46 @@ fn sent(h: &mut H, vp: ViewportId) -> Vec<ViewportCommand> {
     all
 }
 
+/// The close box of the application's first OS window.
+fn close_box(h: &mut H) {
+    let root = h.input_mut().viewports.entry(ViewportId::ROOT);
+    let events = &mut root.or_default().events;
+    events.push(egui::ViewportEvent::Close);
+}
+
+/// FileMaker Pro 26.0.1: the close box of the first window closes that
+/// window only while another one, or another file, is open. The last one's
+/// quits, and so does File › Exit at any time.
+#[test]
+fn the_first_close_box_closes_one_window() {
+    let quits = |h: &mut H| {
+        let all = sent(h, ViewportId::ROOT);
+        all.contains(&ViewportCommand::Close) || !all.contains(&ViewportCommand::CancelClose)
+    };
+    let mut app = shop_app();
+    let first = app.win.id;
+    app.new_window();
+    app.others.push(shop_app());
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    close_box(&mut h);
+    assert!(!quits(&mut h));
+    assert_eq!(h.state().window_ids().len(), 1);
+    assert!(h.state().by_id(first).is_none());
+    assert_eq!(h.state().others.len(), 1);
+    h.state_mut().dirty = false;
+    close_box(&mut h);
+    assert!(!quits(&mut h));
+    assert!(h.state().doc.is_some() && h.state().others.is_empty());
+    h.state_mut().new_window();
+    super::ask_quit(&h.ctx);
+    close_box(&mut h);
+    assert!(quits(&mut h), "Exit");
+    h.state_mut().close_front();
+    close_box(&mut h);
+    assert!(quits(&mut h), "the last window");
+}
+
 /// Close File, Close Window on the last window and Exit Application write
 /// the changes; a file that has no place yet is asked about, not dropped.
 #[test]
@@ -904,8 +944,7 @@ fn left_at(path: &std::path::Path) -> f64 {
 /// question about the layout comes; Cancel keeps all, Save writes it.
 #[test]
 fn the_close_box_of_a_window_behind_asks_about_its_layout() {
-    // As an OS window of its own, and as the application's first one,
-    // whose close box quits.
+    // As an OS window of its own, and as the application's first one.
     for first_os_window in [false, true] {
         let (mut app, path) = on_disk(&format!("behind{first_os_window}"));
         let was = left_at(&path);
@@ -926,7 +965,7 @@ fn the_close_box_of_a_window_behind_asks_about_its_layout() {
         assert_ne!(h.state().win.id, first, "behind");
         for answer in ["Cancel", "Save"] {
             if first_os_window {
-                assert!(!h.state_mut().quit());
+                close_box(&mut h);
             } else {
                 h.state_mut().wins.close = Some(first);
             }
@@ -946,11 +985,9 @@ fn the_close_box_of_a_window_behind_asks_about_its_layout() {
             }
         }
         assert_eq!(left_at(&path), was + 5.0);
-        if !first_os_window {
-            assert_eq!(h.state().window_ids().len(), 1);
-            assert_ne!(h.state().win.id, first);
-            assert_eq!(h.state().mode(), Mode::Layout, "the other one stays");
-        }
+        assert_eq!(h.state().window_ids().len(), 1);
+        assert_ne!(h.state().win.id, first);
+        assert_eq!(h.state().mode(), Mode::Layout, "the other one stays");
         drop(h);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
