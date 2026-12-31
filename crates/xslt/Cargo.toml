@@ -1,0 +1,16 @@
+[package]
+name = "xslt"
+version = "0.1.5"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "XSL style sheets for Import Records › XML: the one use of xrust, in a crate of its own because its generic code takes minutes to compile"
+
+# xrust, a pure-Rust XPath / XSLT processor (Apache-2.0). Not in the web
+# build: its stacker / psm dependency compiles C and assembly, which needs a
+# wasm C toolchain.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+xrust = "2.4.1"
+
+[lints]
+workspace = true
