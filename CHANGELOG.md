@@ -43,6 +43,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - On a Mac, scripts can save to the Documents folder: a full path may start with the disk's name. Thank you to [@rhaksw](https://github.com/rhaksw) (#106).
 - On a Mac, Insert > Picture in Layout mode starts in the folder used last. Thank you to [@rhaksw](https://github.com/rhaksw) (#107).
 - On a Mac, menus and dialogs use Helvetica Neue, easier to read. Thank you to [@rhaksw](https://github.com/rhaksw) (#108).
+- Keystroke triggers: the up arrow gives code 29 and the right arrow 30, as in FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#113).
 
 ## [0.1.5] - 2026-12-31
 
