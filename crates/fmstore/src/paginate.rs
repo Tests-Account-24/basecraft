@@ -17,11 +17,13 @@
 //! place, even an empty one).
 //!
 //! Part options (field 2, v1.3 §2.6):
-//! - « Saut de page avant chaque occurrence » (sub-summaries): a new page
-//!   for each occurrence but the first;
+//! - « Saut de page avant chaque occurrence »: a new page for each
+//!   occurrence of the part, whatever its kind, unless nothing but the
+//!   header is on the page yet;
 //! - « Saut de page après *n* occurrence(s) »: after every *n*-th
 //!   occurrence of the part, counted through the whole report, the next
-//!   part starts a new page;
+//!   part starts a new page. The trailing grand summary doesn't: it stays
+//!   on the last page. A part with both options breaks before only;
 //! - « N° de page initial après chaque occurrence »: the page after a page
 //!   holding an occurrence of the part is printed as page 1
 //!   ([`Page::printed`]);
@@ -333,8 +335,11 @@ struct Pages<'a> {
     pages: Vec<Page>,
     /// Occurrences placed, by part index.
     count: Vec<u64>,
-    /// « Saut de page après *n* »: the next part starts a page.
+    /// « Saut de page après *n* »: the next part starts a page, except the
+    /// trailing grand summary.
     pending: bool,
+    /// The page is full: the rest of its last part was discarded (PR09).
+    full: bool,
     /// Pages started inside a part ([`MAX_ALL_CUTS`]).
     cuts: usize,
     /// Pages holding a part that restarts the numbering.
@@ -432,7 +437,8 @@ impl Pages<'_> {
     /// Places a body, part `i`, in the next cell of the columns.
     fn place_in_columns(&mut self, placed: Placed, i: usize) {
         let h = self.height(&placed, i);
-        if std::mem::take(&mut self.pending) && !self.alone() {
+        let after = std::mem::take(&mut self.pending);
+        if (std::mem::take(&mut self.full) || after) && !self.alone() {
             self.new_page();
         }
         let cells = loop {
@@ -456,7 +462,7 @@ impl Pages<'_> {
             }
             if self.alone() && !self.title_page() {
                 // 🔸 Too tall for any page: cut across pages, in one column.
-                return self.place(placed, i, false);
+                return self.place(placed, i);
             }
             self.new_page();
         };
@@ -490,8 +496,9 @@ impl Pages<'_> {
     fn occurred(&mut self, i: usize) {
         let p = &self.parts[i];
         self.count[i] += 1;
-        if p.break_after()
-            .is_some_and(|n| self.count[i].is_multiple_of(n))
+        if !p.page_break_before()
+            && p.break_after()
+                .is_some_and(|n| self.count[i].is_multiple_of(n))
         {
             self.pending = true;
         }
@@ -502,13 +509,22 @@ impl Pages<'_> {
         }
     }
 
-    /// Places an occurrence of part `i`; `brk` starts a new page unless
-    /// this one is empty. A part allowed to break is cut at the limit
-    /// (v1.4 §2.7), raised to the top of a line crossing it (v1.7).
-    fn place(&mut self, placed: Placed, i: usize, brk: bool) {
+    /// Whether part `i` is to start a new page: it breaks before each of its
+    /// occurrences, a part broke after its own, or the page is full.
+    fn breaks(&mut self, i: usize) -> bool {
+        let after = std::mem::take(&mut self.pending);
+        let full = std::mem::take(&mut self.full);
+        after || full || self.parts[i].page_break_before()
+    }
+
+    /// Places an occurrence of part `i`, on a new page if it is to start one
+    /// ([`Self::breaks`]) and this one isn't empty. A part allowed to break is
+    /// cut at the limit (v1.4 §2.7), raised to the top of a line crossing it
+    /// (v1.7).
+    fn place(&mut self, placed: Placed, i: usize) {
         let p = &self.parts[i];
         let tall = self.height(&placed, i);
-        let mut brk = brk || std::mem::take(&mut self.pending);
+        let mut brk = self.breaks(i);
         let mut from = 0.0;
         let mut lines = None;
         for turn in 0.. {
@@ -562,7 +578,7 @@ impl Pages<'_> {
             if p.discards_remainder() {
                 // PR09: the page is full, even where the cut was raised
                 // above its limit.
-                self.pending = true;
+                self.full = true;
                 break;
             }
             self.new_page();
@@ -668,6 +684,7 @@ pub fn paginate_slid<T: Table + ?Sized>(
         pages: Vec::new(),
         count: vec![0; parts.len()],
         pending: false,
+        full: false,
         cuts: 0,
         restart: Vec::new(),
         cells: None,
@@ -676,7 +693,7 @@ pub fn paginate_slid<T: Table + ?Sized>(
     };
     pages.new_page();
     if let Some(i) = pages.part(&PartKind::LeadingGrandSummary) {
-        pages.place(Placed::LeadingGrandSummary, i, false);
+        pages.place(Placed::LeadingGrandSummary, i);
     }
     // The sub-summaries on one side of record `i`.
     let place_subs = |i: usize, r: RecordId, leading: bool, pages: &mut Pages| {
@@ -689,14 +706,13 @@ pub fn paginate_slid<T: Table + ?Sized>(
         };
         for s in order {
             let at = |g: &Range<usize>| if leading { g.start } else { g.end - 1 };
-            if let Ok(n) = s.groups.binary_search_by_key(&i, at) {
+            if s.groups.binary_search_by_key(&i, at).is_ok() {
                 let placed = Placed::SubSummary {
                     field: s.field.to_string(),
                     record: r,
                     leading,
                 };
-                let brk = parts[s.part].page_break_before() && n > 0;
-                pages.place(placed, s.part, brk);
+                pages.place(placed, s.part);
             }
         }
     };
@@ -707,13 +723,14 @@ pub fn paginate_slid<T: Table + ?Sized>(
             if setup.columns > 1 {
                 pages.place_in_columns(Placed::Body(r), b);
             } else {
-                pages.place(Placed::Body(r), b, false);
+                pages.place(Placed::Body(r), b);
             }
         }
         place_subs(i, r, false, &mut pages);
     }
     if let Some(i) = pages.part(&PartKind::GrandSummary) {
-        pages.place(Placed::GrandSummary, i, false);
+        pages.pending = false;
+        pages.place(Placed::GrandSummary, i);
     }
     pages.finish()
 }
