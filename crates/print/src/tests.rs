@@ -1,5 +1,5 @@
 use super::*;
-use fmp12::layouts::{Bounds, Part};
+use fmp12::layouts::{Bounds, HIDE_WHEN_PRINTING, Part, SLIDE_LEFT, SLIDE_UP};
 use fmp12::schema::{Summary, SummaryOp};
 
 const T: u32 = 130;
@@ -1364,15 +1364,12 @@ fn prn01_breaks_titles_hiding_sliding() {
     l.objects[3].options = fmp12::layouts::SLIDE_LEFT;
     l.objects[4].options = fmp12::layouts::SLIDE_LEFT;
     l.objects[5].options = fmp12::layouts::HIDE_WHEN_PRINTING;
-    let l = &db.layouts[0];
-    let body = l
-        .objects
-        .iter()
-        .filter(|o| (60.0..80.0).contains(&o.bounds.top));
-    let at = printed(l, body, |_| Some(30.0));
-    // Name shrinks to 30; Amount keeps its 80-point gap after it.
-    assert_eq!((at[&4].left, at[&4].right), (0.0, 30.0));
-    assert_eq!(at[&5].left, 110.0);
+    // Name shrinks; Amount keeps its 80-point gap after it.
+    let (out, _) = print_records(&db, &[0]);
+    let b = blocks(&out);
+    let left = |s: &str| b.iter().find(|b| b.0 == s).unwrap().1.left;
+    let wide = line_width(&out, "Ada").round() + 1.0 + 14.0;
+    assert_eq!(left("10") - left("Ada"), wide + 80.0);
     let (bytes, _) = pdf(&db, &Charts::new(), 1, &[0], &[], &Paper::letter(), None).unwrap();
     assert!(has(&bytes, "(Ada) Tj"));
     assert!(!has(&bytes, "(Grand) Tj"));
@@ -3320,7 +3317,7 @@ fn a_web_viewer_does_not_print_its_address() {
 }
 
 /// Sliding up, with « Also resize enclosing part ».
-const UP: u64 = fmp12::layouts::SLIDE_UP | fmp12::layouts::RESIZE_PART;
+const UP: u64 = SLIDE_UP | fmp12::layouts::RESIZE_PART;
 
 /// [`obj`] that slides up, its part with it, its text at its top.
 fn slider(id: u64, top: f64, f: Option<u32>, text: Option<&str>) -> LayoutObject {
@@ -3384,35 +3381,57 @@ fn height_slid(db: &mut Database, mut objects: Vec<LayoutObject>) -> f64 {
     height
 }
 
-/// docs/SLIDING.md, "What shrinks": how tall an object of 60 points prints
-/// once it slides up, one of BaseCraft's lines being 15 points high.
-#[test]
-fn what_slides_up_is_as_tall_as_its_content() {
-    use fmp12::theme::{INNER_BORDER, NORMAL, SELF, Value, prop, with_local_prop};
-    use fmp12::theme::{Length, Rgba, Unit};
-    let filled = |lines: &str| {
-        let mut db = themed(&[(lines, "Rome", "")]);
-        db.value_lists.push(fmp12::valuelists::ValueList {
-            id: 1,
-            name: "sizes".into(),
-            source: fmp12::valuelists::Source::Custom("small\rlarge".into()),
-            raw: Vec::new(),
-        });
-        db
-    };
-    let tall = |f: Option<u32>, text: Option<&str>| {
-        let mut o = slider(1, 4.0, f, text);
-        o.bounds.bottom = 64.0;
-        o
-    };
-    let style = |o: &mut LayoutObject, element, p, v: Value| {
-        o.style_raw = with_local_prop(&o.style_raw, element, NORMAL, p, Some(&v));
-    };
+/// One record whose name is `lines`, and value list 1.
+fn filled(lines: &str) -> Database {
+    let mut db = themed(&[(lines, "Rome", "")]);
+    db.value_lists.push(fmp12::valuelists::ValueList {
+        id: 1,
+        name: "sizes".into(),
+        source: fmp12::valuelists::Source::Custom("small\rlarge".into()),
+        raw: Vec::new(),
+    });
+    db
+}
+
+/// Gives `o` the style property `p` of its own.
+fn style(o: &mut LayoutObject, element: u32, p: u32, v: fmp12::theme::Value) {
+    use fmp12::theme::{NORMAL, with_local_prop};
+    o.style_raw = with_local_prop(&o.style_raw, element, NORMAL, p, Some(&v));
+}
+
+/// `o` with a padding of 8 points and a border of 3 on every side.
+fn framed(mut o: LayoutObject) -> LayoutObject {
+    use fmp12::theme::{INNER_BORDER, Length, Rgba, SELF, Unit, Value, prop};
     let pt = |value| {
         Value::Length(Length {
             value,
             unit: Unit::Pt,
         })
+    };
+    let black = Rgba {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    };
+    for side in 0..4 {
+        style(&mut o, INNER_BORDER, prop::PADDING + side, pt(8.0));
+        style(&mut o, SELF, prop::BORDER_WIDTH + side, pt(3.0));
+        style(&mut o, SELF, prop::BORDER_STYLE + side, Value::Enum(5));
+        style(&mut o, SELF, prop::BORDER_COLOR + side, Value::Color(black));
+    }
+    o
+}
+
+/// docs/SLIDING.md, "What shrinks": how tall an object of 60 points prints
+/// once it slides up, one of BaseCraft's lines being 15 points high.
+#[test]
+fn what_slides_up_is_as_tall_as_its_content() {
+    use fmp12::theme::{SELF, Value, prop};
+    let tall = |f: Option<u32>, text: Option<&str>| {
+        let mut o = slider(1, 4.0, f, text);
+        o.bounds.bottom = 64.0;
+        o
     };
     let height = |lines: &str, o: LayoutObject| height_slid(&mut filled(lines), vec![o]);
 
@@ -3429,24 +3448,7 @@ fn what_slides_up_is_as_tall_as_its_content() {
         (list.display, list.value_list) = (1, Some(1));
         assert_eq!(height(lines, list), high, "a list with {lines:?}");
     }
-    let mut framed = box_();
-    for side in 0..4 {
-        style(&mut framed, INNER_BORDER, prop::PADDING + side, pt(8.0));
-        style(&mut framed, SELF, prop::BORDER_WIDTH + side, pt(3.0));
-        style(&mut framed, SELF, prop::BORDER_STYLE + side, Value::Enum(5));
-        let black = Rgba {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: 1.0,
-        };
-        style(
-            &mut framed,
-            SELF,
-            prop::BORDER_COLOR + side,
-            Value::Color(black),
-        );
-    }
+    let framed = framed(box_());
     assert_eq!(height("1", framed.clone()), 15.0 + 16.0 + 6.0);
     assert_eq!(height("", framed), 0.0, "with its border");
     // Turned a quarter: its longest line, however many they are.
@@ -3505,6 +3507,209 @@ fn what_slides_up_is_as_tall_as_its_content() {
     let mut db = filled("1");
     assert_eq!(height_slid(&mut db, vec![hidden]), 0.0);
     assert_eq!(blocks(&print_records(&db, &[0]).0).len(), 1, "\"after\"");
+}
+
+/// How wide the printed line `text` is.
+fn line_width(out: &Out, text: &str) -> f64 {
+    let shapes = out.pages[0].groups.iter().flat_map(|g| &g.shapes);
+    let lines = shapes.filter_map(|s| match s {
+        Shape::Block(b) => Some(&b.runs),
+        _ => None,
+    });
+    let line = lines.into_iter().find(|runs| {
+        let line: String = runs.iter().map(|r| r.text.as_str()).collect();
+        line.trim_end() == text
+    });
+    let run = &line.expect(text)[0];
+    let tt = fp::TrueType::parse(&out.fonts[run.font].data).unwrap();
+    text.chars().map(|c| fp::run_advance(&tt, run, c)).sum()
+}
+
+/// Where "after", 120 points from the left in the layout, begins on paper
+/// after `objects`, and the page.
+fn after_slid(db: &mut Database, mut objects: Vec<LayoutObject>) -> (f64, Out) {
+    let mut after = slider(90, 0.0, None, Some("after"));
+    after.options = SLIDE_LEFT;
+    (after.bounds.left, after.bounds.right) = (120.0, 180.0);
+    objects.push(after);
+    body_only(db, 100.0, objects);
+    let (out, _) = print_records(db, &[0]);
+    let b = blocks(&out);
+    // (Its text begins 1 point inside it.)
+    let left = b.iter().find(|b| b.0 == "after").unwrap().1.left;
+    (left - 36.0 - 1.0, out)
+}
+
+/// An object that slides left, from 10 to 110 points and 60 high.
+fn left_slider(f: Option<u32>, text: Option<&str>) -> LayoutObject {
+    let mut o = slider(1, 0.0, f, text);
+    o.options = SLIDE_LEFT;
+    (o.bounds.left, o.bounds.right, o.bounds.bottom) = (10.0, 110.0, 60.0);
+    o
+}
+
+/// docs/SLIDING.md, "Sliding left": how wide an object of 100 points prints
+/// once it slides left, by the place of what follows it.
+#[test]
+fn what_slides_left_is_as_wide_as_its_lines() {
+    use fmp12::theme::{SELF, Value, prop};
+    // The object is `line` and `more` points wide; the distance stays.
+    let as_wide = |db: &mut Database, o: LayoutObject, line: &str, more: f64| {
+        let (after, out) = after_slid(db, vec![o]);
+        let width = line_width(&out, line).round() + 1.0 + more;
+        assert_eq!(after, 10.0 + width + 10.0, "{line:?}");
+    };
+    let after = |lines: &str, o: LayoutObject| after_slid(&mut filled(lines), vec![o]).0;
+    let field = || left_slider(Some(NAME), None);
+
+    // A field: its widest line, its padding (6 on each side) and a point on
+    // each side. Without a value it takes no space, nor does the distance.
+    let mut list = field();
+    (list.display, list.value_list) = (1, Some(1));
+    for o in [field(), list] {
+        as_wide(&mut filled("one"), o.clone(), "one", 14.0);
+        let mut db = filled("one\rseven   \rtwo");
+        as_wide(&mut db, o.clone(), "seven", 14.0);
+        assert_eq!(after("", o), 10.0);
+    }
+    as_wide(&mut filled("one"), framed(field()), "one", 22.0);
+    assert_eq!(after("", framed(field())), 10.0);
+    // Its lines break as in the layout.
+    let long = "seven seven seven seven seven";
+    let lines = |options| {
+        let mut o = field();
+        o.options = options;
+        let (_, out) = after_slid(&mut filled(long), vec![o]);
+        let lines = blocks(&out).into_iter().map(|b| b.0);
+        lines.filter(|b| b != "after").collect::<Vec<_>>()
+    };
+    assert!(lines(0).len() > 1);
+    assert_eq!(lines(SLIDE_LEFT), lines(0));
+    // Turned a quarter: as wide as its lines are high.
+    let mut turned = field();
+    turned.style_raw = fmstore::themes::with_rotation(&turned.style_raw, 900);
+    assert_eq!(after("one", turned.clone()), 10.0 + 22.0 + 10.0);
+    assert_eq!(after("one\rtwo", turned), 10.0 + 37.0 + 10.0);
+
+    // Neither one aligned otherwise, even empty, nor a set, a container or a
+    // text without merge fields.
+    for align in [2, 3, 4] {
+        let mut o = field();
+        style(&mut o, SELF, prop::TEXT_ALIGN, Value::Enum(align));
+        assert_eq!((after("", o.clone()), after("one", o)), (120.0, 120.0));
+    }
+    let mut set = field();
+    (set.display, set.value_list) = (3, Some(1));
+    assert_eq!(after("", set), 120.0);
+    let mut db = filled("");
+    hold(&mut db, 0, file("a.txt", Vec::new()));
+    db.tables[0].records[0].values.remove(&PHOTO);
+    let photo = left_slider(Some(PHOTO), None);
+    assert_eq!(after_slid(&mut db, vec![photo]).0, 120.0);
+    assert_eq!(after("", left_slider(None, Some("plain"))), 120.0);
+
+    // A text's merge fields: its lines, and a point on each side. With none
+    // filled it keeps these and one more, and the distance stays.
+    let text = |text| left_slider(None, Some(text));
+    as_wide(&mut filled("one"), text("Dear <<Name>>,"), "Dear one,", 2.0);
+    assert_eq!(after("", text("<<Name>>")), 10.0 + 3.0 + 10.0);
+    // One line longer than the text is wide: it never gets wider.
+    assert_eq!(after(long, text("<<Name>>")), 120.0);
+
+    // Repetitions: the widest of them.
+    let mut db = filled("1");
+    repeating(&mut db, NAME, 3);
+    db.set_values(T, 0, &[(engine::rep_key(NAME, 3), "seven".into())]);
+    let mut reps = field();
+    reps.repetitions = 3;
+    as_wide(&mut db, reps, "seven", 14.0);
+
+    // A portal, here with one row: as wide as it is, but nothing when no
+    // row is left to show.
+    for (first, at) in [(1, 120.0), (2, 10.0)] {
+        let mut portal = left_slider(None, None);
+        (portal.kind, portal.portal) = (9, Some((T as u64, 3, first)));
+        let mut row = obj(2, 0.0, 0.0, Some(CITY), None);
+        row.parent = Some(1);
+        let objects = vec![portal, row];
+        assert_eq!(after_slid(&mut filled(""), objects).0, at, "from {first}");
+    }
+
+    // Both ways at once: each as if there were no other. One that slides
+    // only left holds what is below it, even empty.
+    let mut both = field();
+    (both.bounds.top, both.bounds.bottom) = (4.0, 64.0);
+    assert_eq!(height_slid(&mut filled(""), vec![both.clone()]), 60.0);
+    both.options |= UP;
+    as_wide(&mut filled("one"), both.clone(), "one", 14.0);
+    assert_eq!(height_slid(&mut filled("one"), vec![both]), 22.0);
+}
+
+/// docs/SLIDING.md, "What is in the way", sliding left: a hidden object is
+/// not, or it is as an empty one when it slides; a group's members are each
+/// for themselves, and a tab control moves with what it holds.
+#[test]
+fn what_is_in_the_way_of_sliding_left() {
+    let mut db = filled("");
+    let field = |options| {
+        let mut o = left_slider(Some(CITY), None);
+        o.options = options;
+        o
+    };
+    assert_eq!(after_slid(&mut db, vec![field(0)]).0, 120.0);
+    // With nothing beside it, "after" stays.
+    assert_eq!(
+        after_slid(&mut db, vec![field(HIDE_WHEN_PRINTING)]).0,
+        120.0
+    );
+    let hidden = field(HIDE_WHEN_PRINTING | SLIDE_LEFT);
+    let (after, out) = after_slid(&mut db, vec![hidden]);
+    assert_eq!((after, blocks(&out).len()), (10.0, 1));
+
+    let group = |own, member| {
+        let mut g = left_slider(None, None);
+        (g.kind, g.options) = (fmstore::layouts::OBJ_GROUP, own);
+        let mut name = obj(2, 0.0, 0.0, Some(NAME), None);
+        (name.parent, name.options, name.bounds.right) = (Some(1), member, 100.0);
+        vec![g, name]
+    };
+    assert_eq!(after_slid(&mut db, group(SLIDE_LEFT, 0)).0, 120.0);
+    assert_eq!(after_slid(&mut db, group(0, SLIDE_LEFT)).0, 10.0);
+
+    // The control after an empty field takes its place.
+    let mut tabs = obj(2, 0.0, 120.0, None, None);
+    (tabs.kind, tabs.options) = (fmp12::layouts::kind::TAB_CONTROL, SLIDE_LEFT);
+    let mut panel = obj(3, 0.0, 0.0, None, None);
+    (panel.kind, panel.parent) = (fmp12::layouts::kind::TAB_PANEL, Some(2));
+    let mut inside = obj(4, 0.0, 40.0, Some(CITY), None);
+    (inside.parent, inside.options) = (Some(3), SLIDE_LEFT);
+    let name = left_slider(Some(NAME), None);
+    let rome = |out: &Out| {
+        let b = blocks(out);
+        b.iter().find(|b| b.0 == "Rome").unwrap().1.left
+    };
+    let (_, out) = after_slid(&mut db, vec![name, tabs, panel, inside]);
+    let slid = rome(&out);
+    db.layouts[0].objects.iter_mut().for_each(|o| o.options = 0);
+    let still = rome(&print_records(&db, &[0]).0);
+    assert_eq!(still - slid, 110.0, "as far as its control");
+}
+
+/// 🔸 A blank record, to be filled in by hand, keeps its places.
+#[test]
+fn nothing_slides_on_a_blank_record() {
+    let (mut db, r) = filled("").with_blank_record(T).unwrap();
+    let mut field = left_slider(Some(NAME), None);
+    field.options |= UP;
+    let mut after = left_slider(None, Some("after"));
+    (after.id, after.bounds.left) = (2, 120.0);
+    body_only(&mut db, 100.0, vec![field, after]);
+    let o = PrintOptions {
+        blank: true,
+        ..Default::default()
+    };
+    let (out, _, _) = drawn(&db, &Charts::new(), 1, &[r], &[], &Paper::letter(), &o).unwrap();
+    assert_eq!(blocks(&out)[0].1.left, 36.0 + 120.0 + 1.0);
 }
 
 /// docs/SLIDING.md, "What is in the way": a hidden object is not, a group's

@@ -25,8 +25,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use engine::{Database, Order};
-use fmp12::layouts::{Layout, LayoutObject, part};
-use fmp12::schema::FieldKind;
+use fmp12::layouts::{HIDE_WHEN_PRINTING, Layout, LayoutObject, SLIDE_UP, part};
+use fmp12::schema::{DataType, FieldKind};
 use fmp12::theme::ObjectStyle;
 
 use fmstore::layouts::Bounds as PdfBounds;
@@ -414,7 +414,9 @@ fn paginate_as(
         })
     };
     // The objects of each part that slide up make it shorter.
-    let sliding: Vec<Vec<usize>> = (0..parts.len()).map(|i| slide::objects(&ctx, i)).collect();
+    let sliding: Vec<Vec<usize>> = (0..parts.len())
+        .map(|i| slide::objects(&ctx, i, SLIDE_UP))
+        .collect();
     let heights = |placed: &Placed| {
         let (part, record, group) = locate(placed, &[])?;
         let here = sliding.get(part).filter(|s| !s.is_empty())?;
@@ -476,58 +478,6 @@ fn paginate_as(
             }
         })
         .collect()
-}
-
-/// Where `objects`, those of one placed part, print (PRN-01 §2.5, through
-/// `fmstore::paginate::print_objects`), by id, in layout coordinates: one
-/// hidden when printing is left out; one that slides left shrinks to
-/// `width` ([`slid_width`]) and moves with its left neighbour.
-fn printed<'a>(
-    layout: &Layout,
-    objects: impl IntoIterator<Item = &'a LayoutObject>,
-    width: impl Fn(&LayoutObject) -> Option<f64>,
-) -> std::collections::HashMap<u64, fmp12::layouts::Bounds> {
-    let objs: Vec<(&LayoutObject, fmstore::layouts::Object)> = objects
-        .into_iter()
-        .map(|o| {
-            let b = layout.absolute(o);
-            let bounds = PdfBounds {
-                top: b.top,
-                left: b.left,
-                bottom: b.bottom,
-                right: b.right,
-            };
-            let mut c = fmstore::layouts::Object::new(o.kind, o.id as u32, bounds);
-            c.flags = o.options;
-            (o, c)
-        })
-        .collect();
-    let of = |c: &fmstore::layouts::Object| objs.iter().find(|x| x.1.id == c.id).map(|x| x.0);
-    // ponytail: `Measure` sees only the text, so the width of the object
-    // being slid is kept here between the two calls `print_objects` makes
-    // for it.
-    let current = Cell::new(0.0);
-    let measure = |_: &str| current.get();
-    fmstore::paginate::print_objects(
-        objs.iter().map(|x| &x.1),
-        |c| {
-            current.set(width(of(c)?)?);
-            Some(String::new())
-        },
-        &measure,
-    )
-    .into_iter()
-    .map(|d| {
-        let b = d.bounds;
-        let b = fmp12::layouts::Bounds {
-            top: b.top,
-            left: b.left,
-            bottom: b.bottom,
-            right: b.right,
-        };
-        (u64::from(d.id), b)
-    })
-    .collect()
 }
 
 /// Whether the account may not see field object `field`'s value for
@@ -620,6 +570,15 @@ impl Ctx<'_> {
             lk.fx.shadows = [None; 2];
         }
         lk
+    }
+
+    /// Whether `o` shows a container field, with something in it or not.
+    fn holds_files(&self, o: &LayoutObject) -> bool {
+        o.field.is_some_and(|(to, f, _)| {
+            let table = self.db.table_of((to & 0xFFF) as u32);
+            let field = table.and_then(|t| t.field(f as u32));
+            field.is_some_and(|f| f.data_type == DataType::Container)
+        })
     }
 
     /// LAY-02 §2.3: the repetitions object `o` shows, from 8.2.3's, as many
@@ -1109,9 +1068,26 @@ pub struct Out {
     /// What the value lists that depend on no record show for the values
     /// stored ([`Database::value_list_labels`]).
     labels: std::collections::HashMap<u32, Option<BTreeMap<String, String>>>,
-    /// While [`Out::lines_height`] asks: how tall the lines are together,
-    /// which are then not drawn.
-    tall: Option<f64>,
+    /// While [`Out::lines_of`] asks: the lines, which are then not drawn.
+    asked: Option<Lines>,
+}
+
+/// The lines of one text together.
+#[derive(Clone, Copy)]
+struct Lines {
+    /// How wide the longest is, without the spaces at its end.
+    width: f64,
+    height: f64,
+    /// Whether all of them start at the left.
+    left: bool,
+}
+
+impl Lines {
+    const NONE: Lines = Lines {
+        width: 0.0,
+        height: 0.0,
+        left: true,
+    };
 }
 
 /// Where text is broken into lines besides `\r` / `\n`.
@@ -1376,8 +1352,12 @@ impl Out {
         let pitch = fp::LEADING * f64::from(lk.spacing);
         let heights: Vec<f64> = lines.iter().map(|l| l.2 * pitch).collect();
         let block: f64 = heights.iter().sum();
-        if let Some(tall) = &mut self.tall {
-            *tall = block;
+        if self.asked.is_some() {
+            self.asked = Some(Lines {
+                width: self.widest(&lines),
+                height: block,
+                left: lines.iter().all(|l| matches!(l.1, Align::Left)),
+            });
             return;
         }
         // PRN-02 v1.8 §2.1a (F31–F34): every alignment places one line in
@@ -1438,11 +1418,33 @@ impl Out {
         }
     }
 
-    /// How tall the lines of the one text that `draw` draws are together.
-    fn lines_height(&mut self, draw: impl FnOnce(&mut Self)) -> f64 {
-        self.tall = Some(0.0);
+    /// The lines of the one text that `draw` draws.
+    fn lines_of(&mut self, draw: impl FnOnce(&mut Self)) -> Lines {
+        self.asked = Some(Lines::NONE);
         draw(self);
-        self.tall.take().unwrap_or_default()
+        self.asked.take().unwrap_or(Lines::NONE)
+    }
+
+    /// How wide the longest of `lines` is, without the spaces at its end.
+    fn widest(&self, lines: &[(Vec<Run>, Align, f64)]) -> f64 {
+        let fonts = self.fonts.iter().map(|f| fp::TrueType::parse(&f.data));
+        let fonts: Vec<Option<fp::TrueType>> = fonts.collect();
+        let width = |runs: &[Run]| {
+            let (mut end, mut last) = (0.0, 0.0);
+            for r in runs {
+                let Some(tt) = fonts.get(r.font).and_then(Option::as_ref) else {
+                    continue;
+                };
+                for c in r.text.chars().filter(|c| !c.is_control()) {
+                    end += fp::run_advance(tt, r, c);
+                    if c != ' ' {
+                        last = end;
+                    }
+                }
+            }
+            last
+        };
+        lines.iter().map(|l| width(&l.0)).fold(0.0, f64::max)
     }
 
     /// The ascent and descent (points) of a line of runs: the largest of
@@ -2431,33 +2433,18 @@ fn draw_band(
         let b = layout.absolute(o);
         band.meets(p, b.top, b.bottom) && !ctx.skipped(o)
     };
-    let widths: std::collections::HashMap<u64, f64> = (layout.objects.iter().zip(looks))
-        .filter(|(o, _)| o.options & fmp12::layouts::SLIDE_LEFT != 0 && here(o))
-        .filter_map(|(o, lk)| Some((o.id, slid_width(out, ctx, o, lk, band.record, group, body)?)))
-        .collect();
-    // (Beside each other: as in the layout, before any slid up.)
-    let beside = (whole.objects.iter().zip(&layout.objects)).filter(|(_, o)| here(o));
-    let at = printed(whole, beside.map(|(o, _)| o), |o| {
-        widths.get(&o.id).copied()
-    });
     // Objects are stored front to back: paint them in reverse.
     for (o, lk) in layout.objects.iter().zip(looks).rev() {
-        let Some(ab) = at.get(&o.id) else {
-            continue;
-        };
         // With its chart or rows.
-        if objects::hidden_within(db, &layout.objects, o, ctx.at(band.record))
+        if !here(o)
+            || o.options & HIDE_WHEN_PRINTING != 0
+            || objects::hidden_within(db, &layout.objects, o, ctx.at(band.record))
             || ctx.slid.is_some_and(|s| s.gone.contains(&o.id))
         {
             continue;
         }
-        let own = layout.absolute(o);
-        let r = (
-            ml + ab.left,
-            own.top + dy,
-            ab.right - ab.left,
-            own.bottom - own.top,
-        );
+        let b = layout.absolute(o);
+        let r = (ml + b.left, b.top + dy, b.right - b.left, b.bottom - b.top);
         let ours = charts.and_then(|m| m.get(&(layout.id, o.id)));
         if let Some(c) = ours.or(o.chart.as_deref()) {
             // PRN-01 v1.7 (PR16): at its place and scale, cut by the
@@ -2593,10 +2580,7 @@ fn draw(
     group: &[usize],
     body: bool,
 ) {
-    // One slid left is as narrow as its value on one line (PRN-01 §2.5).
-    let own = &o.bounds;
-    let slid = r.2 + r.3 + 1e-6 < own.right - own.left + own.bottom - own.top;
-    let wrap = if slid || ctx.print.table.is_some() {
+    let wrap = if ctx.print.table.is_some() {
         Wrap::No
     } else {
         Wrap::Field
@@ -2852,7 +2836,7 @@ fn with_words<T>(
     (record, group, body): (Option<usize>, &[usize], bool),
     f: impl FnOnce(&mut Out, &Words) -> T,
 ) -> Option<T> {
-    if matches!(o.display, 3 | 4) && o.value_list.is_some() {
+    if matches!(o.display, 3 | 4) && o.value_list.is_some() || ctx.holds_files(o) {
         return None;
     }
     let value = ctx.object(o, record, group, body)?;
@@ -2870,52 +2854,6 @@ fn with_words<T>(
         },
     };
     Some(f(out, &words))
-}
-
-/// PRN-01 §2.5: how wide field object `o` is once slid left: its value on
-/// one line as [`draw`] prints it, in the fonts embedded, and the padding
-/// and borders beside it; nothing for an empty one. `None`: as wide as it
-/// is ([`with_words`]).
-fn slid_width(
-    out: &mut Out,
-    ctx: &Ctx,
-    o: &LayoutObject,
-    lk: &Look,
-    record: Option<usize>,
-    group: &[usize],
-    body: bool,
-) -> Option<f64> {
-    let reps = ctx.repetitions(o);
-    if !reps.is_empty() {
-        let widths = reps
-            .iter()
-            .map(|o| slid_width(out, ctx, o, lk, record, group, body));
-        return widths.flatten().reduce(f64::max);
-    }
-    with_words(out, ctx, o, lk, (record, group, body), words_width)
-}
-
-fn words_width(out: &mut Out, words: &Words) -> f64 {
-    if words.text.is_empty() {
-        return 0.0;
-    }
-    // Its lines, on a page that is thrown away.
-    let pages = std::mem::take(&mut out.pages);
-    out.page(&Paper::letter());
-    paint_words(out, (0.0, 0.0, 0.0, 0.0), words, Wrap::No);
-    let drawn = std::mem::replace(&mut out.pages, pages);
-    let shapes = drawn.iter().flat_map(|p| &p.groups).flat_map(|g| &g.shapes);
-    let run = |r: &Run| {
-        let tt = fp::TrueType::parse(&out.fonts.get(r.font)?.data)?;
-        let chars = r.text.chars().filter(|c| !c.is_control());
-        Some(chars.map(|c| fp::run_advance(&tt, r, c)).sum::<f64>())
-    };
-    let line = |s: &Shape| match s {
-        Shape::Block(b) => b.runs.iter().filter_map(run).sum(),
-        _ => 0.0,
-    };
-    let [_, right, _, left] = words.look.room();
-    shapes.map(line).fold(0.0, f64::max) + f64::from(left + right)
 }
 
 /// An object of a portal row as it prints.

@@ -59,9 +59,10 @@
 //! Navigation parts map to [`PartKind::Other`] and are skipped.
 //!
 //! [`print_objects`] is the object pass for one placed part: « Masquer à
-//! l'impression » and « Glisser vers la gauche » (§2.5). [`slide_up`] says
-//! where its objects print when they slide up, and [`paginate_slid`] takes
-//! the parts' heights that this leaves (docs/SLIDING.md).
+//! l'impression » and « Glisser vers la gauche » (§2.5). [`slide_left`] and
+//! [`slide_up`] say where its objects print when they slide, and
+//! [`paginate_slid`] takes the parts' heights that this leaves
+//! (docs/SLIDING.md).
 
 use std::ops::Range;
 
@@ -70,9 +71,9 @@ use fmfind::summary::{groups, sort_keys};
 use fmfind::{RecordId, Table};
 
 use crate::layouts::{
-    Bounds, OBJ_RESIZE_PART, OBJ_SLIDE_DIRECTLY_ABOVE, OBJ_SLIDE_UP, Object, PART_ALLOW_BREAK,
-    PART_BODY, PART_DISCARD_REMAINDER, PART_FOOTER, PART_HEADER, PART_LEADING_SUMMARY,
-    PART_PAGE_BREAK_AFTER, PART_PAGE_BREAK_BEFORE, PART_RESTART_PAGE_NUMBERS,
+    Bounds, OBJ_RESIZE_PART, OBJ_SLIDE_DIRECTLY_ABOVE, OBJ_SLIDE_LEFT, OBJ_SLIDE_UP, Object,
+    PART_ALLOW_BREAK, PART_BODY, PART_DISCARD_REMAINDER, PART_FOOTER, PART_HEADER,
+    PART_LEADING_SUMMARY, PART_PAGE_BREAK_AFTER, PART_PAGE_BREAK_BEFORE, PART_RESTART_PAGE_NUMBERS,
     PART_SUB_SUMMARY_ABOVE, PART_SUB_SUMMARY_BELOW, PART_TITLE_FOOTER, PART_TITLE_HEADER,
     PART_TRAILING_SUMMARY, Part,
 };
@@ -727,13 +728,10 @@ pub struct Drawn {
     pub bounds: Bounds,
 }
 
-/// The objects of one placed part as printed (§2.5), in input order:
-/// - one hidden when printing is not drawn, and keeps its place: the
-///   others do not slide into its space (🔸, as observed);
-/// - one that slides left shrinks to its content's width (`content`,
-///   measured by `measure`, never wider than it was; unchanged when
-///   `content` gives `None`), and moves with its nearest left neighbour
-///   (vertically overlapping) keeping the original gap.
+/// The objects of one placed part as printed (§2.5), in input order: one
+/// hidden when printing is not drawn; one that slides left ([`slide_left`])
+/// is as wide as its content (`content`, measured by `measure`, never wider
+/// than it was; unchanged when `content` gives `None`).
 ///
 /// Objects without bounds are skipped.
 pub fn print_objects<'a>(
@@ -741,41 +739,41 @@ pub fn print_objects<'a>(
     content: impl Fn(&Object) -> Option<String>,
     measure: &dyn Measure,
 ) -> Vec<Drawn> {
-    let objs: Vec<(&Object, Bounds)> = objects
-        .into_iter()
-        .filter_map(|o| Some((o, o.bounds?)))
-        .collect();
-    let mut order: Vec<usize> = (0..objs.len()).collect();
-    order.sort_by(|&a, &b| objs[a].1.left.total_cmp(&objs[b].1.left));
-    let mut new: Vec<Bounds> = objs.iter().map(|o| o.1).collect();
-    for (k, &i) in order.iter().enumerate() {
-        let (o, orig) = objs[i];
-        if !o.slides_left() || o.hidden_when_printing() {
-            continue;
-        }
-        let mut b = orig;
-        if let Some(t) = content(o) {
-            b.right = b.left + measure.width(&t).min(orig.right - orig.left);
-        }
-        // ponytail: O(n²) neighbour scan; a part holds a few objects.
-        let left = order[..k]
-            .iter()
-            .filter(|&&j| {
-                let n = objs[j].1;
-                n.right <= orig.left && n.top < orig.bottom && orig.top < n.bottom
-            })
-            .max_by(|&&a, &&b| objs[a].1.right.total_cmp(&objs[b].1.right));
-        if let Some(&j) = left {
-            let dx = new[j].right - objs[j].1.right;
-            b.left += dx;
-            b.right += dx;
-        }
-        new[i] = b;
+    let mut there = Vec::new();
+    for o in objects {
+        let Some(bounds) = o.bounds else { continue };
+        let own = bounds.right - bounds.left;
+        let size = match (o.slides_left(), o.hidden_when_printing()) {
+            // It is not in the way of the others.
+            (false, true) => continue,
+            (false, false) => own,
+            (true, true) => 0.0,
+            (true, false) => content(o).map_or(own, |t| measure.width(&t).min(own)),
+        };
+        let options = o.flags;
+        there.push((
+            o,
+            Sliding {
+                bounds,
+                size,
+                options,
+            },
+        ));
     }
-    objs.iter()
-        .zip(new)
-        .filter(|(o, _)| !o.0.hidden_when_printing())
-        .map(|(o, bounds)| Drawn { id: o.0.id, bounds })
+    let places: Vec<Sliding> = there.iter().map(|x| x.1).collect();
+    there
+        .iter()
+        .zip(slide_left(&places))
+        .filter(|((o, _), _)| !o.hidden_when_printing())
+        .map(|((o, p), by)| {
+            let left = p.bounds.left - by;
+            let bounds = Bounds {
+                left,
+                right: left + p.size,
+                ..p.bounds
+            };
+            Drawn { id: o.id, bounds }
+        })
         .collect()
 }
 
@@ -783,13 +781,75 @@ pub fn print_objects<'a>(
 /// how much of the page's width they share before one is above the other.
 const CLOSE: f64 = 4.0;
 
-/// An object of a part whose objects slide up ([`slide_up`]).
+/// How far an object reaches into the one it slides after and is still
+/// beside it, and how much of the page's height the two share then.
+const INTO: f64 = 7.0;
+const BESIDE: f64 = 8.0;
+
+/// An object of a part whose objects slide ([`slide_left`], [`slide_up`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sliding {
     pub bounds: Bounds,
-    /// How tall it prints: its bounds', or its content's when it shrinks.
-    pub height: f64,
+    /// How wide ([`slide_left`]) or how tall ([`slide_up`]) it prints: as
+    /// its bounds, or as its content when it shrinks.
+    pub size: f64,
     pub options: u64,
+}
+
+/// How far each of a part's `objects` moves left on paper:
+/// - an object that slides left keeps its distance to the rightmost object
+///   beside it, whatever that one's options: in the layout from where that
+///   one ends, on paper from the rightmost place where any of the objects
+///   beside it now ends. With nothing beside it, it stays;
+/// - when nothing prints of that rightmost one, the distance goes too. An
+///   object that overlapped it still overlaps the others as much, but does
+///   not go past where the empty one begins;
+/// - of several that end at the same place, the lowest is the rightmost;
+/// - an object that does not slide stays, and holds those right of it.
+///
+/// As FileMaker Pro 26.0.1 prints: an object is beside another that ends up
+/// to 7 points right of where it begins (not 8), and they share height from
+/// 8 points on (not 7).
+pub fn slide_left(objects: &[Sliding]) -> Vec<f64> {
+    let mut order: Vec<usize> = (0..objects.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (a, b) = (objects[a].bounds, objects[b].bounds);
+        (a.left.total_cmp(&b.left)).then(a.right.total_cmp(&b.right))
+    });
+    let mut moved = vec![0.0; objects.len()];
+    // Where each begins and ends on paper.
+    let place = |o: &Sliding| (o.bounds.left, o.bounds.right);
+    let mut places: Vec<(f64, f64)> = objects.iter().map(place).collect();
+    // ponytail: O(n²) scan; a part holds a few objects.
+    for (k, &i) in order.iter().enumerate() {
+        let (o, b) = (&objects[i], objects[i].bounds);
+        if o.options & OBJ_SLIDE_LEFT == 0 {
+            continue;
+        }
+        let beside = |j: &usize| {
+            let a = objects[*j].bounds;
+            a.right <= b.left + INTO && a.bottom.min(b.bottom) - a.top.max(b.top) >= BESIDE
+        };
+        let beside = || order[..k].iter().copied().filter(beside);
+        let last = beside().max_by(|&x, &y| {
+            let (x, y) = (objects[x].bounds, objects[y].bounds);
+            (x.right.total_cmp(&y.right)).then(x.top.total_cmp(&y.top))
+        });
+        let mut left = b.left;
+        if let Some(last) = last {
+            let end = beside().map(|j| places[j].1).fold(f64::MIN, f64::max);
+            let was = objects[last].bounds;
+            let gap = b.left - was.right;
+            left = if objects[last].size <= 0.0 && was.right > was.left {
+                (end + gap.min(0.0)).max(places[last].0)
+            } else {
+                end + gap
+            };
+        }
+        moved[i] = b.left - left;
+        places[i] = (left, left + o.size.min(b.right - b.left));
+    }
+    moved
 }
 
 /// How far each of a part's `objects` moves up on paper, and how much
@@ -832,7 +892,7 @@ pub fn slide_up(bottom: f64, objects: &[Sliding]) -> (Vec<f64>, f64) {
             Some((was.max(objects[j].bounds.bottom), now.max(ends[j])))
         });
         moved[i] = lowest.map_or(0.0, |(was, now)| was - now);
-        ends[i] = o.bounds.top - moved[i] + o.height.min(o.bounds.bottom - o.bounds.top);
+        ends[i] = o.bounds.top - moved[i] + o.size.min(o.bounds.bottom - o.bounds.top);
     }
     let low = objects
         .iter()
@@ -858,8 +918,8 @@ mod tests {
     const LEFT: [f64; 2] = [10.0, 130.0];
     const RIGHT: [f64; 2] = [150.0, 300.0];
 
-    /// An object from `top` down, `high` in the layout and `height` on paper.
-    fn at(top: f64, high: f64, across: [f64; 2], height: f64, options: u64) -> Sliding {
+    /// An object from `top` down, `high` in the layout and `size` on paper.
+    fn at(top: f64, high: f64, across: [f64; 2], size: f64, options: u64) -> Sliding {
         let bounds = Bounds {
             top,
             left: across[0],
@@ -868,8 +928,97 @@ mod tests {
         };
         Sliding {
             bounds,
-            height,
+            size,
             options,
+        }
+    }
+
+    /// What Preview of FileMaker Pro 26.0.1 showed (docs/SLIDING.md). « a one »
+    /// is 33 points wide with what stays free beside it, and a field without
+    /// a value 0.
+    #[test]
+    fn slide_left_as_filemaker() {
+        const LEFT: u64 = OBJ_SLIDE_LEFT;
+        const FULL: f64 = 33.0;
+        /// An object `wide` in the layout and `size` on paper.
+        fn o(left: f64, wide: f64, top: f64, high: f64, size: f64, options: u64) -> Sliding {
+            let (right, bottom) = (left + wide, top + high);
+            Sliding {
+                bounds: Bounds {
+                    top,
+                    left,
+                    bottom,
+                    right,
+                },
+                size,
+                options,
+            }
+        }
+        let seen = |name: &str, objects: &[Sliding], left: f64| {
+            // Whatever lies behind the other.
+            let mut objects = objects.to_vec();
+            for _ in 0..2 {
+                let moved = slide_left(&objects);
+                let x = |o: &Sliding| o.bounds.right - o.bounds.left == 20.0;
+                let last = objects.iter().position(x).unwrap();
+                assert_eq!(objects[last].bounds.left - moved[last], left, "{name}");
+                objects.reverse();
+            }
+        };
+        // The object after the others, 20 points wide.
+        let x = |left, high| o(left, 20.0, 0.0, high, 20.0, LEFT);
+        let field = |size| o(10.0, 100.0, 0.0, 17.0, size, LEFT);
+        seen("after a filled one", &[field(FULL), x(120.0, 17.0)], 53.0);
+        seen("after an empty one", &[field(0.0), x(120.0, 17.0)], 10.0);
+        let fixed = o(10.0, 100.0, 0.0, 17.0, 100.0, 0);
+        seen("after one that stays", &[fixed, x(120.0, 17.0)], 120.0);
+        seen("nothing beside it", &[x(120.0, 17.0)], 120.0);
+
+        // Two that end at the same place, one below the other.
+        let two = |above, below| {
+            let field = |top, size| o(10.0, 100.0, top, 17.0, size, LEFT);
+            [field(0.0, above), field(18.0, below), x(120.0, 35.0)]
+        };
+        seen("an empty one over a filled one", &two(0.0, FULL), 53.0);
+        seen("a filled one over an empty one", &two(FULL, 0.0), 43.0);
+
+        // It begins 6 points before the end of the one beside it.
+        let near = |size| o(10.0, 97.0, 0.0, 17.0, size, LEFT);
+        seen("over a filled one", &[near(FULL), x(101.0, 17.0)], 37.0);
+        seen("over an empty one", &[near(0.0), x(101.0, 17.0)], 10.0);
+        let stays = o(10.0, 96.0, 0.0, 20.0, 96.0, 0);
+        let empty = o(10.0, 97.0, 22.0, 20.0, 0.0, LEFT);
+        seen(
+            "over an empty one and one that stays",
+            &[stays, empty, x(101.0, 42.0)],
+            100.0,
+        );
+
+        // Two beside each other before it.
+        let row = |first, second| {
+            [
+                o(10.0, 50.0, 0.0, 17.0, first, LEFT),
+                o(70.0, 50.0, 0.0, 17.0, second, LEFT),
+                x(130.0, 17.0),
+            ]
+        };
+        seen("empty, empty", &row(0.0, 0.0), 10.0);
+        seen("filled, empty", &row(FULL, 0.0), 53.0);
+        let mut held = row(50.0, 0.0);
+        held[0].options = 0;
+        seen("one that stays, empty", &held, 70.0);
+
+        // How far into the other one, and how much height they share.
+        for (into, slides) in [(7.0, true), (8.0, false)] {
+            let left = 110.0 - into;
+            let to = if slides { 43.0 - into } else { left };
+            seen("into it", &[field(FULL), x(left, 40.0)], to);
+        }
+        for (shared, slides) in [(8.0, true), (7.0, false)] {
+            let mut low = x(120.0, 17.0);
+            (low.bounds.top, low.bounds.bottom) = (17.0 - shared, 34.0 - shared);
+            let to = if slides { 53.0 } else { 120.0 };
+            seen("shared height", &[field(FULL), low], to);
         }
     }
 
