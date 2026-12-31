@@ -39,8 +39,8 @@
 //!   *NoInteract* is [`crate::scripts::NO_DIALOG`] (cleared from
 //!   [`FLAGS`] when off); `Restore` is the presence of key `84`;
 //!   *VerifySSLCertificates* is not stored (read `False`);
-//!   `KeepOriginalData`, `PreserveContainer` and `SplitRepetitions` are
-//!   not stored (read `False`).
+//!   `SplitRepetitions`, `PreserveContainer` and `KeepOriginalData` are the
+//!   option bits `01`, `10` and `20` of a file's import step.
 
 use crate::scripts::{Calc, IMPORT_RECORDS, NO_DIALOG, Part, Step, length_prefixed};
 use crate::tables::parse_id_value;
@@ -49,6 +49,13 @@ use crate::textio::{
     xml_escape,
 };
 use crate::xmlimport::{Element, Node, parse};
+
+/// Key `84` option bits (*Répartir les valeurs dans des enregistrements
+/// distincts*, *Conserver les conteneurs*, *Conserver les données
+/// d'origine*), beside [`AUTO_ENTER`], [`BY_NAME`] and [`ADD_REMAINING`].
+pub const SPLIT: u8 = 0x01;
+pub const KEEP_CONTAINERS: u8 = 0x10;
+pub const KEEP_ORIGINAL: u8 = 0x20;
 
 /// The step record's source (bytes 22–23) for ODBC (I12).
 pub const SOURCE: u16 = 5;
@@ -166,9 +173,11 @@ pub enum Operand {
 
 /// A value: a number as typed, a text in single quotes.
 fn value(v: &str) -> String {
+    // (`nan` and `inf` are words, whatever Rust reads.)
+    let digit = v.bytes().any(|b| b.is_ascii_digit());
     match v.trim().parse::<f64>() {
-        Ok(_) => v.trim().to_string(),
-        Err(_) => format!("'{}'", v.replace('\'', "''")),
+        Ok(_) if digit => v.trim().to_string(),
+        _ => format!("'{}'", v.replace('\'', "''")),
     }
 }
 
@@ -546,7 +555,14 @@ impl OdbcStep {
             byte(&METHODS, &self.method).unwrap_or(0),
             if self.match_names { BY_NAME } else { 0 }
                 | if self.add_remaining { ADD_REMAINING } else { 0 }
-                | if self.auto_enter { AUTO_ENTER } else { 0 },
+                | if self.auto_enter { AUTO_ENTER } else { 0 }
+                | if self.split_repetitions { SPLIT } else { 0 }
+                | if self.preserve_container {
+                    KEEP_CONTAINERS
+                } else {
+                    0
+                }
+                | if self.keep_original { KEEP_ORIGINAL } else { 0 },
             byte(&CHARSETS, &self.charset).unwrap_or(0),
             targets
                 .iter()
@@ -609,11 +625,11 @@ impl OdbcStep {
             query: p.query.unwrap_or_default(),
             charset: name(&CHARSETS, o.as_ref().map_or(0, |o| o.3), "Windows").into(),
             method: name(&METHODS, o.as_ref().map_or(0, |o| o.1), "Add").into(),
-            keep_original: false,
-            preserve_container: false,
+            keep_original: bits & KEEP_ORIGINAL != 0,
+            preserve_container: bits & KEEP_CONTAINERS != 0,
             match_names: bits & BY_NAME != 0,
             auto_enter: bits & AUTO_ENTER != 0,
-            split_repetitions: false,
+            split_repetitions: bits & SPLIT != 0,
             add_remaining: bits & ADD_REMAINING != 0,
             table: o.as_ref().map_or((0, String::new()), |o| (o.0, table(o.0))),
             targets: o.as_ref().map_or(Vec::new(), |o| {
@@ -709,6 +725,11 @@ mod tests {
             condition(&c("nom"), Op::Eq, &v("Alpha", "")),
             "\"clients\".\"nom\" = 'Alpha'"
         );
+        // Words, whatever Rust reads as a number.
+        for w in ["nan", "inf", "Infinity"] {
+            let want = format!("\"clients\".\"nom\" = '{w}'");
+            assert_eq!(condition(&c("nom"), Op::Eq, &v(w, "")), want);
+        }
         // I05, then a WHERE placed before it.
         let q = order_by(
             "SELECT \"clients\".\"nom\"\nFROM \"clients\"",
@@ -742,6 +763,21 @@ mod tests {
         assert_eq!(literal("pX1"), s.password);
         assert_eq!(s.query, "SELECT nom AS t FROM clients WHERE id < 3");
         assert_eq!((s.charset.as_str(), s.method.as_str()), ("Windows", "Add"));
+        // The three options are kept in the step's bytes.
+        for on in [false, true] {
+            let mut s = s.clone();
+            (s.split_repetitions, s.preserve_container, s.keep_original) = (on, on, on);
+            let step = s.to_step(129, |_| Some(1), None, None).unwrap();
+            let back = OdbcStep::of_step(&step, |_| String::new(), |_, _| String::new()).unwrap();
+            assert_eq!(
+                (
+                    back.split_repetitions,
+                    back.preserve_container,
+                    back.keep_original
+                ),
+                (on, on, on)
+            );
+        }
         assert_eq!(s.table, (1065089, "fnd".into()));
         assert_eq!(s.targets.len(), 2);
         assert_eq!(s.targets[1].map, "DoNotImport");

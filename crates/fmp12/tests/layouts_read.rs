@@ -144,7 +144,7 @@ mod old {
                 .and_then(|t| t.uint(5))
                 .or(m.uint(6)),
             portal,
-            portal_flags: m.msg(15).and_then(|p| p.uint(3)).unwrap_or(0),
+            portal_flags: m.msg(15).map_or(0, |p| p.uint(3).unwrap_or(4)),
             portal_sort: if portal.is_some() {
                 r.keys
                     .get(&i)

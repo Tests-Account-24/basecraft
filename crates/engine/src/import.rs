@@ -71,14 +71,36 @@ pub fn read_rows_in(
 /// a cell as written (a number's digits), typed per field in `convert`. A
 /// missing cell is empty.
 pub fn xlsx_rows(bytes: &[u8], name: Option<&str>) -> Result<Vec<Vec<String>>, String> {
+    xlsx_cells(bytes, name).map(|x| x.0)
+}
+
+/// Text cells, by source line (from 1) and column (from 0).
+pub type TextCells = BTreeSet<(usize, usize)>;
+
+/// [`xlsx_rows`], with its text cells that look like numbers: give them to
+/// [`Options::text_cells`].
+pub fn xlsx_cells(
+    bytes: &[u8],
+    name: Option<&str>,
+) -> Result<(Vec<Vec<String>>, TextCells), String> {
     use fmstore::xlsx::{CONVERT_ALERT, XCell, read_sheet};
     let wb = read_sheet(bytes, name).ok_or(CONVERT_ALERT)?;
-    let text = |c| match c {
-        Some(XCell::Text(s) | XCell::Num(s)) => s,
-        None => String::new(),
-    };
-    let rows = wb.rows.into_iter();
-    Ok(rows.map(|r| r.into_iter().map(text).collect()).collect())
+    let mut texts = TextCells::new();
+    let mut rows = Vec::with_capacity(wb.rows.len());
+    for (line, row) in wb.rows.into_iter().enumerate() {
+        let cell = |(col, c)| match c {
+            Some(XCell::Text(s)) => {
+                if s.parse::<f64>().is_ok() {
+                    texts.insert((line + 1, col));
+                }
+                s
+            }
+            Some(XCell::Num(s)) => s,
+            None => String::new(),
+        };
+        rows.push(row.into_iter().enumerate().map(cell).collect());
+    }
+    Ok((rows, texts))
 }
 
 /// Rows of an FMPXMLRESULT document (IO-03 v1.2 §2.4, read by
@@ -113,6 +135,22 @@ pub struct FolderSource {
     pub pictures: BTreeMap<usize, (String, Vec<u8>)>,
     /// Files of the other kind, not imported (error 700).
     pub skipped: usize,
+    /// The text files' bytes, in the order of `rows` without its names row
+    /// ([`FolderSource::read_as`]); none for pictures.
+    pub texts: Vec<Vec<u8>>,
+}
+
+impl FolderSource {
+    /// The text files read in `cs`, the character set of the step (IO-06
+    /// §2.3), instead of each one's own ([`charset::detect`]). 🔸 A file
+    /// that is no UTF-8 keeps what was detected: its letters would be lost.
+    pub fn read_as(&mut self, cs: Charset) {
+        for (row, bytes) in self.rows.iter_mut().skip(1).zip(&self.texts) {
+            if cs != Charset::Utf8 {
+                row[0] = fmstore::folderimport::returns(&charset::decode(bytes, cs));
+            }
+        }
+    }
 }
 
 /// Reads folder `dir` with IO-06's options: 100 when it is missing, 708
@@ -136,6 +174,11 @@ pub fn read_folder(fs: &dyn FileSystem, dir: &Path, o: FolderOptions) -> Result<
         for c in row {
             cells.push(match c {
                 Cell::Text(t) => t,
+                Cell::File(bytes) => {
+                    let text = charset::decode(&bytes, charset::detect(&bytes));
+                    src.texts.push(bytes);
+                    fmstore::folderimport::returns(&text)
+                }
                 Cell::Embed { name, bytes } => {
                     src.pictures.insert(line, (name.clone(), bytes));
                     name
@@ -340,6 +383,9 @@ pub struct Options {
     pub pictures: BTreeMap<usize, (String, Vec<u8>)>,
     /// A FileMaker source's container files ([`SourceTable::containers`]).
     pub containers: Files,
+    /// Excel source: its text cells that look like numbers
+    /// ([`xlsx_cells`]), stored as they are (IO-02 §2.6).
+    pub text_cells: TextCells,
     /// Excel source: the sheet read (the first one when not given).
     pub sheet: Option<String>,
     /// XML source: the XSL style sheet applied before reading (its text).
@@ -649,6 +695,12 @@ fn import_rows(
                     {
                         crate::odbc::entry(p, dt, &loc)
                     }
+                    None if opts.text_cells.contains(&(line, col)) => match dt {
+                        // A number all the same: `0.5` is a half in a file
+                        // with a decimal comma too.
+                        DataType::Number => crate::external::with_decimal(p, '.', loc.decimal),
+                        _ => p.to_string(),
+                    },
                     None => convert(p, dt, opts.format, &loc),
                 };
                 // (A container's text stays as it is.)
@@ -818,8 +870,7 @@ fn convert(v: &str, dt: DataType, format: Format, loc: &fmp12::schema::Locale) -
     if format == Format::Dbf && dt == DataType::Number && v.trim().parse::<f64>().is_ok() {
         return crate::external::with_decimal(v, '.', loc.decimal);
     }
-    // ponytail: the rows keep no cell types, so a text cell holding a
-    // number is read as a number cell; keep XCell in the rows if that matters.
+    // (A text cell holding a number is in `Options::text_cells`.)
     if format != Format::Xlsx || v.parse::<f64>().is_err() {
         return v.to_string();
     }
@@ -894,6 +945,7 @@ mod tests {
                 formatted: false,
                 file_name: "",
                 group_by: &[],
+                sort: &[],
                 charset: Default::default(),
                 layout: None,
             }
@@ -1257,6 +1309,54 @@ E,503
         assert_eq!((r.updated.len(), r.skipped), (0, 1));
     }
 
+    /// IO-02 §2.6: only a number cell is a day count or a time of day; a
+    /// text cell of digits is stored as it is.
+    #[test]
+    fn excel_text_cells_stay_text() {
+        let part = |n: &'static str, x: &str| (n, x.as_bytes().to_vec());
+        let parts = [
+            part(
+                "[Content_Types].xml",
+                r#"<Types><Override PartName="/xl/workbook.xml" ContentType="a.sheet.main+xml"/></Types>"#,
+            ),
+            part(
+                "xl/workbook.xml",
+                r#"<workbook><sheets><sheet name="A" r:id="r1"/></sheets></workbook>"#,
+            ),
+            part(
+                "xl/_rels/workbook.xml.rels",
+                r#"<R><Relationship Id="r1" Target="a.xml"/></R>"#,
+            ),
+            part(
+                "xl/a.xml",
+                r#"<worksheet><row r="1"><c t="str"><v>2024</v></c></row><row r="2"><c><v>43845</v></c></row><row r="3"><c t="str"><v>inf</v></c></row></worksheet>"#,
+            ),
+        ];
+        let bytes = fmstore::xlsx::zip(&parts, (0, 0));
+        let (rows, text_cells) = xlsx_cells(&bytes, None).unwrap();
+        let mut db = sample();
+        let mut o = opts(Format::Xlsx, Mode::Add);
+        o.mapping = Mapping::ByOrder(vec!["Born".into()]);
+        o.first_row_names = false;
+        o.text_cells = text_cells;
+        let had = db.tables[0].records.len();
+        import(&mut db, T, &[], rows, &o).unwrap();
+        let got: Vec<_> = db.tables[0].records[had..]
+            .iter()
+            .map(|r| r.values[&crate::tests::BORN].as_str())
+            .collect();
+        assert_eq!(got, ["2024", "1/15/2020", "inf"]);
+        // In a file with a decimal comma, the text `0.5` is a half.
+        db.locale.decimal = ',';
+        o.mapping = Mapping::ByOrder(vec!["Amount".into(), "Note".into()]);
+        o.text_cells = [(1, 0), (1, 1)].into();
+        let had = db.tables[0].records.len();
+        let row = vec!["0.5".to_string(), "0.50".into()];
+        import(&mut db, T, &[], vec![row], &o).unwrap();
+        let r = &db.tables[0].records[had].values;
+        assert_eq!((r[&AMOUNT].as_str(), r[&NOTE].as_str()), ("0,5", "0.50"));
+    }
+
     /// IO-06 through `fmstore::folderimport` on an in-memory folder:
     /// pictures by name then subfolders, the other kind skipped, embedded
     /// or by reference.
@@ -1313,6 +1413,13 @@ E,503
         assert_eq!(src.rows[0], fmstore::folderimport::TEXT_SOURCES);
         assert_eq!(src.rows[1][..2], ["l1\rl2", "t.txt"]);
         assert_eq!(src.skipped, 3);
+        // A file that is not UTF-8 is read as the import dialog reads one,
+        // or in the character set asked for.
+        fs.files.insert("/ansi/t.txt".into(), b"\xE9t\x8E".to_vec());
+        let mut src = read_folder(&fs, Path::new("/ansi"), o).unwrap();
+        assert_eq!(src.rows[1][0], "étŽ");
+        src.read_as(Charset::MacRoman);
+        assert_eq!(src.rows[1][0], "Èté");
         assert_eq!(read_folder(&fs, Path::new("/imp/sub"), o), Err(708));
         assert_eq!(read_folder(&fs, Path::new("/nope"), o), Err(100));
     }

@@ -129,6 +129,7 @@ fn portal(app: &mut App, mto: u32) -> u64 {
             kind: kind::PORTAL,
             bounds: at(top, 20.0, 90.0, 300.0),
             portal: Some((mto as u64, 3, 1)),
+            portal_flags: fmp12::layouts::portal_flags::ALLOW_DELETE,
             ..Default::default()
         },
     )
@@ -1495,6 +1496,10 @@ fn focused_field_names_its_own_portal() {
     let row1 = inputs[inputs.len() - 3];
     click_at(&mut h, row1);
     assert_eq!(h.state().m8.portal_row.map(|p| p.3), Some(a));
+    assert!(h.state().portal_row_locked());
+    // Every option off, the reset box ticked: 0 is stored (LAY-02 §2.6).
+    let objects = &mut h.state_mut().doc.as_mut().unwrap().layouts[li].objects;
+    objects.iter_mut().find(|o| o.id == a).unwrap().portal_flags = 0;
     assert!(h.state().portal_row_locked());
     h.state_mut().pending_step = Some(del);
     h.run_steps(3);

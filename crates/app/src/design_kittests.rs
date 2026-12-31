@@ -3674,7 +3674,7 @@ fn lay14_page_break_lines() {
 /// holds, Format › Show Popover shows it again, twice too.
 #[test]
 fn popover_contents_and_cross() {
-    let mut h = layout_mode();
+    let mut h = layout_mode_fast();
     let ds = h.state_mut().designer.as_mut().unwrap();
     ds.show_inspector = false;
     ds.set_place(egui::pos2(100.0, 250.0));
@@ -3735,6 +3735,26 @@ fn popover_contents_and_cross() {
     }
     click_at(&mut h, on_text);
     assert_eq!(designer(&h).selection(), [text]);
+    // Issue 2: closed when the layout is opened again, until its button is
+    // double-clicked.
+    let app = h.state_mut();
+    let (ds, doc) = (app.designer.as_mut().unwrap(), app.doc.as_mut().unwrap());
+    ds.apply(doc);
+    let mut again = crate::design::Designer::new(doc, app.layout);
+    again.show_inspector = false;
+    app.designer = Some(again);
+    h.run_steps(3);
+    assert!(h.query_by_label(tr("Hide Popover")).is_none(), "open");
+    click_at(&mut h, on_text);
+    assert!(!designer(&h).selection().contains(&text), "in the way");
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select_all();
+    assert!(ds.selection().contains(&pb) && !ds.selection().contains(&pop));
+    // Long enough after the last click not to be a triple one.
+    h.run_steps(100);
+    let o = designer(&h).canvas_origin;
+    double_click(&mut h, o + egui::vec2(110.0, 265.0));
+    assert!(h.query_by_label(tr("Hide Popover")).is_some(), "not shown");
     // The file: 6 = the text, 17.3 and 18.4 link the two.
     let app = h.state_mut();
     let (ds, doc) = (app.designer.as_mut().unwrap(), app.doc.as_mut().unwrap());

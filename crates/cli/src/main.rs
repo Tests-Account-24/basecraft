@@ -157,6 +157,8 @@ impl Doc {
         }
         // Criteria are read, and scripts run, in the file's formats.
         // ponytail: one for the process, the last file opened's.
+        // LOC-01 §3.3: whether the file is set to its saved formats.
+        calc::functions::set_use_system_formats(db.system_formats_on_open());
         calc::functions::set_system_locale(db.file_locale());
         Ok(Doc {
             path: path.to_string(),
@@ -1013,6 +1015,7 @@ fn main_inner() -> Res<Json> {
     }
     // The formats of the files made here, and of those that hold none.
     calc::functions::read_system_locale();
+    print::set_region(calc::functions::computer_region().as_deref());
     if calc::functions::computer_locale().is_none() {
         // Values are read in the file's formats, not guessed ([`Doc::open`]).
         calc::functions::set_computer_locale(Some(calc::functions::system_locale()));

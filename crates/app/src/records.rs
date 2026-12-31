@@ -5,7 +5,7 @@
 //! dialog, and File › Export Records with the field order dialog.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -179,10 +179,10 @@ pub fn t(key: &'static str) -> &'static str {
         "Export" => "Exporter",
         "Comma-Separated Values" => "Valeurs séparées par des virgules",
         "Tab-Separated Values" => "Valeurs séparées par des tabulations",
-        "Excel Workbooks" => "Classeurs Excel",
+        "Excel Workbooks" => "Classeur Excel",
         "HTML Table" => "Tableau HTML",
         "XML" => "XML",
-        "Merge" => "Fusion",
+        "Merge" => "Mailing",
         "Character set:" => "Jeu de caractères :",
         "Character set for the source file:" => "Jeu de caractères pour le fichier source :",
         "Field delimiter for the source file:" => "Délimiteur de rubrique pour le fichier source :",
@@ -397,7 +397,7 @@ const IMPORT_TYPES: [(&str, &str, &[&str]); 7] = [
         &["csv", "txt"],
     ),
     ("Mailing", "Merge", &["mer"]),
-    ("Classeur Excel", "Excel Workbooks", &["xlsx"]),
+    ("Classeur Excel", "Excel Workbooks", &["xlsx", "xlsm"]),
     ("dBase", "dBase", &["dbf"]),
 ];
 
@@ -428,13 +428,20 @@ struct Import {
     action: Action,
     add_remaining: bool,
     auto_enter: bool,
-    /// Source record shown (0-based).
+    /// The target fields whose auto-enter options are left out (IO-04
+    /// §2.1a, *Rubriques à saisie auto*).
+    auto_off: BTreeSet<u32>,
+    /// Source record shown (0-based, the field names row not counted).
     sample: usize,
     /// The source file, read again when the character set or delimiter changes.
     bytes: Vec<u8>,
     charset: Charset,
     /// Field delimiter of a text source (None: the format's own).
     delimiter: Option<char>,
+    /// *Autre :* chosen for the delimiter.
+    other: bool,
+    /// The text cells of an Excel source.
+    text_cells: engine::import::TextCells,
     /// "Split values into separate records" (repeating values).
     split: bool,
     /// A folder import's embedded pictures (IO-06).
@@ -651,7 +658,10 @@ pub(crate) struct Export {
     pick: Option<(u32, u32)>,
     /// The layout's occurrence.
     to: u32,
-    /// Occurrence whose fields the left list shows (0: the layout's).
+    /// The other occurrences related to it, by whatever path.
+    related: Vec<u32>,
+    /// Occurrence whose fields the left list shows (0: the fields on the
+    /// layout).
     browse: u32,
     formatted: bool,
     /// Sort fields to group by.
@@ -670,6 +680,9 @@ struct FindDialog {
     current_only: bool,
     current_field: bool,
     last: Option<Hit>,
+    /// Where `last` is: the occurrence, the record's id and the object
+    /// entered when it was found.
+    last_at: Option<(Occ, u32, Option<u64>)>,
     status: String,
     /// « Rechercher » has had the focus once (VIS-18 opens with it).
     focused: bool,
@@ -694,6 +707,7 @@ impl FindDialog {
             current_only: false,
             current_field: false,
             last: None,
+            last_at: None,
             status: String::new(),
             focused: false,
             shown: false,
@@ -861,16 +875,16 @@ fn format_name(f: Format) -> &'static str {
     }
 }
 
-/// The types Export Records writes.
+/// The types Export Records writes, in FileMaker's order (IO-02 §2.1).
 const EXPORT_FORMATS: [Format; 8] = [
     Format::Tab,
     Format::Csv,
+    Format::Dbf,
     Format::Merge,
     Format::Html,
+    Format::Fmp12,
     Format::Xml,
     Format::Xlsx,
-    Format::Dbf,
-    Format::Fmp12,
 ];
 
 fn extension(f: Format) -> &'static str {
@@ -1374,7 +1388,7 @@ impl App {
         l.objects
             .iter()
             .find(|o| o.id == portal)
-            .is_some_and(|o| o.portal_flags != 0 && o.portal_flags & pf::ALLOW_DELETE == 0)
+            .is_some_and(|o| o.portal_flags & pf::ALLOW_DELETE == 0)
     }
 
     /// Records › Duplicate Record: the copy follows the original in the found set.
@@ -1518,7 +1532,7 @@ impl App {
         let Some(mut st) = self.m8.find.take() else {
             return;
         };
-        self.find_replace_do(ctx, &mut st, u8::from(replace), true);
+        self.find_replace_do(ctx, &mut st, u8::from(replace));
         self.m8.find = Some(st);
     }
 
@@ -1674,16 +1688,20 @@ impl App {
         let to = (l.table_occurrence & 0xFFF) as u32;
         let layout = l.id;
         let group = vec![false; self.current_sort().len()];
+        let all = d.db.occurrences.iter().map(|o| o.id);
+        let related = all.filter(|&o| o != to && d.db.is_related(to, o)).collect();
         self.m8.export = Some(Export {
             format: Format::Csv,
             excel: Default::default(),
             fields: Vec::new(),
             pick: None,
             to,
+            related,
             browse: 0,
             formatted: false,
             group,
-            charset: Charset::Utf8,
+            // IO-01 §2.1.
+            charset: Charset::WindowsAnsi,
             layout,
             elevated: self.is_elevated(),
         });
@@ -1740,6 +1758,7 @@ impl App {
             return;
         }
         let fmp = name.to_ascii_lowercase().ends_with(".fmp12");
+        let mut text_cells = Default::default();
         let mut charset = Charset::Utf8;
         let (format, tables, rows) = if fmp {
             match engine::import::fmp12_source(&bytes, &d.db.locale) {
@@ -1756,11 +1775,22 @@ impl App {
         } else {
             let format = Format::from_name(&name)
                 .filter(|f| *f != Format::Fmp12)
-                .unwrap_or(Format::Csv);
+                .unwrap_or(match bytes.starts_with(b"PK\x03\x04") {
+                    // A workbook under another name (`.xlsm`).
+                    true => Format::Xlsx,
+                    false => Format::Csv,
+                });
             if matches!(format, Format::Csv | Format::Tab | Format::Merge) {
                 charset = engine::charset::detect(&bytes);
             }
-            match engine::import::read_rows_in(format, &bytes, charset, None) {
+            let read = match format {
+                Format::Xlsx => engine::import::xlsx_cells(&bytes, None).map(|(rows, texts)| {
+                    text_cells = texts;
+                    rows
+                }),
+                _ => engine::import::read_rows_in(format, &bytes, charset, None),
+            };
+            match read {
                 Ok(rows) => (format, Vec::new(), rows),
                 Err(e) => {
                     self.error = Some(e);
@@ -1773,6 +1803,7 @@ impl App {
         self.open_mapping(name, format, tables, rows, header, bytes, BTreeMap::new());
         if let Some(imp) = self.m8.import.as_mut() {
             imp.charset = charset;
+            imp.text_cells = text_cells;
         }
     }
 
@@ -1813,10 +1844,13 @@ impl App {
             action: Action::Add,
             add_remaining: false,
             auto_enter: true,
+            auto_off: BTreeSet::new(),
             sample: 0,
             bytes,
             charset: Charset::Utf8,
             delimiter: None,
+            other: false,
+            text_cells: Default::default(),
             split: false,
             pictures,
             skipped_files: 0,
@@ -1938,23 +1972,8 @@ impl App {
     ) {
         match engine::import::read_folder(fs, dir, o) {
             Ok(src) => {
-                let name = dir
-                    .file_name()
-                    .map_or(String::new(), |n| n.to_string_lossy().into_owned());
-                self.open_mapping(
-                    name,
-                    Format::Tab,
-                    Vec::new(),
-                    src.rows,
-                    true,
-                    Vec::new(),
-                    src.pictures,
-                );
-                if let Some(mut imp) = self.m8.import.take() {
-                    self.arrange(&mut imp, Arrange::Creation);
-                    imp.skipped_files = src.skipped;
-                    self.m8.import = Some(imp);
-                }
+                let name = dir.file_name().unwrap_or_default();
+                self.open_folder_mapping(name.to_string_lossy().into_owned(), src);
             }
             Err(fmstore::folderimport::NONE_FOUND) => {
                 let msg = fmstore::folderimport::NONE_FOUND_ALERT.to_string();
@@ -1964,13 +1983,32 @@ impl App {
         }
     }
 
+    /// The field mapping of a folder already listed.
+    pub(crate) fn open_folder_mapping(&mut self, name: String, src: engine::import::FolderSource) {
+        self.open_mapping(
+            name,
+            Format::Tab,
+            Vec::new(),
+            src.rows,
+            true,
+            Vec::new(),
+            src.pictures,
+        );
+        if let Some(mut imp) = self.m8.import.take() {
+            self.arrange(&mut imp, Arrange::Creation);
+            imp.skipped_files = src.skipped;
+            self.m8.import = Some(imp);
+        }
+    }
+
     /// Import Records › XML Data Source… (also the script step with an XML
     /// source, filled with the step's XML and style sheet).
     pub(crate) fn open_xml_import(&mut self, stored: Option<(String, Option<String>)>) {
         let (xml, xsl) = stored.unwrap_or_default();
         let http = |s: &str| s.contains("://");
         self.m8.xml = Some(XmlDialog {
-            xml_http: http(&xml),
+            // VIS-71 §4: with nothing stored, on *Requête HTTP*.
+            xml_http: xml.is_empty() || http(&xml),
             xml: self.local_source(&xml),
             use_xsl: xsl.is_some(),
             xsl_http: xsl.as_deref().is_some_and(http),
@@ -2462,12 +2500,13 @@ impl App {
             mode,
             // Ticked: every target field that has an auto-enter option.
             auto_enter: imp.auto_enter,
-            auto_off: Default::default(),
+            auto_off: imp.auto_off.clone(),
             charset: imp.charset,
             delimiter: imp.delimiter,
             split_repetitions: imp.split,
             pictures: imp.pictures.clone(),
             containers: source.map_or_else(Default::default, |t| t.containers.clone()),
+            text_cells: imp.text_cells.clone(),
             stylesheet: None,
             // The rows are read already.
             sheet: None,
@@ -2805,6 +2844,7 @@ impl App {
             .filter(|(_, g)| **g)
             .map(|((f, _), _)| *f)
             .collect();
+        let sort: Vec<u32> = self.current_sort().iter().map(|k| k.0).collect();
         let file_name = format!("{}.fmp12", d.name);
         let out = engine::export::Export {
             db: &d.db,
@@ -2814,6 +2854,7 @@ impl App {
             formatted: ex.formatted,
             file_name: &file_name,
             group_by: &group,
+            sort: &sort,
             charset: ex.charset,
             layout: Some(ex.layout),
         };
@@ -2821,6 +2862,27 @@ impl App {
             Format::Xlsx => Ok(out.xlsx(&ex.excel)),
             f => out.write(f),
         };
+        let lost = match (&bytes, ex.format) {
+            (Ok(b), f @ (Format::Tab | Format::Csv | Format::Merge)) => {
+                let charset = Charset::Utf8;
+                let whole = engine::export::Export { charset, ..out }.write(f);
+                whole.is_ok_and(|w| w != engine::charset::decode(b, ex.charset).into_bytes())
+            }
+            _ => false,
+        };
+        if lost {
+            let set = ex.charset.label();
+            let msg = if i18n::french() {
+                format!(
+                    "Certains caractères n'existent pas dans le jeu {set} et sont remplacés par « ? » dans le fichier exporté. Pour les garder, exportez en Unicode (UTF-8)."
+                )
+            } else {
+                format!(
+                    "Some characters do not exist in {set} and are replaced by “?” in the exported file. To keep them, export in Unicode (UTF-8)."
+                )
+            };
+            self.messages.push((self::t("Export Records…").into(), msg));
+        }
         match bytes {
             Ok(b) => Some((format!("{}.{}", d.name, extension(ex.format)), b)),
             Err(e) => {
@@ -3153,7 +3215,7 @@ impl App {
         st.shown = !shut && act != Some(9);
         match act {
             Some(3) => st.confirm_all = true,
-            Some(a) if a != 9 => self.find_replace_do(ctx, &mut st, a, false),
+            Some(a) if a != 9 => self.find_replace_do(ctx, &mut st, a),
             _ => {}
         }
         // APP-12 v1.1 §2.5: Replace All asks first, OK / Cancel.
@@ -3174,7 +3236,7 @@ impl App {
             if let Some(i) = done {
                 st.confirm_all = false;
                 if i == 0 {
-                    self.find_replace_do(ctx, &mut st, 3, false);
+                    self.find_replace_do(ctx, &mut st, 3);
                 }
             }
         }
@@ -3182,15 +3244,9 @@ impl App {
     }
 
     /// Find Next (0), Replace & Find (1), Replace (2), Replace All (3);
-    /// `from_sel`: from the selection of the field being edited (Find
-    /// Again), else from the last match.
-    fn find_replace_do(
-        &mut self,
-        ctx: &egui::Context,
-        st: &mut FindDialog,
-        act: u8,
-        from_sel: bool,
-    ) {
+    /// from the selection of the field being edited, else from the last
+    /// match while it is still the one on screen.
+    fn find_replace_do(&mut self, ctx: &egui::Context, st: &mut FindDialog, act: u8) {
         st.status.clear();
         // APP-12 §2.4: Layout mode searches the text objects.
         // ponytail: nothing is replaced in them (not observed); the
@@ -3232,11 +3288,25 @@ impl App {
         } else {
             found.clone()
         };
-        let sel = if from_sel {
-            self.selection_hit(t0, &records)
-        } else {
-            None
+        // The last match counts only while its record is the current one, its
+        // field on the layout and no other field was entered since: a sort, a
+        // find or a move leaves it behind.
+        let record_id = |app: &Self, r: Option<&usize>| {
+            let t = app.doc.as_ref()?.db.table(t0)?;
+            Some(t.records.get(*r?)?.id)
         };
+        let here = record_id(self, found.get(pos));
+        let (entered, own) = (self.m8.focus, self.focused_own_field());
+        let at = st.last_at.take().filter(|a| (a.0, Some(a.1)) == (o, here));
+        st.last = st.last.take().and_then(|h| {
+            let same = at?.2 == entered || own == Some(h.field);
+            (same && fields.contains(&h.field)).then_some(Hit {
+                pos: if st.current_only { 0 } else { pos },
+                ..h
+            })
+        });
+        st.last_at = at;
+        let sel = self.selection_hit(t0, &records);
         // Replace: the selection, or the last match, if it still matches;
         // a field that cannot be modified gives an alert (APP-12 §2.3).
         let target = sel.clone().or_else(|| st.last.clone());
@@ -3308,10 +3378,14 @@ impl App {
                 ..h.clone()
             };
             st.last = Some(done.clone());
-            start = Some(done);
+            st.last_at = here.map(|id| (o, id, entered));
             if act == 2 {
+                if let Some(&r) = records.get(done.pos) {
+                    self.select_match(ctx, t0, r, &done);
+                }
                 return;
             }
+            start = Some(done);
         }
         // APP-12 §2.3: « Vers l'avant » goes on from the first record after
         // the last one.
@@ -3319,11 +3393,13 @@ impl App {
             Direction::Forward => Direction::All,
             d => d,
         };
-        // Without a previous hit, a forward search starts at the current
-        // record (just after the record before it).
+        // Without a previous hit, a search starts at the current record:
+        // forward just after the record before it, backward at its end.
         let start = start.or_else(|| {
-            (!st.current_only && pos > 0 && st.dir != Direction::Backward).then(|| Hit {
-                pos: pos - 1,
+            let back = usize::from(st.dir != Direction::Backward);
+            let before = pos.checked_sub(back).filter(|_| !st.current_only)?;
+            Some(Hit {
+                pos: before,
                 field: u32::MAX,
                 range: usize::MAX..usize::MAX,
             })
@@ -3347,6 +3423,7 @@ impl App {
                     .and_then(|x| x.field(h.field))
                     .map_or(String::new(), |f| f.name.clone());
                 st.status = format!("{} {} — {name}", t("Record"), h.pos + 1);
+                st.last_at = record_id(self, records.get(h.pos)).map(|id| (o, id, entered));
                 st.last = Some(h);
             }
             // APP-12 v1.1 §2.5: no match shows nothing; the dialog
@@ -3672,6 +3749,22 @@ définitivement le contenu de la rubrique \"{name}\"?"
                     }
                     v => v.unwrap_or_default(),
                 };
+                // CAL-01 §2.5: a formula that does not compile (or none) is
+                // refused, the dialog stays.
+                let mut source = String::new();
+                if st.kind == 2 {
+                    let typed = crate::fr_names::english(&st.calc);
+                    source = calc::parser::delocalize(&typed, d.db.active_locale());
+                    let names = script::text::Names {
+                        db: &d.db,
+                        scripts: &[],
+                    };
+                    if let Err(e) = fmp12::calc::compile(&source, to, &names) {
+                        self.messages.push((String::new(), i18n::calc_error(&e)));
+                        self.m8.replace = Some(st);
+                        return;
+                    }
+                }
                 let with = match st.kind {
                     0 => ReplaceWith::Value(st.value.clone()),
                     1 => ReplaceWith::Serial {
@@ -3679,10 +3772,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
                         increment: st.increment.trim().parse().unwrap_or(1),
                         update_entry: st.update,
                     },
-                    _ => ReplaceWith::Calc {
-                        source: st.calc.clone(),
-                        to,
-                    },
+                    _ => ReplaceWith::Calc { source, to },
                 };
                 // The found set's records, or all those related to them.
                 let records = engine::replace::replaced_records(&d.db, to, &found, fto);
@@ -3735,6 +3825,16 @@ définitivement le contenu de la rubrique \"{name}\"?"
         let layout_to = self.occ();
         let targets = self.import_targets(layout_to);
         let fields = self.target_fields(&imp);
+        // The target fields with an auto-enter option, and those that repeat.
+        let table = (imp.to.filter(|_| !imp.new_table))
+            .and_then(|o| Some((self.doc.as_ref()?, self.table_in(o)?)))
+            .and_then(|(d, t)| d.db.table(t));
+        let having = |on: &dyn Fn(&engine::Field) -> bool| -> BTreeSet<u32> {
+            let all = table.iter().flat_map(|t| &t.fields);
+            all.filter(|f| on(f)).map(|f| f.id).collect()
+        };
+        let auto = having(&has_auto_enter);
+        let repeating = having(&|f| f.def.max_repetitions() > 1);
         let full = self.doc.as_ref().is_some_and(|d| d.db.full_access());
         let hosted = self.hosted();
         let mut refused = false;
@@ -3764,7 +3864,19 @@ définitivement le contenu de la rubrique \"{name}\"?"
             wpf::styled(ui, at(o, [11.0, 56.0, 185.0, 65.0]), s, INK, bold);
             // The source record shown, with its arrows (IO-05 §2.4: « 0 sur
             // 0 » and greyed for ODBC).
-            let total = if imp.odbc { 0 } else { imp.rows.len() };
+            // The field names row is no record: not counted when the source
+            // names its fields (IO-04 §2.1), counted, not shown, when they
+            // are a sheet's first row (« 2 sur 78 », IO-02 §2.6; 🔸 a text
+            // file's).
+            let head = usize::from(imp.first != FirstRecord::Data);
+            let named = !imp.tables.is_empty()
+                || imp.bytes.is_empty()
+                || matches!(imp.format, Format::Merge | Format::Xml | Format::Dbf);
+            let counted = if named || imp.odbc { 0 } else { head };
+            let total = match imp.odbc {
+                true => 0,
+                false => imp.rows.len().saturating_sub(head),
+            };
             for (x, w, prev) in [(11.0, 27.0, true), (36.0, 26.0, false)] {
                 let r = at(o, [x, 126.0, w, 25.0]);
                 let on = if prev {
@@ -3796,7 +3908,12 @@ définitivement le contenu de la rubrique \"{name}\"?"
                     imp.sample = if prev { imp.sample - 1 } else { imp.sample + 1 };
                 }
             }
-            let shown = if total == 0 { 0 } else { imp.sample + 1 };
+            let shown = if total == 0 {
+                0
+            } else {
+                imp.sample + 1 + counted
+            };
+            let total = total + counted;
             let s = format!("{shown} {} {total}", t("of"));
             wpf::text(ui, o, 72.0, 131.0, &s, INK);
             // The band: the source, the action over the arrow, the target.
@@ -3859,6 +3976,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 if let Some(i) = wpf::combo_look(ui, r, "imp_src", cur, true, &items, true) {
                     imp.src_table = i;
                     imp.rows = imp.tables[i].rows.clone();
+                    imp.sample = 0;
                     arrange = Some(Arrange::Matching);
                 }
             }
@@ -3881,12 +3999,12 @@ définitivement le contenu de la rubrique \"{name}\"?"
             };
             let ar = at(o, [506.0, 91.0, 130.0, 44.0]);
             let w = 128.0;
-            wpf::styled(ui, at(o, [507.0, 97.0, w, 15.0]), action, INK, bold);
+            let blue = rgb(0x4AACF2);
+            wpf::styled(ui, at(o, [507.0, 97.0, w, 15.0]), action, blue, bold);
             // Over its caption: a click on the caption opens the menu.
             let act = ui.interact(ar, ui.scope_id().with("imp_action"), Sense::click());
             act.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, action));
             // The blue arrow, its head on the right.
-            let blue = rgb(0x2E83D1);
             let a = at(o, [512.0, 112.0, 118.0, 17.0]);
             p.rect_filled(
                 a.with_max_x(a.right() - 12.0).shrink2(vec2(0.0, 5.0)),
@@ -3973,11 +4091,13 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 Some(Target::New) if !imp.new_table => {
                     imp.new_table = true;
                     imp.action = Action::Add;
+                    imp.auto_off.clear();
                     arrange = Some(imp.default_order());
                 }
                 Some(Target::Occurrence(x)) if imp.new_table || imp.to != Some(x) => {
                     imp.new_table = false;
                     imp.to = Some(x);
+                    imp.auto_off.clear();
                     arrange = Some(imp.default_order());
                 }
                 _ => {}
@@ -4006,9 +4126,9 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 let r = at(o, [x, 164.0, w, 21.0]);
                 let h = ui.interact(r, ui.scope_id().with(region), Sense::click());
                 h.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, region));
-                if h.hovered() {
-                    p.rect_filled(r, 0.0, rgb(0xE5F1FB));
-                }
+                let fill = if h.hovered() { 0xE5F1FB } else { 0xEFEFEF };
+                let line = Stroke::new(1.0, rgb(0xACACAC));
+                p.rect(r, 0.0, rgb(fill), line, egui::StrokeKind::Inside);
                 p.galley(
                     r.min + vec2(5.0, 2.0),
                     ui.painter()
@@ -4024,6 +4144,9 @@ définitivement le contenu de la rubrique \"{name}\"?"
                         let was = imp.first;
                         for (v, s) in FirstRecord::ALL {
                             ui.radio_value(&mut imp.first, v, t(s));
+                        }
+                        if was != imp.first {
+                            imp.sample = 0;
                         }
                         let names = FirstRecord::Names;
                         if (was == names) != (imp.first == names) {
@@ -4045,7 +4168,10 @@ définitivement le contenu de la rubrique \"{name}\"?"
             // IO-05 §2.4: no data is previewed from ODBC.
             let sample = match imp.odbc {
                 true => Vec::new(),
-                false => imp.rows.get(imp.sample).cloned().unwrap_or_default(),
+                false => {
+                    let head = usize::from(imp.first != FirstRecord::Data);
+                    imp.rows.get(imp.sample + head).cloned().unwrap_or_default()
+                }
             };
             let mut rows =
                 ui.new_child(egui::UiBuilder::new().max_rect(at(o, [12.0, 187.0, 922.0, 178.0])));
@@ -4054,8 +4180,11 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 .auto_shrink(false)
                 .show(&mut rows, |ui| {
                     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    let grey = rgb(0x6D6D6D);
                     for i in 0..imp.targets.len() {
                         let (r, _) = ui.allocate_exact_size(vec2(922.0, 25.0), Sense::hover());
+                        let line = Stroke::new(1.0, rgb(0xDEDEDE));
+                        ui.painter().hline(r.x_range(), r.bottom() - 0.5, line);
                         let o = r.min - vec2(12.0, 187.0);
                         let v = sample.get(i).map_or("", |s| s.as_str());
                         let v: String = v.chars().take(40).collect();
@@ -4065,7 +4194,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
                             at(o, [19.0, 191.0, wpf::width(ui, &v).min(172.0), 15.0]),
                             &v,
                             &v,
-                            INK_OFF,
+                            grey,
                         );
                         // The source field's name, else where it comes from.
                         let named = imp.first == FirstRecord::Names;
@@ -4080,7 +4209,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
                                     ui,
                                     at(o, [497.0 - w, 191.0, w, 15.0]),
                                     s,
-                                    INK,
+                                    grey,
                                     [false, true],
                                 );
                             }
@@ -4093,6 +4222,17 @@ définitivement le contenu de la rubrique \"{name}\"?"
                         };
                         ui.painter().rect_filled(br, 3.0, fill);
                         wpf::text(ui, o, 541.0, 191.0, text, ink);
+                        // The mark of a menu.
+                        let c = br.right_center() - vec2(10.0, 0.0);
+                        ui.painter().add(egui::Shape::convex_polygon(
+                            vec![
+                                c + vec2(-4.0, -2.0),
+                                c + vec2(4.0, -2.0),
+                                c + vec2(0.0, 2.5),
+                            ],
+                            ink,
+                            Stroke::NONE,
+                        ));
                         // Over its caption: a click on the caption is the
                         // arrow's.
                         let b =
@@ -4118,6 +4258,11 @@ définitivement le contenu de la rubrique \"{name}\"?"
                         let tr = wpf::styled(ui, at(o, [641.0, 191.0, w, 15.0]), target, INK, bold);
                         if imp.new_table {
                             continue;
+                        }
+                        // VIS-19 §4: orange on a field that enters itself.
+                        if imp.targets[i].is_some_and(|f| auto.contains(&f)) {
+                            let c = at(o, [903.0, 190.0, 18.0, 18.0]).center();
+                            cog(ui.painter(), c, rgb(0xEA6A3B));
                         }
                         let was = imp.targets[i];
                         egui::Popup::menu(&tr).show(|ui| {
@@ -4165,8 +4310,24 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 &mut imp.auto_enter,
                 true,
             );
-            for (y, on) in [(403.0, true), (476.0, false)] {
-                gear(ui, at(o, [914.0, y, 20.0, 20.0]), on);
+            gear(ui, at(o, [914.0, 476.0, 20.0, 20.0]), false);
+            // *Rubriques à saisie auto*: a box per field, ticked at first.
+            let on = imp.auto_enter && !auto.is_empty();
+            let g = gear(ui, at(o, [914.0, 403.0, 20.0, 20.0]), on);
+            if on {
+                let stay = egui::PopupCloseBehavior::CloseOnClickOutside;
+                egui::Popup::menu(&g).close_behavior(stay).show(|ui| {
+                    ui.label(name("Rubriques à saisie auto", "Auto-Enter Fields"));
+                    for (id, n) in fields.iter().filter(|f| auto.contains(&f.0)) {
+                        let mut on = !imp.auto_off.contains(id);
+                        if ui.checkbox(&mut on, n).changed() {
+                            match on {
+                                true => imp.auto_off.remove(id),
+                                false => imp.auto_off.insert(*id),
+                            };
+                        }
+                    }
+                });
             }
             let s =
                 t("Examples: serial number, creation timestamp, modification timestamp, lookups.");
@@ -4198,8 +4359,10 @@ définitivement le contenu de la rubrique \"{name}\"?"
             let items = [(false, keep, !imp.split), (true, split, imp.split)];
             let r = at(o, [623.0, 506.0, 301.0, 21.0]);
             let cur = if imp.split { split } else { keep };
-            if let Some(v) = wpf::combo(ui, r, "imp_split", cur, imp.format != Format::Csv, &items)
-            {
+            // IO-04 §2.1a: greyed when no target field repeats.
+            let on = (imp.targets.iter().zip(&imp.arrows))
+                .any(|(f, a)| *a != Arrow::Skip && f.is_some_and(|f| repeating.contains(&f)));
+            if let Some(v) = wpf::combo(ui, r, "imp_split", cur, on, &items) {
                 imp.split = v;
             }
             if wpf::button(
@@ -4237,7 +4400,13 @@ définitivement le contenu de la rubrique \"{name}\"?"
         }
         if reread {
             let rows = match imp.sheets.get(imp.sheet) {
-                Some(s) => engine::import::xlsx_rows(&imp.bytes, Some(s)),
+                Some(s) => {
+                    let read = engine::import::xlsx_cells(&imp.bytes, Some(s));
+                    read.map(|(rows, texts)| {
+                        imp.text_cells = texts;
+                        rows
+                    })
+                }
                 None => {
                     engine::import::read_rows_in(imp.format, &imp.bytes, imp.charset, imp.delimiter)
                 }
@@ -4304,31 +4473,33 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 format!("{}::{name}", o.map_or("", |o| o.name.as_str()))
             }
         };
-        // Occurrences: the layout's, then those related to it.
-        let mut tos = vec![ex.to];
-        for r in &d.db.relationships {
-            for (a, b) in [(r.left, r.right), (r.right, r.left)] {
-                if a == ex.to && !tos.contains(&b) {
-                    tos.push(b);
-                }
-            }
-        }
+        // As the Sort dialog's (FND-04 §2.1): the layout, its table, then
+        // the occurrences related to it, by whatever path.
+        let mut tos = vec![0, ex.to];
+        tos.extend(&ex.related);
         let layout = d.layouts.get(self.layout);
         let layout_name = layout.map_or("", |l| l.name.as_str());
         let occ_name = |to: u32| {
-            if to == to0 {
+            if to == 0 {
                 // As FileMaker shows it (VIS-20): two spaces, then one.
                 return format!("{} (“  {layout_name} ”)", t("Current Layout"));
             }
-            d.db.occurrences
-                .iter()
+            let name = (d.db.occurrences.iter())
                 .find(|o| o.id == to)
-                .map_or(String::new(), |o| o.name.clone())
+                .map_or(String::new(), |o| o.name.clone());
+            if to == to0 {
+                return format!("{} (“  {name} ”)", t("Current Table"));
+            }
+            name
         };
-        let browse_to = ex.to_browse();
+        let on_layout = layout.is_some_and(|l| l.objects.iter().any(|o| o.field.is_some()));
+        if ex.browse == 0 && !on_layout {
+            ex.browse = ex.to;
+        }
+        let browse_to = ex.browse;
         // The current layout: the fields on it, the related ones after.
         // 🔸 VIS-20 shows Id, Nom, NomMaj, then the portal's: by name.
-        let mut available: Vec<(u32, u32)> = if browse_to == ex.to {
+        let mut available: Vec<(u32, u32)> = if browse_to == 0 {
             let mut v: Vec<(u32, u32)> = layout
                 .map(|l| {
                     l.objects
@@ -4525,6 +4696,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 let r = at(o, [390.0, 351.0, 182.0, 21.0]);
                 if let Some(f) = wpf::combo(ui, r, "exp_fmt", format_name(ex.format), true, &fs) {
                     ex.format = f;
+                    ex.charset = Charset::WindowsAnsi;
                 }
             }
             if wpf::button(
@@ -4886,8 +5058,11 @@ fn source_options(ui: &mut egui::Ui, o: egui::Pos2, imp: &mut Import) -> bool {
         let current = imp
             .delimiter
             .unwrap_or(if imp.format == Tab { '\t' } else { ',' });
-        let preset = presets.iter().find(|p| p.0 == current);
+        let preset = presets.iter().find(|p| p.0 == current && !imp.other);
         let fr = i18n::french();
+        let r = at(o, [17.0, 453.0, 427.0, 60.0]);
+        ui.painter()
+            .rect_filled(r, 4.0, crate::chrome::rgb(0xE3E3E3));
         let n = if fr {
             "radio Délimiteur prédéfini"
         } else {
@@ -4896,6 +5071,7 @@ fn source_options(ui: &mut egui::Ui, o: egui::Pos2, imp: &mut Import) -> bool {
         let r = at(o, [27.0, 456.0, 416.0, 30.0]);
         if wpf::radio_bare(ui, r, n, preset.is_some(), on) && preset.is_none() {
             imp.delimiter = Some(',');
+            imp.other = false;
         }
         let items: Vec<_> = presets
             .iter()
@@ -4908,8 +5084,9 @@ fn source_options(ui: &mut egui::Ui, o: egui::Pos2, imp: &mut Import) -> bool {
         }
         let n = if fr { "radio Autre" } else { "Other delimiter" };
         let r = at(o, [27.0, 486.0, 411.0, 24.0]);
-        // Other: picked by typing its character (the box stays enabled).
-        wpf::radio_bare(ui, r, n, preset.is_none(), on);
+        // Until its character is typed, the file reads as before.
+        let picked = wpf::radio_bare(ui, r, n, preset.is_none(), on) && preset.is_some();
+        imp.other |= picked;
         wpf::text(ui, o, 46.0, 490.0, t("Other:"), INK);
         let mut other: String = imp
             .delimiter
@@ -4922,7 +5099,11 @@ fn source_options(ui: &mut egui::Ui, o: egui::Pos2, imp: &mut Import) -> bool {
             "Other delimiter character"
         };
         let r = at(o, [86.0, 487.0, 100.0, 22.0]);
-        if wpf::text_box(ui, r, &mut other, n, on).changed()
+        let typed = wpf::text_box(ui, r, &mut other, n, on && (preset.is_none() || picked));
+        if picked {
+            typed.request_focus();
+        }
+        if typed.changed()
             && let Some(c) = other.chars().last()
         {
             imp.delimiter = Some(c);
@@ -4932,19 +5113,42 @@ fn source_options(ui: &mut egui::Ui, o: egui::Pos2, imp: &mut Import) -> bool {
 }
 
 /// The ⚙ button beside an option (BaseCraft's own drawing), named
-/// « engrenage »; orange when it applies.
-fn gear(ui: &egui::Ui, r: egui::Rect, on: bool) {
+/// « engrenage » (VIS-19 §4).
+fn gear(ui: &egui::Ui, r: egui::Rect, on: bool) -> egui::Response {
     // Two of them: their own ids.
     let id = ui.scope_id().with(("gear", r.min.y as i32));
-    let resp = ui.interact(r, id, egui::Sense::hover());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, "engrenage"));
-    let ink = if on {
-        crate::chrome::rgb(0xE8892B)
+    let sense = if on {
+        egui::Sense::click()
     } else {
-        crate::chrome::rgb(0xAEAEAE)
+        egui::Sense::hover()
     };
-    let c = r.center();
-    let p = ui.painter();
+    let resp = ui.interact(r, id, sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, "engrenage"));
+    let rgb = crate::chrome::rgb;
+    let (fill, line, ink) = match on {
+        true => (0xDDDDDD, 0x707070, 0x555555),
+        false => (0xF4F4F4, 0xADB2B5, 0x838383),
+    };
+    let line = egui::Stroke::new(1.0, rgb(line));
+    let inside = egui::StrokeKind::Inside;
+    ui.painter().rect(r, 0.0, rgb(fill), line, inside);
+    cog(ui.painter(), r.center(), rgb(ink));
+    resp
+}
+
+/// Whether a field has an auto-enter option.
+fn has_auto_enter(f: &engine::Field) -> bool {
+    let d = &f.def;
+    f.kind == FieldKind::Normal
+        && (d.auto_serial()
+            || d.auto_lookup()
+            || d.auto_stamp().is_some()
+            || d.auto_constant()
+            || d.auto_calculation()
+            || d.auto_last_visited())
+}
+
+fn cog(p: &egui::Painter, c: egui::Pos2, ink: egui::Color32) {
     for i in 0..8 {
         let a = i as f32 * std::f32::consts::FRAC_PI_4;
         let v = egui::vec2(a.cos(), a.sin());
@@ -4986,17 +5190,6 @@ impl App {
             || m.excel.is_some()
             || m.omit.is_some()
             || m.confirm.is_some()
-    }
-}
-
-impl Export {
-    /// Occurrence whose fields the left list shows (the layout's by default).
-    fn to_browse(&self) -> u32 {
-        if self.browse == 0 {
-            self.to
-        } else {
-            self.browse
-        }
     }
 }
 
@@ -5206,7 +5399,7 @@ mod tests {
         assert_eq!((st.q.find.as_str(), st.dir), ("", Direction::Forward));
         st.q.find = "zz".into();
         let mut st = app.m8.find.take().unwrap();
-        app.find_replace_do(&ctx, &mut st, 0, false);
+        app.find_replace_do(&ctx, &mut st, 0);
         app.m8.find = Some(st);
         // APP-12 v1.1 §2.5: Replace All's question, the dialog's options.
         crate::i18n::set_french(Some(true));
@@ -5261,7 +5454,7 @@ mod tests {
         let q = st.q.clone();
         st.q.find = "qqzzqq".into();
         let n = app.messages.len();
-        app.find_replace_do(&ctx, &mut st, 0, false);
+        app.find_replace_do(&ctx, &mut st, 0);
         assert!(st.status.is_empty() && st.last.is_none());
         assert_eq!(app.messages.len(), n);
         st.q = q;
@@ -5662,6 +5855,310 @@ mod tests {
         j.finish();
     }
 
+    /// The shop file on its Invoices layout.
+    fn shop() -> J {
+        let mut j = J::new();
+        j.h = crate::ui_tests::harness_for(crate::ui_tests::shop_app());
+        j.run(3);
+        j
+    }
+
+    /// REC-07: Replace Field Contents with a formula that does not compile
+    /// replaces nothing, and the dialog stays; the names of the functions
+    /// are read in French as in every formula.
+    #[test]
+    fn replace_checks_its_formula() {
+        let mut j = shop();
+        let field = {
+            let d = j.app().doc.as_ref().unwrap();
+            let t = d.db.tables.iter().find(|t| t.name == "Invoices").unwrap();
+            t.field_by_name("Size").unwrap().id
+        };
+        for (calc, ok) in [
+            ("Upper ( Size", false),
+            ("", false),
+            ("Nothing ( Size )", false),
+            ("Majuscule ( \"xl\" ) & Size", true),
+        ] {
+            j.h.state_mut().open_replace_contents();
+            let st = j.h.state_mut().m8.replace.as_mut().unwrap();
+            let to = st.field.unwrap().0;
+            (st.field, st.kind, st.calc) = (Some((to, field)), 2, calc.into());
+            j.run(3);
+            assert!(j.click("Replace"));
+            j.run(3);
+            let want = if ok { "XLM" } else { "M" };
+            assert_eq!(invoices(j.app(), "Size"), [want], "{calc:?}");
+            assert_eq!(j.app().m8.replace.is_none(), ok, "{calc:?}");
+            assert_eq!(j.app().messages.is_empty(), ok, "{calc:?}");
+            let app = j.h.state_mut();
+            app.messages.clear();
+            app.m8.replace = None;
+        }
+        j.finish();
+    }
+
+    /// Replace acts on the match shown, never on the record the window has
+    /// moved to since.
+    #[test]
+    fn replace_after_another_record_was_shown() {
+        let ctx = egui::Context::default();
+        let mut app = crate::ui_tests::shop_app();
+        let (o, t) = (app.occ().unwrap(), app.table().unwrap());
+        let size = {
+            let db = &mut app.doc.as_mut().unwrap().db;
+            let size = db.table(t).unwrap().field_by_name("Size").unwrap().id;
+            let r = db.new_record(t).unwrap();
+            db.set_values(t, r, &[(size, "M".into())]);
+            size
+        };
+        app.found.insert(o, vec![0, 1]);
+        app.current.insert(o, 0);
+        app.open_find_replace();
+        let mut st = app.m8.find.take().unwrap();
+        (st.q.find, st.q.replace) = ("M".into(), "L".into());
+        app.find_replace_do(&ctx, &mut st, 0);
+        assert_eq!(st.last.as_ref().map(|h| (h.pos, h.field)), Some((0, size)));
+        // The next record, then the same one in another order.
+        app.current.insert(o, 1);
+        app.find_replace_do(&ctx, &mut st, 2);
+        assert_eq!(invoices(&app, "Size"), ["M", "M"]);
+        app.current.insert(o, 0);
+        app.find_replace_do(&ctx, &mut st, 0);
+        app.found.insert(o, vec![1, 0]);
+        app.current.insert(o, 1);
+        app.find_replace_do(&ctx, &mut st, 2);
+        assert_eq!(invoices(&app, "Size"), ["L", "M"]);
+    }
+
+    /// Export's left list: the layout's fields, those of its table, and
+    /// every related occurrence, two relationships away too (FND-04 §2.1).
+    #[test]
+    fn export_lists_the_table_and_far_occurrences() {
+        let mut j = stock();
+        {
+            let app = j.h.state_mut();
+            let at = app.layout;
+            let d = app.doc.as_mut().unwrap();
+            let id = |db: &engine::Database, n: &str| {
+                db.occurrences.iter().find(|o| o.name == n).unwrap().id
+            };
+            let (left, right) = (id(&d.db, "Invoices"), id(&d.db, "Stock"));
+            d.db.relationships.push(fmp12::graph::Relationship {
+                left,
+                right,
+                predicates: vec![fmp12::graph::Predicate {
+                    op: fmp12::graph::JoinOp::Equal,
+                    left_field: d.db.table_of(left).unwrap().fields[0].id,
+                    right_field: d.db.table_of(right).unwrap().fields[0].id,
+                }],
+                ..Default::default()
+            });
+            // Only Name stays on the layout.
+            let clients = d.db.tables.iter().find(|t| t.name == "Clients").unwrap();
+            let name = u64::from(clients.field_by_name("Name").unwrap().id);
+            let to = d.layouts[at].table_occurrence;
+            d.layouts[at].objects = vec![fmp12::layouts::LayoutObject {
+                id: 100,
+                kind: 1,
+                field: Some((to, name, 1)),
+                ..Default::default()
+            }];
+            app.open_export();
+        }
+        j.run(3);
+        assert!(j.click("Move All"));
+        let fields = |j: &J| j.app().m8.export.as_ref().unwrap().fields.len();
+        assert_eq!(fields(&j), 1, "the layout's");
+        let layout = j.app().doc.as_ref().unwrap().layouts[j.app().layout]
+            .name
+            .clone();
+        let layout = format!("Current Layout (“  {layout} ”)");
+        assert!(j.pick(&layout, "Current Table (“  Clients ”)"));
+        assert!(j.click("Move All"));
+        let table = j.app().doc.as_ref().unwrap().db.tables[0].fields.len();
+        assert_eq!(fields(&j), table, "the table's");
+        assert!(j.pick("Current Table (“  Clients ”)", "Stock"));
+        assert!(j.click("Move All"));
+        assert_eq!(fields(&j), table + 3, "Stock's");
+        // A layout without a field: the table's.
+        let app = j.h.state_mut();
+        let at = app.layout;
+        app.doc.as_mut().unwrap().layouts[at].objects.clear();
+        app.open_export();
+        j.run(3);
+        assert!(j.click("Move All"));
+        assert_eq!(fields(&j), table, "an empty layout");
+        j.finish();
+    }
+
+    /// The export's summaries are those of the window's sort (FND-06 §2.4),
+    /// and its character set opens on Windows (ANSI) (IO-01 §2.1).
+    #[test]
+    fn export_keeps_the_sort_and_opens_in_ansi() {
+        use fmp12::schema_edit::{FieldSpec, FieldType};
+        let shop = crate::ui_tests::shop_app();
+        let bytes = shop.doc.as_ref().unwrap().file.bytes().to_vec();
+        let mut file = fmp12::File::from_bytes(bytes).unwrap();
+        let mut db = engine::Database::load(&file).unwrap();
+        let t = db.tables.iter().find(|t| t.name == "Invoices").unwrap();
+        let (tid, cid) = (t.id, t.field_by_name("ClientId").unwrap().id);
+        let size = t.field_by_name("Size").unwrap().id;
+        let mut run = FieldSpec::summary("Run", fmp12::schema::SummaryOp::Total, cid);
+        if let FieldType::Summary { running, by, .. } = &mut run.field_type {
+            (*running, *by) = (true, Some(size));
+        }
+        let run = db.add_field(&mut file, tid, &run).unwrap();
+        for (c, s) in [("5", "M"), ("7", "é")] {
+            let r = db.new_record(tid).unwrap();
+            db.set_values(tid, r, &[(cid, c.into()), (size, s.into())]);
+        }
+        let mut app = App::default();
+        app.open("Shop".into(), db.save(&file).unwrap());
+        let d = app.doc.as_ref().unwrap();
+        app.layout = d.layouts.iter().position(|l| l.name == "Invoices").unwrap();
+        let o = app.occ().unwrap();
+        for (sorted, want) in [
+            (
+                true,
+                &b"\"M\",\"1\"\r\n\"M\",\"6\"\r\n\"\xE9\",\"7\"\r\n"[..],
+            ),
+            (false, b"\"M\",\"1\"\r\n\"M\",\"6\"\r\n\"\xE9\",\"13\"\r\n"),
+        ] {
+            app.last_sort
+                .insert(o, vec![(size, engine::Order::Ascending)]);
+            app.sorted.insert(o, sorted);
+            app.open_export();
+            let ex = app.m8.export.as_mut().unwrap();
+            ex.fields = vec![(o.0, size), (o.0, run)];
+            let out = app.export_now().unwrap();
+            assert_eq!(out, want, "{sorted} {}", String::from_utf8_lossy(&out));
+            assert!(app.messages.is_empty());
+        }
+        // A letter Windows (ANSI) lacks: said, not lost without a word.
+        let r = app.found(o)[0];
+        let d = app.doc.as_mut().unwrap();
+        d.db.set_values(tid, r, &[(size, "Ł".into())]);
+        for (charset, said) in [(Charset::WindowsAnsi, 1), (Charset::Utf8, 0)] {
+            app.messages.clear();
+            app.open_export();
+            let ex = app.m8.export.as_mut().unwrap();
+            (ex.fields, ex.charset) = (vec![(o.0, size)], charset);
+            let out = app.export_now().unwrap();
+            assert_eq!(out.contains(&b'?'), said == 1);
+            assert_eq!(app.messages.len(), said);
+        }
+    }
+
+    /// IO-04 §2.1: the preview counts records, not the field names; a
+    /// table just chosen shows its first one.
+    #[test]
+    fn import_preview_counts_records() {
+        let mut j = shop();
+        let shop = j.app().doc.as_ref().unwrap().file.bytes().to_vec();
+        j.source("Old.fmp12", &shop);
+        // Clients: 1 Ada, 2 Bob.
+        assert!(j.text_rect("1 of 2").is_some(), "Clients");
+        assert!(j.text_rect("Ada").is_some(), "the first record's values");
+        assert!(j.click("Next record"));
+        assert!(j.text_rect("2 of 2").is_some() && j.text_rect("Bob").is_some());
+        assert!(j.pick("Clients", "Invoices"));
+        assert!(j.text_rect("1 of 1").is_some(), "Invoices");
+        // Its names as data: one more record.
+        j.choose("Data list", "Data");
+        assert!(j.text_rect("1 of 2").is_some(), "names as data");
+        // A file's own first row as the names is counted, not shown.
+        j.source(
+            "a.csv",
+            b"Id,Name
+7,Eve
+8,Zed
+",
+        );
+        assert!(j.text_rect("1 of 3").is_some());
+        j.choose("Data list", "Use as field names");
+        assert!(j.text_rect("2 of 3").is_some() && j.text_rect("Eve").is_some());
+        j.finish();
+    }
+
+    /// IO-04 §2.1a: the gear lists the fields that enter themselves; one
+    /// unticked takes the source's value. The repeating-fields menu is
+    /// greyed when no target field repeats.
+    #[test]
+    fn import_gear_leaves_a_field_out() {
+        let mut j = shop();
+        j.source("in.tab", b"1\tE1\tS\r\n");
+        let keep = "Keep values in the original record";
+        let role = egui::accesskit::Role::ComboBox;
+        let menu = |j: &J| {
+            let mut all = j.h.query_all_by_role(role);
+            let n = all.find(|n| n.accesskit_node().value().as_deref() == Some(keep));
+            n.unwrap().accesskit_node().is_disabled()
+        };
+        assert!(menu(&j), "no field repeats");
+        let gear = {
+            let all = j.h.query_all_by_label("engrenage");
+            all.min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+                .unwrap()
+                .rect()
+                .center()
+        };
+        crate::journey_tests::press(&mut j.h, gear);
+        j.run(3);
+        let boxes: Vec<_> = (j.h)
+            .query_all_by_role(egui::accesskit::Role::CheckBox)
+            .filter(|n| n.accesskit_node().label().as_deref() == Some("ClientName"))
+            .map(|n| n.rect().center())
+            .collect();
+        assert_eq!(boxes.len(), 1);
+        crate::journey_tests::press(&mut j.h, boxes[0]);
+        j.run(2);
+        j.h.key_press(egui::Key::Escape);
+        j.run(3);
+        j.import_button();
+        assert_eq!(invoices(j.app(), "ClientName"), ["Ada", "E1"]);
+        j.finish();
+    }
+
+    /// The menu of repeating fields, for a CSV file into one that repeats.
+    #[test]
+    fn import_into_a_repeating_field() {
+        let mut file =
+            fmp12::File::from_bytes(fmp12::schema_edit::new_file("Rep").unwrap()).unwrap();
+        let mut db = engine::Database::load(&file).unwrap();
+        let t = db.tables[0].id;
+        let mut f = fmp12::schema_edit::FieldSpec::new("Many", fmp12::schema::DataType::Text);
+        f.storage.repetitions = 3;
+        db.add_field(&mut file, t, &f).unwrap();
+        let mut app = App::default();
+        app.open("Rep".into(), db.save(&file).unwrap());
+        let mut j = J::new();
+        j.h = crate::ui_tests::harness_for(app);
+        j.run(3);
+        j.source("in.csv", b"a\x1Db\r\n");
+        assert!(j.pick(
+            "Keep values in the original record",
+            "Split values into separate records"
+        ));
+        j.import_button();
+        assert_eq!(rows_of(j.app(), "Rep", "Many"), ["a", "b"]);
+        j.finish();
+    }
+
+    /// VIS-71 §4: XML Data Source… opens on *HTTP request*.
+    #[test]
+    fn xml_source_opens_on_http() {
+        let mut app = crate::ui_tests::shop_app();
+        for (stored, http) in [
+            (None, true),
+            (Some(("file:a.xml".to_string(), None)), false),
+            (Some(("http://127.0.0.1/a.xml".to_string(), None)), true),
+        ] {
+            app.open_xml_import(stored);
+            assert_eq!(app.m8.xml.take().unwrap().xml_http, http);
+        }
+    }
+
     /// The first record excluded, a Macintosh file and a delimiter typed.
     #[test]
     fn import_excluded_charset_delimiter() {
@@ -5670,6 +6167,11 @@ mod tests {
         assert!(j.pick("Current Table (“Clients”)", "Stock"));
         // Not UTF-8: Windows ANSI until told otherwise.
         assert!(j.pick("Windows (ANSI)", "Macintosh"));
+        // *Other* chosen: the box takes the keyboard.
+        assert!(j.click("Other delimiter"));
+        j.run(2);
+        assert!(j.app().m8.import.as_ref().unwrap().other);
+        assert!(j.h.ctx.memory(|m| m.focused()).is_some());
         assert!(j.type_into("Other delimiter character", "|"));
         assert_eq!(j.mapped(), ["Zone", "Article"]);
         j.choose("Data list", "Excluded");

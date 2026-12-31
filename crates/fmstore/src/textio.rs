@@ -916,6 +916,69 @@ pub fn xml_escape(s: &str) -> String {
     o
 }
 
+/// `DATEFORMAT` and `TIMEFORMAT` for a file of `loc` (IO-03 §2.2: French
+/// `D/m/yyyy` and `k:mm:ss `, trailing space included). 🔸 The other
+/// orders and the 12-hour form were not observed: written on the same model.
+fn xml_formats(loc: &LocaleElements) -> (String, String) {
+    use fmlocale::DateOrder as O;
+    let (d, t) = (loc.date_sep, loc.time_sep);
+    let date = match loc.date_order {
+        O::Dmy => format!("D{d}m{d}yyyy"),
+        O::Mdy => format!("M{d}d{d}yyyy"),
+        O::Ymd => format!("yyyy{d}m{d}d"),
+    };
+    let time = match loc.twelve_hour {
+        true => format!("h{t}mm{t}ss a"),
+        false => format!("k{t}mm{t}ss "),
+    };
+    (xml_escape(&date), xml_escape(&time))
+}
+
+/// The start of an FMPDSORESULT document (IO-03 §2.3), escaped texts.
+fn dso_start(db: &str, layout: &str) -> String {
+    format!(
+        "<!-- Cette grammaire n'est plus utilisée et a été remplacée par FMPXMLRESULT. -->\
+         <FMPDSORESULT xmlns=\"http://www.filemaker.com/fmpdsoresult\">\
+         <ERRORCODE>0</ERRORCODE><DATABASE>{db}</DATABASE><LAYOUT>{layout}</LAYOUT>"
+    )
+}
+
+/// A field's element name in FMPDSORESULT. 🔸 Only plain names were
+/// observed: a space becomes `_`, the `::` of a related field `.`, and what
+/// no XML name can hold `_`.
+fn dso_tag(name: &str) -> String {
+    let ok = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+    let name = name.replace("::", ".");
+    let mut tag: String = name.chars().map(|c| if ok(c) { c } else { '_' }).collect();
+    if !tag.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+        tag.insert(0, '_');
+    }
+    tag
+}
+
+/// The FMPDSORESULT text (IO-03 §2.3) for a caller with its own record
+/// model. 🔸 A field of several values has a `DATA` for each.
+pub fn write_dsoresult(meta: &XmlMeta<'_>, fields: &[XmlField], rows: &[XmlRow]) -> String {
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>");
+    out += &dso_start(&xml_escape(meta.database), &xml_escape(meta.layout));
+    let tags: Vec<String> = fields.iter().map(|f| dso_tag(&f.name)).collect();
+    for r in rows {
+        out += &format!("<ROW MODID=\"{}\" RECORDID=\"{}\">", r.mod_id, r.id);
+        for (tag, values) in tags.iter().zip(&r.cols) {
+            let text = match values.as_slice() {
+                [] => String::new(),
+                [one] => xml_escape(one),
+                all => (all.iter())
+                    .map(|v| format!("<DATA>{}</DATA>", xml_escape(v)))
+                    .collect(),
+            };
+            out += &format!("<{tag}>{text}</{tag}>");
+        }
+        out += "</ROW>";
+    }
+    out + "</FMPDSORESULT>"
+}
+
 /// The XML export of records `ids` of `table` in grammar `g` (IO-03,
 /// module notes): one line, UTF-8 without BOM.
 pub fn export_xml(
@@ -933,6 +996,7 @@ pub fn export_xml(
     match g {
         Grammar::Result => {
             let total = record_ids(file, table)?.len();
+            let (date, time) = xml_formats(loc);
             out += "<FMPXMLRESULT xmlns=\"http://www.filemaker.com/fmpxmlresult\">";
             out += "<ERRORCODE>0</ERRORCODE>";
             out += &format!(
@@ -940,8 +1004,8 @@ pub fn export_xml(
                 env!("CARGO_PKG_VERSION")
             );
             out += &format!(
-                "<DATABASE DATEFORMAT=\"D/m/yyyy\" LAYOUT=\"{layout}\" NAME=\"{db}\" \
-                 RECORDS=\"{total}\" TIMEFORMAT=\"k:mm:ss \"/><METADATA>"
+                "<DATABASE DATEFORMAT=\"{date}\" LAYOUT=\"{layout}\" NAME=\"{db}\" \
+                 RECORDS=\"{total}\" TIMEFORMAT=\"{time}\"/><METADATA>"
             );
             for (_, name, ty) in &fields {
                 let ty = match ty {
@@ -958,14 +1022,7 @@ pub fn export_xml(
             }
             out += &format!("</METADATA><RESULTSET FOUND=\"{}\">", ids.len());
         }
-        Grammar::Dso => {
-            out +=
-                "<!-- Cette grammaire n'est plus utilisée et a été remplacée par FMPXMLRESULT. -->";
-            out += "<FMPDSORESULT xmlns=\"http://www.filemaker.com/fmpdsoresult\">";
-            out += &format!(
-                "<ERRORCODE>0</ERRORCODE><DATABASE>{db}</DATABASE><LAYOUT>{layout}</LAYOUT>"
-            );
-        }
+        Grammar::Dso => out += &dso_start(&db, &layout),
     }
     for &id in ids {
         let path = record_path(table, id).ok_or(RecordError::NotFound(id))?;
@@ -977,7 +1034,7 @@ pub fn export_xml(
             match g {
                 Grammar::Result => out += &format!("<COL><DATA>{v}</DATA></COL>"),
                 Grammar::Dso => {
-                    let tag = xml_escape(&name.replace(' ', "_"));
+                    let tag = dso_tag(name);
                     out += &format!("<{tag}>{v}</{tag}>");
                 }
             }
@@ -1041,14 +1098,17 @@ pub struct XmlRow {
 }
 
 /// The FMPXMLRESULT text of [`export_xml`] for a caller with its own
-/// record model: `total` is the table's record count.
+/// record model: `total` is the table's record count, `loc` the formats the
+/// values are written in.
 pub fn write_xmlresult(
     meta: &XmlMeta<'_>,
+    loc: &LocaleElements,
     total: usize,
     fields: &[XmlField],
     rows: &[XmlRow],
 ) -> String {
     let (db, layout) = (xml_escape(meta.database), xml_escape(meta.layout));
+    let (date, time) = xml_formats(loc);
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>");
     out += "<FMPXMLRESULT xmlns=\"http://www.filemaker.com/fmpxmlresult\">";
     out += "<ERRORCODE>0</ERRORCODE>";
@@ -1057,8 +1117,8 @@ pub fn write_xmlresult(
         env!("CARGO_PKG_VERSION")
     );
     out += &format!(
-        "<DATABASE DATEFORMAT=\"D/m/yyyy\" LAYOUT=\"{layout}\" NAME=\"{db}\" \
-         RECORDS=\"{total}\" TIMEFORMAT=\"k:mm:ss \"/><METADATA>"
+        "<DATABASE DATEFORMAT=\"{date}\" LAYOUT=\"{layout}\" NAME=\"{db}\" \
+         RECORDS=\"{total}\" TIMEFORMAT=\"{time}\"/><METADATA>"
     );
     for f in fields {
         let ty = match f.ty {
