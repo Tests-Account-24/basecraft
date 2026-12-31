@@ -364,14 +364,14 @@ impl Look {
 
     /// Paints text aligned inside the content area.
     pub fn paint_text(&self, painter: &egui::Painter, r: Rect, text: &str) {
-        self.paint_text_in(painter, r, r, text, None);
+        self.paint_text_in(painter, r, r, text, false);
     }
 
     /// A field's name in Layout mode, clipped to `clip`, its text box, as
     /// its value in Browse mode (PRN-02 F31, F32).
     pub fn paint_name(&self, painter: &egui::Painter, r: Rect, clip: Rect, name: &str) {
         let clip = painter.clip_rect().intersect(clip);
-        self.paint_text_in(painter, r, clip, name, None);
+        self.paint_text_in(painter, r, clip, name, false);
     }
 
     /// Where the dotted line under a field's name `name` starts (APP-13
@@ -392,16 +392,8 @@ impl Look {
     }
 
     /// [`Self::paint_text`] clipped to `clip`; with `wrap` broken between
-    /// words to the content width, the lines after the first that pass
-    /// this y not drawn (a field's value; no such y for a text object).
-    fn paint_text_in(
-        &self,
-        painter: &egui::Painter,
-        r: Rect,
-        clip: Rect,
-        text: &str,
-        wrap: Option<f32>,
-    ) {
+    /// words to the content width.
+    fn paint_text_in(&self, painter: &egui::Painter, r: Rect, clip: Rect, text: &str, wrap: bool) {
         if !self.simple() {
             let none = (&[][..], &[][..]);
             return self.paint_runs_in(painter, (r, clip), text, none, wrap, str::to_string);
@@ -418,11 +410,7 @@ impl Look {
             text.replace('\r', "\n"),
             self.font(),
             self.color,
-            if wrap.is_some() {
-                c.width()
-            } else {
-                f32::INFINITY
-            },
+            if wrap { c.width() } else { f32::INFINITY },
         );
         if let Some(s) = job.sections.first_mut() {
             s.format.italics = fake_italic;
@@ -432,16 +420,10 @@ impl Look {
         let mut at = anchor.anchor_size(egui::pos2(x, y), galley.size());
         // Text of several lines that does not fit starts at the top (P09;
         // LAY-08 §2.3: the first line of a field shows).
-        if (wrap.is_some() || galley.rows.len() > 1) && galley.size().y > c.height() {
+        if (wrap || galley.rows.len() > 1) && galley.size().y > c.height() {
             at = at.translate(Vec2::new(0.0, c.top() - at.top()));
         }
         let pos = at.min - galley.rect.min.to_vec2();
-        let clip = if let Some(bottom) = wrap {
-            let rows = galley.rows.iter().map(|row| pos.y + row.rect().bottom());
-            fitting(clip, rows, bottom)
-        } else {
-            clip
-        };
         let p = painter.with_clip_rect(clip);
         // A font without a bold face: bold text is drawn twice.
         if fake_bold {
@@ -474,28 +456,24 @@ impl Look {
         // a stored 7.1, one line per paragraph as before.
         let text = o.text.as_deref().unwrap_or("");
         let runs = (o.char_runs(), o.paragraph_aligns());
-        // (No line is left out: the clip cuts them.)
-        let wrap = (o.wraps() == Some(true)).then_some(f32::INFINITY);
+        let wrap = o.wraps() == Some(true);
         self.paint_runs_in(painter, (r, clip), text, (&runs.0, &runs.1), wrap, f);
     }
 
     /// APP-11: a styled field value drawn with its runs (only the
     /// attributes its masks set; [`fmp12::layouts::value_char_runs`]), on
     /// the lines a plain one has (LAY-08 §2.3, §2.6): broken to the text
-    /// box, clipped to it across and to the border down.
+    /// box, clipped to it across and at its bottom.
     pub fn paint_value(&self, painter: &egui::Painter, r: Rect, s: &engine::Styled) {
         let runs = fmp12::layouts::value_char_runs(s);
         let aligns = fmp12::layouts::value_paragraph_aligns(s);
-        let [top, _, bottom, _] = self.insets();
-        let y = r.top() + top..=r.bottom() - bottom;
-        let end = *y.end();
-        let clip = Rect::from_x_y_ranges(self.content_rect(r).x_range(), y);
+        let clip = self.content_rect(r).with_min_y(r.top() + self.insets()[0]);
         self.paint_runs_in(
             painter,
             (r, clip.intersect(painter.clip_rect())),
             &s.text,
             (&runs, &aligns),
-            Some(end),
+            true,
             str::to_string,
         );
     }
@@ -544,7 +522,7 @@ impl Look {
         (r, clip): (Rect, Rect),
         text: &str,
         (runs, aligns): (&[(usize, CharStyle)], &[u8]),
-        wrap: Option<f32>,
+        wrap: bool,
         f: impl Fn(&str) -> String,
     ) {
         if runs.is_empty() && aligns.iter().all(|a| *a == 0) && self.simple() {
@@ -563,7 +541,7 @@ impl Look {
                     _ => 0,
                 };
                 let (mut job, mut bold) = self.styled_job(p);
-                if wrap.is_some() {
+                if wrap {
                     let h = [egui::Align::Min, egui::Align::Center, egui::Align::Max];
                     for j in [&mut job, &mut bold] {
                         j.wrap.max_width = c.width();
@@ -581,21 +559,10 @@ impl Look {
         let rows: usize = galleys.iter().map(|g| g.0.rows.len()).sum();
         let mut y = match self.valign {
             0 => c.top(),
-            _ if (wrap.is_some() || rows > 1) && height > c.height() => c.top(),
+            _ if (wrap || rows > 1) && height > c.height() => c.top(),
             1 => c.center().y - height / 2.0,
             _ => c.bottom() - height,
         };
-        let mut clip = clip;
-        if let Some(bottom) = wrap {
-            let mut top = y;
-            let mut bottoms = vec![];
-            for (g, _, _) in &galleys {
-                let dy = top - g.rect.min.y;
-                bottoms.extend(g.rows.iter().map(|row| dy + row.rect().bottom()));
-                top += g.size().y;
-            }
-            clip = fitting(clip, bottoms, bottom);
-        }
         let p = painter.with_clip_rect(clip);
         for (g, bold, align) in galleys {
             let w = g.size().x;
@@ -684,19 +651,6 @@ impl Look {
         bold.wrap.max_width = f32::INFINITY;
         (job, bold)
     }
-}
-
-/// `clip` cut below the last row (row bottoms in order) that ends above
-/// `bottom`, the first row always kept (LAY-08 §2.3: the lines of a field's
-/// value that do not fit whole are not drawn).
-fn fitting(clip: Rect, rows: impl IntoIterator<Item = f32>, bottom: f32) -> Rect {
-    let end = rows
-        .into_iter()
-        .enumerate()
-        .take_while(|&(i, b)| i == 0 || b <= bottom + 0.5)
-        .last()
-        .map_or(clip.bottom(), |(_, b)| b);
-    Rect::from_min_max(clip.min, egui::pos2(clip.max.x, clip.max.y.min(end)))
 }
 
 /// [`Look::radii`] for egui, reduced to what the box `r` holds.
@@ -959,6 +913,65 @@ mod tests {
         }
     }
 
+    /// Where each line that `paint` shows is cut.
+    fn cuts(paint: impl Fn(&egui::Painter)) -> Vec<f32> {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| paint(ui.painter()));
+        out.textures_delta.clear();
+        let mut shown = Vec::new();
+        for s in &out.shapes {
+            if let egui::Shape::Text(t) = &s.shape
+                && t.galley.job.sections.iter().any(|x| x.format.color.a() > 0)
+            {
+                let end = s.clip_rect.bottom();
+                let tops = t.galley.rows.iter().map(|row| t.pos.y + row.pos.y);
+                shown.extend(tops.filter(|top| *top < end).map(|_| end));
+            }
+        }
+        shown
+    }
+
+    /// Measured in Browse mode of FileMaker Pro 26.0.1: a field shows every
+    /// line that begins in its text box, cut at the box's bottom, with styled
+    /// words or without.
+    #[test]
+    fn a_value_is_cut_at_its_text_box() {
+        let lk = Look {
+            borders: [(1.0, Color32::BLACK); 4],
+            padding: print::look::PADDING,
+            valign: 0,
+            font_size: 12.0,
+            ..Look::default()
+        };
+        let styled = Look {
+            faces: fmp12::layouts::face::UNDERLINE,
+            ..lk.clone()
+        };
+        let text = "one\rtwo\rthree";
+        let value = engine::Styled::plain(text);
+        let field = fmp12::layouts::LayoutObject {
+            kind: fmp12::layouts::kind::FIELD,
+            ..Default::default()
+        };
+        // The text box begins 4 points below the top and ends 3 above the
+        // bottom; the lines are 15 points apart in the drawing list and 14.4
+        // in egui's.
+        for (high, lines) in [(21.0, 1), (24.0, 2), (35.0, 2), (38.0, 3), (60.0, 3)] {
+            let r = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(100.0, high));
+            let cut = high - 3.0;
+            let (items, _) = crate::display::render(&field, &lk, r, Some(text));
+            let drawn: Vec<f64> = (items.iter())
+                .filter(|i| matches!(i.shape, fmstore::pdf::Shape::Block(_)))
+                .map(|i| i.clip.bottom)
+                .collect();
+            assert_eq!(drawn, vec![f64::from(cut); lines], "{high} points");
+            for lk in [&lk, &styled] {
+                let shown = cuts(|p| lk.paint_value(p, r, &value));
+                assert_eq!(shown, vec![cut; lines], "{high} points");
+            }
+        }
+    }
+
     /// Measured in Browse mode of FileMaker Pro 26.0.1: a text object's text
     /// box is the object less its padding (0 unless given), and less its
     /// border or, without one, 1 point. Every line that begins in the box is
@@ -977,7 +990,6 @@ mod tests {
             b: 0.0,
             a: 1.0,
         };
-        let ctx = egui::Context::default();
         let o = fmp12::layouts::LayoutObject {
             kind: fmp12::layouts::kind::TEXT,
             text: Some("one\rtwo".into()),
@@ -1028,20 +1040,7 @@ mod tests {
                 ..lk.clone()
             };
             for lk in [&lk, &styled] {
-                let mut out = ctx.run_ui(Default::default(), |ui| {
-                    lk.paint_styled(ui.painter(), r, &o, str::to_string);
-                });
-                out.textures_delta.clear();
-                let mut shown = Vec::new();
-                for s in &out.shapes {
-                    if let egui::Shape::Text(t) = &s.shape
-                        && t.galley.job.sections.iter().any(|x| x.format.color.a() > 0)
-                    {
-                        let end = s.clip_rect.bottom();
-                        let tops = t.galley.rows.iter().map(|row| t.pos.y + row.pos.y);
-                        shown.extend(tops.filter(|top| *top < end).map(|_| end));
-                    }
-                }
+                let shown = cuts(|p| lk.paint_styled(p, r, &o, str::to_string));
                 assert_eq!(shown.len(), lines, "{case}: {shown:?}");
                 assert!(shown.iter().all(|end| *end <= cut), "{case}: {shown:?}");
                 assert!(lines == 1 || shown == vec![cut; lines], "{case}: {shown:?}");

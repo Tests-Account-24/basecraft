@@ -422,7 +422,7 @@ fn lay08_vectors() {
     );
 
     // G06: the one-line field shows the first wrapped line only, cut
-    // between words, no ellipsis; the 60 pt field hides a 4th line.
+    // between words, no ellipsis; the 60 pt field cuts a 4th line.
     let one = blocks(&items, 3);
     let shown = one
         .first()
@@ -436,7 +436,7 @@ fn lay08_vectors() {
             && LONG.starts_with(&shown)
             && LONG[shown.len()..].starts_with(|c: char| c.is_alphabetic())
             && !shown.contains('…')
-            && four.len() == 3,
+            && four.len() == 4,
         || {
             format!(
                 "{} lines {shown:?}; 60 pt field {} lines",
@@ -808,11 +808,10 @@ fn p09_one_line_runs_out_of_the_box() {
     );
 }
 
-/// Measured in Browse mode of FileMaker Pro 26.0.1: a text object shows
-/// every line that begins in its text box, cut at the box's bottom; a field
-/// the lines that end inside its border.
+/// Measured in Browse mode of FileMaker Pro 26.0.1: a text object and a
+/// field show every line that begins in the text box, cut at its bottom.
 #[test]
-fn a_text_shows_its_last_line() {
+fn the_last_line_is_cut_at_the_text_box() {
     use fmstore::layouts::OBJ_TEXT;
     let data = face();
     let tt = TrueType::parse(&data).unwrap_or_else(|| panic!("synthetic font"));
@@ -822,8 +821,9 @@ fn a_text_shows_its_last_line() {
         (OBJ_TEXT, 30.0, 2, 29.0),
         (OBJ_TEXT, 20.0, 2, 19.0),
         (OBJ_TEXT, 16.0, 1, 15.0),
-        (OBJ_FIELD, 31.0, 2, 31.0),
-        (OBJ_FIELD, 30.0, 1, 30.0),
+        (OBJ_FIELD, 30.0, 2, 29.0),
+        (OBJ_FIELD, 20.0, 2, 19.0),
+        (OBJ_FIELD, 16.0, 1, 15.0),
     ] {
         let o = obj(kind, 1, b(0.0, 0.0, 200.0, high));
         let items = render_layout(
