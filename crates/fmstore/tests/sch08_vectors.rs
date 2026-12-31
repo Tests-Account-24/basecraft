@@ -608,7 +608,7 @@ fn sch08_v14_vectors() {
 /// record, and the command ids of the *Edition* and *Affichage* copies.
 #[test]
 fn sch08_v15_vectors() {
-    use fmstore::menus::{InstallMenuSet, create_menu_from_standard};
+    use fmstore::menus::{InstallMenuSet, MenuSet, create_menu_from_standard, update_menu_item};
     use fmstore::scripts::{decode_steps, encode_step};
     let mut t = Tally::default();
     let lay = Layout::default();
@@ -712,6 +712,21 @@ fn sch08_v15_vectors() {
             got == want,
             || format!("{got:?}"),
         );
+        // §2.10: byte 0 `40` for a sub-menu, bytes 23–25 its menu (§2.3).
+        let subs: Vec<[u8; 4]> = items
+            .iter()
+            .filter(|i| i[3] == 0x30)
+            .map(|i| [i[0], i[23], i[24], i[25]])
+            .collect();
+        let want_subs: &[[u8; 4]] = match number {
+            3 => &[[0x40, 2, 1, 10], [0x40, 2, 1, 18]],
+            _ => &[[0x40, 2, 1, 7]],
+        };
+        t.check(
+            &format!("§2.10 standard menu {number}: its sub-menus"),
+            subs == want_subs,
+            || format!("{subs:x?}"),
+        );
         // The ids name the items: read back by id, not by place.
         let menus = ok(read_menus(&f));
         let m = &menus[&id];
@@ -719,7 +734,7 @@ fn sch08_v15_vectors() {
             .items
             .iter()
             .filter(|i| i.command() != 0)
-            .filter_map(|i| m.std_item(i).map(|s| s.0))
+            .filter_map(|i| command_info(i.command()).map(|c| c.0))
             .collect();
         t.check(
             &format!("CM16 standard menu {number}: items found by id"),
@@ -727,6 +742,74 @@ fn sch08_v15_vectors() {
             || format!("{names:?}"),
         );
     }
+    // §2.5: an item no longer based on a command: byte 3 `40`, nothing
+    // left of *Annuler*; a sub-menu copied by BaseCraft 0.1.3 (byte 0
+    // `00`) is still one, and an edit gives it its menu.
+    let menu = FIRST_MENU;
+    let mut none = |pos, item: NewItem| {
+        let mut was = ok(read_menus(&f));
+        ok(update_menu_item(&mut f, menu, pos, &item, None, WHO, lay));
+        let mut now = ok(read_menus(&f));
+        let m = now.remove(&menu).unwrap_or_default();
+        let mut old = was.remove(&menu).unwrap_or_default();
+        old.items[pos] = m.items[pos].clone();
+        assert!(old.items == m.items && was == now, "the others");
+        let i = m.items[pos].clone();
+        (i.bytes[0], i.bytes[3], i.command(), m)
+    };
+    let blank = NewItem::Command {
+        command: 0,
+        name: None,
+    };
+    for pos in [0, 2] {
+        let (b0, b3, cmd, _) = none(pos, blank.clone());
+        t.check(
+            &format!("item {pos} detached"),
+            (b0, b3, cmd) == (0, 0x40, 0),
+            || format!("{b0:x} {b3:x} {cmd}"),
+        );
+    }
+    let (b0, b3, _, mut m) = none(10, NewItem::Submenu(10));
+    t.check("sub-menu kept", (b0, b3) == (0x40, 0x30), || {
+        format!("{b0:x} {b3:x}")
+    });
+    m.items[10].bytes[0] = 0;
+    m.items[10].bytes[23..26].copy_from_slice(&[2, 1, 0]);
+    t.check(
+        "sub-menu as 0.1.3 wrote it",
+        m.submenu_of(&m.items[10]) == Some(10) && m.submenu_of(&m.items[1]).is_none(),
+        String::new,
+    );
+    // Made a command since (FileMaker keeps the `30`: MNU-D1 R15), known
+    // here or not, or given a name: not a sub-menu.
+    for (at, b) in [(5, 0xC0), (5, 1), (3, 0x31)] {
+        let mut i = m.items[10].clone();
+        i.bytes[at] = b;
+        t.check("a command at its place", m.submenu_of(&i).is_none(), || {
+            hex(&i.bytes)
+        });
+    }
+    // A command BaseCraft does not know is not the one of its place.
+    m.items[1].bytes[4..8].copy_from_slice(&[0, 0, 0xE1, 1]);
+    let set = MenuSet {
+        menus: vec![menu],
+        ..Default::default()
+    };
+    let menus = [(menu, m)].into();
+    let bar = menu_bar(&menus, &set, opt::BROWSE, false, &constant_value);
+    let it = &bar[0].items;
+    t.check(
+        "bar",
+        it[0].name == "<inconnu>"
+            && it[0].shortcut.is_none()
+            && (it[1].name.as_str(), it[1].shortcut) == ("<inconnu>", None)
+            && [&it[10], &it[11]].map(|i| (i.name.as_str(), i.submenu, i.link))
+                == [
+                    ("Rechercher et remplacer", true, 10),
+                    ("Orthographe", true, 18),
+                ],
+        || format!("{it:?}"),
+    );
     t.check(
         "§2.8 command names",
         command_info(49320) == Some(("Annuler", "Ctrl+Z"))
@@ -906,7 +989,18 @@ fn sch08_v16_vectors() {
 
     // CM21: S1 = [Fenêtre], k1; Dupliquer gives `S1 Copie` at 40/05/03.
     let s1 = ok(create_menu_set(&mut f, "S1", "k1", &[3], WHO, lay));
+    let last = |f: &[u8]| value(f, &[&[0x40], &[0x01], &[0x00]]).map(|v| hex(&v));
+    t.check(
+        "§2.9 40/01/00",
+        last(&f).as_deref() == Some("0102"),
+        || format!("{:?}", last(&f)),
+    );
     let copy = ok(duplicate_menu_set(&mut f, s1, WHO, lay));
+    t.check(
+        "§2.9 40/01/00 moves on",
+        last(&f).as_deref() == Some("0103"),
+        || format!("{:?}", last(&f)),
+    );
     let sv = |f: &[u8], k: u8| value(f, &[&[0x40], &[0x05], &[0x03], &[k]]).map(|v| hex(&v));
     let sets = ok(read_menu_sets(&f));
     t.check(
@@ -918,6 +1012,13 @@ fn sch08_v16_vectors() {
             && sv(&f, 0x07).as_deref() == Some("0001020103")
             && sv(&f, 0x03).as_deref() == Some("316B"),
         || format!("{copy} {:?} {:?}", sets.get(&3), sv(&f, 0x07)),
+    );
+    let mut g = f.clone();
+    let again = ok(duplicate_menu_set(&mut g, s1, WHO, lay));
+    t.check(
+        "S1 duplicated again",
+        ok(read_menu_sets(&g))[&again].name == "S1 Copie 2",
+        String::new,
     );
     t.check(
         "standard set not duplicated",

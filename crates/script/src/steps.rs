@@ -735,11 +735,18 @@ impl Engine {
             SCROLL_WINDOW => ui(UiRequest::Scroll(s.arg)),
             FLUSH_CACHE | SET_MULTI_USER => Ok(Flow::Next),
             // SCH-08 v1.4 §2.7: the window's menu bar becomes the set's;
-            // with « use as file default » too, nothing is written to the
-            // file (🔸 whether it lasts for windows opened later).
+            // with « use as file default » it follows the file's default
+            // set, which the step changes until the file closes (MNU-D1 R3).
             INSTALL_MENU_SET => {
                 // v1.5: a step with no set stores `02 01 00` (id 0).
-                self.installed_menu_set = s.inline_id().filter(|&id| id != 0);
+                let mut set = s.inline_id().filter(|&id| id != 0);
+                if let Some(id) = set
+                    && s.options & u32::from(fmstore::scripts::USE_AS_FILE_DEFAULT) != 0
+                {
+                    self.default_menu_set = id;
+                    set = Some(0);
+                }
+                host.window().menu_set = set;
                 Ok(Flow::Next)
             }
             SHOW_HIDE_TOOLBARS | SHOW_HIDE_MENUBAR | SHOW_HIDE_TEXT_RULER => {
@@ -2078,6 +2085,7 @@ impl Engine {
         // SCR-16 v1.2 §2.4: its style value, part `0000` key `03`.
         w.style = fmstore::windows::value_of(s.raw_params.get(&[128], 3).as_deref());
         w.parent = Some(host.window().id);
+        w.menu_set = None;
         apply_geometry(&mut w, geo);
         let old = std::mem::replace(host.window(), w);
         self.windows.push(old);

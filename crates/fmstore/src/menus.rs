@@ -23,8 +23,10 @@
 //! Choices, each 🔸 or silent in the spec:
 //! - header: `01` name index, `03` keyed by the id (4 bytes), `04` = the
 //!   last id (4 bytes, as the spec says; it equalled the count in every
-//!   sample), `07/<id 4 bytes>` empty; no `00`; the standard entries 1–24
-//!   and set 1 are not written to a file that lacks them;
+//!   sample), `07/<id 4 bytes>` empty; `00` the last id given (§2.9), for
+//!   the menus only in a file that has it (their `00` was not observed);
+//!   the standard entries 1–24 and set 1 are not written to a file that
+//!   lacks them;
 //! - name index key: `0301`, the REC-03c *Français* weights of the name,
 //!   `0302`, then `00 00 00` as SCH-01's keys (the spec's `0000…`);
 //! - a calculation node is `04` = `01 00`, `05`, `06` (as SCR-01);
@@ -47,7 +49,7 @@
 //!   names a field, a layout or another object is neither written nor
 //!   given to run (its place in the item is not known), its bytes kept;
 //! - deleting a set removes its `01`, `03`, `07` header entries and keeps
-//!   `04` (the last id), so the id is not reused.
+//!   `00` and `04` (the last id), so the id is not reused.
 
 use std::collections::BTreeMap;
 
@@ -240,7 +242,7 @@ pub enum StdKind {
 
 /// One item of a standard menu: its name (`&` before the access key
 /// where known), shortcut, kind and command id (v1.5 §2.8; 0 for a
-/// separator or a sub-menu).
+/// separator, the standard menu's id for a sub-menu, §2.3).
 pub type StdItem = (&'static str, &'static str, StdKind, u32);
 
 /// A standard menu a custom menu can start from (v1.4 §2.5): its number
@@ -276,8 +278,8 @@ pub const STANDARD_BASES: [StandardBase; 2] = [
             ("", "", S, 0),
             ("Tout sélectionner", "Ctrl+A", C, cmd::SELECT_ALL),
             ("", "", S, 0),
-            ("Rechercher et remplacer", "", U, 0),
-            ("Orthographe", "", U, 0),
+            ("Rechercher et remplacer", "", U, 10),
+            ("Orthographe", "", U, 18),
             ("", "", S, 0),
             (
                 "Exporter le contenu de la rubrique…",
@@ -300,7 +302,7 @@ pub const STANDARD_BASES: [StandardBase; 2] = [
             ("Mode Modèle", "Ctrl+L", C, cmd::LAYOUT_MODE),
             ("Mode Prévisualisation", "Ctrl+U", C, cmd::PREVIEW_MODE),
             ("", "", S, 0),
-            ("Activer le modèle", "", U, 0),
+            ("Activer le modèle", "", U, 7),
             ("", "", S, 0),
             ("Afficher sous forme de formulaire", "", C, cmd::VIEW_FORM),
             ("Afficher sous forme de liste", "", C, cmd::VIEW_LIST),
@@ -361,6 +363,7 @@ const TITLE: u8 = 0x01;
 const OPTIONS: u8 = 0x02;
 const COMMENT: u8 = 0x03;
 const LAST_ID: u8 = 0x04;
+const LAST_GIVEN: u8 = 0x00;
 const SUBNODES: u8 = 0x05;
 const TABLE: u8 = 0x07;
 const PRESENT: u8 = 0x07;
@@ -545,17 +548,22 @@ impl Menu {
     pub fn in_mode(&self, bit: u32) -> bool {
         self.bits() & bit != 0
     }
-    /// The standard item `it` was taken from: the one of its command id
-    /// (v1.5 §2.8); for id 0 or an unknown id, the `n`-th of the base
-    /// menu, `n` its sub-node.
-    pub fn std_item(&self, it: &Item) -> Option<&'static StdItem> {
-        let items = standard_base(self.base())?.items;
-        let id = it.command();
-        if let Some(s) = items.iter().find(|s| id != 0 && s.3 == id) {
-            return Some(s);
+    /// The menu id of the sub-menu item `it` (0 = none chosen): its own
+    /// ([`Item::submenu`]). A sub-menu copied from a standard menu without
+    /// it is the one of its place there: BaseCraft up to 0.1.5 wrote it as
+    /// a command with nothing set but its byte 3. `None` for another item.
+    pub fn submenu_of(&self, it: &Item) -> Option<u32> {
+        let own = it.submenu();
+        let old = it.bytes[0] == 0 && it.bytes[3] == SUBMENU_FROM_STANDARD && it.command() == 0;
+        if !(old || own == Some(0) && it.from_standard()) {
+            return own;
         }
-        let n = it.sub_node().filter(|_| it.from_standard())?;
-        items.get(usize::try_from(n).ok()?.checked_sub(1)?)
+        let copied = || {
+            let n = usize::try_from(it.sub_node()?).ok()?.checked_sub(1)?;
+            let s = standard_base(self.base())?.items.get(n)?;
+            (s.2 == StdKind::Submenu).then_some(s.3)
+        };
+        copied().or(own)
     }
 }
 
@@ -599,7 +607,8 @@ pub fn shortcut_text(key: u8, mods: u8) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NewItem {
     Separator,
-    /// v1.6 §2.10: a sub-menu showing menu `id` (byte 0 `40`, byte 25).
+    /// v1.6 §2.10: a sub-menu showing menu `id` (byte 0 `40`, byte 25);
+    /// 🔸 0 when none was chosen.
     Submenu(u32),
     /// A command (0 = none) and an overriding name calculation.
     Command {
@@ -825,8 +834,8 @@ fn parse_set_menus(b: &[u8]) -> Option<Vec<u32>> {
 
 // -------------------------------------------------------------- writers
 
-/// Adds an entry to `cat` (header `01`, `03`, `04`, `07`; entry `10`,
-/// `D8`, metadata). The id is one above the last, at least `first`.
+/// Adds an entry to `cat` (header `00`, `01`, `03`, `04`, `07`; entry
+/// `10`, `D8`, metadata). The id is one above the last, at least `first`.
 fn add(
     m: &mut Items,
     cat: u8,
@@ -837,8 +846,12 @@ fn add(
     let h = join(&base(cat), &[&[HEADER]]);
     let last = get(m, join(&h, &[&[LAST_ID]]))
         .and_then(|v| Some(u32::from_be_bytes(v.as_slice().try_into().ok()?)));
+    // §2.9: `00` moves on too (SCH-01 §2.2: the last id assigned).
+    let given_at = join(&h, &[&[LAST_GIVEN]]);
+    let given = get(m, given_at.clone()).cloned();
     let id = last
         .into_iter()
+        .chain(given.as_deref().and_then(parse_id_value))
         .chain(ids(m, cat))
         .max()
         .map_or(first, |n| n.saturating_add(1).max(first));
@@ -852,6 +865,9 @@ fn add(
         ItemKey::value(join(&h, &[&[NAME_INDEX], &name_key(name)])),
         idv.clone(),
     );
+    if cat == MENU_SETS || given.is_some() {
+        m.insert(ItemKey::value(given_at), idv.clone());
+    }
     m.insert(ItemKey::value(join(&h, &[&[ORDER_INDEX], &id4])), idv);
     m.insert(ItemKey::value(join(&h, &[&[PRESENT], &id4])), Vec::new());
     m.insert(ItemKey::value(join(&h, &[&[LAST_ID]])), id4.to_vec());
@@ -874,6 +890,19 @@ fn taken(m: &Items, cat: u8, min: u32) -> Vec<String> {
         .filter(|&id| id >= min)
         .filter_map(|id| get_text(m, &join(&entry(cat, id).ok()?, &[&[NAME]])))
         .collect()
+}
+
+/// « <name> Copie », then 🔸 « <name> Copie 2 »… as the new empty menus
+/// (§2.12) when it is taken.
+fn copy_name(name: &str, taken: &[String]) -> String {
+    let copy = format!("{name} {}", shown("Copie"));
+    let free = |n: &String| {
+        check_name(n, taken.iter().map(String::as_str)) != Err(crate::tables::NameError::Taken)
+    };
+    std::iter::once(copy.clone())
+        .chain((2..=taken.len() + 1).map(|i| format!("{copy} {i}")))
+        .find(free)
+        .unwrap_or(copy)
 }
 
 /// A new menu for [`create_menu`].
@@ -1024,9 +1053,10 @@ pub fn add_menu_item(
 /// v1.4 §2.5: a menu started from the standard menu `number`
 /// ([`STANDARD_BASES`]): « <name> Copie », the default title, every mode
 /// (key `02` = `number` + [`opt::MODES`]), and the standard items, byte 3
-/// [`standard_byte3`], the command id (v1.5 §2.8), sub-node `n` for the
-/// `n`-th. Each gets *Installer si* `1` (🔸 the calculation FileMaker
-/// stores for the first three is not decoded). Returns its id.
+/// [`standard_byte3`], the command id (v1.5 §2.8) or the sub-menu's menu
+/// (byte 0 `40`, §2.10), sub-node `n` for the `n`-th. Each gets
+/// *Installer si* `1` (🔸 the calculation FileMaker stores for the first
+/// three is not decoded). Returns its id.
 pub fn create_menu_from_standard(
     file: &mut Vec<u8>,
     number: u32,
@@ -1034,7 +1064,8 @@ pub fn create_menu_from_standard(
     storage: Layout,
 ) -> Result<u32, ScriptError> {
     let base = standard_base(number).ok_or(malformed("standard menu"))?;
-    let name = format!("{} {}", shown(base.name), shown("Copie"));
+    let m = crate::tables::items_under(file, &self::base(MENUS))?;
+    let name = copy_name(&shown(base.name), &taken(&m, MENUS, FIRST_MENU));
     let new = NewMenu {
         name: &name,
         comment: "",
@@ -1046,9 +1077,14 @@ pub fn create_menu_from_standard(
     let mut m = before.clone();
     let mut all = Vec::new();
     for (n, si) in (1u8..).zip(base.items) {
-        let mut bytes = Item::build(si.2 == StdKind::Separator, si.3, false, u32::from(n))
+        let submenu = si.2 == StdKind::Submenu;
+        let command = if submenu { 0 } else { si.3 };
+        let mut bytes = Item::build(si.2 == StdKind::Separator, command, false, u32::from(n))
             .ok_or(malformed("item number"))?;
         bytes[3] = standard_byte3(si);
+        if submenu {
+            set_submenu(&mut bytes, &NewItem::Submenu(si.3))?;
+        }
         let s = join(&e, &[&[SUBNODES], &[n]]);
         marker(&mut m, &s);
         let install = calc_one();
@@ -1108,7 +1144,8 @@ pub fn update_menu(
 /// The item editor's OK on the item at `pos` (0-based) of custom menu
 /// `menu` (§2.1, §2.3): byte 0 (`80` = separator), bit `01` of byte 3
 /// (name overridden; the other bits of byte 3 are kept, so an item copied
-/// from a standard menu keeps its `70`), bytes 4–7 (the command), the
+/// from a standard menu keeps its `70`; bits `30` go with its command,
+/// §2.5: `40` for an item not based on one), bytes 4–7 (the command), the
 /// name calculation `05/<n>/10` (removed when `None`) and *Installer si*
 /// `05/<n>/25` (`None`: the constant `1`). The sub-node link stays, and
 /// so do the action's step, unless the item becomes a sub-menu (whose
@@ -1124,6 +1161,7 @@ pub fn update_menu_item(
     storage: Layout,
 ) -> Result<(), ScriptError> {
     let (before, mut mn, e) = menu_items(file, menu)?;
+    let copied = mn.items.get(pos).and_then(|i| mn.submenu_of(i)).is_some();
     let it = mn.items.get_mut(pos).ok_or(malformed("item position"))?;
     let k = it
         .sub_node()
@@ -1137,6 +1175,14 @@ pub fn update_menu_item(
     let was_submenu = it.submenu().is_some();
     it.bytes[0] = if sep { 0x80 } else { 0 };
     it.bytes[3] = (it.bytes[3] & !1) | u8::from(name.is_some());
+    let based = match item {
+        NewItem::Separator => true,
+        NewItem::Submenu(id) => copied && *id != 0,
+        NewItem::Command { command, .. } => *command != 0,
+    };
+    if !based {
+        it.bytes[3] &= !SUBMENU_FROM_STANDARD;
+    }
     it.bytes[4..8].copy_from_slice(&command.to_be_bytes());
     let mut m = before.clone();
     let s = join(&e, &[&[SUBNODES], &k]);
@@ -1397,7 +1443,7 @@ pub fn update_menu_set(
     Ok(())
 }
 
-/// v1.6 §2.9 *Dupliquer*: a new set « <name> Copie » with set `id`'s
+/// v1.6 §2.9 *Dupliquer*: a new set « <name> Copie » ([`copy_name`]) with set `id`'s
 /// comment and menus; returns its id.
 pub fn duplicate_menu_set(
     file: &mut Vec<u8>,
@@ -1409,7 +1455,8 @@ pub fn duplicate_menu_set(
         .remove(&id)
         .filter(|s| !s.standard)
         .ok_or(TableError::NotFound(id))?;
-    let name = format!("{} {}", s.name, shown("Copie"));
+    let m = crate::tables::items_under(file, &base(MENU_SETS))?;
+    let name = copy_name(&s.name, &taken(&m, MENU_SETS, STANDARD_SET + 1));
     create_menu_set(file, &name, &s.comment, &s.menus, who, storage)
 }
 
@@ -1523,7 +1570,8 @@ pub struct BarItem {
     /// The shown name (`&` access marks removed); empty for a separator.
     pub name: String,
     pub separator: bool,
-    /// A standard sub-menu (v1.4 §2.5; its items are not modelled).
+    /// A standard menu's own sub-menu (v1.4 §2.5; its items are not
+    /// modelled): `link` names it.
     pub submenu: bool,
     /// The command's own shortcut.
     pub shortcut: Option<&'static str>,
@@ -1615,17 +1663,21 @@ fn bar_items(
         .iter()
         .filter(|i| installed(eval, &i.install))
         .map(|i| {
-            let std = mn.std_item(i);
-            let info = command_info(i.command()).or(std
-                .map(|&(n, k, _, _)| (n, k))
-                .filter(|(_, k)| !k.is_empty()));
-            let link = i.submenu().unwrap_or(0);
+            let info = command_info(i.command());
+            let link = mn.submenu_of(i).unwrap_or(0);
+            // *Rechercher et remplacer*, *Orthographe*, *Activer le modèle*:
+            // the application's own.
+            let own = STANDARD_BASES
+                .iter()
+                .flat_map(|b| b.items)
+                .find(|s| s.2 == StdKind::Submenu && s.3 == link);
             let target = menus.get(&link).filter(|_| link != 0);
-            let name = match (&i.name, info, std) {
+            let name = match (&i.name, info, own) {
                 _ if i.separator() => String::new(),
+                (_, _, Some(s)) => shown(s.0),
                 _ if link != 0 => target.map_or_else(|| shown("<inconnu>"), |t| title_of(t, eval)),
                 (Some(c), _, _) => eval(c).unwrap_or_default(),
-                (None, Some((n, _)), _) | (None, None, Some(&(n, _, _, _))) => shown(&strip(n)),
+                (None, Some((n, _)), _) => shown(&strip(n)),
                 (None, None, None) => shown("<inconnu>"),
             };
             let items = match target {
@@ -1637,7 +1689,7 @@ fn bar_items(
             BarItem {
                 name: strip(&name),
                 separator: i.separator(),
-                submenu: std.is_some_and(|s| s.2 == StdKind::Submenu),
+                submenu: own.is_some(),
                 shortcut: info.map(|(_, s)| s).filter(|_| !i.separator()),
                 keys: i.shortcut().filter(|_| !i.separator()),
                 action: (i.action() && !i.separator()).then(|| i.clone()),

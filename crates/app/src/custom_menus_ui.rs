@@ -16,10 +16,11 @@
 //! - *Menus par défaut du fichier* at the bottom (§2.4), *Mettre à jour*
 //!   greyed (§2.9).
 //!
-//! Each OK writes into the file in memory (`fmstore::menus`), and so do
-//! *Dupliquer* and *Supprimer*; *Annuler* and the close box put the menus
-//! back as they were when the dialog opened (§2.9: « on *OK* »), 🔸 after
-//! the question Manage Value Lists asks.
+//! Each OK, *Dupliquer* and *Supprimer* write into a copy of the file
+//! (`menus::State::draft`, by `fmstore::menus`), which the dialogs read;
+//! its menus and sets go into the file on the dialog's own *OK* only
+//! (§2.9). *Annuler* and the close box forget it, 🔸 after the question
+//! Manage Value Lists asks.
 //!
 //! Items, and the menus of a set, are moved by their ⬍ handle or Ctrl+↑ /
 //! Ctrl+↓ (🔸 as BaseCraft's other lists; the order is the item table's,
@@ -32,7 +33,7 @@
 
 use eframe::egui::{self, Stroke, StrokeKind::Inside};
 use fmp12::scripts::Step;
-use fmstore::menus::{self as mn, StdKind, opt};
+use fmstore::menus::{self as mn, opt};
 
 use crate::chrome::rgb;
 use crate::wpf::{self, INK, ROW_INK, at};
@@ -92,6 +93,9 @@ pub fn t(key: &'static str) -> &'static str {
         "Cancel" => "Annuler",
         "Are you sure you want to discard all changes made in this window?" => {
             "Souhaitez-vous vraiment supprimer toutes les modifications effectuées dans cette fenêtre ?"
+        }
+        "This change could not be made. Nothing was written." => {
+            "Cette modification n'a pas pu être faite. Rien n'a été écrit."
         }
         "<None>" => "<Aucun>",
         "Menus/Comments (Click to toggle)" => "Menus/Commentaires (Cliquer pour permuter)",
@@ -188,6 +192,15 @@ struct Create {
     pick: usize,
 }
 
+impl Create {
+    fn new() -> Self {
+        Self {
+            standard: true,
+            pick: 0,
+        }
+    }
+}
+
 /// *Type d'élément de menu*.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -201,6 +214,9 @@ enum Kind {
 struct Row {
     /// Its place in the stored table; `None` for a new item.
     orig: Option<usize>,
+    /// The place of the stored item it was duplicated from: the
+    /// calculations not retyped are that item's.
+    like: Option<usize>,
     kind: Kind,
     /// The standard command (0 = none).
     command: u32,
@@ -208,10 +224,6 @@ struct Row {
     name: Option<String>,
     /// *Installer si*'s calculation text.
     install: String,
-    /// The standard item it was copied from (name, shortcut), §2.5.
-    std: Option<(String, String)>,
-    /// A sub-menu copied from a standard menu (no link, kept as it is).
-    std_sub: bool,
     /// v1.6 §2.10: the sub-menu's menu (id, title shown).
     link: Option<(u32, String)>,
     /// v1.6 §2.10: the overriding shortcut (key, modifiers).
@@ -228,12 +240,11 @@ impl Row {
     fn new() -> Self {
         Self {
             orig: None,
+            like: None,
             kind: Kind::Command,
             command: 0,
             name: None,
             install: "1".to_string(),
-            std: None,
-            std_sub: false,
             link: None,
             shortcut: None,
             action: false,
@@ -241,6 +252,19 @@ impl Row {
             step_set: false,
             changed: true,
         }
+    }
+
+    /// *Dupliquer* (VIS-87): a new item with this one's settings; `None`
+    /// when its action's step is not understood, which it would lose.
+    fn copy(&self) -> Option<Self> {
+        let kept = |s| fmp12::scripts_save::menu_action_items(s).is_some();
+        (!self.action || self.step.as_ref().is_some_and(kept)).then(|| Self {
+            orig: None,
+            like: self.orig.or(self.like),
+            step_set: self.action,
+            changed: true,
+            ..self.clone()
+        })
     }
 
     /// The shortcut shown: the overriding one, else the command's.
@@ -259,7 +283,6 @@ impl Row {
     fn default_name(&self) -> Option<(String, String)> {
         mn::command_info(self.command)
             .map(|(n, k)| (i18n::shown(&n.replace('&', "")), k.to_string()))
-            .or_else(|| self.std.clone())
     }
 
     /// The row as the list shows it (« <inconnu> » for an item with no
@@ -430,8 +453,6 @@ struct Dialog {
     error: Option<String>,
     /// §2.9: each tab's last column shows the comments (header clicked).
     comments: [bool; 2],
-    /// The file's menus when the dialog opened, for *Annuler*.
-    was: Option<std::sync::Arc<mn::State>>,
     /// *Annuler* with changes: the question shows.
     discard: bool,
 }
@@ -478,14 +499,10 @@ impl Dialog {
     }
 }
 
-/// « Définir un Raccourci » is open: the window's own keys wait.
-pub(crate) fn capturing(ctx: &egui::Context) -> bool {
-    ctx.data(|m| m.get_temp::<Dialog>(dialog_id()))
-        .is_some_and(|d| d.edit.is_some_and(|e| e.keys.is_some()))
-}
-
-fn dialog_id() -> egui::Id {
-    egui::Id::NULL.with("manage_custom_menus")
+/// Where the dialog of `file` (`windows::State::file`) is kept: the open
+/// files' windows share one `Context`.
+fn dialog_id(file: u64) -> egui::Id {
+    egui::Id::NULL.with(("manage_custom_menus", file))
 }
 
 const MODE_BITS: [u32; 3] = [opt::BROWSE, opt::FIND, opt::PREVIEW];
@@ -496,22 +513,30 @@ impl App {
         if self.remote_refuses(t("Manage Custom Menus")) {
             return;
         }
+        self.menu_state.draft = None;
         let mut dlg = Dialog {
             tab: 1,
             ..Dialog::default()
         };
-        if let Some(d) = &self.doc {
-            dlg.was = mn::read_state(d.file.bytes()).ok().map(Into::into);
-        }
         self.read_custom_menus(&mut dlg);
-        dlg.selected = dlg.menus.first().map(|m| m.0);
-        dlg.set_selected = dlg.sets.first().map(|s| s.0);
-        ctx.data_mut(|m| m.insert_temp(dialog_id(), dlg));
+        let id = dialog_id(self.wins.file);
+        ctx.data_mut(|m| m.insert_temp(id, dlg));
+    }
+
+    /// « Définir un Raccourci » is open: the window's own keys wait.
+    pub(crate) fn capturing(&self, ctx: &egui::Context) -> bool {
+        ctx.data(|m| m.get_temp::<Dialog>(dialog_id(self.wins.file)))
+            .is_some_and(|d| d.edit.is_some_and(|e| e.keys.is_some()))
+    }
+
+    /// The file with the dialog's changes.
+    fn draft(&self) -> &[u8] {
+        let file = || self.doc.as_ref().map_or(&[][..], |d| d.file.bytes());
+        self.menu_state.draft.as_deref().unwrap_or_else(file)
     }
 
     fn read_custom_menus(&self, dlg: &mut Dialog) {
-        let Some(d) = self.doc.as_ref() else { return };
-        let menus = mn::read_menus(d.file.bytes()).unwrap_or_default();
+        let menus = mn::read_menus(self.draft()).unwrap_or_default();
         dlg.menus = menus
             .values()
             .filter(|m| !m.standard)
@@ -533,7 +558,7 @@ impl App {
                 (m.id, n)
             })
             .collect();
-        let sets = mn::read_menu_sets(d.file.bytes()).unwrap_or_default();
+        let sets = mn::read_menu_sets(self.draft()).unwrap_or_default();
         dlg.set_menus = sets.values().map(|s| (s.id, s.menus.clone())).collect();
         dlg.sets = sets
             .into_values()
@@ -546,7 +571,7 @@ impl App {
                 (s.id, name, s.comment)
             })
             .collect();
-        dlg.default_set = mn::read_default_set(d.file.bytes()).unwrap_or(mn::STANDARD_SET);
+        dlg.default_set = mn::read_default_set(self.draft()).unwrap_or(mn::STANDARD_SET);
     }
 
     /// The title as the list shows it: the calculation's text, else the
@@ -560,43 +585,49 @@ impl App {
 
     /// Shows the dialog and its sub-dialogs while it is open.
     pub(crate) fn custom_menus_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut dlg) = ctx.data(|m| m.get_temp::<Dialog>(dialog_id())) else {
+        let id = dialog_id(self.wins.file);
+        let Some(mut dlg) = ctx.data(|m| m.get_temp::<Dialog>(id)) else {
             return;
         };
         let title = self.doc.as_ref().map_or(String::new(), |d| {
             format!("{} {}", t("Manage Custom Menus"), i18n::quoted(&d.name))
         });
         let mut click = None;
+        let front = dlg.edit.is_none()
+            && dlg.set_edit.is_none()
+            && dlg.create.is_none()
+            && dlg.error.is_none()
+            && !dlg.discard;
         let shut = wpf::dialog(ctx, "manage_custom_menus", &title, [620.0, 480.0], |ui| {
+            behind(ui, !front);
             click = main_page(ui, &mut dlg);
         });
-        let mut done = matches!(click, Some(Click::Ok));
-        if shut || matches!(click, Some(Click::Cancel)) {
-            dlg.discard = self.menus_changed(&dlg);
+        let mut done = false;
+        if matches!(click, Some(Click::Ok)) {
+            match self.keep_menus() {
+                Ok(()) => done = true,
+                Err(e) => dlg.error = Some(e),
+            }
+        } else if (shut && front) || matches!(click, Some(Click::Cancel)) {
+            dlg.discard = self.menus_changed().unwrap_or(true);
             done = !dlg.discard;
         }
         if dlg.discard {
-            egui::Modal::new(dialog_id().with("discard")).show(ctx, |ui| {
-                ui.set_max_width(420.0);
-                ui.label(t(
-                    "Are you sure you want to discard all changes made in this window?",
-                ));
-                ui.horizontal(|ui| {
-                    if ui.button(t("Delete")).clicked() {
-                        dlg.discard = false;
-                        let was = dlg.was.clone();
-                        match self.write_file(|b| {
-                            was.map_or(Ok(()), |w| mn::restore(b, &w, Default::default()))
-                        }) {
-                            Ok(()) => done = true,
-                            Err(e) => dlg.error = Some(e),
-                        }
-                    }
-                    if ui.button(t("Cancel")).clicked() {
-                        dlg.discard = false;
-                    }
-                });
-            });
+            // An OS window of its own, over the dialog's.
+            let msg = t("Are you sure you want to discard all changes made in this window?");
+            let hit = wpf::alert(
+                ctx,
+                "cm_discard",
+                [367.0, 172.0],
+                (msg, [61.0, 41.0]),
+                None,
+                &[
+                    (t("Delete"), [218.0, 139.0, 70.0, 22.0]),
+                    (t("Cancel"), [296.0, 139.0, 60.0, 22.0]),
+                ],
+            );
+            dlg.discard = hit.is_none();
+            done |= hit == Some(0);
         }
         match click {
             Some(Click::Edit) => {
@@ -605,7 +636,7 @@ impl App {
                 }
             }
             Some(Click::Default(set)) => {
-                match self.write_file(|b| mn::write_default_set(b, set, Default::default())) {
+                match self.write_draft(|b| mn::write_default_set(b, set, Default::default())) {
                     Ok(()) => dlg.default_set = set,
                     Err(e) => dlg.error = Some(e),
                 }
@@ -616,7 +647,7 @@ impl App {
             Some(Click::Duplicate(id)) => {
                 let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
                 let mut made = None;
-                let r = self.write_file(|b| {
+                let r = self.write_draft(|b| {
                     made = Some(mn::duplicate_menu_set(b, id, who, st)?);
                     Ok(())
                 });
@@ -630,7 +661,7 @@ impl App {
             }
             Some(Click::Delete(id)) => {
                 let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
-                match self.write_file(|b| mn::delete_menu_set(b, id, who, st)) {
+                match self.write_draft(|b| mn::delete_menu_set(b, id, who, st)) {
                     Ok(()) => {
                         self.read_custom_menus(&mut dlg);
                         dlg.set_selected = None;
@@ -640,7 +671,10 @@ impl App {
             }
             _ => {}
         }
-        if dlg.create.is_some() {
+        // Over « Sélectionner un menu » when its + opened it; else before
+        // the editor it opens.
+        let chooser = dlg.edit.is_some() || dlg.set_edit.is_some();
+        if dlg.create.is_some() && !chooser {
             self.create_dialog(ctx, &mut dlg);
         }
         if dlg.set_edit.is_some() {
@@ -650,38 +684,77 @@ impl App {
         if dlg.edit.is_some() {
             self.edit_dialog(ctx, &mut dlg);
         }
+        if dlg.create.is_some() && chooser {
+            self.create_dialog(ctx, &mut dlg);
+        }
+        // Over the dialog whose OK was refused, or whose write failed.
+        if let Some(e) = &dlg.error {
+            // What the file holds is not in a form BaseCraft can change.
+            let e = &match e.strip_prefix("malformed ") {
+                Some(what) => format!(
+                    "{} ({what})",
+                    t("This change could not be made. Nothing was written.")
+                ),
+                None => e.clone(),
+            };
+            let h = 41.0 + wpf::wrapped_height(ctx, e, 330.0).max(32.0);
+            let ok = ("OK", [331.0, h + 16.0, 75.0, 22.0]);
+            let msg = (e.as_str(), [66.0, 41.0]);
+            if wpf::alert(ctx, "cm_error", [420.0, h + 52.0], msg, None, &[ok]).is_some() {
+                dlg.error = None;
+            }
+        }
+        if done {
+            self.menu_state.draft = None;
+        }
         ctx.data_mut(|m| {
             if done {
-                m.remove::<Dialog>(dialog_id());
+                m.remove::<Dialog>(id);
             } else {
-                m.insert_temp(dialog_id(), dlg);
+                m.insert_temp(id, dlg);
             }
         });
     }
 
-    /// Whether the file's menus are not those the dialog opened on.
-    fn menus_changed(&self, dlg: &Dialog) -> bool {
-        let now = (self.doc.as_ref()).and_then(|d| mn::read_state(d.file.bytes()).ok());
-        dlg.was.is_some() && now.as_ref() != dlg.was.as_deref()
+    /// Whether the dialog's menus and sets are not the file's.
+    fn menus_changed(&self) -> Result<bool, String> {
+        let (Some(draft), Some(d)) = (&self.menu_state.draft, &self.doc) else {
+            return Ok(false);
+        };
+        let read = |b| mn::read_state(b).map_err(|e| e.to_string());
+        Ok(read(draft)? != read(d.file.bytes())?)
     }
 
-    /// Runs `f` on a copy of the file's bytes, then reloads the schema.
-    fn write_file(
-        &mut self,
-        f: impl FnOnce(&mut Vec<u8>) -> Result<(), fmstore::scripts::ScriptError>,
-    ) -> Result<(), String> {
+    /// §2.9, the dialog's *OK*: its menus and sets go into the file, which
+    /// is to be saved, and the menu bar's follow.
+    fn keep_menus(&mut self) -> Result<(), String> {
+        if !self.menus_changed()? {
+            return Ok(());
+        }
+        let state = mn::read_state(self.draft()).map_err(|e| e.to_string())?;
         let d = self.doc.as_mut().ok_or("no file")?;
         crate::design::write_layouts(d)?;
         let mut b = d.file.bytes().to_vec();
-        f(&mut b).map_err(|e| format!("{e:?}"))?;
+        mn::restore(&mut b, &state, Default::default()).map_err(|e| e.to_string())?;
         d.db.reload_schema(&mut d.file, b)
             .map_err(|e| e.to_string())?;
-        self.refresh_menus();
         self.dirty = true;
+        self.refresh_menus();
         Ok(())
     }
 
-    /// After a write: the bar's menus are read again, and the engine's
+    /// Runs `f` on the dialog's copy of the file ([`Self::keep_menus`]).
+    fn write_draft(
+        &mut self,
+        f: impl FnOnce(&mut Vec<u8>) -> Result<(), fmstore::scripts::ScriptError>,
+    ) -> Result<(), String> {
+        let mut b = self.draft().to_vec();
+        f(&mut b).map_err(|e| e.to_string())?;
+        self.menu_state.draft = Some(b);
+        Ok(())
+    }
+
+    /// After the dialog: the bar's menus are read again, and the engine's
     /// sets and file default follow (the bar changes at once, §2.9).
     pub(crate) fn refresh_menus(&mut self) {
         self.menu_state.custom = None;
@@ -786,7 +859,12 @@ for a custom menu, or create an empty menu.",
                     Ok(id) => {
                         self.read_custom_menus(dlg);
                         dlg.selected = Some(id);
-                        dlg.edit = self.begin_edit(id);
+                        // From « Sélectionner un menu »: picked there.
+                        let sub = dlg.edit.as_mut().map(|e| &mut e.pick);
+                        match sub.or(dlg.set_edit.as_mut().map(|s| &mut s.pick)) {
+                            Some(pick) => *pick = pick.map(|_| Some(id)),
+                            None => dlg.edit = self.begin_edit(id),
+                        }
                     }
                     Err(e) => dlg.error = Some(e),
                 }
@@ -799,10 +877,9 @@ for a custom menu, or create an empty menu.",
     /// Creates an empty menu (« Sans titre », title `"Sans titre"`, key
     /// `02` = `3F`) or one started from standard menu `number`.
     fn create_custom_menu(&mut self, number: Option<u32>) -> Result<u32, String> {
-        let d = self.doc.as_mut().ok_or("no file")?;
-        crate::design::write_layouts(d)?;
+        let d = self.doc.as_ref().ok_or("no file")?;
         let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
-        let mut b = d.file.bytes().to_vec();
+        let mut b = self.draft().to_vec();
         let id = match number {
             Some(n) => mn::create_menu_from_standard(&mut b, n, who, st),
             None => {
@@ -811,7 +888,7 @@ for a custom menu, or create an empty menu.",
                     &format!("\"{}\"", i18n::shown("Sans titre")),
                 )?;
                 // v1.7 §2.12: `Sans titre`, then `Sans titre 2`.
-                let taken = mn::read_menus(&b).map_err(|e| format!("{e:?}"))?;
+                let taken = mn::read_menus(&b).map_err(|e| e.to_string())?;
                 let taken = |n: &str| taken.values().any(|m| m.name.eq_ignore_ascii_case(n));
                 let name = std::iter::once(i18n::shown("Sans titre"))
                     .chain((2..).map(|i| i18n::shown(&format!("Sans titre {i}"))))
@@ -826,17 +903,14 @@ for a custom menu, or create an empty menu.",
                 mn::create_menu(&mut b, &new, who, st)
             }
         }
-        .map_err(|e| format!("{e:?}"))?;
-        d.db.reload_schema(&mut d.file, b)
-            .map_err(|e| e.to_string())?;
-        self.refresh_menus();
-        self.dirty = true;
+        .map_err(|e| e.to_string())?;
+        self.menu_state.draft = Some(b);
         Ok(id)
     }
 
     fn begin_edit(&self, id: u32) -> Option<Edit> {
         let d = self.doc.as_ref()?;
-        let mut all = mn::read_menus(d.file.bytes()).ok()?;
+        let mut all = mn::read_menus(self.draft()).ok()?;
         let m = all.remove(&id)?;
         let base = mn::standard_base(m.base());
         let text = |c: &fmstore::scripts::Calc| crate::design::objects::calc_text(d, &c.source);
@@ -845,22 +919,19 @@ for a custom menu, or create an empty menu.",
             .iter()
             .enumerate()
             .map(|(n, i)| {
-                let std = m.std_item(i);
-                let std_sub = std.is_some_and(|s| s.2 == StdKind::Submenu);
-                let link = i.submenu();
-                let kind = match std {
+                let link = m.submenu_of(i);
+                let kind = match link {
                     _ if i.separator() => Kind::Separator,
-                    _ if std_sub || link.is_some() => Kind::Submenu,
-                    _ => Kind::Command,
+                    Some(_) => Kind::Submenu,
+                    None => Kind::Command,
                 };
                 Row {
                     orig: Some(n),
+                    like: None,
                     kind,
                     command: i.command(),
                     name: i.name.as_ref().map(text),
                     install: i.install.as_ref().map_or("1".to_string(), text),
-                    std: std.map(|&(n, k, _, _)| (i18n::shown(&n.replace('&', "")), k.to_string())),
-                    std_sub,
                     link: link.map(|l| {
                         let t = all.get(&l).map_or_else(
                             || i18n::shown("<inconnu>"),
@@ -924,7 +995,8 @@ for a custom menu, or create an empty menu.",
         };
         let used = dlg.set_menus.iter().filter(|s| s.1.contains(&e.id)).count();
         let mut ok = None;
-        let front = e.in_front();
+        // (Or an alert, or « Créer un menu personnalisé » from a +.)
+        let front = e.in_front() && dlg.create.is_none() && dlg.error.is_none();
         let scripts = self.engine.as_ref().map_or(&[][..], |x| &x.scripts);
         let shut = wpf::dialog(
             ctx,
@@ -932,14 +1004,8 @@ for a custom menu, or create an empty menu.",
             t("Edit Custom Menu"),
             [757.0, 520.0],
             |ui| {
-                // On the desktop it is an OS window of its own, which its
-                // dialogs do not cover: what they fill in is for the item
-                // they were opened on.
-                if !front {
-                    ui.disable();
-                    // (Not dimmed.)
-                    ui.set_opacity(1.0);
-                }
+                // What its dialogs fill in is for the item they were opened on.
+                behind(ui, !front);
                 // VIS-87: capture pixels.
                 let o = wpf::origin(ui);
                 let intro = t(
@@ -1023,7 +1089,7 @@ for a custom menu, or create an empty menu.",
                 let mut rows_ui = ui.new_child(egui::UiBuilder::new().max_rect(rows_r));
                 rows_ui.set_clip_rect(rows_r.intersect(ui.clip_rect()));
                 let labels = e.labels();
-                let mut to = moved_by_key(ui, e.in_front(), e.sel, labels.len());
+                let mut to = moved_by_key(ui, front, e.sel, labels.len());
                 egui::ScrollArea::vertical()
                     .id_salt("cm_items")
                     .auto_shrink(false)
@@ -1066,8 +1132,14 @@ for a custom menu, or create an empty menu.",
                     e.rows.push(Row::new());
                     e.sel = Some(e.rows.len() - 1);
                 }
-                // 🔸 no rule for duplicating an item in SCH-08.
-                b(106.0, t("Duplicate"), false);
+                // VIS-87: enabled on an item. 🔸 The copy goes right after it.
+                let copy = e.sel.and_then(|i| Some((i + 1, e.rows.get(i)?.copy()?)));
+                if b(106.0, t("Duplicate"), copy.is_some()).clicked()
+                    && let Some((i, row)) = copy
+                {
+                    e.rows.insert(i, row);
+                    e.sel = Some(i);
+                }
                 if b(185.0, t("Delete"), e.sel.is_some()).clicked()
                     && let Some(i) = e.sel.take()
                 {
@@ -1088,7 +1160,7 @@ for a custom menu, or create an empty menu.",
         }
         if e.pick.is_some() {
             let rows = dlg.pick_rows(Some(e.id));
-            if let Some(id) = pick_menu_dialog(ctx, &rows, &mut e.pick)
+            if let Some(id) = pick_menu_dialog(ctx, &rows, &mut e.pick, &mut dlg.create)
                 && let Some(r) = e.sel.and_then(|i| e.rows.get_mut(i))
             {
                 r.link = Some((id, dlg.menu_title(id)));
@@ -1141,14 +1213,14 @@ for a custom menu, or create an empty menu.",
     /// closed with OK as it was leaves the file as it was.
     fn apply_menu_edit(&mut self, e: &Edit) -> Result<(), String> {
         let was = self.begin_edit(e.id).ok_or("no menu")?;
-        let d = self.doc.as_mut().ok_or("no file")?;
-        let stored = mn::read_menus(d.file.bytes())
-            .map_err(|x| format!("{x:?}"))?
+        let d = self.doc.as_ref().ok_or("no file")?;
+        let stored = mn::read_menus(self.draft())
+            .map_err(|x| x.to_string())?
             .remove(&e.id)
             .ok_or("no menu")?;
         // (The calculation editor writes French function names.)
         let compile =
-            |s: &str| crate::design::objects::compile(&*d, &crate::fr_names::english(s)).map(calc);
+            |s: &str| crate::design::objects::compile(d, &crate::fr_names::english(s)).map(calc);
         let title = if e.override_title && was.override_title && e.title == was.title {
             stored.title.clone()
         } else if e.override_title {
@@ -1184,11 +1256,13 @@ for a custom menu, or create an empty menu.",
             // (A calculation not retyped is given back as it is stored.)
             let old = r
                 .orig
+                .or(r.like)
                 .and_then(|p| was.rows.get(p).zip(stored.items.get(p)));
-            let item = match (r.kind, r.link.as_ref()) {
-                (Kind::Separator, _) => mn::NewItem::Separator,
-                (Kind::Submenu, Some((id, _))) => mn::NewItem::Submenu(*id),
-                _ => mn::NewItem::Command {
+            let item = match r.kind {
+                Kind::Separator => mn::NewItem::Separator,
+                // 🔸 0: a sub-menu whose menu was not chosen stays one.
+                Kind::Submenu => mn::NewItem::Submenu(r.link.as_ref().map_or(0, |l| l.0)),
+                Kind::Command => mn::NewItem::Command {
                     command: r.command,
                     name: match r.name.as_deref().map(str::trim) {
                         _ if old.is_some_and(|(w, _)| w.name == r.name) => {
@@ -1208,10 +1282,9 @@ for a custom menu, or create an empty menu.",
             };
             items.push((item, install));
         }
-        crate::design::write_layouts(d)?;
         let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
-        let mut b = d.file.bytes().to_vec();
-        let err = |x: fmstore::scripts::ScriptError| format!("{x:?}");
+        let mut b = self.draft().to_vec();
+        let err = |x: fmstore::scripts::ScriptError| x.to_string();
         let head = |x: &Edit| {
             (
                 x.name.clone(),
@@ -1262,13 +1335,7 @@ for a custom menu, or create an empty menu.",
                 .map_err(err)?;
         }
         mn::order_menu_items(&mut b, e.id, &order, who, st).map_err(err)?;
-        if b == d.file.bytes() {
-            return Ok(());
-        }
-        d.db.reload_schema(&mut d.file, b)
-            .map_err(|x| x.to_string())?;
-        self.refresh_menus();
-        self.dirty = true;
+        self.menu_state.draft = Some(b);
         Ok(())
     }
 
@@ -1279,7 +1346,8 @@ for a custom menu, or create an empty menu.",
         };
         let mut ok = None;
         let mut edit = false;
-        let front = s.pick.is_none() && dlg.edit.is_none();
+        let front =
+            s.pick.is_none() && dlg.edit.is_none() && dlg.create.is_none() && dlg.error.is_none();
         // §2.1: a standard menu cannot be edited.
         let custom = |s: &SetEdit| {
             let id = s.sel.and_then(|i| s.menus.get(i)).copied()?;
@@ -1291,6 +1359,7 @@ for a custom menu, or create an empty menu.",
             t("Edit Custom Menu Set"),
             [460.0, 400.0],
             |ui| {
+                behind(ui, !front);
                 // Client coordinates (the title bar is above them).
                 let o = ui.max_rect().min;
                 wpf::text(ui, o, 12.0, 14.0, t("Menu Set Name"), INK);
@@ -1359,7 +1428,7 @@ for a custom menu, or create an empty menu.",
         );
         if s.pick.is_some() {
             let rows = dlg.pick_rows(None);
-            if let Some(id) = pick_menu_dialog(ctx, &rows, &mut s.pick) {
+            if let Some(id) = pick_menu_dialog(ctx, &rows, &mut s.pick, &mut dlg.create) {
                 s.menus.push(id);
                 s.sel = Some(s.menus.len() - 1);
             }
@@ -1368,11 +1437,11 @@ for a custom menu, or create an empty menu.",
             dlg.edit = self.begin_edit(id);
         }
         dlg.set_edit = Some(s.clone());
-        match ok.or(shut.then_some(false)) {
+        match ok.or((shut && front).then_some(false)) {
             Some(true) => {
                 let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
                 let mut made = None;
-                let r = self.write_file(|b| match s.id {
+                let r = self.write_draft(|b| match s.id {
                     Some(id) => {
                         made = Some(id);
                         mn::update_menu_set(b, id, &s.name, &s.comment, &s.menus, who, st)
@@ -1396,6 +1465,15 @@ for a custom menu, or create an empty menu.",
             Some(false) => dlg.set_edit = None,
             None => {}
         }
+    }
+}
+
+/// A dialog under another of these takes no click: on the desktop it is an
+/// OS window of its own, which the other does not cover. Not dimmed.
+fn behind(ui: &mut egui::Ui, on: bool) {
+    if on {
+        ui.disable();
+        ui.set_opacity(1.0);
     }
 }
 
@@ -1488,8 +1566,6 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit, action: &str) {
     };
     let before = state(r);
     wpf::text(ui, o, 299.0, 260.0, kind_label, INK);
-    // A sub-menu copied from a standard menu has no link (§2.5): kept.
-    let locked = r.std_sub;
     let kinds = [
         (Kind::Command, t("Command"), r.kind == Kind::Command),
         (Kind::Submenu, t("Submenu"), r.kind == Kind::Submenu),
@@ -1497,7 +1573,8 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit, action: &str) {
     ];
     let cur = kinds.iter().find(|k| k.2).map_or("", |k| k.1);
     let kr = at(o, [451.0, 256.0, 150.0, 21.0]);
-    match wpf::combo(ui, kr, "cm_item_kind", cur, !locked, &kinds) {
+    let picked = wpf::combo(ui, kr, "cm_item_kind", cur, true, &kinds);
+    match picked {
         Some(Kind::Command) if r.kind != Kind::Command => {
             r.kind = Kind::Command;
             r.link = None;
@@ -1523,11 +1600,12 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit, action: &str) {
     let br = at(o, [299.0, 287.0, 228.0, 18.0]);
     check_fit(ui, br, t("Based on existing command"), &mut based, cmd);
     if !based {
+        // Its default name and shortcut go too (§2.1: « <inconnu> »).
         r.command = 0;
     }
     // *Définir…*: the command (*Spécifier une commande FileMaker*), or the
     // sub-menu's menu (« Sélectionner un menu »).
-    let on = (cmd && based) || (sub && !locked);
+    let on = (cmd && based) || sub;
     let define = wpf::button(
         ui,
         at(o, [662.0, 281.0, 75.0, 22.0]),
@@ -1536,7 +1614,7 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit, action: &str) {
         false,
     );
     if define.clicked() && sub {
-        e.pick = Some(r.link.as_ref().map(|l| l.0));
+        e.pick = Some(r.link.as_ref().map(|l| l.0).filter(|&id| id != 0));
     } else if (define.clicked() && cmd) || (based && r.command == 0) {
         e.specify = Some(None);
     }
@@ -1651,11 +1729,10 @@ fn item_panel(ui: &mut egui::Ui, o: egui::Pos2, e: &mut Edit, action: &str) {
     }
 }
 
-/// « Définir un Raccourci » (§2.10): the keys are pressed (Ctrl, as the
-/// dialog asks, and a letter or a digit), then OK.
-fn shortcut_dialog(ctx: &egui::Context, e: &mut Edit) {
-    let Some(mut keys) = e.keys else { return };
-    let pressed = ctx.input(|i| {
+/// The shortcut pressed: Ctrl, as « Définir un Raccourci » asks, and a
+/// letter or a digit.
+fn pressed_keys(ui: &egui::Ui) -> Option<(u8, u8)> {
+    ui.input(|i| {
         i.events.iter().find_map(|ev| match ev {
             egui::Event::Key {
                 key,
@@ -1683,10 +1760,13 @@ fn shortcut_dialog(ctx: &egui::Context, e: &mut Edit) {
             }
             _ => None,
         })
-    });
-    if pressed.is_some() {
-        keys = pressed;
-    }
+    })
+}
+
+/// « Définir un Raccourci » (§2.10): the keys are pressed, then OK (with
+/// none, after *Effacer*, the item keeps no shortcut of its own).
+fn shortcut_dialog(ctx: &egui::Context, e: &mut Edit) {
+    let Some(mut keys) = e.keys else { return };
     let item = e
         .sel
         .and_then(|i| e.rows.get(i))
@@ -1699,6 +1779,8 @@ fn shortcut_dialog(ctx: &egui::Context, e: &mut Edit) {
         t("Specify Shortcut"),
         [390.0, 133.0],
         |ui| {
+            // (Asked here: on the desktop the dialog is its own window.)
+            keys = pressed_keys(ui).or(keys);
             // VIS-88: capture pixels.
             let o = wpf::origin(ui);
             let intro = t(
@@ -1738,7 +1820,7 @@ You can also include Shift and Alt.",
             {
                 keys = None;
             }
-            ok = pick_cancel(ui, o, [224.0, 130.0], "OK", keys.is_some(), false);
+            ok = pick_cancel(ui, o, [224.0, 130.0], "OK", true, false);
         },
     );
     e.keys = Some(keys);
@@ -2012,12 +2094,13 @@ fn specify_dialog(ctx: &egui::Context, e: &mut Edit) {
 }
 
 /// « Sélectionner un menu » (§2.9, VIS-90): one row per menu, its name
-/// and title; returns the menu chosen on *Sélectionner*. Its + and −
-/// stay greyed (no rule for them in SCH-08).
+/// and title; returns the menu chosen on *Sélectionner*. Its + opens
+/// « Créer un menu personnalisé » (🔸 what FileMaker's opens); − is greyed.
 fn pick_menu_dialog(
     ctx: &egui::Context,
     rows: &[(u32, String, String)],
     state: &mut Option<Option<u32>>,
+    create: &mut Option<Create>,
 ) -> Option<u32> {
     let mut pick = (*state)?;
     let mut ok = None;
@@ -2042,9 +2125,11 @@ fn pick_menu_dialog(
             );
             for (x, name, sign) in [(11.0, t("New"), true), (34.0, t("Delete"), false)] {
                 let r = at(o, [x, 279.0, 22.0, 22.0]);
-                wpf::bare_button(ui, r, name, false);
+                if wpf::bare_button(ui, r, name, sign).clicked() {
+                    *create = Some(Create::new());
+                }
                 let (c, p) = (r.center(), ui.painter());
-                let s = Stroke::new(1.0, rgb(0xC9C9C9));
+                let s = Stroke::new(1.0, rgb(if sign { 0x535353 } else { 0xC9C9C9 }));
                 p.hline(
                     egui::Rangef::new(c.x - 5.0, c.x + 5.0),
                     c.y.floor() + 0.5,
@@ -2140,9 +2225,6 @@ fn main_page(ui: &mut egui::Ui, dlg: &mut Dialog) -> Option<Click> {
     } else {
         list(ui, o, dlg)
     };
-    if let Some(e) = &dlg.error {
-        wpf::text(ui, o, 336.0, 426.0, e, rgb(0xC00000));
-    }
     let names: Vec<(u32, &str, bool)> = dlg
         .sets
         .iter()
@@ -2347,10 +2429,7 @@ of a standard FileMaker menu.",
     };
     if b(24.0, t("Create…"), true, true).clicked() {
         dlg.error = None;
-        dlg.create = Some(Create {
-            standard: true,
-            pick: 0,
-        });
+        dlg.create = Some(Create::new());
     }
     let sel = dlg
         .selected
@@ -2385,11 +2464,14 @@ mod tests {
     use egui_kittest::kittest::{NodeT, Queryable};
 
     fn dlg(h: &Harness<'_, App>) -> Dialog {
-        h.ctx.data(|m| m.get_temp::<Dialog>(dialog_id())).unwrap()
+        h.ctx
+            .data(|m| m.get_temp::<Dialog>(dialog_id(h.state().wins.file)))
+            .unwrap()
     }
 
     fn put(h: &mut Harness<'_, App>, d: Dialog) {
-        h.ctx.data_mut(|m| m.insert_temp(dialog_id(), d));
+        let id = dialog_id(h.state().wins.file);
+        h.ctx.data_mut(|m| m.insert_temp(id, d));
         h.run_steps(2);
     }
 
@@ -2426,7 +2508,10 @@ mod tests {
     #[test]
     fn cancel_puts_the_menus_back() {
         let mut h = opened();
-        let bytes = |h: &Harness<'_, App>| h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let bytes = |h: &Harness<'_, App>| {
+            let d = h.state().doc.as_ref().unwrap();
+            d.file.bytes().to_vec()
+        };
         let was = mn::read_state(&bytes(&h)).unwrap();
         let height = {
             let app = h.state_mut();
@@ -2439,21 +2524,33 @@ mod tests {
         let who = fmp12::save::AUTHOR;
         let app = h.state_mut();
         app.create_custom_menu(None).unwrap();
-        app.write_file(|b| {
+        app.write_draft(|b| {
             let s = mn::create_menu_set(b, "S1", "", &[], who, Default::default())?;
             mn::write_default_set(b, s, Default::default())
         })
         .unwrap();
-        assert_ne!(mn::read_state(&bytes(&h)).unwrap(), was);
+        assert_ne!(mn::read_state(h.state().draft()).unwrap(), was);
+        // Not in the file yet, whatever saves it, nor in the menu bar.
+        assert_eq!(mn::read_state(&bytes(&h)).unwrap(), was);
+        assert_eq!(h.state().engine.as_ref().unwrap().default_menu_set, 1);
+        assert!(!h.state().dirty);
         click_last(&mut h, "Annuler");
-        assert!(h.ctx.data(|m| m.get_temp::<Dialog>(dialog_id())).is_some());
+        assert!(
+            h.ctx
+                .data(|m| m.get_temp::<Dialog>(dialog_id(h.state().wins.file)))
+                .is_some()
+        );
         click_last(&mut h, "Supprimer");
-        let open = h.ctx.data(|m| m.get_temp::<Dialog>(dialog_id())).is_some();
+        let open = h
+            .ctx
+            .data(|m| m.get_temp::<Dialog>(dialog_id(h.state().wins.file)))
+            .is_some();
         let d = h.state().doc.as_ref().unwrap();
         let shown = d.db.layouts[0].parts[0].height;
         let now = mn::read_state(&bytes(&h)).unwrap();
         i18n::set_french(None);
-        assert!(!open && now == was);
+        assert!(!open && now == was && !h.state().dirty);
+        assert!(h.state().menu_state.draft.is_none());
         assert_eq!(shown, height);
     }
 
@@ -2493,8 +2590,7 @@ mod tests {
         h.run_steps(2);
         click_last(&mut h, "OK");
         assert!(dlg(&h).edit.is_none(), "{:?}", dlg(&h).error);
-        let d = h.state().doc.as_ref().unwrap();
-        let m = mn::read_menus(d.file.bytes()).unwrap().remove(&25).unwrap();
+        let m = stored(&h, 25);
         let hex: String = m
             .options
             .unwrap()
@@ -2518,6 +2614,8 @@ mod tests {
             dlg(&h).menus,
             [(25, "Edition Copie".into(), "\"&Edition\"".into())]
         );
+        assert!(!h.state().dirty, "§2.9: on the dialog's OK");
+        click_last(&mut h, "OK");
         assert!(h.state().dirty);
     }
 
@@ -2574,7 +2672,7 @@ mod tests {
         assert_eq!(e.labels(), ["It1", "-", "Copier    Ctrl+C"]);
         click_last(&mut h, "OK");
         assert!(dlg(&h).edit.is_none(), "{:?}", dlg(&h).error);
-        let bytes = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let bytes = h.state().draft().to_vec();
         let m = mn::read_menus(&bytes).unwrap().remove(&25).unwrap();
         let rows: Vec<(bool, u8, u32)> = m
             .items
@@ -2621,7 +2719,7 @@ mod tests {
         let d = dlg(&h);
         assert!(d.set_edit.is_none(), "{:?}", d.error);
         assert_eq!(d.set_selected, Some(2));
-        let bytes = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let bytes = h.state().draft().to_vec();
         let set = mn::read_menu_sets(&bytes).unwrap().remove(&2).unwrap();
         assert_eq!(
             (
@@ -2635,9 +2733,9 @@ mod tests {
         // §2.4: the bottom pop-up writes key 40/01/18.
         assert_eq!(dlg(&h).default_set, 1);
         h.state_mut()
-            .write_file(|b| mn::write_default_set(b, 2, Default::default()))
+            .write_draft(|b| mn::write_default_set(b, 2, Default::default()))
             .unwrap();
-        let bytes = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let bytes = h.state().draft().to_vec();
         assert_eq!(mn::read_default_set(&bytes).unwrap(), 2);
         // *Modifier…* reopens the set with its menus.
         h.get_by_label(t("Edit…")).click();
@@ -2655,7 +2753,7 @@ mod tests {
         let mut h = opened();
         let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
         h.state_mut()
-            .write_file(|b| mn::create_menu_set(b, "S1", "k1", &[3], who, st).map(|_| ()))
+            .write_draft(|b| mn::create_menu_set(b, "S1", "k1", &[3], who, st).map(|_| ()))
             .unwrap();
         let mut d = dlg(&h);
         h.state().read_custom_menus(&mut d);
@@ -2684,16 +2782,304 @@ mod tests {
         assert!(h.get_all_by_label(&format!("3 {}", t("item(s)"))).count() > 0);
         // CM22: the copy is the file default; deleted at once.
         h.state_mut()
-            .write_file(|b| mn::write_default_set(b, 3, Default::default()))
+            .write_draft(|b| mn::write_default_set(b, 3, Default::default()))
             .unwrap();
-        assert_eq!(h.state().engine.as_ref().unwrap().default_menu_set, 3);
         h.get_by_label(t("Delete")).click();
         h.run_steps(2);
         let d = dlg(&h);
         assert_eq!((d.sets.len(), d.set_selected), (2, None));
-        let bytes = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let bytes = h.state().draft().to_vec();
         assert_eq!(mn::read_default_set(&bytes).unwrap(), 1, "CM22 0101");
-        assert_eq!(h.state().engine.as_ref().unwrap().default_menu_set, 1);
+        // §2.9: the default set chosen is the window's on *OK*.
+        let now = |h: &Harness<'_, App>| h.state().engine.as_ref().unwrap().default_menu_set;
+        let combo = t("[Standard FileMaker Menus]");
+        h.get_all_by_value(combo).last().unwrap().click();
+        h.run_steps(2);
+        click_last(&mut h, "S1");
+        assert_eq!((dlg(&h).default_set, now(&h)), (2, 1));
+        click_last(&mut h, "OK");
+        assert_eq!(now(&h), 2);
+        assert!(h.state().dirty);
+    }
+
+    /// §2.9: *OK* puts the menus into the file as it is then: what else
+    /// changed in it meanwhile (a timer's script) stays. *OK* on nothing
+    /// changed writes nothing.
+    #[test]
+    fn ok_keeps_the_rest_of_the_file() {
+        let mut h = opened();
+        let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+        h.state_mut().create_custom_menu(None).unwrap();
+        let d = h.state_mut().doc.as_mut().unwrap();
+        let mut b = d.file.bytes().to_vec();
+        let def = fmstore::scripts::ScriptDef {
+            name: "Meanwhile".into(),
+            ..Default::default()
+        };
+        fmstore::scripts::create_script(&mut b, &def, None, who, st).unwrap();
+        d.db.reload_schema(&mut d.file, b).unwrap();
+        click_last(&mut h, "OK");
+        assert!(h.state().dirty && h.state().menu_state.draft.is_none());
+        let d = h.state().doc.as_ref().unwrap();
+        assert!(mn::read_menus(d.file.bytes()).unwrap().contains_key(&25));
+        let scripts = fmp12::scripts::scripts(&d.file).unwrap();
+        assert!(scripts.iter().any(|s| s.name == "Meanwhile"));
+
+        let was = d.file.bytes().to_vec();
+        h.state_mut().dirty = false;
+        let ctx = h.ctx.clone();
+        h.state_mut().open_custom_menus(&ctx);
+        h.run_steps(2);
+        click_last(&mut h, "OK");
+        assert!(!h.state().dirty);
+        assert!(h.state().doc.as_ref().unwrap().file.bytes() == was);
+    }
+
+    /// The dialogs behind take no click (on the desktop each is an OS
+    /// window), and a refusal says so in words. An item whose step a menu
+    /// item cannot keep is not duplicated: *OK* would be refused.
+    #[test]
+    fn one_dialog_at_a_time_and_clear_refusals() {
+        let mut h = opened();
+        let create =
+            |h: &Harness<'_, App>| h.get_by_label(t("Create…")).accesskit_node().is_disabled();
+        assert!(!create(&h));
+        assert_eq!(h.state_mut().create_custom_menu(None), Ok(25));
+        edit_25(&mut h);
+        assert!(create(&h), "under the editor");
+        let mut d = dlg(&h);
+        d.edit = None;
+        d.error = Some("malformed item number".into());
+        put(&mut h, d);
+        assert!(create(&h), "under the message");
+        let said = t("This change could not be made. Nothing was written.");
+        h.get_by_label(&format!("{said} (item number)"));
+
+        let step = |id| Some(fmp12::scripts::targeted_step(id, 2));
+        let row = |step| Row {
+            action: true,
+            step,
+            ..Row::new()
+        };
+        assert!(
+            row(step(fmp12::scripts::id::PERFORM_SCRIPT))
+                .copy()
+                .is_some()
+        );
+        assert!(row(step(fmp12::scripts::id::GO_TO_LAYOUT)).copy().is_none());
+    }
+
+    /// With two files open the dialog changes its own file only.
+    #[test]
+    fn the_dialog_is_one_files() {
+        let create = |h: &mut Harness<'_, App>| {
+            h.run_steps(2);
+            h.get_by_label(t("Create…")).click();
+            h.run_steps(2);
+            h.get_by_label(t("Start with an empty menu")).click();
+            h.run_steps(2);
+            click_last(h, "OK");
+            let s = h.state();
+            [s, &s.others[0]].map(|a| a.menu_state.draft.is_some())
+        };
+        let other = || {
+            let mut a = App::default();
+            a.open("b".into(), fmp12::schema_edit::new_file("b").unwrap());
+            a
+        };
+        let mut h = opened();
+        h.state_mut().others.push(other());
+        assert_eq!(create(&mut h), [true, false]);
+
+        let mut app = other();
+        app.others.push(other());
+        let mut h = crate::ui_tests::harness_for(app);
+        let ctx = h.ctx.clone();
+        h.state_mut().others[0].open_custom_menus(&ctx);
+        assert_eq!(create(&mut h), [false, true]);
+    }
+
+    fn stored(h: &Harness<'_, App>, id: u32) -> mn::Menu {
+        let b = h.state().draft();
+        mn::read_menus(b).unwrap().remove(&id).unwrap()
+    }
+
+    /// VIS-86, SCH-08 §2.9: no set and no menu selected on opening.
+    #[test]
+    fn nothing_selected_on_opening() {
+        let mut h = opened();
+        assert_eq!(h.state_mut().create_custom_menu(None), Ok(25));
+        h.state_mut().keep_menus().unwrap();
+        let ctx = h.ctx.clone();
+        h.state_mut().open_custom_menus(&ctx);
+        h.run_steps(2);
+        let d = dlg(&h);
+        assert_eq!((d.menus.len(), d.selected, d.set_selected), (1, None, None));
+        let edit = h.get_by_label(t("Edit…"));
+        assert!(edit.accesskit_node().is_disabled());
+    }
+
+    /// §2.1, §2.5: « En fonction de la commande existante » unticked on
+    /// the copied *Annuler*: no name, no shortcut, in the list, the file
+    /// and the menu bar. The copied sub-menus open the application's own.
+    #[test]
+    fn a_copied_item_loses_its_command() {
+        let mut h = opened();
+        assert_eq!(h.state_mut().create_custom_menu(Some(3)), Ok(25));
+        edit_25(&mut h);
+        assert_eq!(dlg(&h).edit.unwrap().labels()[0], "Annuler    Ctrl+Z");
+        h.get_by_label(t("Based on existing command")).click();
+        h.run_steps(2);
+        assert_eq!(dlg(&h).edit.unwrap().labels()[0], "<inconnu>");
+        click_last(&mut h, "OK");
+        assert!(dlg(&h).edit.is_none(), "{:?}", dlg(&h).error);
+        let i = &stored(&h, 25).items[0];
+        assert_eq!((i.command(), i.bytes[3]), (0, 0x40));
+        let mut e = h.state().begin_edit(25).unwrap();
+        assert_eq!(e.labels()[0], "<inconnu>");
+        // Nor does its name give it one.
+        let r = &mut e.rows[6];
+        assert_eq!(r.label(), "Effacer    Suppr");
+        (r.command, r.name, r.changed) = (0, Some("\"Effacer\"".into()), true);
+        h.state_mut().apply_menu_edit(&e).unwrap();
+        let mut h = reopened(&h);
+        let ctx = h.ctx.clone();
+        let bar = h.state_mut().menu_bar_model(&ctx);
+        use crate::menus::Node;
+        assert!(matches!(&bar[0].items[0],
+            Node::Item(i) if i.keys.is_empty() && i.label == i18n::shown("<inconnu>")));
+        assert!(matches!(&bar[0].items[6],
+            Node::Item(i) if i.label == "Effacer" && matches!(i.act, crate::menus::Act::None)));
+        assert!(
+            matches!(&bar[0].items[10], Node::Sub { items, .. } if !items.is_empty()),
+            "Find/Replace"
+        );
+    }
+
+    /// §2.10: a sub-menu whose menu was not chosen stays a sub-menu.
+    #[test]
+    fn a_submenu_without_a_menu_stays_one() {
+        let mut h = editor_with(vec![named("A")]);
+        pick_kind(&mut h, t("Submenu"));
+        assert_eq!(dlg(&h).edit.unwrap().pick, Some(None));
+        click_last(&mut h, t("Cancel"));
+        click_last(&mut h, "OK");
+        assert!(dlg(&h).edit.is_none(), "{:?}", dlg(&h).error);
+        let b = stored(&h, 25).items[0].bytes;
+        assert_eq!((b[0], b[3], &b[23..26]), (0x40, 0x40, &[2, 1, 0][..]));
+        let e = h.state().begin_edit(25).unwrap();
+        assert_eq!(e.rows[0].kind, Kind::Submenu);
+        assert!(e.labels()[0].starts_with("<inconnu>"));
+    }
+
+    /// VIS-87: *Dupliquer* copies the item, its action, shortcut and
+    /// *Installer si* as stored, right after it.
+    #[test]
+    fn an_item_is_duplicated() {
+        let mut h = editor_with(vec![
+            Row {
+                shortcut: Some((0x4B, 5)),
+                install: "7 > 3".into(),
+                step: Some(Step::new(fmp12::scripts::id::NEW_RECORD)),
+                action: true,
+                step_set: true,
+                ..named("A")
+            },
+            named("B"),
+        ]);
+        click_last(&mut h, t("Duplicate"));
+        let e = dlg(&h).edit.unwrap();
+        assert_eq!((e.labels().len(), e.sel), (3, Some(1)));
+        click_last(&mut h, "OK");
+        assert!(dlg(&h).edit.is_none(), "{:?}", dlg(&h).error);
+        let it = stored(&h, 25).items;
+        let set = |i: &mn::Item| (i.name.clone(), i.install.clone(), i.bytes[..20].to_vec());
+        assert_eq!(set(&it[0]), set(&it[1]));
+        assert_ne!(it[0].sub_node(), it[1].sub_node());
+        assert_ne!(it[1].name, it[2].name);
+        assert_eq!(it.len(), 3);
+    }
+
+    /// VIS-90: + in « Sélectionner un menu » creates a menu and picks it;
+    /// the menu being edited stays open.
+    #[test]
+    fn a_menu_is_created_from_the_chooser() {
+        let mut h = editor_with(vec![named("A")]);
+        pick_kind(&mut h, t("Submenu"));
+        h.get_by_label(t("New")).click();
+        h.run_steps(2);
+        h.get_by_label(t("Start with an empty menu")).click();
+        h.run_steps(2);
+        click_last(&mut h, "OK");
+        let d = dlg(&h);
+        assert!(d.create.is_none(), "{:?}", d.error);
+        let e = d.edit.unwrap();
+        assert_eq!((e.id, e.pick), (25, Some(Some(26))));
+        click_last(&mut h, t("Select"));
+        click_last(&mut h, "OK");
+        assert_eq!(stored(&h, 25).items[0].submenu(), Some(26));
+    }
+
+    /// An OK refused says why over the editor, which stays open.
+    #[test]
+    fn a_refused_ok_says_why() {
+        let mut h = editor_with(vec![named("A")]);
+        let mut d = dlg(&h);
+        d.edit.as_mut().unwrap().install = "1 +".into();
+        put(&mut h, d);
+        click_last(&mut h, "OK");
+        let why = dlg(&h).error.expect("an error");
+        assert!(h.query_by_label(&i18n::shown(&why)).is_some(), "{why}");
+        h.run_steps(1);
+        click_last(&mut h, "OK");
+        let d = dlg(&h);
+        assert!(d.error.is_none() && d.edit.is_some());
+    }
+
+    /// VIS-88: the keys are read in the dialog's own OS window; OK is
+    /// enabled after *Effacer*, and the item then has no shortcut.
+    #[test]
+    fn the_shortcut_dialog_as_a_window_and_cleared() {
+        let mut h = editor_with(vec![Row {
+            shortcut: Some((0x4B, 5)),
+            ..named("A")
+        }]);
+        let mut e = h.state().begin_edit(25).unwrap();
+        (e.sel, e.keys) = (Some(0), Some(None));
+        // A desktop: the key goes to the dialog's window only.
+        egui::Context::set_immediate_viewport_renderer(|ctx, mut v| {
+            let key = egui::Event::Key {
+                key: egui::Key::J,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+            };
+            let input = egui::RawInput {
+                viewport_id: v.ids.this,
+                viewports: std::iter::once((v.ids.this, Default::default())).collect(),
+                events: vec![key],
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| (v.viewport_ui_cb)(ui));
+            out.textures_delta.clear();
+        });
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let mut out = ctx.run_ui(Default::default(), |ui| shortcut_dialog(ui.ctx(), &mut e));
+        out.textures_delta.clear();
+        assert_eq!(e.keys, Some(Some((0x4A, 5))));
+
+        let define = h.get_all_by_label(t("Define…")).nth(2).unwrap();
+        define.click();
+        h.run_steps(2);
+        assert_eq!(dlg(&h).edit.unwrap().keys, Some(Some((0x4B, 5))));
+        click_last(&mut h, t("Clear"));
+        click_last(&mut h, "OK");
+        let e = dlg(&h).edit.unwrap();
+        assert_eq!((e.keys, e.rows[0].shortcut), (None, None));
+        click_last(&mut h, "OK");
+        assert_eq!(stored(&h, 25).items[0].shortcut(), None);
     }
 
     /// Items moved by the ⬍ handle and Ctrl+↓, then a set's menus, saved
@@ -2751,7 +3137,7 @@ mod tests {
         // the menus are moved too.
         let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
         h.state_mut()
-            .write_file(|b| mn::create_menu_set(b, "S1", "", &[3, 25], who, st).map(|_| ()))
+            .write_draft(|b| mn::create_menu_set(b, "S1", "", &[3, 25], who, st).map(|_| ()))
             .unwrap();
         let mut d = dlg(&h);
         h.state().read_custom_menus(&mut d);
@@ -2767,7 +3153,7 @@ mod tests {
         click_last(&mut h, "OK");
         assert!(dlg(&h).edit.is_none() && dlg(&h).set_edit.is_some());
         click_last(&mut h, "OK");
-        let bytes = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let bytes = h.state().draft().to_vec();
         assert_eq!(mn::read_menu_sets(&bytes).unwrap()[&2].menus, [25, 3]);
     }
 
@@ -2849,7 +3235,7 @@ mod tests {
         assert!(h.get_by_label(t("Update")).accesskit_node().is_disabled());
         assert_eq!(h.state_mut().create_custom_menu(None), Ok(25));
         assert_eq!(h.state_mut().create_custom_menu(None), Ok(26));
-        let bytes = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let bytes = h.state().draft().to_vec();
         let all = mn::read_menus(&bytes).unwrap();
         assert_eq!(all[&25].name, "Sans titre");
         assert_eq!(all[&26].name, "Sans titre 2");
@@ -2886,7 +3272,7 @@ mod tests {
             .click();
         h.run_steps(2);
         assert_eq!(dlg(&h).edit.unwrap().keys, Some(None));
-        assert!(capturing(&h.ctx));
+        assert!(h.state().capturing(&h.ctx));
         h.key_press_modifiers(
             egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
             egui::Key::K,
@@ -2924,7 +3310,7 @@ mod tests {
         );
         click_last(&mut h, "OK");
         assert!(dlg(&h).edit.is_none(), "{:?}", dlg(&h).error);
-        let bytes = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let bytes = h.state().draft().to_vec();
         let m = mn::read_menus(&bytes).unwrap().remove(&26).unwrap();
         assert!(m.install.is_some(), "CM25 41/05/1A/25");
         let got: Vec<(u8, u8, u8, u8, u8, u8)> = m
@@ -2948,7 +3334,7 @@ mod tests {
 
     /// The file of `h` opened again, its menu 25 in its default set.
     fn reopened(h: &Harness<'_, App>) -> Harness<'static, App> {
-        let mut b = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let mut b = h.state().draft().to_vec();
         let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
         let name = format!("S{}", mn::read_menu_sets(&b).unwrap().len());
         let set = mn::create_menu_set(&mut b, &name, "", &[25, 1], who, st).unwrap();
@@ -3019,7 +3405,7 @@ mod tests {
         assert!(h.query_all_by_label(name).count() > 0, "beside Action");
         click_last(&mut h, "OK");
         assert!(dlg(&h).edit.is_none(), "{:?}", dlg(&h).error);
-        let b = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let b = h.state().draft().to_vec();
         let it = mn::read_menus(&b).unwrap().remove(&25).unwrap().items;
         assert_eq!(it[0].bytes[3], 0x4B);
         assert_eq!(
@@ -3140,21 +3526,23 @@ mod tests {
         let part = vec![vec![0, 3], vec![0x44]];
         let part = (fmstore::tree::ItemKey::value(part), vec![1, 2, 3]);
         h.state_mut()
-            .write_file(|b| mn::set_item_action(b, 25, 0, &r, std::slice::from_ref(&part), who, st))
+            .write_draft(|b| {
+                mn::set_item_action(b, 25, 0, &r, std::slice::from_ref(&part), who, st)
+            })
             .unwrap();
         let stored = |h: &Harness<'_, App>| {
-            let b = h.state().doc.as_ref().unwrap().file.bytes();
+            let b = h.state().draft();
             mn::read_menus(b).unwrap().remove(&25).unwrap().items
         };
         let was = stored(&h);
         assert_eq!(was[0].params.last(), Some(&part), "after its node's marker");
         edit_25(&mut h);
-        let file = h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+        let file = h.state().draft().to_vec();
         h.state_mut().dirty = false;
         h.get_by_label(t(UNKNOWN_STEP));
         click_last(&mut h, "OK");
         assert!(dlg(&h).edit.is_none(), "{:?}", dlg(&h).error);
-        assert_eq!(h.state().doc.as_ref().unwrap().file.bytes(), file);
+        assert_eq!(h.state().draft(), file);
         assert!(!h.state().dirty, "nothing to save");
 
         let mut e = h.state().begin_edit(25).unwrap();
@@ -3195,7 +3583,7 @@ mod tests {
         h.state_mut().apply_menu_edit(&e).unwrap();
         edit_25(&mut h);
         let items = |h: &Harness<'_, App>| {
-            let b = h.state().doc.as_ref().unwrap().file.bytes();
+            let b = h.state().draft();
             mn::read_menus(b).unwrap().remove(&25).unwrap().items
         };
         let was = items(&h);

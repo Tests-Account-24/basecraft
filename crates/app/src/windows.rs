@@ -779,6 +779,7 @@ impl App {
         w.z = script::stack_stamp();
         w.style = 0;
         w.parent = Some(front.id);
+        w.menu_set = None;
         e.windows.push(front.clone());
         let mut x = self.copied_extras();
         self.swap_extras(&mut x);

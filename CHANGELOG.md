@@ -8,6 +8,7 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Added
 
+- Manage Custom Menus: a menu item can be duplicated, and + in Select a Menu creates a menu.
 - About BaseCraft shows the logo and the main contributors, and Release Notes opens the list of versions.
 - On a Mac, printing uses the Mac's own print dialog. Thank you to [@rhaksw](https://github.com/rhaksw) (#95).
 
@@ -24,6 +25,13 @@ All notable changes to BaseCraft are listed here. The format follows
 - A data file step without its file or file ID is no longer saved: FileMaker may quit when it reads it.
 - Scripts with three or more stored find requests are pasted correctly.
 - The debugger's lists scroll and follow the current step.
+- Custom menus: changes reach the file only when Manage Custom Menus is closed with OK. Cancel leaves the menus as they were, even if a script saves the file meanwhile.
+- Custom menus: with several files open, the dialog changes only its own file.
+- Install Menu Set and Tools > Custom Menus change the current window only, until it goes to another layout.
+- Custom menus: a shortcut can be set on the desktop, and cleared.
+- Custom menus: an item can be detached from its command, and a copied sub-menu stays a sub-menu.
+- Custom menus: the same menu set can be duplicated more than once.
+- Custom menus: when a change is refused, a message says why.
 - Objects with « Sliding left » move in Preview, printing and PDF as in FileMaker: after an empty field, the space before it closes too. Thank you to [@rhaksw](https://github.com/rhaksw) (#96).
 - A field shows its last line, cut at the end of the text box, when it fits only partly. Thank you to [@rhaksw](https://github.com/rhaksw) (#97).
 - On a Mac, a window that comes back from the Dock works again. Thank you to [@rhaksw](https://github.com/rhaksw) (#100).

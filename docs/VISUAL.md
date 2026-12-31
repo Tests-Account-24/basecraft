@@ -330,11 +330,11 @@ Windows' 48 basic colours). Presentation only, with these notes:
   « Eléments de menu(k) : », « Définir...(h) », « Installer si (b): »,
   « Action: », « ... » for « … ».
 - Buttons FileMaker has that BaseCraft has no rule for are drawn greyed:
-  the menus' *Dupliquer* and *Supprimer*, the item's *Dupliquer*, the
+  the menus' *Dupliquer* and *Supprimer*, the
   title, *Installer si* and item name *Définir...* (no calculation dialog
-  here yet), « Sélectionner un menu »'s + and −. *Annuler* of Manage
-  Custom Menus closes as its close box does (each change is already
-  written). « Définir un Raccourci » has *Effacer* (clears the keys).
+  here yet), « Sélectionner un menu »'s −. *Annuler* of Manage
+  Custom Menus closes as its close box does (after a question when
+  something changed). « Définir un Raccourci » has *Effacer* (clears the keys).
   The item type is a drop-down (*Commande*, *Sous-menu*, *Séparateur*),
   its *Définir...* the command or the sub-menu.
 - The About box shows BaseCraft's logo and name where FileMaker has its

@@ -2761,6 +2761,9 @@ impl App {
         }
         let l = self.doc.as_ref().and_then(|d| d.layouts.get(i));
         if let Some(id) = l.map(|l| l.id) {
+            if i != self.layout {
+                self.win.menu_set = None;
+            }
             self.show_layout_id(id);
         }
         if let Some(o) = self.window_occ() {
@@ -3104,6 +3107,7 @@ impl App {
                 match done {
                     Ok(i) => {
                         self.layout = i;
+                        self.win.menu_set = None;
                         self.designer = Some(design::Designer::new(d, i));
                         self.dirty = true;
                         // LAY-12: the Report assistant's script joins the
@@ -7827,7 +7831,7 @@ impl App {
         self.end_field_first(&ctx, keys);
         // Manage Database takes the keys (its type shortcuts) while open.
         // So does « Définir un Raccourci » (SCH-08 v1.6 §2.10).
-        if keys && self.manage_db.is_none() && !custom_menus_ui::capturing(&ctx) {
+        if keys && self.manage_db.is_none() && !self.capturing(&ctx) {
             self.window_keys(&ctx);
             self.keystrokes(&ctx);
         }

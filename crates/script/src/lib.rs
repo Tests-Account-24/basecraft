@@ -172,6 +172,10 @@ pub struct Window {
     pub toolbar: bool,
     pub menubar: bool,
     pub ruler: bool,
+    /// SCH-08 §2.7, §2.11: the set Install Menu Set or Tools › Custom Menus
+    /// gave the window, over the layout's until it goes to another layout
+    /// (MNU-D1 R3); 0 for the file's default set.
+    pub menu_set: Option<u32>,
     /// Move/Resize Window: top, left, width, height in points.
     pub top: f64,
     pub left: f64,
@@ -561,6 +565,7 @@ impl Default for Window {
             toolbar: true,
             menubar: true,
             ruler: false,
+            menu_set: None,
             top: 0.0,
             left: 0.0,
             width: 800.0,
@@ -1724,11 +1729,8 @@ pub struct Engine {
     pub menu_sets: BTreeMap<u32, String>,
     /// SCH-08 v1.1 §2.4: the file's default set, used by layouts with
     /// set 0 (`fmstore::menus::read_default_set`).
+    /// Install Menu Set may replace it until the file closes.
     pub default_menu_set: u32,
-    /// SCH-08 v1.4 §2.7: the set Install Menu Set gave, over the
-    /// layout's until the file closes. ponytail: one per file, not per
-    /// window; per window if a file's windows need different sets.
-    pub installed_menu_set: Option<u32>,
     /// Allow Formatting Bar (SCR-21 §2.4): `false` once a script turned
     /// it off; the app then hides View › Formatting Bar.
     pub allow_formatting_bar: bool,
@@ -2103,7 +2105,6 @@ impl Engine {
             left: BTreeMap::new(),
             menu_sets: BTreeMap::new(),
             default_menu_set: fmstore::menus::STANDARD_SET,
-            installed_menu_set: None,
             allow_formatting_bar: true,
             viewer: Vars::new(),
         }
@@ -3298,12 +3299,10 @@ impl Engine {
         flags.insert("scriptanimationstate", num(self.animation as usize));
         // SCH-08 §2.2 (CAL-32): the layout's menu set, empty for the
         // standard set; set 0 is the file's default (v1.1 §2.4).
-        let set = self
-            .installed_menu_set
-            .or_else(|| {
-                let s = u32::try_from(layout?.menu_set).ok()?;
-                Some(fmstore::menus::layout_set(s, self.default_menu_set))
-            })
+        let set = w
+            .menu_set
+            .or_else(|| u32::try_from(layout?.menu_set).ok())
+            .map(|s| fmstore::menus::layout_set(s, self.default_menu_set))
             .and_then(|s| self.menu_sets.get(&s));
         flags.insert(
             "custommenusetname",
@@ -4873,6 +4872,7 @@ impl Engine {
         }
         let w = host.window();
         w.layout = layout;
+        w.menu_set = None;
         // Its pages are counted when asked for (0); the first one shows.
         (w.page, w.pages) = (0, 0);
         w.leave_field();
