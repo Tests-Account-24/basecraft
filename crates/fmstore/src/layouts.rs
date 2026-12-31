@@ -148,8 +148,8 @@
 //! allowed. [`set_layout_views`] writes the entry's `F1` and the catalogue
 //! copy `04/01/07/<id>/F1` together. Choices (🔸): bytes 1–6 and byte 8's
 //! other bits (`21`) are kept as found (the entry's copy, else the
-//! catalogue's); without either copy they are the test file's
-//! `0000000F18F3` and `21`; byte 7 decodes by bit (`40` Table, else `02`
+//! catalogue's); without either copy they are the usual ones
+//! ([`F1_USUAL`]); byte 7 decodes by bit (`40` Table, else `02`
 //! List, else Form), so an absent `F1` is Form with every view allowed.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1783,8 +1783,11 @@ pub struct Views {
 const VIEW_BYTES: [u8; 3] = [0x08, 0x0A, 0x4A];
 /// `F1` byte 8: Form, List, Table not allowed.
 const VIEW_FORBIDDEN: [u8; 3] = [0x02, 0x04, 0x08];
-/// 🔸 `F1` without a stored copy: the test file's bytes 1–6, byte 8 `21`.
-pub(crate) const F1_BASE: u64 = 0x0000_000F_18F3_0021;
+/// The `F1` FileMaker Pro 26.0.1 goes by when the file stores none, as in
+/// a layout made by BaseCraft: the fields delineated on the current row
+/// only, and Table view with its headings. It writes them with its own
+/// first change; when only another one is stored, it takes these as off.
+pub const F1_USUAL: u64 = 0x0000_000F_00F3_0801;
 
 impl Views {
     /// Decodes `F1` (0 when absent: Form, all allowed).
@@ -1849,7 +1852,7 @@ pub fn set_layout_views(
 
 /// Rewrites layout `id`'s `F1` as `f(old)`, in the entry and in its
 /// catalogue summary `04/01/07/<id>` together. `old` is the entry's copy,
-/// else the summary's, else [`F1_BASE`] (🔸). Shared by LAY-07's views,
+/// else the summary's, else (absent or 0) [`F1_USUAL`]. Shared by LAY-07's views,
 /// FND-07's Quick Find bit and LAY-11's print bits, which are independent.
 pub(crate) fn edit_f1(
     file: &mut Vec<u8>,
@@ -1868,7 +1871,8 @@ pub(crate) fn edit_f1(
         let old = stored(e)
             .or_else(|| stored(&summary))
             .and_then(|v| Some(u64::from_be_bytes(v.try_into().ok()?)))
-            .unwrap_or(F1_BASE);
+            .filter(|v| *v != 0)
+            .unwrap_or(F1_USUAL);
         let v = f(old).to_be_bytes().to_vec();
         m.insert(ItemKey::value(join(e, &[&[0xF1]])), v.clone());
         m.insert(ItemKey::value(join(&summary, &[&[0xF1]])), v);

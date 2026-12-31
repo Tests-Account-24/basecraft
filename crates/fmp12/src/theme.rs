@@ -575,73 +575,18 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
                 let own = parts.iter().filter(|p| p.0.0 == k);
                 own.flat_map(|p| p.1.iter().copied()).collect()
             };
-            // BaseCraft's own themes through `fmstore::themes`; the
-            // compiled CSS of FileMaker's themes here.
-            let css = blob(22);
-            let (styles, names) = match fmstore::themes::decode_styles(&css) {
-                Some(s) => {
-                    let name = |s: &fmstore::themes::Style| s.custom.clone().zip(s.name.clone());
-                    (store_styles(&s), s.iter().filter_map(name).collect())
-                }
-                None => (
-                    Theme::parse_styles(&css),
-                    fmstore::themes::style_names(&blob(23)),
-                ),
-            };
+            let (css, meta) = fmstore::themes::file_form(blob(22), blob(23));
             Theme {
                 number,
-                styles,
-                names,
+                styles: Theme::parse_styles(&css),
+                names: fmstore::themes::style_names(&meta),
                 fonts: fonts.clone(),
-                field_spacing: fmstore::themes::field_spacing(&blob(23)).unwrap_or(0.0),
+                field_spacing: fmstore::themes::field_spacing(&meta).unwrap_or(0.0),
                 name: text(&blob(10)),
                 id: text(&blob(16)),
             }
         })
         .collect())
-}
-
-/// Styles of a theme `fmstore::themes` reads (LAY-04, our grammar): each
-/// style one `.self:normal` rule, then what was saved into it (its
-/// `rules`), keyed by (class, `FM-` id or empty).
-/// Field 3 is a whole-point length on lengths, a pair on radii.
-fn store_styles(styles: &[fmstore::themes::Style]) -> BTreeMap<(u32, String), Rules> {
-    use fmstore::layouts::Prop;
-    let value = |id: u64, p: &Prop| match *p {
-        Prop::Other(ref b) => Msg::parse(b)
-            .as_ref()
-            .and_then(prop_value)
-            .unwrap_or(Value::None),
-        Prop::Color([r, g, b, a]) => Value::Color(Rgba {
-            r: r as f32,
-            g: g as f32,
-            b: b as f32,
-            a: a as f32,
-        }),
-        Prop::Int(v) => {
-            let pt = Length {
-                value: v as f64,
-                unit: Unit::Pt,
-            };
-            match id as u32 {
-                prop::BORDER_RADIUS..=35 => Value::Pair(pt, pt),
-                prop::BORDER_WIDTH..=31 | prop::FONT_SIZE | prop::PADDING..=110 => {
-                    Value::Length(pt)
-                }
-                _ => Value::Enum(v as i64),
-            }
-        }
-    };
-    styles
-        .iter()
-        .map(|s| {
-            let props = s.props.iter().map(|(&n, p)| (n as u32, value(n, p)));
-            let key = (s.class as u32, s.custom.clone().unwrap_or_default());
-            let mut r = Rules::from([((SELF, NORMAL), props.collect())]);
-            merge(&mut r, rules(&s.rules));
-            (key, r)
-        })
-        .collect()
 }
 
 /// Adds to `fonts` a font's name, or the next piece of it (they come in

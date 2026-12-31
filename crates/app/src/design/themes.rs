@@ -1,8 +1,8 @@
 //! Themes in Layout mode (LAY-04, ADD-02) through `fmstore::themes`:
-//! BaseCraft's own theme on new layouts, Layouts › Change Theme… with
+//! the file's default theme on new layouts, Layouts › Change Theme… with
 //! Import Themes… (a [`ThemeDialog`]: Cancel drops the import, OK keeps
 //! it and gives the layout the selected theme), and the Inspector's Save
-//! as New Style… (`save_style_to_theme`). Claris themes are never copied:
+//! as New Style… (`with_new_style`). Claris themes are never copied:
 //! only a source file's personal themes are offered.
 //!
 //! LAY-04 v1.2 §2.7: the Inspector's style menu ([`Designer::style_menu`])
@@ -11,8 +11,8 @@
 //! *Restaurer modif. dans Style* (`themes::without_local`), *Enreg. sous
 //! nv thème…* (`themes::save_as_new_theme`, the current layout only
 //! switches) and *Renommer thème…* (`themes::rename_theme`). A theme
-//! has unsaved changes (shown `Name*`) after Save as New Style until Save
-//! Changes to Theme or Save as New Theme.
+//! has unsaved changes (shown `Name*`) while the layout holds some: a new
+//! style too, until Save Changes to Theme or Save as New Theme.
 //!
 //! LAY-04 v1.4 §2.9: the style menu acts on the row whose badge was
 //! clicked. *Supprimer style* is held by the layout (key `21`,
@@ -63,8 +63,11 @@ pub(crate) struct Themes {
     /// Rename Style (§2.11): the style's key, the other styles' names in
     /// its list, its name, the name typed.
     rename: Option<(String, Vec<String>, String, String)>,
-    /// Themes with unsaved changes (§2.5: the Inspector shows `Name*`).
-    pub(crate) dirty: std::collections::BTreeSet<u32>,
+    /// The theme Change Theme's list was last scrolled to.
+    shown: Option<u32>,
+    /// The layout's theme, and whether it was made in the file (§2.9: only
+    /// such a theme is renamed).
+    personal: Option<(u32, bool)>,
     /// What needs the document: OK in Change Theme, a style to save.
     todo: Option<Todo>,
     /// §2.9 the Save Changes to Theme alert is open: its *Ne plus
@@ -75,7 +78,10 @@ pub(crate) struct Themes {
 }
 
 /// A source file for Import Themes: name, bytes, offered themes and boxes.
-type Import = (String, Vec<u8>, Vec<(th::Theme, bool)>);
+pub(crate) type Import = (String, Vec<u8>, Vec<(th::Theme, bool)>);
+
+/// A row of Change Theme's list: a theme, or a family's heading.
+type ListRow = (Option<u32>, String);
 
 enum Todo {
     Commit(ThemeDialog),
@@ -84,6 +90,33 @@ enum Todo {
     Theme(bool, String),
     /// §2.9 Save Changes to Theme, confirmed.
     SaveTheme,
+    /// §2.9 Revert Theme Changes.
+    Revert,
+}
+
+/// A small modal window `title` over the window `ctx` is drawing, a
+/// dialog's own on the desktop. Whether Escape was pressed in it.
+fn small_window(ctx: &egui::Context, title: &str, add: impl FnOnce(&mut egui::Ui)) -> bool {
+    let r = egui::Modal::new(egui::Id::NULL.with(("bc_theme_window", title))).show(ctx, |ui| {
+        // Named as a window, its title painted.
+        ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
+            n.set_role(egui::accesskit::Role::Window);
+            n.set_label(title);
+        });
+        let ink = ui.visuals().strong_text_color();
+        let g = ui.painter().layout_no_wrap(
+            title.to_owned(),
+            egui::TextStyle::Heading.resolve(ui.style()),
+            ink,
+        );
+        let (_, at) = ui.allocate_space(g.size());
+        ui.painter().galley(at.min, g, ink);
+        add(ui);
+    });
+    // (Not `should_close`: a click outside would drop what was typed.)
+    r.is_top_modal
+        && !r.any_popup_open
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 }
 
 /// A name dialog (§2.7): `title`, `label`, the name box, an error, then
@@ -98,61 +131,73 @@ pub(crate) fn name_window(
     empty: bool,
 ) -> Option<bool> {
     let mut done = None;
-    // Foreground: over Manage Themes' measured window (VIS-84).
-    egui::Window::new(tr(title))
-        .order(egui::Order::Foreground)
-        .collapsible(false)
-        .show(ctx, |ui| {
-            ui.label(tr(label));
-            ui.text_edit_singleline(name);
-            if let Some(e) = error {
-                ui.colored_label(Color32::from_rgb(190, 40, 40), e);
+    let escape = small_window(ctx, tr(title), |ui| {
+        ui.label(tr(label));
+        ui.text_edit_singleline(name);
+        if let Some(e) = error {
+            ui.colored_label(Color32::from_rgb(190, 40, 40), e);
+        }
+        ui.horizontal(|ui| {
+            if ui.button(tr("Cancel")).clicked() {
+                done = Some(false);
             }
-            ui.horizontal(|ui| {
-                if ui.button(tr("Cancel")).clicked() {
-                    done = Some(false);
-                }
-                let ok = empty || !name.trim().is_empty();
-                if ui.add_enabled(ok, egui::Button::new(tr("OK"))).clicked() {
-                    done = Some(true);
+            let ok = empty || !name.trim().is_empty();
+            if ui.add_enabled(ok, egui::Button::new(tr("OK"))).clicked() {
+                done = Some(true);
+            }
+        });
+    });
+    done.or(escape.then_some(false))
+}
+
+/// « Importer thèmes » (§2.8): the themes of the source file with their
+/// boxes, Cancel and OK (greyed until a box is checked). `Some(ok)` once
+/// closed.
+pub(crate) fn import_window(ctx: &egui::Context, (name, _, list): &mut Import) -> Option<bool> {
+    let mut done = None;
+    let escape = small_window(ctx, tr("Import Themes"), |ui| {
+        ui.label(format!("{} “{name}”", tr("Themes in")));
+        ui.strong(tr("Name"));
+        egui::ScrollArea::vertical()
+            .max_height(150.0)
+            .show(ui, |ui| {
+                for (t, on) in list.iter_mut() {
+                    ui.checkbox(on, &t.name);
                 }
             });
+        ui.horizontal(|ui| {
+            if ui.button(tr("Cancel")).clicked() {
+                done = Some(false);
+            }
+            let any = list.iter().any(|x| x.1);
+            if ui.add_enabled(any, egui::Button::new(tr("OK"))).clicked() {
+                done = Some(true);
+            }
         });
-    done
+    });
+    done.or(escape.then_some(false))
 }
 
-/// The file's theme for new layouts: BaseCraft's own
-/// ([`th::basecraft_theme`]), added to the catalogue the first time.
-fn basecraft_theme(bytes: &mut Vec<u8>) -> Result<u32, String> {
-    let cat = th::read_theme_catalogue(bytes).map_err(|e| err(&e))?;
-    if let Some((id, _)) = cat.iter().find(|(_, t)| t.internal_id == th::BASECRAFT_ID) {
-        return Ok(*id);
-    }
-    th::add_theme(
-        bytes,
-        &th::basecraft_theme(),
-        fmp12::save::AUTHOR,
-        storage(),
-    )
-    .map_err(|e| err(&e))
+/// The themes checked in « Importer thèmes ».
+pub(crate) fn checked((_, _, list): &Import) -> Vec<u32> {
+    list.iter().filter(|x| x.1).map(|x| x.0.id).collect()
 }
 
-/// Re-reads what the file's themes change: the layouts and the themes.
-fn reload(d: &mut Doc, bytes: Vec<u8>) -> Result<(), String> {
-    d.file = d.file.replaced(bytes).map_err(|e| err(&e))?;
-    d.db.layouts = fmp12::layouts::layouts(&d.file).map_err(|e| err(&e))?;
-    d.db.themes = fmp12::theme::themes(&d.file).map_err(|e| err(&e))?;
-    super::reload_layouts(d);
-    Ok(())
+/// VIS-81: « Ouvrir fichier », for a FileMaker file: its name and bytes.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn pick_source() -> Option<(String, Vec<u8>)> {
+    let p = rfd::FileDialog::new()
+        .set_title(tr("Open File"))
+        .add_filter("FileMaker", &["fmp12"])
+        .pick_file()?;
+    let data = std::fs::read(&p).ok()?;
+    Some((p.file_name()?.to_string_lossy().into_owned(), data))
 }
 
-/// LAY-04: new layout `id` gets BaseCraft's theme.
-pub(crate) fn theme_new_layout(d: &mut Doc, id: u32) -> Result<(), String> {
-    let mut bytes = d.file.bytes().to_vec();
-    let t = basecraft_theme(&mut bytes)?;
-    fmstore::layouts::set_layout_theme(&mut bytes, id, t, fmp12::save::AUTHOR, storage())
-        .map_err(|e| err(&e))?;
-    reload(d, bytes)
+// ponytail: the browser build has no synchronous file dialogs.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn pick_source() -> Option<(String, Vec<u8>)> {
+    None
 }
 
 impl Designer {
@@ -160,6 +205,7 @@ impl Designer {
     pub fn open_change_theme(&mut self, d: &Doc) {
         let dlg = ThemeDialog::begin(d.file.bytes(), Some(self.layout.theme));
         self.themes.change = Some((dlg, None));
+        self.themes.shown = None;
     }
 
     /// Import Themes… from the file `name` (`bytes`): its personal themes.
@@ -185,7 +231,6 @@ impl Designer {
     /// Change Theme, Import Themes and Save as New Style.
     pub(super) fn theme_dialogs(&mut self, ctx: &egui::Context) {
         self.change_theme_dialog(ctx);
-        self.import_dialog(ctx);
         self.style_dialog(ctx);
         self.save_theme_alert(ctx);
     }
@@ -252,6 +297,9 @@ impl Designer {
         let cat = th::read_theme_catalogue(&dlg.work).unwrap_or_default();
         let mut done = None;
         let mut import = false;
+        let mut source = self.themes.import.take();
+        let mut imported = None;
+        let mut scrolled = self.themes.shown;
         // VIS-80: a 588 × 407 px WPF dialog. BaseCraft draws no theme
         // preview: its box says so, as FileMaker's does without one.
         let shut = crate::wpf::dialog(
@@ -266,15 +314,24 @@ impl Designer {
                 let list = at(o, [11.0, 71.0, 195.0, 320.0]);
                 crate::chrome::region(ui, list, tr("Themes"));
                 wpf::list_box(ui, list, crate::chrome::rgb(0x828790));
-                let mut rows: Vec<(Option<u32>, String)> = Vec::new();
-                for personal in [false, true] {
-                    if personal && cat.values().any(th::Theme::personal) {
-                        rows.push((None, tr("Custom themes").to_string()));
-                    }
+                // §2.1: the file's own first, then the others by family.
+                let mut groups: Vec<(&str, Vec<ListRow>)> = Vec::new();
+                for personal in [true, false] {
                     for (id, t) in cat.iter().filter(|t| t.1.personal() == personal) {
-                        rows.push((Some(*id), t.name.clone()));
+                        let family = if personal {
+                            tr("Custom themes")
+                        } else {
+                            &t.family
+                        };
+                        let i = groups.iter().position(|g| g.0 == family);
+                        let i = i.unwrap_or_else(|| {
+                            groups.push((family, vec![(None, family.to_string())]));
+                            groups.len() - 1
+                        });
+                        groups[i].1.push((Some(*id), t.name.clone()));
                     }
                 }
+                let rows: Vec<_> = groups.into_iter().flat_map(|g| g.1).collect();
                 let inner = list.shrink(1.0);
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
                 egui::ScrollArea::vertical()
@@ -296,6 +353,10 @@ impl Designer {
                             if on {
                                 ui.painter()
                                     .rect_filled(r, 0.0, crate::chrome::rgb(0xCCE8FF));
+                                if scrolled != *id {
+                                    ui.scroll_to_rect(rr, None);
+                                    scrolled = *id;
+                                }
                             }
                             let resp = wpf::row(ui, r, ("theme", i));
                             resp.widget_info(|| {
@@ -358,8 +419,21 @@ impl Designer {
                 {
                     done = Some(false);
                 }
+                if let Some(s) = &mut source {
+                    imported = import_window(ui.ctx(), s);
+                }
             },
         );
+        self.themes.shown = scrolled;
+        let mut error = error;
+        if imported == Some(true)
+            && let Some(s) = &source
+        {
+            let who = fmp12::save::AUTHOR;
+            let r = dlg.import(&s.1, &checked(s), who, storage());
+            error = r.err().map(|x| err(&x));
+        }
+        self.themes.import = source.filter(|_| imported.is_none());
         if shut {
             done = Some(false);
         }
@@ -375,47 +449,8 @@ impl Designer {
             }
             None => self.themes.change = Some((dlg, error)),
         }
-        if import && let Some((name, bytes)) = crate::container::pick_file(false) {
+        if import && let Some((name, bytes)) = pick_source() {
             self.import_themes_from(name, bytes);
-        }
-    }
-
-    fn import_dialog(&mut self, ctx: &egui::Context) {
-        let Some((name, bytes, mut list)) = self.themes.import.take() else {
-            return;
-        };
-        let mut done = None;
-        // Modal, over Change Theme's (which takes no input under it).
-        egui::Modal::new(egui::Id::NULL.with("import_themes")).show(ctx, |ui| {
-            ui.heading(tr("Import Themes"));
-            ui.label(format!("{} “{name}”", tr("Themes in")));
-            for (t, on) in list.iter_mut() {
-                ui.checkbox(on, &t.name);
-            }
-            ui.horizontal(|ui| {
-                // OK stays greyed until a box is checked.
-                let any = list.iter().any(|x| x.1);
-                if ui.add_enabled(any, egui::Button::new(tr("OK"))).clicked() {
-                    done = Some(true);
-                }
-                if ui.button(tr("Cancel")).clicked() {
-                    done = Some(false);
-                }
-            });
-        });
-        match done {
-            Some(true) => {
-                let ids: Vec<u32> = list.iter().filter(|x| x.1).map(|x| x.0.id).collect();
-                if let Some((dlg, e)) = self.themes.change.as_mut() {
-                    let who = fmp12::save::AUTHOR;
-                    *e = dlg
-                        .import(&bytes, &ids, who, storage())
-                        .err()
-                        .map(|x| err(&x));
-                }
-            }
-            Some(false) => {}
-            None => self.themes.import = Some((name, bytes, list)),
         }
     }
 
@@ -568,17 +603,29 @@ impl Designer {
             .collect()
     }
 
-    /// Whether the layout's theme has unsaved changes: a style saved
-    /// into it (§2.5) or what the layout holds (§2.9, §2.11).
+    /// Whether the layout's theme has unsaved changes: what the layout
+    /// holds (§2.5, §2.9, §2.11).
     pub(crate) fn theme_dirty(&self) -> bool {
         let l = &self.layout;
-        let held = !l.styles_raw.is_empty() || !l.names_raw.is_empty();
-        self.themes.dirty.contains(&l.theme) || held
+        !l.styles_raw.is_empty() || !l.names_raw.is_empty()
     }
 
-    /// §2.9 *Restaurer modifications thème*: keys `21` and `17` emptied.
-    pub(crate) fn revert_theme_changes(&mut self) {
+    /// §2.9 *Restaurer modifications thème*: keys `21` and `17` emptied;
+    /// the objects on a style that was not in the theme yet keep its look
+    /// as their own.
+    fn revert_theme_changes(&mut self, d: &Doc) {
+        let theme = d.db.themes.iter().find(|t| t.number == self.layout.theme);
+        let known = |k: &str| theme.is_some_and(|t| t.styles.keys().any(|s| s.1 == k));
         self.checkpoint_as(Action::Format);
+        for o in &mut self.layout.objects {
+            let key = fmp12::theme::ObjectStyle::parse(&o.style_raw).name;
+            if !key.is_empty()
+                && !known(&key)
+                && let Some(raw) = th::without_new_style(&o.style_raw, &self.layout.styles_raw)
+            {
+                o.style_raw = raw;
+            }
+        }
         self.layout.styles_raw.clear();
         self.layout.names_raw.clear();
         self.settle();
@@ -611,14 +658,14 @@ impl Designer {
         if item(ui, dirty, "Save as New Theme…") {
             self.themes.theme_name = Some((false, String::new(), None));
         }
-        if item(ui, !dirty, "Rename Theme…") {
+        // §2.9, T27: never a theme supplied with the application.
+        let own = self.themes.personal == Some((self.layout.theme, true));
+        if item(ui, !dirty && own, "Rename Theme…") {
             self.themes.theme_name = Some((true, name.to_string(), None));
         }
         ui.separator();
-        // 🔸 A style saved into the theme (§2.5) is already stored there
-        // and stays; only the layout's keys `21` and `17` are dropped.
         if item(ui, dirty, "Revert Theme Changes") {
-            self.revert_theme_changes();
+            self.themes.todo = Some(Todo::Revert);
         }
     }
 
@@ -638,6 +685,12 @@ impl Designer {
     pub fn theme_actions(&mut self, d: &mut Doc) -> bool {
         let any = self.themes.todo.is_some();
         self.theme_action(d);
+        let id = self.layout.theme;
+        if any || self.themes.personal.is_none_or(|p| p.0 != id) {
+            let cat = th::read_theme_catalogue(d.file.bytes()).unwrap_or_default();
+            let own = cat.get(&id).is_some_and(th::Theme::personal);
+            self.themes.personal = Some((id, own));
+        }
         any
     }
 
@@ -666,9 +719,7 @@ impl Designer {
                 }
             }
             Some(Todo::Style(id, name)) => match self.save_style(d, id, &name) {
-                Ok(()) => {
-                    self.themes.dirty.insert(self.layout.theme);
-                }
+                Ok(()) => {}
                 Err(e) => self.themes.style = Some((id, name, Some(e))),
             },
             Some(Todo::Theme(rename, name)) => {
@@ -681,6 +732,7 @@ impl Designer {
                     self.themes.failed = Some(e);
                 }
             }
+            Some(Todo::Revert) => self.revert_theme_changes(d),
             None => {}
         }
     }
@@ -705,7 +757,6 @@ impl Designer {
         d.file = d.file.replaced(bytes).map_err(|e| err(&e))?;
         d.db.themes = fmp12::theme::themes(&d.file).map_err(|e| err(&e))?;
         if let Some(id) = new {
-            self.themes.dirty.remove(&from);
             self.checkpoint_as(Action::Format);
             self.layout.theme = id;
             self.theme_took_changes();
@@ -735,46 +786,28 @@ impl Designer {
         self.checkpoint_as(Action::Format);
         self.theme_took_changes();
         self.settle();
-        self.themes.dirty.remove(&theme);
         Ok(())
     }
 
-    /// The file with this layout's edits written (its pictures too).
-    fn saved_file(&mut self, d: &mut Doc) -> Result<Vec<u8>, String> {
-        self.apply(d);
-        let base = fmp12::save::save_layouts_with_icons(&d.file, &d.db.layouts, &d.db.pictures)
+    /// LAY-04 §2.5 on object `id`: its look is a new style `name`, held by
+    /// the layout until the theme is saved (§2.9), and the object takes it
+    /// (one « Formatage » step). Neither the file nor the layout's other
+    /// edits are touched.
+    fn save_style(&mut self, d: &Doc, id: u64, name: &str) -> Result<(), String> {
+        let Some(o) = self.object(id) else {
+            return Ok(());
+        };
+        let l = &self.layout;
+        let held = (&l.styles_raw[..], &l.names_raw[..]);
+        let new = th::with_new_style(d.file.bytes(), l.theme, held, &o.style_raw, name)
             .map_err(|e| err(&e))?;
-        let file = fmp12::File::from_bytes(base).map_err(|e| err(&e))?;
-        fmp12::containers::save_layout_pictures(&file, &d.file, &d.db.pictures).map_err(|e| err(&e))
-    }
-
-    /// LAY-04 §2.5 on object `id`: the layout is saved into the file, then
-    /// `fmstore::themes::save_style_to_theme` makes the style and the
-    /// object takes it (one « Formatage » step).
-    fn save_style(&mut self, d: &mut Doc, id: u64, name: &str) -> Result<(), String> {
-        let before = self.layout.clone();
-        let mut bytes = self.saved_file(d)?;
-        let l = self.layout.id;
-        th::save_style_to_theme(
-            &mut bytes,
-            l,
-            id as u32,
-            name,
-            fmp12::save::AUTHOR,
-            storage(),
-        )
-        .map_err(|e| match e.to_string() {
-            s if s.contains("not a BaseCraft theme") => {
-                tr("Only a BaseCraft theme takes new styles.").to_string()
-            }
-            s => s,
-        })?;
-        reload(d, bytes)?;
-        if let Some(fresh) = d.db.layouts.iter().find(|x| x.id == l).cloned() {
-            self.layout = fresh;
-            self.saved = self.layout.clone();
-            self.record(before, Some(Action::Format));
+        self.checkpoint_as(Action::Format);
+        self.layout.styles_raw = new.styles;
+        self.layout.names_raw = new.names;
+        if let Some(o) = self.object_mut(id) {
+            o.style_raw = new.object;
         }
+        self.settle();
         Ok(())
     }
 }

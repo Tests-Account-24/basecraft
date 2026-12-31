@@ -155,6 +155,13 @@ All notable changes to BaseCraft are listed here. The format follows
   [@rhaksw](https://github.com/rhaksw) (#89).
 - A field in a trailing grand summary prints the last record's value. Thank you to
   [@rhaksw](https://github.com/rhaksw) (#90).
+- Layouts made with BaseCraft should no longer open as an empty page in FileMaker. Files saved by earlier versions are repaired the next time they are saved. Thank you to [@rhaksw](https://github.com/rhaksw) for finding the cause (#62).
+- Changing one option in Layout Setup no longer turns the other usual ones off in FileMaker.
+- New layouts and reports take the file's default theme.
+- Manage Themes no longer overwrites what changed in the file while it was open. Escape cancels it, and its list scrolls.
+- An imported theme keeps its fonts.
+- Save as New Style works with FileMaker's themes, keeps the whole look (hover and pressed too), and waits for Save Changes to Theme.
+- Change Theme lists the file's own themes first. Rename Theme is greyed for a theme supplied with the application.
 - Undo, inserting and typing in a global field no longer open or stamp the current record, in Table View too.
 - Omit Multiple that empties a sorted found set leaves it unsorted.
 - The Paste script step reads the system clipboard on Windows.

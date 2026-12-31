@@ -7579,15 +7579,10 @@ pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize
             let id =
                 d.db.edit_schema(&mut d.file, |ed| ed.new_layout(*to, &n))
                     .map_err(|x| e(&x))?;
+            // (It has the file's default theme: LAY-04 §2.10.)
             if matches!(op, LayoutOp::Table { .. }) {
-                // It keeps the theme `new_layout` gave it, that of a layout
-                // of the file: with BaseCraft's own, FileMaker Pro 26.0.1
-                // shows no text in a table's cells.
                 let new = d.db.layouts.iter_mut().filter(|l| l.id == id);
                 new.for_each(|l| l.options = fmp12::layouts::setup::TABLE_ONLY);
-            } else {
-                // LAY-04: a new layout gets BaseCraft's own theme.
-                themes::theme_new_layout(d, id)?;
             }
             Some(id)
         }
@@ -7632,7 +7627,6 @@ pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize
             let id =
                 d.db.edit_schema(&mut d.file, |ed| ed.new_layout(def.to, &n))
                     .map_err(|x| e(&x))?;
-            themes::theme_new_layout(d, id)?;
             report::create(d, id, def)?;
             Some(id)
         }

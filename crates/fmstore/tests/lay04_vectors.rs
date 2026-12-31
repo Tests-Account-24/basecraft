@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 
 use fmstore::header::Header;
 use fmstore::layouts::{
-    Bounds, DISPLAY_EDIT, NewKind, OBJ_FLAGS, PROP_BOLD, Prop, SELECTED_AT_SAVE, Value, add_object,
-    create_layout, field_record, read_layouts, read_objects, set_layout_theme, text_record,
+    Block, Bounds, DISPLAY_EDIT, NewKind, OBJ_FLAGS, PROP_BOLD, Prop, SELECTED_AT_SAVE, Value,
+    add_object, create_layout, field_record, read_layouts, read_objects, set_layout_theme,
+    text_record,
 };
 use fmstore::scripts::FieldRef;
 use fmstore::stream::FullKey;
@@ -21,7 +22,7 @@ use fmstore::text::decode_text;
 use fmstore::themes::{
     BASECRAFT_ID, BASECRAFT_NAME, CLASS_FIELD, CUSTOM_ID_PREFIX, ObjectStyle, PROP_FONT,
     PROP_ROTATION, Theme, add_theme, basecraft_theme, ensure_font, object_style, read_fonts,
-    read_theme_catalogue, save_style_to_theme, set_local_bold, write_theme,
+    read_theme_catalogue, save_style_to_theme, set_local_bold, style_names, write_theme,
 };
 use fmstore::tree::{ItemKey, build_items, scan_items};
 use fmstore::update::Layout;
@@ -302,16 +303,28 @@ fn t07() -> R {
             && th.personal(),
         || format!("{th:?}"),
     )?;
-    let styles = th.styles().ok_or("16 not ours")?;
+    let named = |t: &Theme| -> Vec<Block> {
+        let top = Block::decode(&t.style).unwrap_or_default();
+        let bytes = |v: &Value| match v {
+            Value::Bytes(b) => Block::decode(b),
+            _ => None,
+        };
+        top.all(2).filter_map(bytes).collect()
+    };
+    let styles = named(th);
     let found = styles
         .iter()
-        .find(|s| s.custom.as_deref() == Some(id.as_str()))
+        .find(|s| s.bytes(1) == Some(id.as_bytes()))
         .ok_or("no St1")?;
+    // The look is in the style's override blocks, as an object's 5.1.
+    let five = Block(vec![(1, found.get(2).cloned().ok_or("no rules")?)]);
+    let five = Block(vec![(5, Value::Bytes(five.encode()))]);
+    let look = ObjectStyle::of(&five).ok_or("rules")?;
     check(
-        found.name.as_deref() == Some("St1")
-            && found.class == CLASS_FIELD
-            && found.props.get(&PROP_BOLD) == Some(&Prop::Int(2))
-            && found.props.contains_key(&PROP_FONT),
+        style_names(&th.metadata).get(&id).map(String::as_str) == Some("St1")
+            && found.int(3) == Some(CLASS_FIELD)
+            && look.local.get(&PROP_BOLD) == Some(&Prop::Int(2))
+            && look.local.contains_key(&PROP_FONT),
         || format!("{found:?}"),
     )?;
     // The layout still points at theme 1.
@@ -333,7 +346,7 @@ fn t07() -> R {
     let t2 = e(read_theme_catalogue(&f))?;
     let th2 = &t2[&1];
     check(
-        th2.internal_id == first && th2.styles().is_some_and(|s| s.len() == styles.len() + 1),
+        th2.internal_id == first && named(th2).len() == styles.len() + 1,
         || format!("{th2:?}"),
     )
 }
@@ -408,7 +421,7 @@ fn lay04_summary() {
                 t.internal_id,
                 t.style.len(),
                 t.metadata.len(),
-                t.styles().map_or(0, |s| s.len())
+                style_names(&t.metadata).len()
             );
         }
         for v in fonts.values() {

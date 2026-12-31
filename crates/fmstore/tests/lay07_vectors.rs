@@ -316,7 +316,8 @@ fn lay07_vectors() {
         .map(|s| s.f1);
     t.check(
         "F1 entry and catalogue",
-        entry == Some(0x0000_000F_18F3_0A21) && summary == entry,
+        // (The layout stored none: the usual ones, `F1_USUAL`, kept.)
+        entry == Some(0x0000_000F_00F3_0A01) && summary == entry,
         || format!("{entry:X?} {summary:X?}"),
     );
     let mut f = file.to_vec();
@@ -326,7 +327,7 @@ fn lay07_vectors() {
     let summary = ok(read_layout_header(&f)).summaries.get(&pr).map(|s| s.f1);
     t.check(
         "V11 in the file",
-        entry == Some(0x0000_000F_18F3_0829) && summary == entry,
+        entry == Some(0x0000_000F_00F3_0809) && summary == entry,
         || format!("{entry:X?} {summary:X?}"),
     );
     // §2.1: the current view is not saved; a new layout has no F1 (Form).

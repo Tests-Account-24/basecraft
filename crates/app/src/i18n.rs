@@ -563,6 +563,10 @@ pub fn tr(key: &'static str) -> &'static str {
         "Minor grid" => "Quadrillage secondaire",
         "Change Theme" => "Modifier le thème",
         "Custom themes" => "Personnalisés",
+        "Open File" => "Ouvrir fichier",
+        "The file has changed since Manage Themes was opened: the changes made to the themes were not kept." => {
+            "Le fichier a changé depuis l'ouverture de Gérer les thèmes : les modifications des thèmes n'ont pas été conservées."
+        }
         "Import Themes…" => "Importer thèmes…",
         "Import Themes..." => "Importer thèmes...",
         "Themes" => "Thèmes",

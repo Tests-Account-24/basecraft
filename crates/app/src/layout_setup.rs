@@ -167,7 +167,10 @@ pub struct Setup {
 impl Setup {
     pub fn new(l: &Layout) -> Self {
         Setup {
-            layout: l.clone(),
+            layout: Layout {
+                options: l.usual_options(),
+                ..l.clone()
+            },
             tab: Tab::General,
             event: EVENTS[0],
             params: Default::default(),
@@ -684,7 +687,7 @@ pub fn write_print_setups(bytes: Vec<u8>, old: &fmp12::File, d: &Doc) -> Vec<u8>
 pub fn apply(to: &mut Layout, from: &Layout) -> bool {
     let same = to.name == from.name
         && to.table_occurrence == from.table_occurrence
-        && to.options == from.options
+        && to.usual_options() == from.usual_options()
         && to.flags == from.flags
         && to.menu_set == from.menu_set
         && to.columns == from.columns
@@ -693,7 +696,9 @@ pub fn apply(to: &mut Layout, from: &Layout) -> bool {
     if !same {
         to.name.clone_from(&from.name);
         to.table_occurrence = from.table_occurrence;
-        to.options = from.options;
+        if to.usual_options() != from.usual_options() {
+            to.options = from.options;
+        }
         to.flags = from.flags;
         to.menu_set = from.menu_set;
         if to.columns != from.columns {
@@ -973,6 +978,55 @@ mod tests {
         let back = fmp12::layouts::layouts(&fmp12::File::from_bytes(bytes).unwrap()).unwrap();
         let l = back.iter().find(|l| l.name == "Contact Details").unwrap();
         assert_eq!(l.options & want, want);
+    }
+
+    /// A layout made by BaseCraft stores no options: the dialog shows the
+    /// usual ones, OK without a change stores nothing, and the first one
+    /// changed is stored with them.
+    #[test]
+    fn first_option_is_stored_with_the_usual_ones() {
+        let mut app = crate::ui_tests::shop_app();
+        let i = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        assert_eq!(d.layouts[i].options, 0);
+        let id = d.layouts[i].id;
+        app.enter_layout();
+        let mut h = crate::ui_tests::harness_for(app);
+        let now = |h: &egui_kittest::Harness<'_, App>| {
+            h.state().designer.as_ref().unwrap().layout.options
+        };
+        for change in [false, true] {
+            h.state_mut().designer.as_mut().unwrap().open_setup();
+            h.run_steps(3);
+            let on = h.get_by_label(t("Delineate fields on current row only"));
+            let on = egui_kittest::kittest::NodeT::accesskit_node(&on).toggled();
+            assert_eq!(on, Some(egui::accesskit::Toggled::True));
+            if change {
+                h.get_by_label(t("Show field frames when record is active"))
+                    .click();
+                h.run_steps(2);
+            }
+            h.get_by_label("OK").click();
+            h.run_steps(3);
+            let want = if change {
+                setup::USUAL | setup::FIELD_FRAMES
+            } else {
+                0
+            };
+            assert_eq!(now(&h), want);
+            assert_eq!(h.state().designer.as_ref().unwrap().changed(), change);
+        }
+        // A layout of the file alike, written by fmstore's own writer.
+        let d = h.state().doc.as_ref().unwrap();
+        let mut b = d.file.bytes().to_vec();
+        let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+        fmstore::runtime::quickfind::set_quick_find(&mut b, id, false, who, st).unwrap();
+        let back = fmstore::layouts::read_layouts(&b).unwrap();
+        assert_eq!(back[&id].f1, setup::USUAL | setup::NO_QUICK_FIND);
+        // Report's default view.
+        let mut l = Layout::default();
+        l.set_default_view(1);
+        assert_eq!(l.options, setup::USUAL | 0x200);
     }
 
     /// Script Triggers: the selected trigger's parameter box compiles what
