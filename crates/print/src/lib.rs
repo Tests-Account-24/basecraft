@@ -2137,9 +2137,10 @@ fn paint_box(out: &mut Out, lk: &Look, r: Rect) {
 fn paint_styled(out: &mut Out, lk: &Look, r: Rect, o: &LayoutObject, f: impl Fn(&str) -> String) {
     let text = o.text.as_deref().unwrap_or("");
     // LAY-09 v1.7 §2.5 (P09): bit 02 wraps; without a stored 7.1, one
-    // line per paragraph as before.
+    // line per paragraph as before. A button's label always wraps.
     let wrap = match o.wraps() {
         Some(true) => Wrap::Object,
+        _ if matches!(o.kind, 10 | 14) => Wrap::Field,
         _ => Wrap::No,
     };
     paint_runs(
@@ -2809,7 +2810,8 @@ fn content(
             paths,
         });
         if i.position != fmp12::layouts::icon_position::ICON_ONLY {
-            out.text(lk, (d(lr[0]), d(lr[1]), d(lr[2]), d(lr[3])), &label);
+            let r = (d(lr[0]), d(lr[1]), d(lr[2]), d(lr[3]));
+            out.text_wrapped(lk, r, &label, Wrap::Field);
         }
         return;
     }
@@ -2849,7 +2851,7 @@ fn content(
     } else {
         return;
     };
-    out.text(lk, r, &text);
+    out.text_wrapped(lk, r, &text, Wrap::Field);
 }
 
 /// Object `o`'s look for the `value` it shows on `record`: `lk`, or its

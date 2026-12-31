@@ -386,6 +386,11 @@ impl Look {
         self.paint_text_in(painter, r, r, text, false);
     }
 
+    /// The label of a button, broken between words to the content width.
+    pub fn paint_label(&self, painter: &egui::Painter, r: Rect, text: &str) {
+        self.paint_text_in(painter, r, r, text, true);
+    }
+
     /// A field's name in Layout mode, clipped to `clip`, its text box, as
     /// its value in Browse mode (PRN-02 F31, F32).
     pub fn paint_name(&self, painter: &egui::Painter, r: Rect, clip: Rect, name: &str) {
