@@ -7692,8 +7692,9 @@ fn select_all_text(ctx: &egui::Context, id: egui::Id, n: usize) {
 
 /// LAY-02 v1.15 §2.11.1, Browse mode, in the focused editor `id`: without
 /// *Tabulation*, Tab types a tab character (X44); without *Retour* (the
-/// default), Return types a new line, a CR as values keep it (X45). Typed
-/// over the selection of `s`; true when something was typed.
+/// default), Return types a new line, a CR as values keep it (X45). A paste
+/// of several lines keeps them (egui's one-line editor would join them).
+/// Typed over the selection of `s`; true when something was typed.
 fn typed_breaks(ui: &egui::Ui, id: egui::Id, flags: u64, s: &mut String) -> bool {
     use fmp12::layouts::field_flags as ff;
     if !ui.memory(|m| m.has_focus(id)) {
@@ -7708,6 +7709,13 @@ fn typed_breaks(ui: &egui::Ui, id: egui::Id, flags: u64, s: &mut String) -> bool
         if flags & ff::FO_NEXT_RETURN == 0 && i.consume_key(none, egui::Key::Enter) {
             typed.push('\r');
         }
+        i.events.retain(|e| match e {
+            egui::Event::Paste(t) if t.contains(['\r', '\n']) => {
+                typed += &t.replace("\r\n", "\r").replace('\n', "\r");
+                false
+            }
+            _ => true,
+        });
     });
     if typed.is_empty() {
         return false;
