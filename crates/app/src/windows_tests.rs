@@ -1077,6 +1077,7 @@ fn a_script_brings_back_a_windows_panels_and_sorts() {
         let mut s = Step::new(fmstore::scripts::SELECT_WINDOW);
         let c = calc(h.state(), &format!("\"{n}\"")).0;
         s.raw_params.kv.insert((vec![128, 5], 5), c);
+        s.arg = 1;
         s
     };
     let (up, down) = (engine::Order::Ascending, engine::Order::Descending);
@@ -1101,10 +1102,10 @@ fn exit_application_on_a_button() {
     let mut h = harness_for(shop_app());
     h.run_steps(3);
     let step = Step::new(fmstore::scripts::EXIT_APPLICATION);
-    h.state_mut().dirty = true;
     h.state_mut().start_run(move |e, x| e.start_step(x, &step));
-    h.run_steps(4);
-    assert!(h.state().leaving.quit);
+    let asked = sent(&mut h, ViewportId::ROOT);
+    assert!(asked.contains(&ViewportCommand::Close));
+    assert!(h.state().doc.is_some());
 }
 
 /// REC-07 §2.9 (X35): Revert Transaction with a code of its own shows its
@@ -1114,8 +1115,8 @@ fn a_custom_revert_error_shows_its_message() {
     let mut h = harness_for(shop_app());
     h.run_steps(3);
     let mut revert = Step::new(207);
-    revert.options = 0x200;
-    for (i, src) in [(1u32, "5002"), (2, "\"boom5002\"")] {
+    revert.options = 0x300;
+    for (i, src) in [(0u32, "1"), (1, "5002"), (2, "\"boom5002\"")] {
         let c = calc(h.state(), src).0;
         (revert.raw_params.kv).insert((vec![128 + i, 5], 5), c);
     }

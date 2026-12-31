@@ -102,9 +102,12 @@ fn focus(host: &mut dyn Host) -> Option<u64> {
 /// The events of a Revert Record, which the values are back for: nothing
 /// is refused any more.
 pub(crate) fn reverted(host: &mut dyn Host) -> Vec<Ev> {
-    let exit = focus(host).map(|o| (event::OBJECT_EXIT, Some(o)));
-    let revert = (event::RECORD_REVERT, None);
-    exit.into_iter().chain([revert]).collect()
+    let mut v = Vec::new();
+    if let Some(o) = focus(host) {
+        v.push((event::OBJECT_EXIT, Some(o)));
+    }
+    v.push((event::RECORD_REVERT, None));
+    v
 }
 
 /// Layout `to` exists and is not the one shown.

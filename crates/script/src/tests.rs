@@ -327,6 +327,15 @@ impl Host for TestHost {
     }
 }
 
+/// What the script editor says on save ([`invalid_step`]): « Action de script
+/// incorrecte. » and the script is not saved.
+fn check_transaction_blocks(steps: &[Step]) -> Result<(), &'static str> {
+    match invalid_step(steps) {
+        Some(_) => Err(fmstore::transactions::INVALID_STEP),
+        None => Ok(()),
+    }
+}
+
 const PEOPLE: &[(&str, &str, &str)] = &[
     ("Ann", "34", "Paris"),
     ("Bob", "27", "Oslo"),

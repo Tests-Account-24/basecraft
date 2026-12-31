@@ -2033,15 +2033,6 @@ fn num(n: usize) -> Value {
     Value::int(n as i64)
 }
 
-/// The script editor's check on save ([`invalid_step`]): « Action de script
-/// incorrecte. » and the script is not saved.
-pub fn check_transaction_blocks(steps: &[Step]) -> Result<(), &'static str> {
-    match invalid_step(steps) {
-        Some(_) => Err(fmstore::transactions::INVALID_STEP),
-        None => Ok(()),
-    }
-}
-
 /// The first step that keeps a script from being saved: one that closes or
 /// continues a block which is not the innermost open one (SCR-10 §2.4, C07:
 /// the End Loop over an open If), a nested or unbalanced Open Transaction
@@ -3659,14 +3650,8 @@ impl Engine {
                         break;
                     }
                 };
-                let db = host.db();
-                let text = db.store_value(table, f.field, &v);
-                let with = ReplaceWith::Value(text);
-                let n = replace_field_contents(db, table, &[r], key, &with, auto_enter);
-                // CAL-11 §2.8, as Set Field.
-                if n.is_ok_and(|n| n > 0) {
-                    db.store_styles(table, r, key, &v);
-                }
+                let with = ReplaceWith::Result(v);
+                let _ = replace_field_contents(host.db(), table, &[r], key, &with, auto_enter);
             }
             let now = host.window();
             now.current = w.current;

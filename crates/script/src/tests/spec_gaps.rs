@@ -145,7 +145,11 @@ fn a_field_off_the_layout_is_102() {
     assert_eq!(one(&mut e, &mut h, to_field(CITY, false)), 102);
     assert_eq!(h.win.field, None);
     let all = 0x1000;
-    for id in [sid::CUT, sid::COPY, sid::CLEAR, sid::SET_SELECTION] {
+    let selections = [sid::SET_SELECTION, sid::CHECK_SELECTION];
+    for id in [sid::CUT, sid::COPY, sid::CLEAR]
+        .into_iter()
+        .chain(selections)
+    {
         let s = raw_step(id, T, CITY, &[c("1")], all);
         assert_eq!(one(&mut e, &mut h, s), 102, "{id}");
         assert_eq!(h.win.field, None);
