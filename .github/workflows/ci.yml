@@ -5,6 +5,10 @@ on:
   pull_request:
 permissions:
   contents: read
+env:
+  # Only a backtrace uses debug information, and with it the builds take
+  # longer and twice the room.
+  CARGO_PROFILE_DEV_DEBUG: 0
 jobs:
   test:
     strategy:
@@ -31,13 +35,14 @@ jobs:
         run: cargo fmt --all --check
       - if: matrix.part != 'app'
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      # The app's own tests take about as long as all the others.
+      # The app's own tests take about as long as all the others. A program
+      # that fails doesn't stop the next ones, so one run shows every failure.
       - if: matrix.part == 'app'
-        run: cargo test --locked -p basecraft
+        run: cargo test --locked --no-fail-fast -p basecraft
       - if: matrix.part == 'others'
-        run: cargo test --locked --workspace --exclude basecraft
+        run: cargo test --locked --no-fail-fast --workspace --exclude basecraft
       - if: matrix.part == 'all'
-        run: cargo test --locked --workspace
+        run: cargo test --locked --no-fail-fast --workspace
       # ODBC import is on by default only on Windows; check it against
       # unixODBC too.
       - if: runner.os == 'Linux' && matrix.part == 'others'
