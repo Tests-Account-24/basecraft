@@ -19,6 +19,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - A data file step without its file or file ID is no longer saved: FileMaker may quit when it reads it.
 - Scripts with three or more stored find requests are pasted correctly.
 - The debugger's lists scroll and follow the current step.
+- Objects with « Sliding left » move in Preview, printing and PDF as in FileMaker: after an empty field, the space before it closes too. Thank you to [@rhaksw](https://github.com/rhaksw) (#96).
 
 ## [0.1.5] - 2026-12-31
 

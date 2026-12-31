@@ -11,11 +11,9 @@ twelve files with invented data: places and heights to the point, limits to
 half a point or finer. They agree with everything that was measured. 🔸
 marks what was not.
 
-BaseCraft applies the rules for sliding up: `fmstore::paginate::slide_up`
-moves the objects, `print::slide` finds how tall each one prints, and
-`fmstore::paginate::paginate_slid` places the parts, now shorter. Sliding
-left (`fmstore::paginate::print_objects`) does not follow the last section
-yet.
+BaseCraft follows them: `print::slide` finds how big each object prints,
+`fmstore::paginate::slide_left` and `slide_up` say how far it moves, and
+`fmstore::paginate::paginate_slid` places the parts, now shorter.
 
 ## Sliding up
 
@@ -108,6 +106,10 @@ BaseCraft.
   3 points, its padding and the distance after it.
 * A field turned a quarter is as wide as its lines are high, plus on each
   side its border or 1 point. A repeating field is as wide as its widest
-  repetition. Checkbox sets and containers keep their width, even empty.
+  repetition. Checkbox sets, 🔸 radio button sets and containers keep their
+  width, even empty.
+* 🔸 A text or a value whose paragraphs have alignments of their own shrinks
+  only when all of them are aligned to the left.
 * A portal keeps its width. Without any row it counts as empty.
 * What is in the way is the same as for sliding up.
+* All of this uses the places in the layout, before anything slides up.

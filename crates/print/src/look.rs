@@ -141,6 +141,8 @@ pub struct Look {
     pub fonts: std::sync::Arc<std::collections::BTreeMap<u32, String>>,
     /// 0 left, 1 centre, 2 right.
     pub align: u8,
+    /// Its lines should fill the width. 🔸 They are drawn from the left.
+    pub justify: bool,
     /// 0 top, 1 centre, 2 bottom.
     pub valign: u8,
     /// Padding: top, right, bottom, left.
@@ -174,6 +176,7 @@ impl Default for Look {
             family: None,
             fonts: Default::default(),
             align: 0,
+            justify: false,
             valign: 1,
             padding: PADDING,
             least: 0.0,
@@ -314,6 +317,7 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
         Some(3) => 2,
         _ => 0,
     };
+    l.justify = p.enum_value(prop::TEXT_ALIGN) == Some(4);
     l.valign = p
         .enum_value(prop::VERTICAL_ALIGN)
         .map_or(default_valign(style.object_type), |v| v.clamp(0, 2) as u8);
