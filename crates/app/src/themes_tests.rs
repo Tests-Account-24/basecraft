@@ -314,3 +314,88 @@ fn private_themes_look_the_same_and_are_saved_in_filemakers_form() {
     };
     assert_eq!(find(&after), find(&themes));
 }
+
+/// Issue 62: FileMaker draws no tabs, lines or dots whose theme gives them
+/// no look, and begins a field's text at its border. So both of BaseCraft's
+/// own themes (a new file's, and the one for a file without any) name what
+/// BaseCraft draws by itself, and nothing looks different here.
+#[test]
+fn own_themes_name_what_basecraft_draws_by_itself() {
+    use fmp12::theme::{DOT, INNER_BORDER, NORMAL, ObjectStyle, SELF, TEXT, Theme, prop};
+    const TAB: u32 = 9;
+    const TAB_ROOM: u32 = 10;
+    const DOTS: u32 = 27;
+    let mut bytes = fmp12::schema_edit::new_file("New").unwrap();
+    let own = th::basecraft_theme();
+    th::add_theme(&mut bytes, &own, fmp12::save::AUTHOR, storage()).unwrap();
+    let file = fmp12::File::from_bytes(bytes).unwrap();
+    let themes = fmp12::theme::themes(&file).unwrap();
+    assert_eq!(themes.len(), 2);
+    // The blank file is made with them (`fmp12/examples/mkblank.rs`).
+    for t in th::read_theme_catalogue(file.bytes())
+        .unwrap()
+        .into_values()
+    {
+        assert!(th::with_own_looks(&t.style) == t.style, "{}", t.internal_id);
+    }
+    let style = |object_type| ObjectStyle {
+        object_type,
+        ..Default::default()
+    };
+    let r = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(200.0, 1.0));
+    let line = fmp12::layouts::LayoutObject {
+        kind: 4,
+        ..Default::default()
+    };
+    for t in &themes {
+        let named = |class: u32, part: u32, p: u32| {
+            let rules = t.styles[&(class, String::new())].get(&(part, NORMAL));
+            rules.is_some_and(|r| r.contains_key(&p))
+        };
+        assert!(named(50, SELF, prop::BORDER_WIDTH), "a line");
+        assert!(named(81, SELF, prop::COLOR), "the tabs' names");
+        assert!(
+            named(82, TEXT, prop::HEIGHT) && named(82, TAB, prop::BACKGROUND_COLOR),
+            "tabs"
+        );
+        assert!(
+            named(91, DOT, prop::WIDTH) && named(91, DOTS, prop::HEIGHT),
+            "dots"
+        );
+        for class in [61, 64, 65, 79, 80] {
+            let room = (0..4).all(|i| named(class, INNER_BORDER, prop::PADDING + i));
+            assert!(room, "the room around the text of {class}");
+        }
+        for menu in [62, 63, 66] {
+            // (A padding would take room from the arrow or calendar.)
+            assert!((117..=120).all(|p| named(menu, TEXT, p)), "{menu}");
+            assert!(!named(menu, INNER_BORDER, prop::PADDING), "{menu}");
+        }
+        // The same theme without all that.
+        let mut bare = t.clone();
+        for ((class, _), rules) in &mut bare.styles {
+            let new = [INNER_BORDER, TAB, TAB_ROOM, DOT, DOTS];
+            let menu = [62, 63, 66].contains(class);
+            rules.retain(|(part, _), _| !new.contains(part) && !(menu && *part == TEXT));
+            if *class == 50 {
+                let own = rules.get_mut(&(SELF, NORMAL)).unwrap();
+                own.retain(|p, _| !(20..32).contains(p));
+            }
+        }
+        // (The names of tabs have greys of their own here.)
+        for class in (51..=92).filter(|c| *c != 81) {
+            for state in 1..=20 {
+                let look = |t: &Theme| {
+                    let l = crate::look::resolve_in(Some(t), &style(class), state);
+                    format!("{l:?}")
+                };
+                assert_eq!(look(t), look(&bare), "{class} in state {state}");
+            }
+        }
+        let drawn = |t: &Theme| {
+            let lk = crate::look::resolve(Some(t), &style(50));
+            format!("{:?}", crate::display::render(&line, &lk, r, None).0)
+        };
+        assert_eq!(drawn(t), drawn(&bare));
+    }
+}

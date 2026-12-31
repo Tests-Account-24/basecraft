@@ -654,6 +654,122 @@ fn needed_rules(class: u64) -> Vec<(u64, u64, Vec<Value>)> {
     more
 }
 
+/// `styles`, a `16` in FileMaker's form, with the looks BaseCraft gives by
+/// itself where a theme names none: the room around a field's or button's
+/// text, a line, tabs and a slide control's dots. FileMaker draws none of
+/// them then (issue 62), so BaseCraft's own themes name them:
+/// [`basecraft_theme`] and the blank file's (`fmp12/examples/mkblank.rs`).
+pub fn with_own_looks(styles: &[u8]) -> Vec<u8> {
+    let mut top = Block::decode(styles).unwrap_or_default();
+    let classes = (CLASS_FIELD..=CLASS_CALENDAR).chain([
+        CLASS_LINE,
+        CLASS_SEGMENT,
+        CLASS_BUTTON,
+        CLASS_TAB_CONTROL,
+        CLASS_TAB_PANEL,
+        CLASS_SLIDE_CONTROL,
+    ]);
+    for class in classes {
+        merge_style(&mut top, "", class, &rule_blocks(own_looks(class)));
+    }
+    top.encode()
+}
+
+/// What [`with_own_looks`] adds to the default style of `class`: what
+/// BaseCraft draws there (`print::look`, `basecraft`'s main window).
+fn own_looks(class: u64) -> Vec<(u64, u64, Vec<Value>)> {
+    const ICON: u64 = 4;
+    const CHECKED: u64 = 7;
+    const TAB: u64 = 9;
+    const TAB_ROOM: u64 = 10;
+    const DOT: u64 = 26;
+    const DOTS: u64 = 27;
+    let grey = |g: f64| [g / 255.0, g / 255.0, g / 255.0, 1.0];
+    let fill = |g: f64| color_prop(layouts::PROP_FILL, grey(g));
+    let points = |list: &[(u64, f64)]| -> Vec<Value> {
+        (list.iter().map(|&(n, v)| length_prop(n, v, PT))).collect()
+    };
+    // A solid border of 1 point.
+    let edge = |g: f64| -> Vec<Value> {
+        let sides = |n: u64| n..n + 4;
+        (sides(PROP_BORDER_COLOR).map(|n| color_prop(n, grey(g))))
+            .chain(sides(PROP_BORDER_LINE).map(|n| int_prop(n, 5)))
+            .chain(sides(PROP_BORDER_WIDTH).map(|n| length_prop(n, 1.0, PT)))
+            .collect()
+    };
+    // Top, right, bottom, left (`print::look::PADDING`).
+    let room = || points(&[(101, 3.0), (102, 6.0), (103, 2.0), (104, 6.0)]);
+    match class {
+        CLASS_LINE => vec![(PART_SELF, STATE_NORMAL, edge(0.0))],
+        // The same as a place of the text itself, left of the icon: a padding
+        // makes FileMaker's icon smaller, and doesn't move the text, which
+        // is `position: absolute` here ([`needed_rules`]).
+        CLASS_DROP_DOWN | CLASS_POPUP | CLASS_CALENDAR => {
+            let place = points(&[(117, 3.0), (118, 17.0), (119, 2.0), (120, 6.0)]);
+            vec![(PART_TEXT, STATE_NORMAL, place)]
+        }
+        // The same as the places of each item's box and text.
+        CLASS_CHECKBOX | CLASS_RADIO => vec![
+            (PART_INNER_BORDER, STATE_NORMAL, room()),
+            (
+                PART_TEXT,
+                STATE_NORMAL,
+                vec![length_prop(108, 1.33, EM), length_prop(120, 6.0, PT)],
+            ),
+            (ICON, STATE_NORMAL, points(&[(120, 6.0)])),
+        ],
+        CLASS_FIELD | CLASS_SEGMENT | CLASS_BUTTON => {
+            vec![(PART_INNER_BORDER, STATE_NORMAL, room())]
+        }
+        // The names on the tabs, and the tabs from the left.
+        CLASS_TAB_CONTROL => {
+            let names = vec![
+                int_prop(67, 1),
+                length_prop(69, 12.0, PT),
+                color_prop(70, grey(110.0)),
+                length_prop(72, 1.0, LINE),
+                int_prop(74, 1),
+                int_prop(515, 0),
+            ];
+            vec![
+                (PART_SELF, STATE_NORMAL, names),
+                (PART_SELF, CHECKED, vec![color_prop(70, grey(20.0))]),
+            ]
+        }
+        CLASS_TAB_PANEL => {
+            // FileMaker draws no name without its `.text` box.
+            let name = || vec![length_prop(110, 100.0, PERCENT), int_prop(123, 1)];
+            let mut tab = vec![fill(232.0)];
+            tab.extend(edge(200.0));
+            let around = [(101, 6.0), (102, 12.0), (103, 6.0), (104, 12.0)];
+            vec![
+                (PART_TEXT, STATE_NORMAL, name()),
+                (PART_TEXT, STATE_HOVER, name()),
+                (PART_TEXT, CHECKED, name()),
+                (TAB, STATE_NORMAL, tab),
+                (TAB, CHECKED, vec![fill(255.0)]),
+                (TAB_ROOM, STATE_NORMAL, points(&around)),
+            ]
+        }
+        CLASS_SLIDE_CONTROL => {
+            let half = nested(&length(50.0, PERCENT));
+            let round = Block(vec![(1, half.clone()), (2, half)]);
+            let mut dot = vec![fill(190.0)];
+            dot.extend((PROP_RADIUS..PROP_RADIUS + 4).map(|n| prop_as(n, 13, &round)));
+            // 1.6 times their width apart.
+            dot.extend(points(&[(108, 5.4), (109, 9.0), (110, 9.0)]));
+            let mut dots = points(&[(110, 18.0), (118, 0.0), (119, 0.0), (120, 0.0)]);
+            dots.extend([int_prop(121, 3), int_prop(123, 1)]);
+            vec![
+                (DOT, STATE_NORMAL, dot),
+                (DOT, CHECKED, vec![fill(60.0)]),
+                (DOTS, STATE_NORMAL, dots),
+            ]
+        }
+        _ => vec![],
+    }
+}
+
 /// `styles` as `16` and `17` in FileMaker's form (docs/FORMAT.md §12),
 /// each default style with what FileMaker needs ([`needed_rules`]); `17`
 /// is empty when no style has a name.
@@ -800,6 +916,7 @@ impl Theme {
 /// BaseCraft's default theme (no preview).
 pub fn basecraft_theme() -> Theme {
     let (style, metadata) = compiled(&neutral_styles());
+    let style = with_own_looks(&style);
     Theme {
         id: 0,
         name: BASECRAFT_NAME.into(),
@@ -2097,6 +2214,27 @@ mod tests {
         names.0.extend(own.map(|n| (1, text_value(n))));
         (t.style, t.metadata) = (encode_styles(styles), names.encode());
         write_theme(file, &t, WHO, Storage::default()).unwrap();
+    }
+
+    /// The looks go into styles that have none and into styles that have
+    /// some, leave the rest as it is, and are not added twice.
+    #[test]
+    fn own_looks_are_added_once() {
+        let (plain, _) = super::compiled(&neutral_styles());
+        let own = with_own_looks(&plain);
+        assert_eq!(with_own_looks(&own), own);
+        let rules = |raw: &[u8], class: u64| -> Vec<(String, u64, Block)> {
+            let all = style_changes(&Block::decode(raw).unwrap());
+            all.into_iter().filter(|s| s.1 == class).collect()
+        };
+        for class in 20..=92 {
+            if own_looks(class).is_empty() {
+                assert_eq!(rules(&own, class), rules(&plain, class), "{class}");
+            } else {
+                assert_eq!(rules(&own, class).len(), 1, "{class}");
+                assert_ne!(rules(&own, class), rules(&plain, class), "{class}");
+            }
+        }
     }
 
     /// Issue 62: every theme BaseCraft 0.1.4 wrote, the user's own and its
