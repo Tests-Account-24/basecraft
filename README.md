@@ -477,6 +477,8 @@ basecraft-cli print-pdf Contacts.fmp12 "Contact List" -o list.pdf --paper a4 --l
   the pictures, `--subfolders` adds the subfolders' files, `--text-files` imports
   `.txt` files (`Texte`, name, path). `skipped_files` counts the files of the
   other kind.
+* Without `--charset`, `import` finds a text file's character set (UTF-8, UTF-16, else
+  Windows).
 * `import Contacts.fmp12 Contacts --odbc-dsn Sales --odbc-user me --odbc-sql "SELECT …"`
   imports an ODBC query's rows (column names map by name). The password comes from
   `BASECRAFT_ODBC_PASSWORD`, else a prompt on a terminal; it is never a command-line
@@ -484,7 +486,9 @@ basecraft-cli print-pdf Contacts.fmp12 "Contact List" -o list.pdf --paper a4 --l
   macOS build `basecraft-cli` with `--features odbc` (see [ODBC import](#odbc-import)).
 * `print-pdf` lays the layout out as Preview mode does (header and footer on every
   page, body per record, sub-summaries for the sorted break fields, grand summaries,
-  summary fields) on `--paper letter|a4`, `--landscape`, `--margin` points.
+  summary fields). It uses the file's page setup, or the usual paper of your region,
+  with the layout's fixed margins or 12 points. `--paper letter|a4`, `--landscape` and
+  `--margin` override it.
 
 ### MCP server (Claude and other AI agents)
 

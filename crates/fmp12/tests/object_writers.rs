@@ -298,6 +298,11 @@ fn last_object_id_is_the_highest() {
     let out = fmp12::save::save_layouts(&file, &ls).unwrap();
     let o = read_objects(&out, x.layout).unwrap();
     assert_eq!(o.last_id, o.objects.iter().map(|o| o.id).max(), "{name}");
+    // LAY-02 §2.6: every option of the portal off is 0, and comes back so.
+    let out = fmp12::File::from_bytes(out).unwrap();
+    let ls = fmp12::layouts::layouts(&out).unwrap();
+    let o = ls[i].objects.iter().find(|o| o.id == portal).unwrap();
+    assert_eq!(o.portal_flags, 0);
 }
 
 fn template_files() -> Vec<PathBuf> {

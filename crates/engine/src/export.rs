@@ -144,14 +144,14 @@ pub fn columns(db: &Database, to: u32, names: &[String]) -> Result<Vec<Column>, 
 /// occurrence `from`: one value for the record's own field or a global one,
 /// one per related record otherwise. Summary fields summarize `found`
 /// (running ones up to the record), a related one the related records. A value the account may not see is empty (🔸 FileMaker's
-/// own output is not in the specs).
+/// own output is not in the specs). `found` is sorted by the fields `sort`.
 pub fn values_through(
     db: &Database,
     from: u32,
     record: usize,
     field_to: u32,
     field: u32,
-    found: &[usize],
+    (found, sort): (&[usize], &[u32]),
 ) -> Vec<Value> {
     let Some(t) = db.table_of(field_to) else {
         return Vec::new();
@@ -162,7 +162,7 @@ pub fn values_through(
         }
         let summary = t.field(field).is_some_and(|f| f.kind == FieldKind::Summary);
         return vec![if summary {
-            crate::summary_at(db, t.id, field, record, found, &[])
+            crate::summary_at(db, t.id, field, record, found, sort)
         } else {
             db.number_kept(t.id, record, field, 1, None)
         }];
@@ -203,6 +203,8 @@ pub struct Options {
     pub fields: Vec<String>,
     /// "Group by" fields (sort fields of the context table, outermost first).
     pub group_by: Vec<String>,
+    /// The fields the found set is sorted by ([`Export::sort`]).
+    pub sort: Vec<u32>,
 }
 
 /// The *Options Excel* (IO-02 §2.1), their calculations evaluated.
@@ -261,6 +263,7 @@ pub fn export(
         formatted: opts.formatted,
         file_name,
         group_by: &group,
+        sort: &opts.sort,
         charset: opts.charset,
         layout,
     }
@@ -285,6 +288,10 @@ pub struct Export<'a> {
     /// "Group by" fields (the sort fields, outermost first): a grouped
     /// field's value is written in the first record of its group only.
     pub group_by: &'a [u32],
+    /// The fields `found` is sorted by, outermost first; empty when it is
+    /// not: where running totals restart and a subtotaled fraction's group
+    /// (FND-06 §2.4).
+    pub sort: &'a [u32],
     /// Output file character set (CSV, tab, Merge, DBF).
     pub charset: Charset,
     /// Current layout (its id): its field objects' data formats.
@@ -362,9 +369,10 @@ impl Export<'_> {
                 .and_then(|t| t.field(c.field))
                 .is_some_and(|f| f.kind == FieldKind::Summary);
         if summary {
-            return vec![sums.at(self.db, (c.table, c.field), record, self.found, &[])];
+            return vec![sums.at(self.db, (c.table, c.field), record, self.found, self.sort)];
         }
-        values_through(self.db, self.to, record, c.to, c.field, self.found)
+        let set = (self.found, self.sort);
+        values_through(self.db, self.to, record, c.to, c.field, set)
     }
 
     /// The data format of the current layout's first object showing the
@@ -542,7 +550,8 @@ impl Export<'_> {
                             .shown_value(c.table, r, c.field, rep, None)
                             .unwrap_or_else(Value::empty),
                         (DataType::Container, false) => {
-                            values_through(self.db, self.to, r, c.to, c.field, self.found)
+                            let set = (self.found, self.sort);
+                            values_through(self.db, self.to, r, c.to, c.field, set)
                                 .into_iter()
                                 .next()
                                 .unwrap_or_else(Value::empty)
@@ -661,8 +670,12 @@ impl Export<'_> {
     /// `LAYOUT` the current layout's name only with its formatting.
     /// Beyond the spec's repetition 1: one `DATA` per repetition or
     /// related record, `MAXREPEAT` and `EMPTYOK` from the field.
-    // ponytail: records keep no modification count here; MODID is 0.
     fn xml(&self) -> String {
+        self.xml_in(fmstore::textio::Grammar::Result)
+    }
+
+    /// The XML of a stored step's grammar (IO-03 §2.1).
+    pub fn xml_in(&self, g: fmstore::textio::Grammar) -> String {
         use fmstore::textio::{XmlField, XmlMeta, XmlRow};
         let table = self.db.table_of(self.to);
         let layout = match self.formatted {
@@ -698,7 +711,9 @@ impl Export<'_> {
             .zip(plain.cells_with(true))
             .map(|(&r, cols)| XmlRow {
                 id: table.and_then(|t| t.records.get(r)).map_or(0, |x| x.id),
-                mod_id: 0,
+                mod_id: table
+                    .and_then(|t| t.records.get(r))
+                    .map_or(0, |x| x.modifications),
                 cols,
             })
             .collect();
@@ -707,7 +722,15 @@ impl Export<'_> {
             layout,
         };
         let total = table.map_or(0, |t| t.records.len());
-        fmstore::textio::write_xmlresult(&meta, total, &fields, &rows)
+        let loc = crate::format::elements(&self.db.locale);
+        match g {
+            fmstore::textio::Grammar::Dso => {
+                fmstore::textio::write_dsoresult(&meta, &fields, &rows)
+            }
+            fmstore::textio::Grammar::Result => {
+                fmstore::textio::write_xmlresult(&meta, loc, total, &fields, &rows)
+            }
+        }
     }
 
     fn json(&self) -> String {
@@ -788,7 +811,7 @@ impl Export<'_> {
                 let set = crate::FoundSet {
                     table,
                     records: if *to == self.to { listed } else { self.found },
-                    sort: &[],
+                    sort: self.sort,
                 };
                 let value = |&r: &usize| {
                     let drawn = &db.windows.drawn;
@@ -918,6 +941,7 @@ pub(crate) mod tests {
             formatted,
             file_name: "People.fmp12",
             group_by: &[],
+            sort: &[],
             charset: Default::default(),
             layout: None,
         };
@@ -981,7 +1005,7 @@ pub(crate) mod tests {
         pets.fields.push(g);
         pets.globals.insert(9, "all".into());
         for r in 0..3 {
-            let v = values_through(&db, T, r, PETS, 9, &[0, 1, 2]);
+            let v = values_through(&db, T, r, PETS, 9, (&[0, 1, 2], &[]));
             assert_eq!(v.iter().map(Value::to_text).collect::<Vec<_>>(), ["all"]);
         }
         let names = ["Name".to_string(), "Pets::G".into()];
@@ -994,6 +1018,7 @@ pub(crate) mod tests {
             formatted: false,
             file_name: "People.fmp12",
             group_by: &[],
+            sort: &[],
             charset: Default::default(),
             layout: None,
         };
@@ -1032,6 +1057,7 @@ pub(crate) mod tests {
             formatted: false,
             file_name: "",
             group_by: &[crate::tests::CITY],
+            sort: &[crate::tests::CITY],
             charset: Default::default(),
             layout: None,
         };
@@ -1042,12 +1068,64 @@ pub(crate) mod tests {
         );
     }
 
+    /// FND-06 §2.4: a running total restarts, and a fraction is of its
+    /// group, in a set sorted by their field, as on the screen.
+    #[test]
+    fn summaries_know_the_sort() {
+        use crate::summary::tests::option_summary;
+        use crate::tests::CITY;
+        let mut db = sample();
+        option_summary(&mut db, "Run", 1, AMOUNT, 0x15, CITY);
+        option_summary(&mut db, "Part", 7, AMOUNT, 0x01, CITY);
+        let names = ["City", "Amount", "Run", "Part"].map(String::from);
+        let mut found = vec![0, 1, 2, 3, 4];
+        crate::sort(&db, T, &mut found, &[(CITY, crate::Order::Ascending)]);
+        let run = |format, sort: &[u32]| {
+            let o = Options {
+                format,
+                fields: names.to_vec(),
+                sort: sort.to_vec(),
+                ..Default::default()
+            };
+            export(&db, T, &found, None, "", &o).unwrap()
+        };
+        for sort in [&[CITY][..], &[]] {
+            let shown = |f: &str, r: usize| {
+                let id = db.tables[0].field_by_name(f).unwrap().id;
+                crate::summary::summary_at(&db, T, id, r, &found, sort).to_text()
+            };
+            let csv = String::from_utf8(run(Format::Csv, sort)).unwrap();
+            for (line, &r) in csv.lines().zip(&found) {
+                let end = format!("\"{}\",\"{}\"", shown("Run", r), shown("Part", r));
+                assert!(line.ends_with(&end), "{sort:?} {line} {end}");
+            }
+        }
+        assert_ne!(run(Format::Csv, &[CITY]), run(Format::Csv, &[]));
+        assert_ne!(run(Format::Xlsx, &[CITY]), run(Format::Xlsx, &[]));
+        assert_ne!(run(Format::Fmp12, &[CITY]), run(Format::Fmp12, &[]));
+    }
+
+    /// IO-03 §2.2: `MODID` is the record's modification count.
+    #[test]
+    fn xml_modification_count() {
+        let mut db = sample();
+        db.tables[0].records[0].modifications = 3;
+        let o = Options {
+            format: Format::Xml,
+            fields: vec!["Name".into()],
+            ..Default::default()
+        };
+        let xml = export(&db, T, &[0], None, "", &o).unwrap();
+        let xml = String::from_utf8(xml).unwrap();
+        assert!(xml.contains("<ROW MODID=\"3\" RECORDID=\"1\">"), "{xml}");
+    }
+
     #[test]
     fn xml_and_json() {
         let xml = run(Format::Xml, &["Name", "Amount", "Pets::Pet"], false);
-        // IO-03: one line, the spec's DATEFORMAT and TIMEFORMAT.
+        // IO-03: one line, the DATEFORMAT and TIMEFORMAT of the file (US).
         assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\" ?><FMPXMLRESULT xmlns=\"http://www.filemaker.com/fmpxmlresult\"><ERRORCODE>0</ERRORCODE>"));
-        assert!(xml.contains("<DATABASE DATEFORMAT=\"D/m/yyyy\" LAYOUT=\"\" NAME=\"People.fmp12\" RECORDS=\"5\" TIMEFORMAT=\"k:mm:ss \"/>"));
+        assert!(xml.contains("<DATABASE DATEFORMAT=\"M/d/yyyy\" LAYOUT=\"\" NAME=\"People.fmp12\" RECORDS=\"5\" TIMEFORMAT=\"h:mm:ss a\"/>"));
         assert!(
             xml.contains(
                 "<FIELD EMPTYOK=\"YES\" MAXREPEAT=\"1\" NAME=\"Amount\" TYPE=\"NUMBER\"/>"
@@ -1081,6 +1159,7 @@ pub(crate) mod tests {
             formatted: false,
             file_name: "",
             group_by: &[],
+            sort: &[],
             charset: Default::default(),
             layout: None,
         };
@@ -1253,6 +1332,7 @@ pub(crate) mod tests {
             formatted: false,
             file_name: "",
             group_by: &[],
+            sort: &[],
             charset: Default::default(),
             layout: None,
         };

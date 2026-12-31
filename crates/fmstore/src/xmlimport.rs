@@ -340,7 +340,9 @@ impl Parser {
                     self.skip_past("]]>", "CData section")?;
                     text.extend(&self.s[start..self.i - 3]);
                 }
-                Some('<') if self.starts("<!--") || self.starts("<?") => self.skip_misc(false)?,
+                // Only them: the white space after one is the element's text.
+                Some('<') if self.starts("<!--") => self.skip_past("-->", "Comment")?,
+                Some('<') if self.starts("<?") => self.skip_past("?>", "Processing instruction")?,
                 Some('<') => {
                     flush(&mut e, &mut text);
                     if open.len() >= MAX_DEPTH {

@@ -458,6 +458,20 @@ impl App {
                 });
                 Some(Answer::Continue)
             }
+            // A folder: its field mapping, or its dialog when none is stored.
+            UiRequest::Import {
+                source: script::io::FOLDER,
+                stored,
+                ..
+            } if !cfg!(target_arch = "wasm32") => {
+                match stored {
+                    Some(script::io::ImportSource::Folder { name, source }) => {
+                        self.open_folder_mapping(name.clone(), source.clone());
+                    }
+                    _ => self.ask_import_folder(),
+                }
+                Some(Answer::Continue)
+            }
             UiRequest::Import { .. } => {
                 self.pick_import_file(ctx);
                 Some(Answer::Continue)
@@ -1303,6 +1317,7 @@ impl App {
             });
         }
         let file_name = format!("{}.fmp12", d.name);
+        let sort: Vec<u32> = self.current_sort().iter().map(|k| k.0).collect();
 
         let out = engine::export::Export {
             db: &d.db,
@@ -1312,6 +1327,7 @@ impl App {
             formatted: true,
             file_name: &file_name,
             group_by: &[],
+            sort: &sort,
             charset: Default::default(),
             layout: None,
         };

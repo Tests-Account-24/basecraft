@@ -7050,12 +7050,7 @@ impl Designer {
                 .as_ref()
                 .map(|t| objects::calc_text(doc, t))
                 .unwrap_or_default(),
-            // 0: an unsaved portal from elsewhere, the prototype's options.
-            flags: if o.portal_flags == 0 {
-                pf::NEW
-            } else {
-                o.portal_flags
-            },
+            flags: o.portal_flags,
             alt_row,
             active_row,
             error: None,

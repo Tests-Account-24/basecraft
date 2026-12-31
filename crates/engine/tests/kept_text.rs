@@ -256,7 +256,7 @@ fn copies_have_the_text() {
         let r = db.new_record(t).unwrap();
         db.set_values(t, r, &[(s, "6,35\r4,2".into())]);
         let to = db.occurrences[0].id;
-        let through = engine::export::values_through(&db, to, r, to, c, &[r]);
+        let through = engine::export::values_through(&db, to, r, to, c, (&[r], &[]));
         assert_eq!(through[0].to_text(), "6,35\r4,2", "{kept}");
         let shown = engine::replace::text_of(&db, t, r, c, true);
         assert!(shown.contains(['\r', '\n']), "{kept} {shown:?}");

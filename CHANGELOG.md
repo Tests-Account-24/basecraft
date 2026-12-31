@@ -9,8 +9,15 @@ All notable changes to BaseCraft are listed here. The format follows
 ### Added
 
 - Manage Custom Menus: a menu item can be duplicated, and + in Select a Menu creates a menu.
+- Export: the fields of the table and of every related table. Import: choose each auto-enter option, and another delimiter.
+- Database Design Report: file options, script triggers, themes, menu sets and data sources.
 - About BaseCraft shows the logo and the main contributors, and Release Notes opens the list of versions.
 - On a Mac, printing uses the Mac's own print dialog. Thank you to [@rhaksw](https://github.com/rhaksw) (#95).
+
+### Changed
+
+- Text exports use the Windows character set by default, as in FileMaker. A message says when some characters cannot be written.
+- `basecraft-cli print-pdf` prints on the file's own paper, or on the usual paper of your region.
 
 ### Fixed
 
@@ -44,6 +51,17 @@ All notable changes to BaseCraft are listed here. The format follows
 - On a Mac, Insert > Picture in Layout mode starts in the folder used last. Thank you to [@rhaksw](https://github.com/rhaksw) (#107).
 - On a Mac, menus and dialogs use Helvetica Neue, easier to read. Thank you to [@rhaksw](https://github.com/rhaksw) (#108).
 - Keystroke triggers: the up arrow gives code 29 and the right arrow 30, as in FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#113).
+- Replace Field Contents refuses an empty or wrong formula and changes nothing. Replace in Find/Replace acts only on the match still on screen.
+- Imported text files keep their accents when saved by Windows, also in Convert, in folder imports and with `basecraft-cli import`.
+- Excel import: text made of digits stays text in text and date fields. `.xlsm` files are read.
+- XML import keeps the spaces after a comment. XML exports follow the step's format and the file's date order.
+- Exported totals follow the sort of the found set.
+- The Import Records step opens the folder it stores.
+- ODBC import steps work with calculated account names and keep their options.
+- A portal set not to delete its rows no longer deletes them.
+- The Launch Center scrolls to the last template.
+- Database Design Report: files with an apostrophe, # or % in their name open; merge fields are shown by name; scripts are listed only for the fields they use; every open file is listed.
+- `basecraft-cli`: an export or a PDF that fails leaves the old file in place.
 
 ## [0.1.5] - 2026-12-31
 

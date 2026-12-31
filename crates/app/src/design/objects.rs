@@ -3328,7 +3328,7 @@ impl Designer {
             };
             wpf::para(ui, at(o, [11.0, 42.0, 279.0, 30.0]), intro);
             let rows = at(o, [11.0, 127.0, 311.0, 151.0]);
-            wpf::list_box(ui, rows, crate::chrome::rgb(0x828790));
+            wpf::list_box(ui, rows, crate::chrome::rgb(0xB7D9ED));
             crate::chrome::region(ui, rows, if fr { "Symboles" } else { "Symbols" });
             let inner = rows.shrink(1.0);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
@@ -3348,8 +3348,13 @@ impl Designer {
                             egui::vec2(290.0, 19.0),
                         );
                         if pick == i {
-                            ui.painter()
-                                .rect_filled(r, 0.0, crate::chrome::rgb(0xCCE8FF));
+                            ui.painter().rect(
+                                r,
+                                0.0,
+                                crate::chrome::rgb(0xDCF5FE),
+                                egui::Stroke::new(1.0, crate::chrome::rgb(0x80BEF7)),
+                                egui::StrokeKind::Inside,
+                            );
                         }
                         let resp = wpf::row(ui, r, ("symbol", i));
                         resp.widget_info(|| {

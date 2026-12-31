@@ -106,7 +106,7 @@ fn tools() -> Vec<(&'static str, &'static str, Json)> {
             s(
                 json!({ "layout": { "type": "string" }, "path": { "type": "string" },
                    "paper": { "type": "string", "enum": ["letter", "a4"] },
-                   "landscape": { "type": "boolean" }, "margin": { "type": "number", "description": "Margins in points (default 36)" },
+                   "landscape": { "type": "boolean" }, "margin": { "type": "number", "description": "Margins in points (default: the layout's fixed margins, else 12)" },
                    "find": fields, "omit": fields,
                    "sort": { "type": "array", "items": { "type": "string" } } }),
                 &["layout", "path"],

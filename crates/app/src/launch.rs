@@ -141,7 +141,16 @@ fn converted(
     let format = Format::from_name(name)
         .filter(|_| convertible(name))
         .ok_or_else(|| format!("{name}: not a CSV, tab-separated or Excel file"))?;
-    let rows = engine::import::read_rows(format, bytes)?;
+    let mut text_cells = Default::default();
+    let rows = if format == Format::Xlsx {
+        let (rows, texts) = engine::import::xlsx_cells(bytes, None)?;
+        text_cells = texts;
+        rows
+    } else {
+        // The character set the import dialog finds (IO-01 §2.3).
+        let cs = engine::charset::detect(bytes);
+        engine::import::read_rows_in(format, bytes, cs, None)?
+    };
     let stem = name.rsplit_once('.').map_or(name, |s| s.0).to_string();
     let bytes = fmp12::schema_edit::new_file(&stem)
         .or_else(|_| fmp12::schema_edit::new_file("Table 1"))
@@ -163,6 +172,7 @@ fn converted(
         mapping: engine::import::Mapping::ByOrder(names),
         mode: engine::import::Mode::Add,
         auto_enter: true,
+        text_cells,
         ..Default::default()
     };
     engine::import::import(&mut db, table, &[], rows, &opts)?;
@@ -489,6 +499,12 @@ impl App {
     /// File › Launch Center while a file is open.
     pub fn launch_window(&mut self, ctx: &egui::Context) {
         if !self.launch.open {
+            // VIS-40 §2: Create opens on Blank. With no file open the center
+            // is on screen without its window: its choice stays.
+            if self.doc.is_some() {
+                self.launch.template = None;
+                self.launch.convert = false;
+            }
             return;
         }
         let mut open = true;
@@ -963,86 +979,94 @@ impl App {
     /// panel at the right with its blue Create button.
     fn create_tiles(&mut self, ui: &mut egui::Ui, act: &mut Option<Act>) {
         let r = ui.max_rect();
-        let o = r.min;
         let panel = Rect::from_min_max(
             pos2(r.right() - 327.0, r.top() + 5.0),
             pos2(r.right() - 2.0, r.bottom() - 2.0),
         );
         let per_row = ((panel.left() - r.left() - 31.0) / 180.0).floor().max(1.0) as usize;
-        let painter = ui.painter().clone();
         let chosen = self
             .launch
             .template
             .map_or(usize::from(self.launch.convert), |k| k + 2);
         let (bold, ..) = crate::fonts::family(Some("Segoe UI"), true, false);
         let bold = FontId::new(wpf::PX, bold);
-        for i in 0..2 + TEMPLATES.len() {
-            let label = match i {
-                0 => t("Blank"),
-                1 => t("Convert"),
-                k => TEMPLATES[k - 2].name(),
-            };
-            let (col, y) = if i < 2 {
-                (i, 150.0)
-            } else {
-                (
-                    (i - 2) % per_row,
-                    355.0 + ((i - 2) / per_row) as f32 * 180.0,
-                )
-            };
-            let tile = wpf::at(o, [14.0 + col as f32 * 180.0, y, 160.0, 160.0]);
-            let resp = ui.interact(
-                tile,
-                egui::Id::NULL.with(("create_tile", i)),
-                Sense::click(),
-            );
-            let sel = chosen == i;
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, sel, label));
-            if resp.clicked() {
-                self.launch.convert = i == 1;
-                self.launch.template = i.checked_sub(2);
+        // The tiles scroll; the details panel stays.
+        let area = r.with_max_x(panel.left() - 2.0);
+        let mut tiles = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        let scroll = egui::ScrollArea::vertical().id_salt("create_tiles");
+        scroll.auto_shrink(false).show(&mut tiles, |ui| {
+            let height = 355.0 + TEMPLATES.len().div_ceil(per_row) as f32 * 180.0;
+            let o = ui.allocate_space(vec2(area.width(), height)).1.min;
+            let painter = ui.painter().clone();
+            for i in 0..2 + TEMPLATES.len() {
+                let label = match i {
+                    0 => t("Blank"),
+                    1 => t("Convert"),
+                    k => TEMPLATES[k - 2].name(),
+                };
+                let (col, y) = if i < 2 {
+                    (i, 150.0)
+                } else {
+                    (
+                        (i - 2) % per_row,
+                        355.0 + ((i - 2) / per_row) as f32 * 180.0,
+                    )
+                };
+                let tile = wpf::at(o, [14.0 + col as f32 * 180.0, y, 160.0, 160.0]);
+                let resp = ui.interact(
+                    tile,
+                    egui::Id::NULL.with(("create_tile", i)),
+                    Sense::click(),
+                );
+                let sel = chosen == i;
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, sel, label));
+                if resp.clicked() {
+                    self.launch.convert = i == 1;
+                    self.launch.template = i.checked_sub(2);
+                }
+                if resp.double_clicked() {
+                    *act = Some(Act::Create);
+                }
+                if sel || resp.hovered() {
+                    let fill = if sel { 0xF0 } else { 0xF7 };
+                    painter.rect_filled(tile, 0.0, Color32::from_gray(fill));
+                }
+                picture(&painter, wpf::at(tile.min, [32.0, 21.0, 96.0, 96.0]), i);
+                let g = painter.layout_no_wrap(label.into(), bold.clone(), INK);
+                let w = g.size().x.round() + 6.0;
+                let cap = Rect::from_min_size(
+                    pos2((tile.center().x - w / 2.0).round(), tile.top() + 123.0),
+                    vec2(w, 20.0),
+                );
+                let id = egui::Id::NULL.with(("create_caption", i));
+                ui.interact(cap, id, Sense::hover())
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
+                let ink = if sel {
+                    painter.rect_filled(cap, 0.0, ACCENT);
+                    Color32::WHITE
+                } else {
+                    INK
+                };
+                painter.text(
+                    cap.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    bold.clone(),
+                    ink,
+                );
             }
-            if resp.double_clicked() {
-                *act = Some(Act::Create);
-            }
-            if sel || resp.hovered() {
-                let fill = if sel { 0xF0 } else { 0xF7 };
-                painter.rect_filled(tile, 0.0, Color32::from_gray(fill));
-            }
-            picture(&painter, wpf::at(tile.min, [32.0, 21.0, 96.0, 96.0]), i);
-            let g = painter.layout_no_wrap(label.into(), bold.clone(), INK);
-            let w = g.size().x.round() + 6.0;
-            let cap = Rect::from_min_size(
-                pos2((tile.center().x - w / 2.0).round(), tile.top() + 123.0),
-                vec2(w, 20.0),
-            );
-            let id = egui::Id::NULL.with(("create_caption", i));
-            ui.interact(cap, id, Sense::hover())
-                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
-            let ink = if sel {
-                painter.rect_filled(cap, 0.0, ACCENT);
-                Color32::WHITE
-            } else {
-                INK
-            };
-            painter.text(
-                cap.center(),
-                Align2::CENTER_CENTER,
-                label,
-                bold.clone(),
-                ink,
-            );
-        }
-        // « Démarrage »: BaseCraft's templates, a line under the title.
-        let title = t("Starter");
-        let tr = wpf::at(o, [25.0, 324.0, 0.0, 15.0]);
-        let g = painter.layout_no_wrap(title.into(), bold.clone(), INK);
-        let tr = Rect::from_min_size(tr.min, vec2(g.size().x.round(), 15.0));
-        ui.interact(tr, egui::Id::NULL.with("create_group"), Sense::hover())
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
-        painter.galley(tr.min - vec2(0.0, 1.0), g, INK);
-        let s = Stroke::new(1.0, Color32::from_rgb(0xB4, 0xB4, 0xB4));
-        painter.hline(tr.left()..=o.x + 578.0, tr.bottom() + 6.5, s);
+            // « Démarrage »: BaseCraft's templates, a line under the title.
+            let title = t("Starter");
+            let tr = wpf::at(o, [25.0, 324.0, 0.0, 15.0]);
+            let g = painter.layout_no_wrap(title.into(), bold.clone(), INK);
+            let tr = Rect::from_min_size(tr.min, vec2(g.size().x.round(), 15.0));
+            ui.interact(tr, egui::Id::NULL.with("create_group"), Sense::hover())
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, title));
+            painter.galley(tr.min - vec2(0.0, 1.0), g, INK);
+            let s = Stroke::new(1.0, Color32::from_rgb(0xB4, 0xB4, 0xB4));
+            painter.hline(tr.left()..=o.x + 578.0, tr.bottom() + 6.5, s);
+        });
+        let painter = ui.painter().clone();
         // The details panel.
         painter.rect_filled(panel, 0.0, Color32::from_rgb(0xE3, 0xE3, 0xE3));
         let big = wpf::at(panel.min, [62.0, 13.0, 200.0, 200.0]);
@@ -1396,6 +1420,62 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// Convert reads a text file in the character set the import dialog
+    /// would.
+    #[test]
+    fn convert_reads_the_files_characters() {
+        let (_, db, ..) = converted("a.csv", b"Nom\r\nCaf\xE9\r\n").unwrap();
+        let t = &db.tables[0];
+        let f = t.field_by_name("Nom").unwrap().id;
+        assert_eq!(t.records[0].values[&f], "Café");
+    }
+
+    /// VIS-40: the tiles scroll to the last template's name, and Create
+    /// opens on Blank again.
+    #[test]
+    fn create_scrolls_and_opens_on_blank() {
+        let mut h = crate::ui_tests::harness_for(crate::ui_tests::shop_app());
+        h.run_steps(2);
+        h.state_mut().launch.tab = Some(Tab::Create);
+        h.state_mut().launch.open = true;
+        h.run_steps(3);
+        let last = TEMPLATES[TEMPLATES.len() - 1].name();
+        let bottom = |h: &egui_kittest::Harness<'_, App>, s: &str| {
+            use egui_kittest::kittest::Queryable;
+            h.query_all_by_label(s)
+                .map(|n| n.rect().bottom())
+                .fold(0.0, f32::max)
+        };
+        // The body ends above the blue Create button's bottom edge + 27.
+        let (before, end) = (bottom(&h, last), bottom(&h, t("Create")) + 27.0);
+        assert!(before > end, "{before} {end}");
+        let tile = {
+            use egui_kittest::kittest::Queryable;
+            h.query_all_by_label(t("Convert"))
+                .next()
+                .unwrap()
+                .rect()
+                .center()
+        };
+        h.hover_at(tile);
+        h.run_steps(1);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2000.0),
+            source: egui::MouseWheelSource::Wheel,
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(20);
+        assert!(bottom(&h, last) <= end, "{} {end}", bottom(&h, last));
+        h.state_mut().launch.template = Some(1);
+        h.state_mut().launch.open = false;
+        h.run_steps(2);
+        h.state_mut().launch.open = true;
+        h.run_steps(2);
+        assert_eq!(h.state().launch.template, None);
+    }
 
     /// ADD-03 §2.3: a template's file keeps its table and layout names,
     /// has the fields on its layout, no records, and `Admin` with no
