@@ -1554,6 +1554,51 @@ fn modify_table_view_adds_and_removes_fields() {
     assert_eq!(list(&h), ["-Name", "Amount"]);
 }
 
+/// New Layout/Report's *Table* makes a layout with nothing on its form, in
+/// Table view only. *Modify Table View* and *Add Fields* open on it at once,
+/// and the fields picked are its columns, in the file too.
+#[test]
+fn a_new_table_layout_asks_for_its_columns() {
+    let (bytes, _, l) = on_a_form(|i| vec![i.name, i.amount]);
+    let mut h = opened_on(bytes, l);
+    let a = h.state_mut();
+    a.enter_layout();
+    let ds = a.designer.as_mut().unwrap();
+    ds.open_new_layout(a.doc.as_ref().unwrap());
+    h.run_steps(3);
+    button(&mut h, "Computer");
+    press(&mut h, Role::RadioButton, "Table");
+    button(&mut h, "Finish");
+    press(&mut h, Role::Label, "Amount");
+    button(&mut h, "OK");
+    button(&mut h, "Add fields");
+    press(&mut h, Role::Label, "Name");
+    button(&mut h, "OK");
+    assert_eq!(list(&h), ["Amount+", "Name+"]);
+    button(&mut h, "OK");
+    let new = |h: &Harness<'_, App>| {
+        let a = h.state();
+        a.doc.as_ref().unwrap().layouts[a.layout].clone()
+    };
+    let id = new(&h).id;
+    assert!(id != l && h.state().mode() == Mode::Browse);
+    for h in [&h, &opened_on(saved(&h), id)] {
+        assert_eq!(columns(h), [("Amount", 120.0), ("Name", 120.0)]);
+        let greyed = |view| {
+            let view = h.get_by_role_and_label(Role::Button, view);
+            view.accesskit_node().is_disabled()
+        };
+        let views = ["Form View", "List View", "Table View"].map(greyed);
+        assert_eq!(views, [true, true, false]);
+        let new = new(h);
+        assert!(new.objects.is_empty());
+        assert_eq!(new.options, fmp12::layouts::setup::TABLE_ONLY);
+        // Its theme is the other layout's.
+        let all = &h.state().doc.as_ref().unwrap().layouts;
+        assert_eq!(new.theme, all.iter().find(|x| x.id == l).unwrap().theme);
+    }
+}
+
 /// Where the file cannot keep them, the columns are as the user puts them
 /// until it closes, and nothing in the file changes: a table of a form
 /// BaseCraft does not know, a read-only file, an account that may not

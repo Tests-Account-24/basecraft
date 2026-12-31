@@ -197,6 +197,11 @@ pub enum LayoutOp {
         name: String,
         to: u32,
     },
+    /// A layout in Table view only, nothing on its form.
+    Table {
+        name: String,
+        to: u32,
+    },
     /// LAY-11: a label or envelope layout (`fmstore::labels`).
     Wizard {
         name: String,
@@ -6439,12 +6444,15 @@ impl Designer {
                 name,
                 to,
                 kind,
+                device,
+                ty,
                 report,
-                ..
             } => {
                 let name = name.trim().to_string();
+                let table = (device, ty) == (Some(0), Some(2));
                 self.pending = Some(Then::Op(match (kind, report) {
                     (_, Some(a)) => LayoutOp::Report { name, def: a.def() },
+                    (NewKind::Standard, None) if table => LayoutOp::Table { name, to },
                     (NewKind::Standard, None) => LayoutOp::New { name, to },
                     (kind, None) => LayoutOp::Wizard { name, to, kind },
                 }));
@@ -7566,13 +7574,21 @@ pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize
             .unwrap_or_default()
     };
     let target = match op {
-        LayoutOp::New { name: n, to } => {
+        LayoutOp::New { name: n, to } | LayoutOp::Table { name: n, to } => {
             let n = name(n, d);
             let id =
                 d.db.edit_schema(&mut d.file, |ed| ed.new_layout(*to, &n))
                     .map_err(|x| e(&x))?;
-            // LAY-04: a new layout gets BaseCraft's own theme.
-            themes::theme_new_layout(d, id)?;
+            if matches!(op, LayoutOp::Table { .. }) {
+                // It keeps the theme `new_layout` gave it, that of a layout
+                // of the file: with BaseCraft's own, FileMaker Pro 26.0.1
+                // shows no text in a table's cells.
+                let new = d.db.layouts.iter_mut().filter(|l| l.id == id);
+                new.for_each(|l| l.options = fmp12::layouts::setup::TABLE_ONLY);
+            } else {
+                // LAY-04: a new layout gets BaseCraft's own theme.
+                themes::theme_new_layout(d, id)?;
+            }
             Some(id)
         }
         LayoutOp::Wizard { name: n, to, kind } => {
