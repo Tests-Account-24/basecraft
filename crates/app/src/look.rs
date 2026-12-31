@@ -9,6 +9,14 @@ use fmp12::layouts::CharStyle;
 use fmp12::theme::{INNER_BORDER, NORMAL, ObjectStyle, PropsExt, SELF, TEXT, Theme, Value, prop};
 use fmstore::pdf::Line;
 
+use crate::lines::Part;
+
+/// The styles that change the case of a text.
+pub const CASES: u16 = {
+    use fmp12::layouts::face::{LOWERCASE, SMALL_CAPS, UPPERCASE};
+    UPPERCASE | LOWERCASE | SMALL_CAPS
+};
+
 /// The height of a single line, per point of size.
 const LEADING: f64 = 1.2;
 
@@ -503,23 +511,12 @@ impl Look {
         st: engine::Styled,
     ) -> impl FnMut(&egui::Ui, &dyn egui::TextBuffer, f32) -> std::sync::Arc<egui::Galley> + use<>
     {
-        use fmp12::layouts::face::{LOWERCASE, SMALL_CAPS, UPPERCASE};
-        const CASES: u16 = UPPERCASE | LOWERCASE | SMALL_CAPS;
         let h = [egui::Align::Min, egui::Align::Center, egui::Align::Max][self.align as usize];
-        let lk = Look {
-            faces: self.faces & !CASES,
-            ..self.clone()
-        };
+        let lk = self.uncased();
         move |ui, buf, _| {
             let text = buf.as_str();
             let st = st.fit(text).unwrap_or_else(|| engine::Styled::plain(text));
-            let runs: Vec<(usize, CharStyle)> = fmp12::layouts::value_char_runs(&st)
-                .into_iter()
-                .map(|(p, mut c)| {
-                    c.face = c.face.map(|f| f & !CASES);
-                    (p, c)
-                })
-                .collect();
+            let runs = uncased_runs(&st);
             let pieces: Vec<(String, CharStyle)> = fmp12::layouts::styled_pieces(text, &runs)
                 .into_iter()
                 .map(|(p, c)| (p.to_string(), c))
@@ -529,6 +526,27 @@ impl Look {
             job.keep_trailing_whitespace = true;
             lk.placed(ui.fonts_mut(|f| f.layout_job(job)), &made).0
         }
+    }
+
+    /// This look with no case change.
+    fn uncased(&self) -> Look {
+        Look {
+            faces: self.faces & !CASES,
+            ..self.clone()
+        }
+    }
+
+    /// The paragraphs of a styled value where [`Self::paint_value`] draws
+    /// them, for an editor of several lines: with no case change, as in
+    /// [`Self::value_layouter`].
+    pub fn value_parts(&self, ctx: &egui::Context, r: Rect, st: &engine::Styled) -> Vec<Part> {
+        let runs = uncased_runs(st);
+        let aligns = fmp12::layouts::value_paragraph_aligns(st);
+        self.uncased()
+            .laid(ctx, r, &st.text, (&runs, &aligns), true, str::to_string)
+            .into_iter()
+            .map(|(part, _)| part)
+            .collect()
     }
 
     /// [`Self::paint_styled`] for `text` with character runs and
@@ -546,6 +564,26 @@ impl Look {
             let text = fmp12::layouts::filled(text, f);
             return self.paint_text_in(painter, r, clip, &text, wrap);
         }
+        let p = painter.with_clip_rect(clip);
+        for (part, bold) in self.laid(painter.ctx(), r, text, (runs, aligns), wrap, f) {
+            // Fonts without a bold face: bold pieces are drawn twice.
+            p.galley(part.pos + Vec2::new(0.6, 0.0), bold, self.color);
+            p.galley(part.pos, part.galley, self.color);
+        }
+    }
+
+    /// The paragraphs [`Self::paint_runs_in`] draws, each with a copy where
+    /// only its pieces in a font without a bold face are visible.
+    fn laid(
+        &self,
+        ctx: &egui::Context,
+        r: Rect,
+        text: &str,
+        (runs, aligns): (&[(usize, CharStyle)], &[u8]),
+        wrap: bool,
+        f: impl Fn(&str) -> String,
+    ) -> Vec<(Part, Arc<egui::Galley>)> {
+        let lay = |job| ctx.fonts_mut(|f| f.layout_job(job));
         let c = self.content_rect(r);
         // How much higher the last line is than its spacing makes it.
         let mut more = 0.0;
@@ -567,9 +605,9 @@ impl Look {
                         j.halign = h[align as usize];
                     }
                 }
-                let (bold, _) = self.placed(painter.layout_job(bold), &made);
+                let (bold, _) = self.placed(lay(bold), &made);
                 let galley;
-                (galley, more) = self.placed(painter.layout_job(job), &made);
+                (galley, more) = self.placed(lay(job), &made);
                 (galley, bold, align)
             })
             .collect();
@@ -581,16 +619,23 @@ impl Look {
             1 => c.center().y - height / 2.0,
             _ => c.bottom() - height,
         };
-        let p = painter.with_clip_rect(clip);
-        for (g, bold, align) in galleys {
-            let w = g.size().x;
+        let count = galleys.len();
+        let mut parts = Vec::with_capacity(count);
+        for (i, (galley, bold, align)) in galleys.into_iter().enumerate() {
+            let w = galley.size().x;
             let x = [c.left(), c.center().x - w / 2.0, c.right() - w][align as usize];
-            let pos = egui::pos2(x, y) - g.rect.min.to_vec2();
-            // Fonts without a bold face: bold pieces are drawn twice.
-            p.galley(pos + Vec2::new(0.6, 0.0), bold, self.color);
-            y += g.size().y;
-            p.galley(pos, g, self.color);
+            let pos = egui::pos2(x, y) - galley.rect.min.to_vec2();
+            y += galley.size().y;
+            let ends = i + 1 < count;
+            let part = Part {
+                galley,
+                pos,
+                align,
+                ends,
+            };
+            parts.push((part, bold));
         }
+        parts
     }
 
     /// `galley` with the lines FileMaker makes of it, where they are known:
@@ -713,6 +758,15 @@ impl Look {
         bold.wrap.max_width = f32::INFINITY;
         (job, bold, made)
     }
+}
+
+/// The runs of a styled value with no case change.
+fn uncased_runs(st: &engine::Styled) -> Vec<(usize, CharStyle)> {
+    let mut runs = fmp12::layouts::value_char_runs(st);
+    for (_, c) in &mut runs {
+        c.face = c.face.map(|f| f & !CASES);
+    }
+    runs
 }
 
 /// [`Look::radii`] for egui, reduced to what the box `r` holds.

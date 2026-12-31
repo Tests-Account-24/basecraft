@@ -12,7 +12,8 @@ use fmstore::layouts::{Bounds, Object, Portal};
 use fmstore::pdf::{self, Align, Dash, Geometry, Seg, Shape, TrueType};
 use fmstore::render::{DisplayItem, RenderStyle, VAlign, render_layout};
 
-use crate::look::Look;
+use crate::lines::Line;
+use crate::look::{CASES, Look};
 
 const OVAL: u64 = 7;
 const LINE: u64 = 4;
@@ -400,15 +401,26 @@ pub fn one_line_width(lk: &Look, text: &str) -> f64 {
 /// box of the first line LAY-08 draws for `text` (an empty text as one
 /// line), so that the editor's text sits where the painted text was.
 pub fn edit_rect(o: &LayoutObject, lk: &Look, r: Rect, text: &str) -> Rect {
+    edit_place(o, lk, r, text).0
+}
+
+/// [`edit_rect`], and whether LAY-08 breaks `text` into several lines.
+pub fn edit_place(o: &LayoutObject, lk: &Look, r: Rect, text: &str) -> (Rect, bool) {
     let tb = text_box(lk, o.kind, r);
     let shown = if text.is_empty() { "X" } else { text };
     let (items, fonts) = render(o, lk, r, Some(shown));
-    let Some(b) = items.iter().find_map(|it| match &it.shape {
+    let mut blocks = items.iter().filter_map(|it| match &it.shape {
         Shape::Block(b) => Some(b),
         _ => None,
-    }) else {
-        return tb;
+    });
+    let Some(b) = blocks.next() else {
+        return (tb, false);
     };
+    // A line below the box is left out.
+    let drawn: usize = b.runs.iter().map(|r| r.text.chars().count()).sum();
+    let several = blocks.next().is_some()
+        || text.contains(['\r', '\n'])
+        || drawn < text.chars().filter(|c| !c.is_control()).count();
     // The block's top is the line box's top + its half-leading.
     let size = f64::from(lk.font_size.max(4.0));
     let pitch = pdf::LEADING * size;
@@ -417,10 +429,66 @@ pub fn edit_rect(o: &LayoutObject, lk: &Look, r: Rect, text: &str) -> Rect {
         (f64::from(t.ascent) * k, f64::from(t.descent) * k)
     });
     let top = b.bounds.top - (pitch - (asc - desc)) / 2.0;
-    Rect::from_min_max(
+    let line = Rect::from_min_max(
         egui::pos2(tb.left(), top as f32),
         egui::pos2(tb.right(), (top + pitch) as f32),
-    )
+    );
+    (line, several)
+}
+
+/// The lines [`draw`] draws of `text`, and those below the box, in the case
+/// they were typed in, as an editor shows them. An empty text is one line.
+pub fn lines(o: &LayoutObject, lk: &Look, r: Rect, text: &str) -> Vec<Line> {
+    let mut lk = Look {
+        faces: lk.faces & !CASES,
+        ..lk.clone()
+    };
+    if text.is_empty() {
+        let mut one = lines_in(o, &lk, r, "X");
+        one.iter_mut().for_each(|l| l.at = 0..0);
+        return one;
+    }
+    let fit = lines_in(o, &lk, r, text);
+    if fit.last().is_none_or(|l| l.at.end == text.len()) {
+        return fit;
+    }
+    // Lines that do not all fit start at the top.
+    lk.valign = 0;
+    lines_in(o, &lk, r.with_max_y(r.bottom() + 1e6), text)
+}
+
+fn lines_in(o: &LayoutObject, lk: &Look, r: Rect, text: &str) -> Vec<Line> {
+    let (items, fonts) = render(o, lk, r, Some(text));
+    let mut rest = text.char_indices().peekable();
+    let mut lines = Vec::new();
+    for it in &items {
+        let Shape::Block(b) = &it.shape else { continue };
+        let start = rest.peek().map_or(text.len(), |c| c.0);
+        let mut drawn: usize = b.runs.iter().map(|r| r.text.chars().count()).sum();
+        while let Some(&(_, c)) = rest.peek() {
+            // (Other control characters are not drawn.)
+            if matches!(c, '\r' | '\n') || (drawn == 0 && !c.is_control()) {
+                break;
+            }
+            drawn -= usize::from(!c.is_control());
+            rest.next();
+        }
+        let end = rest.peek().map_or(text.len(), |c| c.0);
+        let room = rect(&b.bounds);
+        lines.push(Line {
+            at: start..end,
+            ends: rest.next_if(|c| matches!(c.1, '\r' | '\n')).is_some(),
+            baseline: room.top() + ascent(b, &fonts) as f32,
+            room,
+        });
+    }
+    lines
+}
+
+/// How far below the top of `b` its first baseline is.
+fn ascent(b: &pdf::TextBlock, fonts: &[Arc<Font>]) -> f64 {
+    let of = |run: &pdf::Run| fonts.get(run.font).map_or(0.8, |f| f.ascent) * run.size;
+    b.runs.iter().map(of).fold(0.0, f64::max)
 }
 
 /// Puts `ed` at exactly `at`: egui's theme otherwise makes a text edit at
@@ -908,8 +976,7 @@ fn block(p: &egui::Painter, b: &pdf::TextBlock, fonts: &[Arc<Font>]) {
         .first()
         .and_then(|row| row.row.glyphs.first().map(|g| row.pos.y + g.pos.y))
         .unwrap_or(0.0);
-    let ascent = |run: &pdf::Run| fonts.get(run.font).map_or(0.8, |f| f.ascent) * run.size;
-    let asc = b.runs.iter().map(ascent).fold(0.0, f64::max);
+    let asc = ascent(b, fonts);
     let x = match halign {
         egui::Align::Min => r.left() - across.min.x,
         egui::Align::Center => r.center().x - across.center().x,

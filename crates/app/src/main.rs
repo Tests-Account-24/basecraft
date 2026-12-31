@@ -76,6 +76,9 @@ mod lay12_tests;
 mod layout_setup;
 mod layout_toolbar;
 mod leaving;
+mod lines;
+#[cfg(test)]
+mod lines_tests;
 mod look;
 #[cfg(test)]
 mod m4_tests;
@@ -7011,7 +7014,6 @@ fn draw_field(
                                     .clone()
                                     .filter(|_| !concealed)
                                     .map(|st| lk.value_layouter(st));
-                                let at = display::edit_rect(o, lk, r, s);
                                 // LOC-03: questionable words underlined while typing.
                                 let h = [egui::Align::Min, egui::Align::Center, egui::Align::Max];
                                 let mut spell = spelling_ui::layouter(
@@ -7038,6 +7040,31 @@ fn draw_field(
                                     changed = true;
                                     events.push((o.id, event::OBJECT_MODIFY));
                                 }
+                                // LAY-08 §2.3: the lines of an edit box stay
+                                // where they are drawn while it is edited.
+                                let (line, breaks) = display::edit_place(o, lk, r, s);
+                                let one_line =
+                                    concealed || c.cell || o.display != 0 || c.mode != Mode::Browse;
+                                let several = !one_line
+                                    && match styled.as_ref().and_then(|st| st.fit(s)) {
+                                        Some(st) => lines::several(ui.ctx(), lk, r, &st),
+                                        None => breaks,
+                                    };
+                                let at = if several {
+                                    lines::room(ui, (o, lk, r))
+                                } else {
+                                    line
+                                };
+                                let spells = focused
+                                    && !concealed
+                                    && spelling_ui::underline_on()
+                                    && o.field_flags & ff::FO_NO_SPELL == 0;
+                                let scrolled = lines::scrolled(ui, edit_id, focused);
+                                let mut lines_lay = several.then(|| {
+                                    let st = styled.clone();
+                                    let on = (focused, spells);
+                                    lines::layouter((o, lk, r), at, st, on, scrolled)
+                                });
                                 // LAY-02 v1.13 §2.11: *Sélectionnable
                                 // uniquement* edits a copy (read only).
                                 let shown = s.clone();
@@ -7053,14 +7080,13 @@ fn draw_field(
                                     .id(edit_id)
                                     .password(concealed)
                                     .lock_focus(o.field_flags & ff::FO_NEXT_TAB == 0);
-                                if !focused {
+                                if let Some(lay) = lines_lay.as_mut() {
+                                    ed = ed.align(egui::Align2::LEFT_TOP).layouter(lay);
+                                } else if !focused {
                                     ed = ed.text_color(Color32::TRANSPARENT);
                                 } else if let Some(lay) = runs_lay.as_mut() {
                                     ed = ed.layouter(lay);
-                                } else if !concealed
-                                    && spelling_ui::underline_on()
-                                    && o.field_flags & ff::FO_NO_SPELL == 0
-                                {
+                                } else if spells {
                                     ed = ed.layouter(&mut spell);
                                 }
                                 let before = menus::context::before_editor(ui, edit_id);
@@ -7080,7 +7106,9 @@ fn draw_field(
                                 let click = edit_id.with("click_at");
                                 if let Some(p) = ui.data_mut(|d| d.remove_temp::<Pos2>(click)) {
                                     let n = s.chars().count();
-                                    let i = if p.y <= at.bottom() {
+                                    let i = if let Some(lay) = lines_lay.as_mut() {
+                                        lay(ui, &*s, 0.0).cursor_from_pos(p - at.min).index.0
+                                    } else if p.y <= at.bottom() {
                                         let g = ui.painter().layout_no_wrap(
                                             s.clone(),
                                             lk.font(),
@@ -7096,6 +7124,10 @@ fn draw_field(
                                         n
                                     };
                                     set_cursor(ui.ctx(), edit_id, i);
+                                }
+                                if let Some(lay) = lines_lay.as_mut().filter(|_| focused) {
+                                    let g = lay(ui, &*s, 0.0);
+                                    lines::follow(ui, edit_id, at, scrolled, &g);
                                 }
                                 resp
                             }
