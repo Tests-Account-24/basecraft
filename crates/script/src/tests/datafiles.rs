@@ -26,6 +26,9 @@ impl Host for FileHost {
     fn window(&mut self) -> &mut Window {
         &mut self.h.win
     }
+    fn error_alerts(&mut self, s: &Step, code: u32, text: Option<&str>) -> Vec<Dialog> {
+        self.h.error_alerts(s, code, text)
+    }
     fn save_external(&mut self) -> Result<(), (u32, String)> {
         self.h.save_external()
     }
@@ -855,6 +858,8 @@ fn import_stored_folder() {
         .kv
         .insert((vec![], 134), b"BTCH\x00\x01\x01\x01\x00".to_vec());
     assert_eq!(run(&mut e, &mut h, imp.clone()), 700);
+    // Its alert names them (IO-06 D06).
+    assert_eq!(h.h.alerts, [fmstore::folderimport::skipped_alert(1, "imp")]);
     let names = h.h.names();
     assert_eq!(names.len(), 2);
     for (n, end) in names.iter().zip(["/imp/a.png", "/imp/b.jpg"]) {

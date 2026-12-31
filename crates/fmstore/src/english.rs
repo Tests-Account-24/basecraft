@@ -321,6 +321,10 @@ const TEXTS: &[(&str, &str)] = &[
         "{} fichier(s) de “{}” n'ont pu être importés car ils ne sont pas du type spécifié.",
         "{} file(s) of “{}” could not be imported because they are not of the specified type.",
     ),
+    (
+        "Erreur de script personnalisée : [{}] {}",
+        "Custom script error: [{}] {}",
+    ),
     ("Texte", "Text"),
     ("Nom du fichier", "File name"),
     ("Chemin d'accès au fichier", "File path"),

@@ -99,11 +99,11 @@ fn the_first_close_box_closes_one_window() {
         let all = sent(h, ViewportId::ROOT);
         all.contains(&ViewportCommand::Close) || !all.contains(&ViewportCommand::CancelClose)
     };
-    let mut app = shop_app();
-    let first = app.win.id;
-    app.new_window();
-    app.others.push(shop_app());
-    let mut h = harness_for(app);
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    let first = h.state().win.id;
+    h.state_mut().new_window();
+    h.state_mut().others.push(shop_app());
     h.run_steps(3);
     close_box(&mut h);
     assert!(!quits(&mut h));
@@ -902,10 +902,6 @@ fn windows_at_random() {
             // Its page is marked once, as it opens.
             let front = h.state().win.id;
             marks.retain(|id, _| was.contains(id) && ids.contains(id));
-            // A script's window change does not bring the front panels back.
-            if what == 8 {
-                marks.remove(&front);
-            }
             marks.entry(front).or_insert_with(|| {
                 mark += 1;
                 h.state_mut().tabs.insert(9999, mark);
@@ -1081,4 +1077,91 @@ fn a_close_trigger_is_not_saved_yet() {
     assert!(app.saved());
     app.doc.as_mut().unwrap().triggers.file = vec![trigger(event::LAST_WINDOW_CLOSE, 92)];
     assert!(!app.saved());
+}
+
+/// Select Window, Close Window and Go to Layout in a script: each window has
+/// its own front panels and sort directions back.
+#[test]
+fn a_script_brings_back_a_windows_panels_and_sorts() {
+    let mut app = shop_app();
+    app.new_window();
+    let name = app.front_name();
+    let first = app.engine.as_ref().unwrap().windows[0].name.clone();
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let field = {
+        let db = &h.state().doc.as_ref().unwrap().db;
+        let t = db.tables.iter().find(|t| t.name == "Invoices").unwrap();
+        t.field_by_name("Size").unwrap().id
+    };
+    let mark = |h: &mut H, panel: u64, order: engine::Order| {
+        let a = h.state_mut();
+        let o = a.occ().unwrap();
+        a.tabs.insert(9999, panel);
+        a.sorted.insert(o, true);
+        a.last_sort.insert(o, vec![(field, order)]);
+    };
+    let marked = |h: &H| {
+        let a = h.state();
+        let sort = a
+            .last_sort
+            .get(&a.occ().unwrap())
+            .cloned()
+            .unwrap_or_default();
+        (a.tabs.get(&9999).copied(), sort.first().map(|k| k.1))
+    };
+    let select = |h: &H, n: &str| {
+        let mut s = Step::new(fmstore::scripts::SELECT_WINDOW);
+        let c = calc(h.state(), &format!("\"{n}\"")).0;
+        s.raw_params.kv.insert((vec![128, 5], 5), c);
+        s.arg = 1;
+        s
+    };
+    let (up, down) = (engine::Order::Ascending, engine::Order::Descending);
+    mark(&mut h, 2, down);
+    let steps = vec![select(&h, &first)];
+    run(&mut h, steps);
+    assert_eq!(h.state().front_name(), first);
+    assert_eq!(marked(&h).0, None, "not the panel of the window left");
+    mark(&mut h, 1, up);
+    let steps = vec![select(&h, &name)];
+    run(&mut h, steps);
+    assert_eq!(marked(&h), (Some(2), Some(down)));
+    run(&mut h, vec![Step::new(id::CLOSE_WINDOW)]);
+    assert_eq!(h.state().front_name(), first);
+    assert_eq!(marked(&h), (Some(1), Some(up)));
+}
+
+/// Exit Application on a button, with no script, quits: the file is not
+/// closed first.
+#[test]
+fn exit_application_on_a_button() {
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    let step = Step::new(fmstore::scripts::EXIT_APPLICATION);
+    h.state_mut().start_run(move |e, x| e.start_step(x, &step));
+    let asked = sent(&mut h, ViewportId::ROOT);
+    assert!(asked.contains(&ViewportCommand::Close));
+    assert!(h.state().doc.is_some());
+}
+
+/// REC-07 §2.9 (X35): Revert Transaction with a code of its own shows its
+/// message, and the script goes on after OK.
+#[test]
+fn a_custom_revert_error_shows_its_message() {
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    let mut revert = Step::new(207);
+    revert.options = 0x300;
+    for (i, src) in [(0u32, "1"), (1, "5002"), (2, "\"boom5002\"")] {
+        let c = calc(h.state(), src).0;
+        (revert.raw_params.kv).insert((vec![128 + i, 5], 5), c);
+    }
+    let after = set(h.state(), "$$after", "Get ( LastError )");
+    run(&mut h, vec![Step::new(205), revert, Step::new(206), after]);
+    h.get_by_label_contains("[5002] boom5002");
+    assert_eq!(global(&h, "$$after"), "");
+    h.get_all_by_label("OK").last().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(global(&h, "$$after"), "5002");
 }

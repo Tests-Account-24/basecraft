@@ -486,8 +486,10 @@ impl Engine {
         let o = fmstore::textio::folder_options(&k86)?;
         let spec = import_spec(&s.raw_params)?;
         let mut src = Err(crate::files::FILE_MISSING);
+        let mut folder = String::new();
         for p in self.paths(frame, s) {
             src = host.folder_source(&p, o);
+            folder = p;
             if src != Err(crate::files::FILE_MISSING) {
                 break;
             }
@@ -504,7 +506,12 @@ impl Engine {
             let flow = self.import_rows(host, Some(&spec), src.rows, tab, true, files)?;
             match src.skipped {
                 0 => Ok(flow),
-                _ => Err(u32::from(fmstore::folderimport::SKIPPED)),
+                n => {
+                    let name = folder.trim_end_matches(['/', '\\']);
+                    let name = name.rsplit(['/', '\\', ':']).next().unwrap_or_default();
+                    self.step_alert = Some(fmstore::folderimport::skipped_alert(n, name));
+                    Err(u32::from(fmstore::folderimport::SKIPPED))
+                }
             }
         }))
     }

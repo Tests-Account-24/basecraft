@@ -540,6 +540,10 @@ impl App {
             .find(|w| w.id == id)
     }
 
+    fn behind(&self, id: u32) -> Option<&script::Window> {
+        self.engine.as_ref()?.windows.iter().find(|w| w.id == id)
+    }
+
     /// Window `id`'s place among the background ones.
     fn bg_at(&self, id: u32) -> Option<usize> {
         self.engine
@@ -598,12 +602,31 @@ impl App {
     }
 
     /// The front window's requests, front panels and sorts stay with it when
-    /// a script's New Window (a copy of it) takes its place.
+    /// a script brings another to the front.
     pub(crate) fn leave_front(&mut self) {
-        if self.bg_at(self.win.id).is_some() {
-            let x = self.copied_extras();
-            self.wins.extras.insert(self.win.id, x);
+        let Some(now) = self.behind(self.win.id).map(|w| w.layout) else {
+            return;
+        };
+        let mut x = self.copied_extras();
+        // The script changed its layout before: the panels are not of this one.
+        let layouts = self.doc.as_ref().map(|d| &d.layouts);
+        if layouts.and_then(|l| l.get(self.layout)).map(|l| l.id) != Some(now) {
+            x.tabs.clear();
         }
+        self.wins.extras.insert(self.win.id, x);
+    }
+
+    /// A script brought window `id` to the front: its panels (when it still
+    /// shows the same layout) and its sorts come back, not those of the one
+    /// left. Its Layout mode is [`Self::settle_extras`]'s.
+    pub(crate) fn enter_front(&mut self, id: u32, same_layout: bool) {
+        let x = self.wins.extras.entry(id).or_default();
+        self.tabs = std::mem::take(&mut x.tabs);
+        if !same_layout {
+            self.tabs.clear();
+        }
+        self.last_sort = std::mem::take(&mut x.last_sort);
+        self.kept_sorts = std::mem::take(&mut x.kept_sorts);
     }
 
     /// What a copy of the front window starts with: not its Layout mode.
@@ -1101,7 +1124,8 @@ impl App {
                         i.viewport().focused == Some(true),
                     )
                 });
-                if close && !blocked {
+                // (In the page, the request is the page's own.)
+                if close && !blocked && !embedded {
                     self.wins.close = Some(id);
                 }
                 let focused = self.wins.gained(id, focused);
@@ -1557,7 +1581,7 @@ impl App {
                 .with_inner_size([1000.0, 760.0])
                 .with_app_id("basecraft");
             ctx.show_viewport_immediate(vp, b, |ui, _| {
-                if ui.input(|i| i.viewport().close_requested()) {
+                if ui.input(|i| i.viewport().close_requested()) && !ui.ctx().embed_viewports() {
                     a.close_all();
                 }
                 a.file_frame(ui);

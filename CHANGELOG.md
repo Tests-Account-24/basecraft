@@ -70,6 +70,24 @@ All notable changes to BaseCraft are listed here. The format follows
   [@rhaksw](https://github.com/rhaksw) (#74).
 - In Layout mode, the shortcuts of the View, Layouts and Arrange menus work. Thank you to
   [@rhaksw](https://github.com/rhaksw) (#73).
+- Renaming a field renames its labels on every layout, and deleting one removes its boxes and labels. Thank
+  you to [@rhaksw](https://github.com/rhaksw) (#83).
+- Table View takes its columns from the layout's body, from top to bottom. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#84).
+- Scripts read calculated numbers correctly in files with a decimal comma.
+- Set Field, Replace Field Contents and Insert Calculated Result keep the formatting of the result.
+- Next Field and Previous Field follow the tab order, and Enter Find Mode goes to the first field.
+- Go to Related Record goes to the first record in the relationship's sort order.
+- Scripts with unbalanced If, Loop or Transaction blocks are refused when saved, and the wrong step is shown.
+- Show Custom Dialog gives the right button number when a button has no label.
+- GetLayoutObjectAttribute gives the content as displayed, nested objects and the hidden state.
+- PDF steps work with containers of related tables.
+- Data sources whose file name contains a dot are found.
+- Select Window respects "Current file only".
+- Exit Application quits the application instead of closing the file.
+- A window brought forward by a script keeps its tab panels and sort order.
+- Import from a folder says how many files were skipped, and a custom transaction error shows its message.
+- The Data API step sends numbers between -1 and 1 correctly.
 - In Table View, the "Modify..." window shows, hides, moves and adds columns. Thank you to
   [@rhaksw](https://github.com/rhaksw) (#76).
 - **Close File, Close Window on the last window and Exit Application no longer lose unsaved changes.** Close
@@ -84,7 +102,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - Open File and Close File on a data source work from any open file.
 - The window size and position functions follow the real window. Move/Resize Window, New Window and Adjust
   Window place it by its outer size.
-- OnRecordRevert runs after Revert Record and can no longer refuse it (not yet for the script step).
+- OnRecordRevert runs after Revert Record and can no longer refuse it.
 - Going back to Browse mode runs OnModeEnter, then OnRecordLoad.
 - Failed finds, an import folder with no matching file and the PDF steps show their alert when error capture
   is off. Cancel stops the script without a second message.

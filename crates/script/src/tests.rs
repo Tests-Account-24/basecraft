@@ -255,6 +255,8 @@ struct TestHost {
     answers: VecDeque<DialogAnswer>,
     dialogs: Vec<Dialog>,
     errors: Vec<u32>,
+    /// The alerts the steps word themselves.
+    alerts: Vec<String>,
     /// What writing another file gives, and the names it was written with.
     saves: Result<(), u32>,
     saved: Vec<Vec<String>>,
@@ -272,6 +274,7 @@ impl TestHost {
             answers: VecDeque::new(),
             dialogs: Vec::new(),
             errors: Vec::new(),
+            alerts: Vec::new(),
             saves: Ok(()),
             saved: Vec::new(),
             elsewhere: None,
@@ -306,6 +309,10 @@ impl Host for TestHost {
         self.errors.push(code);
         true
     }
+    fn error_alerts(&mut self, _: &Step, _: u32, text: Option<&str>) -> Vec<Dialog> {
+        self.alerts.extend(text.map(String::from));
+        Vec::new()
+    }
     fn open_elsewhere(&mut self, _: u32, id: u32) -> bool {
         self.elsewhere == Some(id)
     }
@@ -317,6 +324,15 @@ impl Host for TestHost {
             saved.push(db.tables[0].records.iter().map(name).collect());
             Ok(())
         })
+    }
+}
+
+/// What the script editor says on save ([`invalid_step`]): « Action de script
+/// incorrecte. » and the script is not saved.
+fn check_transaction_blocks(steps: &[Step]) -> Result<(), &'static str> {
+    match invalid_step(steps) {
+        Some(_) => Err(fmstore::transactions::INVALID_STEP),
+        None => Ok(()),
     }
 }
 
@@ -1405,6 +1421,7 @@ fn lookup_host() -> (TestHost, [u32; 5]) {
         answers: VecDeque::new(),
         dialogs: Vec::new(),
         errors: Vec::new(),
+        alerts: Vec::new(),
         saves: Ok(()),
         saved: vec![],
         elsewhere: None,
@@ -1694,6 +1711,7 @@ mod net;
 mod portals;
 mod privileges;
 mod rec07;
+mod spec_gaps;
 mod steps;
 mod triggers;
 mod u02;
@@ -1745,6 +1763,7 @@ fn insert_text_where() {
 fn editing_with_no_or_another_field() {
     use crate::steps::{bit, sid};
     let mut h = TestHost::new(PEOPLE);
+    steps::with_fields(&mut h);
     let mut e = Engine::new(vec![]);
     let mut none = raw_step(sid::COPY, T, NAME, &[], 0);
     none.raw[6..20].fill(0);
@@ -1864,6 +1883,7 @@ fn go_to_portal_row_master_detail() {
         answers: VecDeque::new(),
         dialogs: Vec::new(),
         errors: Vec::new(),
+        alerts: Vec::new(),
         saves: Ok(()),
         saved: vec![],
         elsewhere: None,
@@ -1976,6 +1996,7 @@ fn v14_layout_cases() {
         answers: VecDeque::new(),
         dialogs: Vec::new(),
         errors: Vec::new(),
+        alerts: Vec::new(),
         saves: Ok(()),
         saved: vec![],
         elsewhere: None,
@@ -2482,6 +2503,7 @@ fn staff_host() -> (TestHost, u32, u32, [u32; 3], [u32; 2]) {
         answers: VecDeque::new(),
         dialogs: Vec::new(),
         errors: Vec::new(),
+        alerts: Vec::new(),
         saves: Ok(()),
         saved: Vec::new(),
         elsewhere: None,

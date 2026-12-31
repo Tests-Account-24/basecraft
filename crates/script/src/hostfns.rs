@@ -5,7 +5,8 @@
 use crate::Window;
 use calc::Value;
 use engine::Database;
-use fmp12::layouts::{Layout, LayoutObject};
+use fmp12::layouts::{Layout, LayoutObject, kind};
+use fmstore::runtime::callstack::Vars;
 
 /// What the functions see: the window, its record and the persistent data
 /// of Configure Persistent Data (name, instance id, value; oldest first).
@@ -19,7 +20,8 @@ pub(crate) struct Seen<'a> {
 }
 
 impl Seen<'_> {
-    pub fn call(&self, name: &str, a: &[Value]) -> Option<Value> {
+    /// `globals`: the `$$` variables, for the merge variables of a text.
+    pub fn call(&self, name: &str, a: &[Value], globals: &Vars<Value>) -> Option<Value> {
         let text = |i: usize| a.get(i).map(Value::to_text).unwrap_or_default();
         match name {
             // No entry with that name and instance id: "?".
@@ -43,7 +45,7 @@ impl Seen<'_> {
                         .and_then(Value::to_num)
                         .map_or(0, |n| n.to_f64().max(0.0) as usize)
                 };
-                Some(self.attribute(&text(0), &text(1), n(2), n(3)))
+                Some(self.attribute(&text(0), &text(1), n(2), n(3), globals))
             }
             _ => None,
         }
@@ -62,7 +64,14 @@ impl Seen<'_> {
     // are empty, a web viewer's content is empty until its page has
     // loaded in the desktop app (`web_pages`); the front tab panel is the stored
     // one (the window's tab choice is not tracked).
-    fn attribute(&self, name: &str, attr: &str, rep: usize, row: usize) -> Value {
+    fn attribute(
+        &self,
+        name: &str,
+        attr: &str,
+        rep: usize,
+        row: usize,
+        globals: &Vars<Value>,
+    ) -> Value {
         let Some(l) = self.layout() else {
             return Value::empty();
         };
@@ -110,7 +119,7 @@ impl Seen<'_> {
         let bool = |b: bool| Value::int(b as i64);
         let deg = fmstore::themes::style_rotation(&o.style_raw) / 10;
         Value::Text(match attr.to_ascii_lowercase().as_str() {
-            "objecttype" => kind(o).into(),
+            "objecttype" => kind_name(o).into(),
             "bounds" => format!(
                 "{} {} {} {} {deg}",
                 pt(left),
@@ -129,20 +138,18 @@ impl Seen<'_> {
             "endpoint" => format!("{} {}", pt(right), pt(bottom)),
             "hasfocus" => return bool(self.focus(o)),
             "containsfocus" => return bool(self.descendants(l, o).any(|x| self.focus(x))),
-            "isfrontpanel" => return bool(front(l, o)),
+            "isfrontpanel" | "isfronttabpanel" => return bool(front(l, o)),
             "isactive" if matches!(o.kind, 12 | 17) => return bool(front(l, o)),
             "isactive" => return bool(self.focus(o)),
             "isobjecthidden" => return bool(self.hidden(l, o)),
             "source" => self.source(l, o),
-            "content" => return self.content(l, o, rep, row),
+            "content" => return self.content(l, o, rep, row, globals),
             "enclosingobject" => enclosing(l, o).map(|e| e.name.clone()).unwrap_or_default(),
-            "containedobjects" => l
-                .objects
-                .iter()
-                .filter(|x| !x.name.is_empty() && enclosing(l, x).is_some_and(|e| e.id == o.id))
-                .map(|x| x.name.as_str())
-                .collect::<Vec<_>>()
-                .join("\r"),
+            "containedobjects" => {
+                let mut out = Vec::new();
+                contained(l, o, 0, &mut out);
+                out.join("\r")
+            }
             _ => String::new(),
         })
     }
@@ -187,10 +194,22 @@ impl Seen<'_> {
         if l.width > 0.0 && l.absolute(o).left >= l.width && o.kind != 15 {
             return true;
         }
-        o.hide.as_ref().is_some_and(|h| {
-            self.db
-                .eval_tokens(h, self.table, self.to, self.record)
-                .truth()
+        let c = print::objects::Context {
+            table: self.table,
+            to: self.to,
+            record: self.record,
+            found: self.found(),
+        };
+        print::objects::hidden(self.db, o, c)
+    }
+
+    /// The window's found set; none in the window as last drawn, which
+    /// comes without it.
+    fn found(&self) -> Option<engine::FoundSet<'_>> {
+        (!self.window.found.is_empty()).then(|| engine::FoundSet {
+            table: self.table,
+            records: &self.window.found,
+            sort: &self.window.sort,
         })
     }
 
@@ -234,7 +253,23 @@ impl Seen<'_> {
 
     /// A field's value (repetition, portal row); a text object's or a
     /// button's text with its merge fields filled in.
-    fn content(&self, l: &Layout, o: &LayoutObject, rep: usize, row: usize) -> Value {
+    fn content(
+        &self,
+        l: &Layout,
+        o: &LayoutObject,
+        rep: usize,
+        row: usize,
+        globals: &Vars<Value>,
+    ) -> Value {
+        // LAY-03 §2.1: the text shown, in the object's data format.
+        let shown = |v: Value, stored: Option<&str>| {
+            let f = o.format.as_ref();
+            let t = f.and_then(|f| {
+                let dt = self.db.shown_type(o.field);
+                engine::format::apply_stored(f, v.plain_ref(), dt, stored, &self.db.locale)
+            });
+            Value::Text(t.map_or_else(|| v.to_text(), |t| t.0))
+        };
         if let Some((to, f, _)) = o.field {
             // In a portal: seen from the row's record.
             let up = |x: &&LayoutObject| l.objects.iter().find(|p| Some(p.id) == x.parent);
@@ -245,23 +280,25 @@ impl Seen<'_> {
             if let (Some(p), Some(outer)) = (portal, self.record) {
                 let (to, pto) = ((to & 0xFFF) as u32, p.to);
                 // As the portal lists them: its filter, its sort.
-                let shown = p.rows.get(row.max(1) - 1);
-                let at = shown.map(|&r| (pto, r));
+                let of = p.rows.get(row.max(1) - 1);
+                let at = of.map(|&r| (pto, r));
                 if let Some(v) = at.and_then(|at| self.total(outer, Some(at), to, f as u32)) {
-                    return Value::Text(v.to_text());
+                    return shown(v, None);
                 }
-                let at =
-                    shown.and_then(|&r| self.db.row_field_record((self.to, outer), (pto, r), to));
+                let at = of.and_then(|&r| self.db.row_field_record((self.to, outer), (pto, r), to));
                 let v = self.db.table_of(to).zip(at).map(|(t, r)| {
                     let rep = rep.max(1) as u32;
                     let v = self.db.shown_value(t.id, r, f as u32, rep, None);
-                    Value::Text(v.map_or(String::new(), |v| v.to_text()))
+                    // Not seen, its stored text neither.
+                    v.map_or(Value::Text(String::new()), |v| {
+                        shown(v, self.db.stored_rep(t.id, r, f as u32, rep))
+                    })
                 });
                 return v.unwrap_or_else(Value::empty);
             }
             return self
                 .value(to, f, rep.max(1), row)
-                .map_or_else(Value::empty, |v| Value::Text(v.to_text()));
+                .map_or_else(Value::empty, |(v, stored)| shown(v, stored));
         }
         if let Some(label) = &o.label {
             return Value::Text(self.eval(label).to_text());
@@ -281,26 +318,28 @@ impl Seen<'_> {
             if src.is_some_and(|x| !x.live_text()) {
                 return Value::Text(t);
             }
-            return Value::Text(self.merged(&t, l));
+            return Value::Text(self.merged(&t, l, src.unwrap_or(o), globals));
         }
         Value::empty()
     }
 
     /// Field `f` of occurrence `to` for the window's record: the record's
-    /// own, or related record `row` (1 when 0).
-    fn value(&self, to: u64, f: u64, rep: usize, row: usize) -> Option<Value> {
+    /// own, or related record `row` (1 when 0); with the text stored for it.
+    fn value(&self, to: u64, f: u64, rep: usize, row: usize) -> Option<(Value, Option<&str>)> {
         let (to, f) = ((to & 0xFFF) as u32, f as u32);
         let r = self.record?;
         let t = self.db.table_of(to)?;
         if let Some(v) = self.total(r, None, to, f) {
-            return Some(v);
+            return Some((v, None));
         }
         let at = if to == self.to || t.id == self.table && to == 0 {
             r
         } else {
             *self.db.related(self.to, r, to).get(row.max(1) - 1)?
         };
-        self.db.shown_value(t.id, at, f, rep as u32, None)
+        let rep = rep as u32;
+        let v = self.db.shown_value(t.id, at, f, rep, None)?;
+        Some((v, self.db.stored_rep(t.id, at, f, rep)))
     }
 
     /// What summary field `f` of occurrence `to` shows on the layout's
@@ -314,31 +353,40 @@ impl Seen<'_> {
         (self.db).summary_shown((self.to, record), row, (to, f), found)
     }
 
-    fn merged(&self, text: &str, l: &Layout) -> String {
+    /// Text object `o`'s text as Browse mode shows it (LAY-09 §2.2): layout
+    /// calculations and symbols (the page number is `?` outside Preview),
+    /// merge variables, then merge fields, by name only where they are drawn.
+    fn merged(&self, text: &str, l: &Layout, o: &LayoutObject, globals: &Vars<Value>) -> String {
         let layout_to = (l.table_occurrence & 0xFFF) as u32;
-        let mut out = String::new();
-        let mut rest = text;
-        while let Some(a) = rest.find("<<") {
-            let Some(b) = rest[a..].find(">>") else { break };
-            out.push_str(&rest[..a]);
-            let inner = &rest[a + 2..a + b];
-            match self.db.merge_field(inner, layout_to) {
-                Some((to, f)) => {
-                    let v = self.value(to as u64, f as u64, 1, 1);
-                    let text = |v| engine::stored_text(&v, &self.db.locale);
-                    out.push_str(&v.map(text).unwrap_or_default());
-                }
-                None => out.push_str(&rest[a..a + b + 2]),
+        let page = match self.window.mode {
+            crate::Mode::Preview => (self.window.page + 1).to_string(),
+            _ => "?".into(),
+        };
+        let text = text.replace("{{1015}}", &page);
+        let rank = std::cell::Cell::new(0);
+        let (to, r) = (self.to, self.record);
+        let text = print::placeholders(self.db, o, (&text, &rank), to, r, self.found());
+        fmstore::merge::scan(&text, |open, inner| {
+            if open != '<' {
+                return None;
             }
-            rest = &rest[a + b + 2..];
-        }
-        out.push_str(rest);
-        out
+            if inner.starts_with("$$") {
+                let v = fmstore::runtime::callstack::variable(globals, None, inner, 1);
+                return Some(v.map(Value::to_text).unwrap_or_default());
+            }
+            if !o.merges_names() {
+                fmp12::layouts::merge_ref(inner)?;
+            }
+            let (to, f) = self.db.merge_field(inner, layout_to)?;
+            let v = self.value(to as u64, f as u64, 1, 1);
+            let text = |v: (Value, _)| engine::stored_text(&v.0, &self.db.locale);
+            Some(v.map(text).unwrap_or_default())
+        })
     }
 }
 
 /// The object type, as FileMaker names it in English.
-fn kind(o: &LayoutObject) -> &'static str {
+fn kind_name(o: &LayoutObject) -> &'static str {
     match o.kind {
         1 => "field",
         2 => "text",
@@ -369,17 +417,64 @@ fn front(l: &Layout, o: &LayoutObject) -> bool {
     matches!(o.kind, 12 | 17) && parent.is_some_and(|p| p.active_child == Some(o.id))
 }
 
+/// What holds `o`: its parent, or a popover's button (LAY-02 §2.9).
+fn holder<'l>(l: &'l Layout, o: &LayoutObject) -> Option<&'l LayoutObject> {
+    let button = (o.kind == kind::POPOVER)
+        .then(|| l.objects.iter().find(|x| x.popover == Some(o.id)))
+        .flatten();
+    button.or_else(|| {
+        l.objects
+            .iter()
+            .find(|x| Some(x.id) == o.parent && x.id != o.id)
+    })
+}
+
+/// Deeper than any layout, against a damaged file's loop.
+const DEPTH: usize = 32;
+
 /// The nearest named object around `o`.
 fn enclosing<'l>(l: &'l Layout, o: &LayoutObject) -> Option<&'l LayoutObject> {
-    let mut p = o.parent;
-    while let Some(pid) = p {
-        let x = l.objects.iter().find(|x| x.id == pid)?;
-        if !x.name.is_empty() {
-            return Some(x);
-        }
-        p = x.parent;
+    std::iter::successors(holder(l, o), |x| holder(l, x))
+        .take(DEPTH)
+        .find(|x| !x.name.is_empty())
+}
+
+/// LAY-02 §2.9: the named objects inside `o`, back to front, what a
+/// container holds between `<` and `>` after it, as in LayoutObjectNames;
+/// an unnamed object gives its own in its place.
+fn contained<'l>(l: &'l Layout, o: &LayoutObject, depth: usize, out: &mut Vec<&'l str>) {
+    if depth > DEPTH {
+        return;
     }
-    None
+    let inside = |x: &&LayoutObject| holder(l, x).is_some_and(|h| h.id == o.id);
+    for x in l.objects.iter().rev().filter(inside) {
+        let frame = !x.name.is_empty() && x.kind != kind::BUTTON && holds(x.kind);
+        if !x.name.is_empty() {
+            out.push(&x.name);
+        }
+        if frame {
+            out.push("<");
+        }
+        contained(l, x, depth + 1, out);
+        if frame {
+            out.push(">");
+        }
+    }
+}
+
+/// The kinds of object that hold others.
+fn holds(k: u64) -> bool {
+    matches!(
+        k,
+        8 | kind::PORTAL
+            | kind::TAB_CONTROL
+            | kind::TAB_PANEL
+            | kind::POPOVER_BUTTON
+            | kind::POPOVER
+            | kind::SLIDE_CONTROL
+            | kind::SLIDE_PANEL
+            | kind::BUTTON_BAR
+    )
 }
 
 /// CAL-21, CAL-32, CAL-34: the window as last drawn answers the
@@ -423,7 +518,7 @@ impl engine::FrontWindow for FrontWindow {
         args: &[Value],
     ) -> Option<Value> {
         (name == "GetLayoutObjectAttribute")
-            .then(|| self.seen(db, at).call(name, args))
+            .then(|| self.seen(db, at).call(name, args, &db.windows.globals))
             .flatten()
     }
 
@@ -431,6 +526,8 @@ impl engine::FrontWindow for FrontWindow {
         if flag.eq_ignore_ascii_case("SortState") {
             return Some(Value::int(self.0.sort_state() as i64));
         }
-        crate::host_gets::get(&mut self.seen(db, at), flag)
+        let mut seen = self.seen(db, at);
+        crate::host_gets::get(&mut seen, flag)
+            .or_else(|| crate::host_gets::window_flag(&seen, flag))
     }
 }

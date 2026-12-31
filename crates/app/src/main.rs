@@ -1188,19 +1188,26 @@ impl App {
         }
     }
 
-    /// REC-07 §2.1 (X14): a script with unbalanced or nested transaction
-    /// blocks is not saved: the alert, and the workspace stays open.
+    /// REC-07 §2.1 (X14), SCR-10 §2.4: a script with unbalanced blocks is not
+    /// saved: the alert, and the workspace stays open on the step.
     fn refused_scripts(&mut self) -> bool {
         let refused = self
             .workspace
             .scripts
             .iter()
-            .find_map(|s| script::check_transaction_blocks(&s.steps).err());
-        let Some(msg) = refused else { return false };
+            .filter_map(|s| Some((s, script::invalid_step(&s.steps)?)))
+            // One the file already has so does not stop the others.
+            .find(|(s, _)| self.engine.as_ref().is_none_or(|e| !e.scripts.contains(s)))
+            .map(|(s, i)| (s.id, i));
+        let Some((id, step)) = refused else {
+            return false;
+        };
+        self.workspace.show_step(id, step);
         self.workspace.save = false;
         self.workspace.open = true;
         self.workspace.run = None;
-        self.messages.push((String::new(), msg.to_string()));
+        let msg = fmstore::transactions::INVALID_STEP.to_string();
+        self.messages.push((String::new(), msg));
         true
     }
 
@@ -1779,6 +1786,7 @@ impl App {
         // Its index is the engine's to follow while the script runs.
         let lent = self.created.filter(|_| self.editing.is_none());
         let front = self.win.id;
+        let behind: BTreeMap<u32, u32> = engine.windows.iter().map(|w| (w.id, w.layout)).collect();
         // Steps fire triggers (`script::triggers`).
         let mut host = AppHost {
             db: &mut d.db,
@@ -1828,6 +1836,9 @@ impl App {
         if window.id != self.win.id {
             self.leave_front();
         }
+        // Another window came to the front, as it was behind.
+        let other = Some(&window).filter(|w| w.id != front);
+        let other = other.and_then(|w| Some((w.id, behind.get(&w.id)? == &w.layout)));
         self.view = window.view;
         (self.page, self.pages) = (window.page, window.pages);
         self.win = window.clone();
@@ -1848,6 +1859,9 @@ impl App {
             }
             self.edits.layout = Some(ds.into_history());
             self.tabs.clear();
+        }
+        if let Some((id, same_layout)) = other {
+            self.enter_front(id, same_layout);
         }
         // The find form shows the script's requests; out of Find mode, they
         // are those of the last find.
@@ -5048,7 +5062,16 @@ impl script::Host for AppHost<'_> {
         self.refused |= refused;
         !refused
     }
-    fn error_alerts(&mut self, s: &fmp12::scripts::Step, code: u32) -> Vec<script::Dialog> {
+    fn error_alerts(
+        &mut self,
+        s: &fmp12::scripts::Step,
+        code: u32,
+        text: Option<&str>,
+    ) -> Vec<script::Dialog> {
+        if let Some(text) = text {
+            let text = fmstore::english::shown(text);
+            return vec![script_ui::alert(&text, &["OK"])];
+        }
         // 🔸 Print without its privilege.
         if s.id == script_ui::PRINT && code == engine::PRIVILEGES {
             return vec![script_ui::alert(security_ui::denied(), &["OK"])];
@@ -5065,7 +5088,7 @@ impl script::Host for AppHost<'_> {
         let w = self
             .other_windows
             .iter_mut()
-            .filter(|w| w.1.eq_ignore_ascii_case(name))
+            .filter(|w| w.1.to_lowercase() == name.to_lowercase())
             .max_by_key(|w| w.2);
         let Some(w) = w else { return false };
         w.2 = script::stack_stamp();

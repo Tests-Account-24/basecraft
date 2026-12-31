@@ -202,7 +202,6 @@ const GO_ON: [(&str, &str); 2] = [("Continuer", "Continue"), ("Annuler", "Cancel
 /// §2.8), a folder import's (IO-06 §2.4), the PDF steps' (SCR-23 §2.5).
 // 🔸 A find's « Autre requête » is left out: its button would leave the
 // script in Find mode.
-// ponytail: 700 needs the number of files left out, which the engine drops.
 pub(crate) fn step_alerts(s: &fmp12::scripts::Step, code: u32) -> Vec<script::Dialog> {
     use fmp12::scripts::id;
     use fmstore::pdfsteps as pdf;
@@ -466,7 +465,11 @@ impl App {
             }
             UiRequest::NewFile => self.after_run(After::New),
             UiRequest::OpenFile => self.after_run(After::Open),
-            UiRequest::CloseFile => self.after_run(self.what_closes()),
+            UiRequest::CloseFile => self.after_run(After::Close),
+            UiRequest::CloseLast => self.after_run(After::CloseLast),
+            // No window of the browser's to close.
+            UiRequest::Quit if cfg!(target_arch = "wasm32") => self.after_run(After::Close),
+            UiRequest::Quit => self.after_run(After::Quit),
             // SCH-05 v1.2 X10: the file's window opens in front; the script
             // goes on in this file's window.
             UiRequest::ShowFile { path } => {
@@ -584,25 +587,6 @@ impl App {
     fn after_run(&mut self, a: After) -> Option<Answer> {
         self.steps_ui.after = Some(a);
         Some(Answer::Continue)
-    }
-
-    /// What the waiting step closes. A button's own step is not known here:
-    /// Close File.
-    // ponytail: Exit Application on a button closes this file only; a
-    // request of its own from the engine would tell.
-    fn what_closes(&self) -> After {
-        use fmstore::scripts as id;
-        let at = self.active.as_ref().and_then(|a| a.run.current());
-        let step = at.and_then(|(s, pc)| {
-            let mut all = self.engine.iter().flat_map(|e| &e.scripts);
-            all.find(|x| x.id == s)?.steps.get(pc)
-        });
-        match step.map(|s| s.id) {
-            Some(id::CLOSE_WINDOW) => After::CloseLast,
-            // No window of the browser's to close.
-            Some(id::EXIT_APPLICATION) if !cfg!(target_arch = "wasm32") => After::Quit,
-            _ => After::Close,
-        }
     }
 
     /// New / Open / Close File once the script has ended. A new file opens

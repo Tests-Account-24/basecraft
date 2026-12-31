@@ -354,6 +354,12 @@ impl Workspace {
         }
     }
 
+    /// Shows step `i` of the working script `id`.
+    pub(crate) fn show_step(&mut self, id: u32, i: usize) {
+        self.selected = Some(id);
+        self.select_step(Some(i));
+    }
+
     #[cfg(test)]
     pub(crate) fn shown_script(&self) -> Option<u32> {
         self.selected
@@ -5226,6 +5232,17 @@ mod kittests {
         );
         assert_eq!(app.engine.as_ref().unwrap().scripts, before);
         assert!(app.workspace.open && app.workspace.dirty);
+        let last = app.workspace.scripts[0].steps.len() - 1;
+        assert_eq!(app.workspace.step, Some(last));
+        // A block the file already had so does not stop another script.
+        let app = h.state_mut();
+        app.messages.clear();
+        app.engine.as_mut().unwrap().scripts[0] = app.workspace.scripts[0].clone();
+        app.workspace.scripts[1].name = "Other".into();
+        app.workspace.save = true;
+        h.run_steps(2);
+        assert!(h.state().messages.is_empty());
+        assert_eq!(h.state().engine.as_ref().unwrap().scripts[1].name, "Other");
     }
 
     /// The same in a file reopened after the deletion: the file's last id

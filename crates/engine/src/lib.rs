@@ -5614,7 +5614,7 @@ impl<'a, 'e> RecordContext<'a, 'e> {
             }
             // 0 unsorted, 1 sorted (2, semi-sorted, after records were added).
             "sortstate" => int(self.found.is_some_and(|f| !f.sort.is_empty()) as usize),
-            "layoutcount" => int(self.db.layouts.len()),
+            "layoutcount" => int(self.db.layouts.iter().filter(|l| !l.is_folder()).count()),
             // Outside a script.
             "lasterror"
             | "errorcapturestate"
