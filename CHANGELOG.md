@@ -14,6 +14,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - About BaseCraft shows the logo and the main contributors, and Release Notes opens the list of versions.
 - On a Mac, printing uses the Mac's own print dialog. Thank you to [@rhaksw](https://github.com/rhaksw) (#95).
 - On a Mac, a field takes emoji from the Mac's picker, and dictated words. Thank you to [@rhaksw](https://github.com/rhaksw) (#115).
+- The main window opens with its last size and place. Thank you to [@rhaksw](https://github.com/rhaksw) (#116).
 
 ### Changed
 
