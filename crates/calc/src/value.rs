@@ -49,11 +49,24 @@ pub enum Value {
 pub struct Container {
     pub name: String,
     pub data: Vec<u8>,
+    /// The picture FileMaker keeps to show a file that is not one itself (a
+    /// PDF, a TIFF…); empty otherwise. Only for drawing and its size.
+    pub preview: Vec<u8>,
     /// Path of a file stored by reference; empty for embedded data.
     pub path: String,
     /// `GetAsText` of a file kept in open external storage (REC-08 §2.6,
     /// `remote:…`); empty otherwise.
     pub remote: String,
+}
+
+impl Container {
+    /// What to draw: the preview if there is one, else the content.
+    pub fn picture(&self) -> &[u8] {
+        match &self.preview[..] {
+            [] => &self.data,
+            p => p,
+        }
+    }
 }
 
 impl Value {

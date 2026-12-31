@@ -12,7 +12,7 @@
 //!   bytes, `02 80 7F` for field 255). Both prefixes and the bare hex are
 //!   read; the prefix is always written;
 //! - symbols are numbers: `{{1015}}` page, `{{1020}}` record, `{{1002}}`
-//!   date, `{{1029}}` time ([`SYMBOLS`], French names);
+//!   date, `{{1029}}` time ([`SYMBOLS`], named in the interface's language);
 //! - everything else (`<<$$v>>`, an unknown `<<v>>`, `{{PageNumber}}`) is
 //!   kept as typed.
 //!
@@ -29,13 +29,151 @@ use crate::occurrences::read_occurrences;
 use crate::scripts::FieldRef;
 use crate::tables::{id_value, parse_id_value};
 
-/// LAY-09 §2.3: the known symbols, number and French name.
-pub const SYMBOLS: [(u32, &str); 5] = [
-    (SYM_DATE, "DateActuelle"),
-    (SYM_PAGE, "NuméroPage"),
-    (SYM_RECORD, "NuméroEnreg"),
-    (SYM_TIME, "HeureActuelle"),
-    (SYM_USER, "NomUtilisateur"),
+/// LAY-09 v1.11 §2.1.3: every symbol: its number (1000 + the `Get` code of
+/// CAL-42b §4.2), then the `Get` parameter's name in French and in English
+/// (`fmformula::codes` and the app's `fr_names::GET`, checked against the
+/// first by a test of `fmp12`). 🔸 Three without a known French name keep
+/// the English one.
+#[rustfmt::skip]
+pub const SYMBOLS: &[(u32, &str, &str)] = &[
+    (1001, "VersionApplication", "ApplicationVersion"),
+    (1002, "DateActuelle", "CurrentDate"),
+    (1003, "DernièreErreur", "LastError"),
+    (1004, "NomRubriqueActive", "ActiveFieldName"),
+    (1005, "NomFichier", "FileName"),
+    (1006, "TailleFichier", "FileSize"),
+    (1007, "NombreEnregTrouvés", "FoundCount"),
+    (1008, "NomHôte", "HostName"),
+    (1009, "NombreModèles", "LayoutCount"),
+    (1010, "NomModèle", "LayoutName"),
+    (1011, "NuméroModèle", "LayoutNumber"),
+    (1012, "LangueSystème", "SystemLanguage"),
+    (1013, "ModeFenêtre", "WindowMode"),
+    (1014, "EtatMultiUtilisateur", "MultiUserState"),
+    (1015, "NuméroPage", "PageNumber"),
+    (1016, "PlateformeSystème", "SystemPlatform"),
+    (1017, "NuméroRangéeTableExterneActive", "ActivePortalRowNumber"),
+    (1018, "NomImprimante", "PrinterName"),
+    (1019, "NombreEnregTotal", "TotalRecordCount"),
+    (1020, "NuméroEnreg", "RecordNumber"),
+    (1021, "NuméroRépétitionActive", "ActiveRepetitionNumber"),
+    (1022, "NombreRequêtes", "RequestCount"),
+    (1023, "ProfondeurEcran", "ScreenDepth"),
+    (1024, "HauteurEcran", "ScreenHeight"),
+    (1025, "LargeurEcran", "ScreenWidth"),
+    (1026, "NomScript", "ScriptName"),
+    (1027, "EtatTri", "SortState"),
+    (1028, "VersionSystème", "SystemVersion"),
+    (1029, "HeureActuelle", "CurrentTime"),
+    (1030, "NombreUtilisateurs", "UserCount"),
+    (1031, "NomUtilisateur", "UserName"),
+    (1032, "NomCompte", "AccountName"),
+    (1033, "DernierChoixMessage", "LastMessageChoice"),
+    (1034, "NomPrivilègesActuels", "CurrentPrivilegeSetName"),
+    (1035, "TouchesSpécialesActives", "ActiveModifierKeys"),
+    (1036, "ProtocoleRéseau", "NetworkProtocol"),
+    (1037, "IDEnreg", "RecordID"),
+    (1038, "NombreModificationsEnreg", "RecordModificationCount"),
+    (1039, "ContenuRubriqueActive", "ActiveFieldContents"),
+    (1040, "CheminFichier", "FilePath"),
+    (1041, "DétailDernièreErreur", "LastErrorDetail"),
+    (1042, "AccèsModèle", "LayoutAccess"),
+    (1043, "AccèsEnreg", "RecordAccess"),
+    (1044, "EtatContrasteElevé", "HighContrastState"),
+    (1045, "ApparenceSystème", "SystemAppearance"),
+    (1046, "EtatZoneOutils", "StatusAreaState"),
+    (1047, "EtatVueModèle", "LayoutViewState"),
+    (1048, "NomFenêtre", "WindowName"),
+    (1049, "HauteurFenêtre", "WindowHeight"),
+    (1050, "FenêtreGauche", "WindowLeft"),
+    (1051, "HautFenêtre", "WindowTop"),
+    (1052, "FenêtreVisible", "WindowVisible"),
+    (1053, "LargeurFenêtre", "WindowWidth"),
+    (1054, "AdresseNICSystème", "SystemNICAddress"),
+    (1055, "AdresseIPSystème", "SystemIPAddress"),
+    (1056, "NomTableRubriqueActive", "ActiveFieldTableName"),
+    (1057, "TailleSélectionActive", "ActiveSelectionSize"),
+    (1058, "DébutSélectionActive", "ActiveSelectionStart"),
+    (1059, "LangueApplication", "ApplicationLanguage"),
+    (1060, "HorodatageHôteActuel", "CurrentHostTimestamp"),
+    (1061, "NomTableModèle", "LayoutTableName"),
+    (1062, "ParamètreScript", "ScriptParameter"),
+    (1063, "HorodatageActuel", "CurrentTimestamp"),
+    (1064, "HauteurFenêtreBureau", "WindowDesktopHeight"),
+    (1065, "LargeurFenêtreBureau", "WindowDesktopWidth"),
+    (1066, "HauteurContenuFenêtre", "WindowContentHeight"),
+    (1067, "LargeurContenuFenêtre", "WindowContentWidth"),
+    (1068, "NombreRépétitionsCalcul", "CalculationRepetitionNumber"),
+    (1069, "PrivilègesEtendusActuels", "CurrentExtendedPrivileges"),
+    (1070, "EtatAutoriserAnnulation", "AllowAbortState"),
+    (1071, "EtatGestionErreurs", "ErrorCaptureState"),
+    (1072, "CheminBureau", "DesktopPath"),
+    (1073, "CheminDocuments", "DocumentsPath"),
+    (1074, "CheminFileMaker", "FileMakerPath"),
+    (1075, "AdresseIPHôte", "HostIPAddress"),
+    (1076, "EtatIgnorerRequête", "RequestOmitState"),
+    (1077, "CheminPréférences", "PreferencesPath"),
+    (1078, "NombreEnregOuverts", "RecordOpenCount"),
+    (1079, "EtatOuvertureEnregistrement", "RecordOpenState"),
+    (1080, "RésultatScript", "ScriptResult"),
+    (1081, "DisqueSystème", "SystemDrive"),
+    (1082, "RégletteTexteVisible", "TextRulerVisible"),
+    (1083, "EtatAutoriserBarreTexte", "AllowFormattingBarState"),
+    (1084, "EtatUtiliserFormatsSystème", "UseSystemFormatsState"),
+    (1085, "NiveauZoomFenêtre", "WindowZoomLevel"),
+    (1086, "NomJeuMenuPersonnalisé", "CustomMenuSetName"),
+    (1088, "NomObjetModèleActif", "ActiveLayoutObjectName"),
+    (1089, "CheminTemporaire", "TemporaryPath"),
+    (1090, "VersionApplicationHôte", "HostApplicationVersion"),
+    (1091, "TouchesSpécialesDéclencheur", "TriggerModifierKeys"),
+    (1092, "FrappeClavierDéclencheur", "TriggerKeystroke"),
+    (1093, "ListingDocuments", "DocumentsPathListing"),
+    (1094, "NomPrivilègesCompte", "AccountPrivilegeSetName"),
+    (1095, "PrivilègesEtendusCompte", "AccountExtendedPrivileges"),
+    (1096, "TexteRechercheRapide", "QuickFindText"),
+    (1097, "PanneauActuelDéclencheur", "TriggerCurrentPanel"),
+    (1098, "PanneauCibleDéclencheur", "TriggerTargetPanel"),
+    (1099, "StyleFenêtre", "WindowStyle"),
+    (1100, "PluginsFMInstallés", "InstalledFMPlugins"),
+    (1101, "UUID", "UUID"),
+    (1102, "IDPersistant", "PersistentID"),
+    (1103, "EtatConnexion", "ConnectionState"),
+    (1104, "CurrentTimeUTCMilliseconds", "CurrentTimeUTCMilliseconds"),
+    (1105, "Appareil", "Device"),
+    (1106, "OrientationFenêtre", "WindowOrientation"),
+    (1107, "InfoGesteDéclencheur", "TriggerGestureInfo"),
+    (1108, "EtatCryptage", "EncryptionState"),
+    (1109, "EtatAnimationScript", "ScriptAnimationState"),
+    (1110, "RubriquesModifiées", "ModifiedFields"),
+    (1111, "TypeRéseau", "NetworkType"),
+    (1112, "AttributsConnexion", "ConnectionAttributes"),
+    (1113, "FacteurEchelleEcran", "ScreenScaleFactor"),
+    (1115, "ArchitectureApplication", "ApplicationArchitecture"),
+    (1116, "ÉvénementExterneDéclencheur", "TriggerExternalEvent"),
+    (1117, "EtatClavierTactile", "TouchKeyboardState"),
+    (1118, "EtatBarreMenus", "MenubarState"),
+    (1119, "EvénementsSurveillanceZone", "RegionMonitorEvents"),
+    (1120, "NomGroupeCompte", "AccountGroupName"),
+    (1121, "NuméroEnregActif", "ActiveRecordNumber"),
+    (1122, "UUIDnombre", "UUIDNumber"),
+    (1123, "InfoFichierDonnéesOuvert", "OpenDataFileInfo"),
+    (1124, "TypeCompte", "AccountType"),
+    (1125, "NombrePages", "PageCount"),
+    (1126, "ÉlementsLocaleSystème", "SystemLocaleElements"),
+    (1127, "ÉlementsLocaleFichier", "FileLocaleElements"),
+    (1128, "PluginsFMInstallésEnJSON", "InstalledFMPluginsAsJSON"),
+    (1129, "IdentifiantDeSession", "SessionIdentifier"),
+    (1130, "NomFichierCache", "CacheFileName"),
+    (1131, "CheminFichierCache", "CacheFilePath"),
+    (1132, "EtatOuvertureTransaction", "TransactionOpenState"),
+    (1133, "CurrentTimeUTCMicroseconds", "CurrentTimeUTCMicroseconds"),
+    (1134, "EmplacementDernièreErreur", "LastErrorLocation"),
+    (1135, "JetonsUtilisésDernièreAction", "LastStepTokensUsed"),
+    (1136, "RevertTransactionOnErrorState", "RevertTransactionOnErrorState"),
+    (1137, "StockageSystèmeDisponible", "SystemStorageAvailable"),
+    (1139, "JoursRestantsMotDePasse", "AccountPasswordDaysRemaining"),
+    (1140, "UUIDFenetre", "WindowUUID"),
+    (1141, "ÉtatAccèsGuidé", "GuidedAccessState"),
 ];
 pub const SYM_DATE: u32 = 1002;
 pub const SYM_PAGE: u32 = 1015;
@@ -87,6 +225,22 @@ pub fn has_placeholder(text: &str) -> bool {
     let mut hit = false;
     scan(text, |_, inner| {
         hit |= !inner.is_empty();
+        None
+    });
+    hit
+}
+
+/// LAY-09 v1.6 §2.5, « Writing a file »: whether `text` holds a
+/// placeholder in stored form: a symbol's number, a merge field by
+/// reference, a merge variable (`<<$$v>>`, `<<$$>>`) or a layout
+/// calculation (`<<ƒ:…>>`). A name FileMaker resolves to nothing is text.
+pub fn has_stored_placeholder(text: &str) -> bool {
+    let mut hit = false;
+    scan(text, |open, inner| {
+        hit |= match open {
+            '<' => inner.starts_with(['$', 'ƒ']) || decode_ref(inner).is_some(),
+            _ => !inner.is_empty() && inner.bytes().all(|c| c.is_ascii_digit()),
+        };
         None
     });
     hit
@@ -166,14 +320,25 @@ pub fn decode_ref(s: &str) -> Option<FieldRef> {
     })
 }
 
-/// A symbol's number from its French name.
+/// A symbol's number from its name in the interface's language (§2.3: a
+/// French FileMaker keeps `{{PageNumber}}` as typed). 🔸 An English
+/// interface takes the French names too.
 pub fn symbol_number(name: &str) -> Option<u32> {
-    SYMBOLS.iter().find(|s| s.1 == name).map(|s| s.0)
+    let en = crate::english::is_english();
+    SYMBOLS
+        .iter()
+        .find(|s| s.1 == name || en && s.2 == name)
+        .map(|s| s.0)
 }
 
-/// A symbol's French name from its number.
+/// A symbol's name in the interface's language from its number.
 pub fn symbol_name(n: u32) -> Option<&'static str> {
-    SYMBOLS.iter().find(|s| s.0 == n).map(|s| s.1)
+    let s = SYMBOLS.iter().find(|s| s.0 == n)?;
+    Some(if crate::english::is_english() {
+        s.2
+    } else {
+        s.1
+    })
 }
 
 /// Display form → stored form; `field` resolves `<<occurrence::field>>`
@@ -315,6 +480,35 @@ mod tests {
         // v1.5 §2.5: the bit, or (not stored) a placeholder in the text.
         assert!(has_placeholder("PA {{1015}}") && has_placeholder("V=<<$$v>>"));
         assert!(!has_placeholder("a < b {x} <<>>"));
+        // §2.5, the bit written: stored forms only.
+        for t in [
+            "{{1015}}",
+            "<<$$v>>",
+            "<<ƒ:1>>",
+            &format!("<<{}>>", "0003D000020107"),
+        ] {
+            assert!(has_stored_placeholder(t), "{t}");
+        }
+        assert!(!has_stored_placeholder("N=<<v>> {{PageNumber}} {{}}"));
+        // As typed in Layout mode, before the names are resolved.
+        for t in ["<<Name>>", "{{NuméroPage}}"] {
+            assert_eq!(crate::layouts::text_flags_for(t), 8, "{t}");
+        }
+        // v1.11 §2.1.3: every symbol, in the interface's language.
+        let typed = |t: &str| to_stored_with(t, |_, _| None);
+        let shown = |t: &str| to_display_with(t, |_| None);
+        assert_eq!(
+            typed("{{AccèsEnreg}} {{PageNumber}}"),
+            "{{1043}} {{PageNumber}}"
+        );
+        assert_eq!(shown("{{1075}}"), "{{AdresseIPHôte}}");
+        crate::english::set_english(true);
+        assert_eq!(
+            typed("{{RecordAccess}} {{PageNumber}}"),
+            "{{1043}} {{1015}}"
+        );
+        assert_eq!(shown("{{1043}}"), "{{RecordAccess}}");
+        crate::english::set_english(false);
         assert!(live(Some(8), "x") && live(Some(10), "x"));
         assert!(!live(Some(0), "PA {{1015}}") && !live(Some(2), "<<t>>"));
         assert!(live(None, "PA {{1015}}") && !live(None, "PA"));

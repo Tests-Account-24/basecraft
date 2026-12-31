@@ -470,8 +470,11 @@ fn shown(bytes: &[u8]) -> Result<(String, Database, File), String> {
     let mut all = String::new();
     for t in &db.tables {
         for r in &t.records {
-            all += &format!("{} {} {:?}
-", t.id, r.id, r.values);
+            all += &format!(
+                "{} {} {:?}
+",
+                t.id, r.id, r.values
+            );
         }
     }
     all += &format!("{:?}", fmp12::layouts::layouts(&f).map_err(e)?);
@@ -516,14 +519,16 @@ fn a_damaged_leaf_is_said_and_links_hide_nothing() {
         for f in [zeroed, empty] {
             // At opening: the app takes scripts it cannot read for none.
             let f = File::from_bytes(f).and_then(|f| Database::load(&f));
-            let e = f.err().unwrap_or_else(|| panic!("page {p}: less without a word"));
+            let e = f
+                .err()
+                .unwrap_or_else(|| panic!("page {p}: less without a word"));
             assert!(e.to_string().contains("use Recover"), "page {p}: {e}");
         }
     }
 }
 
-/// A leaf the index does not name, which its neighbours' links still reach:
-/// no save writes the file without its data, and Recover brings it back.
+/// A leaf the index does not name (a commit cut by a crash, damage): Recover
+/// reads it, and a save in place keeps it as it is.
 #[test]
 fn a_leaf_out_of_the_index_is_never_erased() {
     let good = sample();
@@ -531,6 +536,7 @@ fn a_leaf_out_of_the_index_is_never_erased() {
     let root = fmstore::pages::Page::at(&good, 1).unwrap();
     assert_eq!(root.kind(), 1);
     let entries = fmstore::tree::index_entries(&root).unwrap();
+    let mut saved = 0;
     for gone in 1..entries.len() {
         let page = entries[gone].child;
         let mut kept: Vec<_> = entries.iter().map(|e| (e.start.clone(), e.child)).collect();
@@ -543,6 +549,23 @@ fn a_leaf_out_of_the_index_is_never_erased() {
         let o = fmstore::recover::Options::default();
         let (out, _) = fmstore::recover::recover("f.fmp12", &f, &o).unwrap();
         assert!(shown(&out).unwrap().0 == all, "page {page}: recovered");
+        let there = |f: &[u8]| {
+            let data = &good[page as usize * PAGE + 20..][..PAGE - 20];
+            f.chunks(PAGE).any(|p| p[20..] == *data)
+        };
+        // Any writer of `fmstore`, and one that frees the pages it added.
+        let k = |i: u8| ItemKey::value(vec![vec![2], vec![0x77, i]]);
+        let mut b = f.clone();
+        for i in 0..40 {
+            put(&mut b, k(i), vec![1; 1000], Pages::default()).unwrap();
+        }
+        assert!(there(&b), "page {page}: {}", b.len());
+        b.extend_from_within(page as usize * PAGE..(page as usize + 1) * PAGE);
+        b[page as usize * PAGE..(page as usize + 1) * PAGE].fill(0);
+        for i in 0..40 {
+            fmstore::update::delete(&mut b, &k(i), Pages::default()).unwrap();
+        }
+        assert!(b.len() < f.len() + 5 * PAGE && there(&b), "page {page}");
         // It may hold what every reading needs.
         let Ok((_, mut db, file)) = shown(&f) else {
             continue;
@@ -554,11 +577,11 @@ fn a_leaf_out_of_the_index_is_never_erased() {
         };
         let r = db.new_record(t).unwrap();
         db.set_values(t, r, &[(name, "new".into())]);
-        let e = db.save(&file).unwrap_err().to_string();
-        assert!(e.contains("use Recover"), "page {page}: {e}");
-        // Nor any writer of `fmstore`.
-        let mut b = f.clone();
-        let k = ItemKey::value(vec![vec![2], vec![0x77]]);
-        assert!(put(&mut b, k, vec![1], Pages::default()).is_err() && b == f);
+        // The records are saved, unless what the save needs is missing.
+        if let Ok(b) = db.save(&file) {
+            saved += 1;
+            assert!(there(&b), "page {page}: erased");
+        }
     }
+    assert!(saved > 0);
 }

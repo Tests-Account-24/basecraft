@@ -396,10 +396,9 @@ fn new_window_from_layout_mode_maximised() {
     let mut app = layout_app();
     app.new_window();
     assert_eq!(app.mode(), Mode::Layout);
-    let name = app.front_name();
     assert!(matches!(
         &app.wins.adjust,
-        Some((n, script::Adjust::Maximize)) if *n == name
+        Some((id, script::Adjust::Maximize)) if *id == app.win.id
     ));
 }
 

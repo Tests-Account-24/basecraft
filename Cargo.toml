@@ -19,3 +19,12 @@ panic = "deny"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
+
+# `cargo test` too: the tests spend their time in the crates below the app,
+# which run several times faster when optimized. The app itself is not, so it
+# builds again quickly after an edit.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package.basecraft]
+opt-level = 0

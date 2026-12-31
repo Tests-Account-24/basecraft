@@ -79,6 +79,13 @@ fn recover_never_writes_the_source() {
     let e = engine::Database::open(&src).err().unwrap().to_string();
     assert!(e.contains("use Recover"), "{e}");
 
+    let (ok, r) = cli(&["info", s]);
+    let said = r["error"].as_str().unwrap();
+    assert!(
+        !ok && said.starts_with("“Damaged.fmp12” cannot be opened because it is damaged."),
+        "{r}"
+    );
+
     // An output that cannot be written (its folder is not there) is not
     // logged as made.
     let nowhere = dir.join("none").join("x.fmp12");

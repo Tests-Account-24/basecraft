@@ -61,7 +61,7 @@ use engine::replace::{
     Direction, FindReplace, Hit, ReplaceWith, find_next, replace_field_contents,
 };
 use engine::{Database, Request};
-use fmp12::graph::SortKey;
+use fmp12::graph::{RecordList, SortKey};
 use fmp12::scripts::{
     Calc, FieldRef, LayoutDest, RecordDest, Script, Step, StepParams, Target, id,
 };
@@ -79,6 +79,8 @@ pub mod error {
     pub const FIELD_MISSING: u32 = 102;
     pub const SCRIPT_MISSING: u32 = 104;
     pub const LAYOUT_MISSING: u32 = 105;
+    /// The field has no such repetition (SCR-D2 R15).
+    pub const REPETITION_MISSING: u32 = 111;
     /// Go to Object, Set Web Viewer: no object of that name (FileMaker 26).
     pub const OBJECT_MISSING: u32 = 116;
     /// Sort Records by a field of no access (FileMaker 26).
@@ -87,6 +89,16 @@ pub mod error {
     pub const NOT_A_PICTURE: u32 = 735;
     pub const NO_CRITERIA: u32 = 400;
     pub const NO_MATCH: u32 = 401;
+    /// Replace Field Contents: serial numbers or a calculation chosen but
+    /// not given, or serial numbers in a field that is neither text nor
+    /// number (ERR-D1 R26, REC-D4 R13).
+    pub const NOT_GIVEN: u32 = 406;
+    /// Perform Find/Replace in the current field: no field is active.
+    pub const NO_ACTIVE_FIELD: u32 = 905;
+    /// 🔸 Replace All left matches alone: in a record another window has
+    /// open, or in fields that cannot be modified (APP-D2 R19, medium).
+    pub const LOCKED_LEFT: u32 = 2036;
+    pub const FIELDS_LEFT: u32 = 2038;
     /// A dialog's text its date or timestamp field refuses.
     pub const NOT_A_DATE: u32 = 500;
 }
@@ -197,6 +209,10 @@ pub struct Window {
     /// says one per layout and only saw layouts of different occurrences:
     /// layouts of one occurrence share theirs.
     pub saved: BTreeMap<u32, Arc<FoundState>>,
+    /// What FileMaker left the other occurrences on (FORMAT.md §13), until
+    /// the window shows them ([`FoundState::left`]). A copy of the window
+    /// shares it.
+    pub left_on: Arc<BTreeMap<u32, Arc<RecordList>>>,
 }
 
 /// A found set kept in [`Window::saved`]: its table, records, current
@@ -214,6 +230,58 @@ pub struct FoundState {
     pub sort: Vec<u32>,
     /// [`Window::sorted_now`].
     pub sorted_now: bool,
+}
+
+impl FoundState {
+    /// What FileMaker left occurrence `to` on: the records found, still
+    /// sorted, on the same current one. Every record when none of them is
+    /// there, or once the table changed: BaseCraft does not write the list,
+    /// and would open on it for ever.
+    pub fn left(db: &Database, to: u32, l: &RecordList) -> Option<FoundState> {
+        let t = db.table_of(to).filter(|t| t.id == l.table)?;
+        let id = |r: usize| t.records[r].id;
+        let mut found: Vec<usize> = (0..t.records.len()).collect();
+        let ids = fmstore::postings::set_ids(&l.found);
+        if !l.old && found.iter().any(|r| ids.contains(&id(*r))) {
+            found.retain(|r| ids.contains(&id(*r)));
+        }
+        let keys = keys_left(db, &l.sort);
+        let sorted = l.sorted && !keys.is_empty();
+        if sorted {
+            engine::sort_stored(db, to, &mut found, &keys, l.blank_last);
+        }
+        // The first one when the current record was deleted since.
+        let at = found.iter().position(|r| Some(id(*r)) == l.current);
+        let fields = keys.iter().map(|k| list_key(to, k));
+        Some(FoundState {
+            table: t.id,
+            current: at.unwrap_or(0),
+            found: found.into(),
+            sorted,
+            sort_kept: sorted && l.keep,
+            sort: fields.filter(|_| sorted).collect(),
+            ..Default::default()
+        })
+    }
+}
+
+/// The keys of a stored sort order whose field was not deleted since: that
+/// one sorts nothing (FileMaker keeps the old order until the next sort).
+pub fn keys_left(db: &Database, keys: &[SortKey]) -> Vec<SortKey> {
+    let there = |k: &&SortKey| {
+        db.table_of(k.to)
+            .is_some_and(|t| t.field(k.field).is_some())
+    };
+    keys.iter().filter(there).cloned().collect()
+}
+
+/// The field of a stored sort key of occurrence `to`, in [`Window::sort`]:
+/// a related one with its occurrence.
+pub fn list_key(to: u32, k: &SortKey) -> u32 {
+    match k.to == to {
+        true => k.field,
+        false => engine::related_key(k.to, k.field),
+    }
 }
 
 /// Records of a found set's table moved: `f` gives each index its new
@@ -307,6 +375,14 @@ impl Window {
         }
     }
 
+    /// What FileMaker left occurrence `to` on, the first time the window
+    /// shows it.
+    pub fn take_left(&mut self, to: u32) -> Option<Arc<RecordList>> {
+        // Looked at first: the copies of the window share the map.
+        self.left_on.get(&to)?;
+        Arc::make_mut(&mut self.left_on).remove(&to)
+    }
+
     /// From a layout on occurrence and table `old` to one on `to`, whose
     /// table `table` has `n` records. SCR-11 §2.1: the found set left is
     /// kept, the one of the layout entered comes back; an occurrence not
@@ -327,6 +403,7 @@ impl Window {
     }
 
     fn show_found(&mut self, s: FoundState) {
+        self.pages = 0;
         self.found = s.found;
         self.current = s.current;
         self.sorted = s.sorted;
@@ -386,6 +463,7 @@ impl Window {
     /// The found set in another order: the current record stays current
     /// (FND-05 §2.5).
     fn reorder(&mut self, found: engine::Tracked<Vec<usize>>) {
+        self.pages = 0;
         let r = self.record();
         self.found = found;
         let at = self.found.iter().position(|x| Some(*x) == r);
@@ -394,6 +472,7 @@ impl Window {
 
     /// An empty found set is unsorted (FND-05 §2.2, O23).
     fn unsort_empty(&mut self) {
+        self.pages = 0;
         if self.found.is_empty() {
             self.current = 0;
             self.sorted = false;
@@ -498,6 +577,7 @@ impl Default for Window {
             style: 0,
             parent: None,
             saved: BTreeMap::new(),
+            left_on: Default::default(),
         }
     }
 }
@@ -560,6 +640,14 @@ pub enum Ask {
         current: String,
         choice: ReplaceChoice,
     },
+    /// Perform Find/Replace, Replace All: what it replaces, in the current
+    /// record or field only, and the direction.
+    ReplaceAll {
+        q: FindReplace,
+        current_only: bool,
+        current_field: bool,
+        dir: Direction,
+    },
 }
 
 /// What Replace Field Contents puts in the field (SCR-13 v1.1 §2.1.1).
@@ -590,6 +678,13 @@ pub enum ReplaceHow {
 pub fn replace_question(field: &str, records: usize) -> String {
     format!(
         "Permanently replace the contents of the field \"{field}\" in the {records} records of the current found set?"
+    )
+}
+
+pub fn replace_all_question(q: &FindReplace) -> String {
+    format!(
+        "Do you want to permanently replace all occurrences of “{}” with “{}”?",
+        q.find, q.replace
     )
 }
 
@@ -678,9 +773,10 @@ pub trait Host {
     }
     /// The alerts shown for `code` with error capture off (SCR-05 v1.1
     /// §2.1), in order, answered through [`Suspend::Dialog`]: button 1 of
-    /// each goes on, another button halts the script. None by default.
-    fn error_alerts(&mut self, step: &Step, code: u32) -> Vec<Dialog> {
-        let _ = (step, code);
+    /// each goes on, another button halts the script. `text`: the alert the
+    /// step words itself, in French. None by default.
+    fn error_alerts(&mut self, step: &Step, code: u32, text: Option<&str>) -> Vec<Dialog> {
+        let _ = (step, code, text);
         Vec::new()
     }
     /// Insert Picture / Insert File: the file to insert, as (name, bytes);
@@ -824,7 +920,12 @@ pub trait Host {
         match r {
             U::Index { .. } | U::FolderPath { .. } => Answer::Cancel,
             // Without a screen there is nothing to do.
-            U::Sort | U::CloseFile | U::ShowFile { .. } | U::ClosePopover => Answer::Continue,
+            U::Sort
+            | U::CloseFile
+            | U::CloseLast
+            | U::Quit
+            | U::ShowFile { .. }
+            | U::ClosePopover => Answer::Continue,
             U::Adjust(_) | U::Arrange(_) | U::Scroll(_) => Answer::Continue,
             U::ConfirmFile { .. } | U::Fetch { .. } => Answer::Continue,
             // As if the user had closed it at once.
@@ -950,10 +1051,14 @@ pub enum UiRequest {
     Export {
         dialog: bool,
     },
-    /// New File, Open File, Close File (also Close Window on the last window).
+    /// New File, Open File, Close File.
     NewFile,
     OpenFile,
     CloseFile,
+    /// Close Window on the file's last window.
+    CloseLast,
+    /// Exit Application.
+    Quit,
     /// SCH-05 v1.2 (X10): Open File on a data source without « masqué »
     /// opens the file's window in front; the script goes on in its own.
     ShowFile {
@@ -1131,7 +1236,9 @@ enum Pending {
     /// Show Custom Dialog: input fields and whether each button commits.
     Dialog {
         inputs: Vec<Target>,
-        commits: Vec<bool>,
+        commits: [bool; 3],
+        /// The step's number (1 to 3) of each button shown.
+        numbers: [u8; 3],
     },
     /// Delete Record's confirmation (button 1 deletes).
     DeleteRecord,
@@ -1223,6 +1330,12 @@ struct Body {
     /// Pre triggers of the current step still to run (`None`: not
     /// looked at yet).
     pres: Option<Vec<(u16, Option<u64>)>>,
+    /// The current step leaves the active field (OnObjectExit is one of
+    /// its pre triggers).
+    leaves: bool,
+    /// The window as it was when OnRecordCommit's script ran without the
+    /// field left: the step itself finds it again.
+    left: Option<Window>,
     /// The trigger the script runs for.
     fired: Option<triggers::Fired>,
     /// The layout when the call started (Go to Layout [original layout]).
@@ -1245,6 +1358,8 @@ fn bare_frame(layout: u32) -> Frame {
         code: Code::new(Vec::new()),
         kind: Default::default(),
         pres: None,
+        leaves: false,
+        left: None,
         fired: None,
         original_layout: layout,
         caller_revert_on_error: true,
@@ -1256,6 +1371,8 @@ fn bare_frame(layout: u32) -> Frame {
 /// A script run in progress ([`Engine::start`]).
 pub struct Run {
     stack: Stack<Value, Body>,
+    /// The steps of the scripts called, shared by their calls (SCR-02 §4).
+    codes: BTreeMap<u32, Rc<Code>>,
     pending: Option<Pending>,
     result: Value,
     halted: bool,
@@ -1294,6 +1411,7 @@ impl Run {
     fn new(frames: Vec<Frame>) -> Run {
         Run {
             stack: Stack { frames },
+            codes: BTreeMap::new(),
             pending: None,
             result: Value::empty(),
             halted: false,
@@ -1343,6 +1461,15 @@ impl Run {
         let at = Engine::place(host);
         e.left.insert(host.window().id, at);
         st
+    }
+
+    /// The file closes: the run ends where it waits, whatever it waits for,
+    /// and the block it left open is reverted (REC-07 v1.2 §2.7).
+    pub fn stop(&mut self, e: &mut Engine, host: &mut dyn Host) {
+        self.alerts.clear();
+        self.seen = None;
+        self.pending = Some(Pending::Break);
+        self.resume(e, host, Answer::Cancel);
     }
 
     /// Runs to the end, answering dialogs with [`Host::dialog`] and
@@ -1544,6 +1671,9 @@ pub struct Engine {
     /// Text of the last Cut, Copy, Copy Record (also given to
     /// [`Host::set_clipboard`]); Paste uses it when the host has none.
     pub clipboard: Option<String>,
+    /// The text [`Self::clipboard`] holds for a container that was copied:
+    /// its file's name, not to be pasted over another container's file.
+    container_copied: Option<String>,
     /// Open Transaction: the records as they were before it.
     transaction: Option<Transaction>,
     /// Runs started so far ([`Run::id`]).
@@ -1574,6 +1704,10 @@ pub struct Engine {
     /// `Get ( LastErrorDetail )` a step sets for itself (Insert from URL,
     /// Execute FileMaker Data API); taken when the step ends.
     step_detail: String,
+    /// The current step's own error alert, in French ([`Host::error_alerts`]).
+    step_alert: Option<String>,
+    /// The events of the Revert Record step that just ended.
+    reverted_events: Vec<triggers::Ev>,
     /// Open data files, the PDF being built, persistent data.
     pub more: datafiles::State,
     /// Insert from URL's request running in the background.
@@ -1598,6 +1732,8 @@ pub struct Engine {
     /// Allow Formatting Bar (SCR-21 §2.4): `false` once a script turned
     /// it off; the app then hides View › Formatting Bar.
     pub allow_formatting_bar: bool,
+    /// The `$` variables of [`Engine::evaluate`] (the Data Viewer).
+    viewer: Vars,
 }
 
 /// Install OnTimer Script.
@@ -1739,12 +1875,11 @@ impl engine::Env for ScriptEnv<'_> {
     fn get(&mut self, flag: &str) -> Option<Value> {
         // CAL-31 v1.1: the free bytes of the file's drive, read when asked.
         if flag.eq_ignore_ascii_case("SystemStorageAvailable") {
-            let file = self.flags.get("filepath").map(Value::to_text);
-            return Some(calc::functions::storage_available(
-                file.as_deref().unwrap_or(""),
-            ));
+            let file = &self.seen.window.host.file_path;
+            return Some(calc::functions::storage_available(file));
         }
         host_gets::get(&mut self.seen, flag)
+            .or_else(|| host_gets::window_flag(&self.seen, flag))
             .or_else(|| self.flags.get(flag.to_lowercase().as_str()).cloned())
     }
     fn host_function(
@@ -1753,8 +1888,9 @@ impl engine::Env for ScriptEnv<'_> {
         args: &[Value],
     ) -> Option<Result<Value, calc::EvalError>> {
         if name == "DatabaseNames" && !self.sources.is_empty() {
-            let file = self.flags.get("filename").map(Value::to_text);
+            let file = Some(self.seen.window.host.file_name.clone());
             let names: Vec<String> = file
+                .filter(|f| !f.is_empty())
                 .into_iter()
                 .chain(self.sources.iter().map(|(_, p)| {
                     p.file_stem()
@@ -1764,7 +1900,7 @@ impl engine::Env for ScriptEnv<'_> {
                 .collect();
             return Some(Ok(Value::text(names.join("\r"))));
         }
-        self.seen.call(name, args).map(Ok)
+        self.seen.call(name, args, self.globals).map(Ok)
     }
 }
 
@@ -1790,6 +1926,15 @@ fn field_objects(host: &mut dyn Host, to: u32, field: u32) -> Vec<(u64, u64)> {
         .filter(|((t, f, _), _)| (t & 0xFFF) as u32 == to && *f as u32 == field)
         .map(|((_, _, first), n)| (first, n))
         .collect()
+}
+
+/// The name of the first object of the current layout that shows `f`.
+pub(crate) fn field_object(host: &mut dyn Host, f: FieldRef) -> Option<String> {
+    let layout = host.window().layout;
+    let l = seen_layout(host.db(), layout)?;
+    let shows = |(t, x, _): (u64, u64, u64)| (t & 0xFFF) as u32 == f.to && x as u32 == f.field;
+    let o = l.objects.iter().find(|o| o.field.is_some_and(shows))?;
+    Some(o.name.clone())
 }
 
 /// Whether field `f` is neither active nor shown by an object of the
@@ -1822,6 +1967,29 @@ pub(crate) fn may_insert(host: &mut dyn Host, f: FieldRef) -> Result<(), u32> {
     may_enter(host, f)
 }
 
+/// Whether `f` is a container field.
+pub(crate) fn is_container(host: &mut dyn Host, f: FieldRef) -> bool {
+    let t = host.db().table_of(f.to);
+    t.and_then(|t| t.field(f.field))
+        .is_some_and(|x| x.data_type == fmp12::schema::DataType::Container)
+}
+
+/// The field Insert Picture, File, PDF and Audio/Video fill, checked before
+/// the file is asked for: the step's own, on the layout (102), else the
+/// active one; a container (3, SCR-24 §2.4) that data entry may change.
+pub(crate) fn file_target(host: &mut dyn Host, s: &Step) -> Result<FieldRef, u32> {
+    let active = host.window().field;
+    let f = s.inline_field().or(active).ok_or(error::UNAVAILABLE)?;
+    if off_layout(host, f) {
+        return Err(error::FIELD_MISSING);
+    }
+    if !is_container(host, f) {
+        return Err(error::UNAVAILABLE);
+    }
+    may_enter(host, f)?;
+    Ok(f)
+}
+
 /// FileMaker 26: a sort by a field the account has no access to is 204 and
 /// changes nothing.
 fn may_sort(db: &Database, keys: impl IntoIterator<Item = FieldRef>) -> Result<(), u32> {
@@ -1840,29 +2008,60 @@ fn may_sort(db: &Database, keys: impl IntoIterator<Item = FieldRef>) -> Result<(
 /// FileMaker's Get ( LastErrorLocation ), and Get ( LastErrorDetail ) of a
 /// transaction that fails or reverts: script ¶ step ¶ line (REC-07 v1.3).
 fn location(f: &Frame, s: &Step) -> String {
-    format!("{}\r{}\r{}", f.name, s.name().unwrap_or_default(), f.pc + 1)
+    // In the interface's language (REC-07 X32, X36: French names in the
+    // French application).
+    let name = french()
+        .then(|| text::step_name_fr(s.id))
+        .flatten()
+        .or_else(|| s.name());
+    format!("{}\r{}\r{}", f.name, name.unwrap_or_default(), f.pc + 1)
+}
+
+/// Whether this thread's interface is in French (`fmstore::english`).
+pub(crate) fn french() -> bool {
+    fmstore::english::shown("Fichier") == "Fichier"
+}
+
+/// The number a step's calculation gives (CAL-02 §2.3): in the file's
+/// formats, a text's digits too; `None` for one without any.
+pub(crate) fn number(db: &Database, v: &Value) -> Option<f64> {
+    let _scope = calc::value::LocaleScope::enter(engine::format::elements(&db.locale));
+    v.to_num().map(|n| n.to_f64())
 }
 
 fn num(n: usize) -> Value {
     Value::int(n as i64)
 }
 
-/// The script editor's check on save (REC-07 §2.1, X14, through
-/// `fmstore::transactions::check_blocks`): unbalanced or nested Open
-/// Transaction blocks give « Action de script incorrecte. » and the
-/// script is not saved.
-pub fn check_transaction_blocks(steps: &[Step]) -> Result<(), &'static str> {
-    use fmstore::transactions::{StepKind, check_blocks};
-    let kinds: Vec<StepKind> = steps
-        .iter()
-        .map(|s| match s.id {
-            steps::sid::OPEN_TRANSACTION => StepKind::Open,
-            steps::sid::COMMIT_TRANSACTION => StepKind::Commit,
-            steps::sid::REVERT_TRANSACTION => StepKind::Revert,
-            _ => StepKind::Other,
-        })
-        .collect();
-    check_blocks(&kinds)
+/// The first step that keeps a script from being saved: one that closes or
+/// continues a block which is not the innermost open one (SCR-10 §2.4, C07:
+/// the End Loop over an open If), a nested or unbalanced Open Transaction
+/// (REC-07 §2.1, X14); else the innermost block left open.
+pub fn invalid_step(steps: &[Step]) -> Option<usize> {
+    use steps::sid::{COMMIT_TRANSACTION, OPEN_TRANSACTION};
+    let mut open: Vec<(u16, usize)> = Vec::new();
+    for (i, s) in steps.iter().enumerate() {
+        let opener = match s.id {
+            id::ELSE_IF | id::ELSE | id::END_IF => id::IF,
+            id::END_LOOP => id::LOOP,
+            COMMIT_TRANSACTION => OPEN_TRANSACTION,
+            id::IF | id::LOOP | OPEN_TRANSACTION => {
+                if s.id == OPEN_TRANSACTION && open.iter().any(|o| o.0 == OPEN_TRANSACTION) {
+                    return Some(i);
+                }
+                open.push((s.id, i));
+                continue;
+            }
+            _ => continue,
+        };
+        if open.last().map(|o| o.0) != Some(opener) {
+            return Some(i);
+        }
+        if !matches!(s.id, id::ELSE_IF | id::ELSE) {
+            open.pop();
+        }
+    }
+    open.pop().map(|o| o.1)
 }
 
 impl Engine {
@@ -1883,6 +2082,7 @@ impl Engine {
             last_visited: None,
             edits: FieldHistory::default(),
             clipboard: None,
+            container_copied: None,
             transaction: None,
             runs: 0,
             reverted: BTreeMap::new(),
@@ -1893,6 +2093,8 @@ impl Engine {
             chosen: None,
             unpublished: Vec::new(),
             step_detail: String::new(),
+            step_alert: None,
+            reverted_events: Vec::new(),
             full_access: Default::default(),
             more: Default::default(),
             fetch: Default::default(),
@@ -1903,6 +2105,7 @@ impl Engine {
             default_menu_set: fmstore::menus::STANDARD_SET,
             installed_menu_set: None,
             allow_formatting_bar: true,
+            viewer: Vars::new(),
         }
     }
 
@@ -1965,6 +2168,14 @@ impl Engine {
     pub fn open_records(&self) -> impl Iterator<Item = (u32, usize)> + '_ {
         let old = self.open.iter().filter(|o| o.2.is_some());
         old.map(|o| (o.0, o.1))
+    }
+
+    /// The related records the scripts made and left open: table, id.
+    pub fn related_made<'a>(&'a self, db: &'a Database) -> impl Iterator<Item = (u32, u32)> + 'a {
+        let known = &db.windows.made;
+        let open = self.open.iter().filter(|o| o.2.is_none());
+        open.filter_map(|o| Some((o.0, db.table(o.0)?.records.get(o.1)?.id)))
+            .filter(|x| known.contains(x))
     }
 
     /// Takes the app's open record ([`HostInfo::record_open`]) as the one
@@ -2123,9 +2334,13 @@ impl Engine {
     /// engine's globals.
     pub fn evaluate(&mut self, host: &mut dyn Host, c: &Calc) -> Result<Value, u32> {
         let mut frame = bare_frame(host.window().layout);
+        // CAL-40 §2.3: with no script running `$` variables persist too.
+        frame.locals = std::mem::take(&mut self.viewer);
         self.take_globals(host.db());
         self.publish_globals(host);
-        self.eval(host, &mut frame, c)
+        let v = self.eval(host, &mut frame, c);
+        self.viewer = frame.locals;
+        v
     }
 
     /// Runs one step outside a script to the end (button actions).
@@ -2136,10 +2351,18 @@ impl Engine {
     /// Pushes a call of script index `i`.
     fn push(&mut self, host: &mut dyn Host, run: &mut Run, i: usize, parameter: Value) {
         let script = &self.scripts[i];
+        // Compared: the script may have been edited while the run waited.
+        let code = match run.codes.get(&script.id) {
+            Some(c) if c.steps == script.steps => Rc::clone(c),
+            _ => Code::new(script.steps.clone()),
+        };
+        run.codes.insert(script.id, Rc::clone(&code));
         let body = Body {
-            code: Code::new(script.steps.clone()),
+            code,
             kind: Default::default(),
             pres: None,
+            leaves: false,
+            left: None,
             fired: None,
             original_layout: host.window().layout,
             caller_revert_on_error: std::mem::replace(&mut self.revert_on_error, true),
@@ -2218,7 +2441,18 @@ impl Engine {
                     host.db().windows.globals.insert(k, v.clone());
                 }
             }
+            let (mode, window) = (host.window().mode, host.window().id);
+            let edited = self.in_edited_field(host);
             let r = self.exec(host, &code, pc, top);
+            // CAL-34 §2.1 « back to Browse »: no field is active.
+            let w = host.window();
+            if mode != Mode::Browse && w.mode == Mode::Browse && w.id == window {
+                w.leave_field();
+            }
+            // APP-04 §2.2: the history goes when its field is left.
+            if edited && !self.in_edited_field(host) {
+                self.edits.clear();
+            }
             if let Some(t) = self.transaction.as_mut().filter(|t| t.level == 0) {
                 (t.run, t.level) = (run.id, run.stack.depth());
             }
@@ -2257,6 +2491,7 @@ impl Engine {
         self.more.rename_to = None;
         // A cancelled background request: its response is dropped.
         self.fetch = Default::default();
+        let text = self.step_alert.take();
         // Those of the calculations the step's changes evaluated.
         self.take_globals(host.db());
         let code = Rc::clone(&top.body.code);
@@ -2289,7 +2524,8 @@ impl Engine {
                 return;
             }
             if alert {
-                run.alerts.extend(host.error_alerts(s, err));
+                let text = text.as_deref();
+                run.alerts.extend(host.error_alerts(s, err, text));
             }
             // REC-07 v1.3 §2.4: an error of a step that changes data
             // reverts an open transaction, unless revert on error is off
@@ -2668,6 +2904,14 @@ impl Engine {
         } else if host.db().foreign(table).is_some() {
             // Truncate Table names a table of its own file.
             return Err(engine::RECORD_DENIED);
+        } else {
+            // SCR-D2 R1: with a record of the table open, in this window
+            // too (🔸 medium), nothing goes.
+            self.free(host, table, records)?;
+            let me = host.window().id;
+            if self.opened(me).iter().any(|o| o.0 == table) {
+                return Err(fmstore::transactions::RECORD_LOCKED.into());
+            }
         }
         host.db().access.denied = None;
         let gone = self.remove_records(host, table, records, cascade);
@@ -2758,23 +3002,10 @@ impl Engine {
     /// *Fin de script*).
     fn ret(&mut self, run: &mut Run, host: &mut dyn Host, exit: Option<Value>, halted: bool) {
         let kind = run.stack.frames.last().map(|c| c.body.kind);
-        // SCR-02 v1.1.2 §2.7: a sub-script without *Fin de script* leaves
-        // the caller's `Get ( ScriptResult )` as it was.
-        let kept = match &exit {
-            None => run
-                .stack
-                .frames
-                .iter()
-                .rev()
-                .nth(1)
-                .and_then(|c| c.result.clone()),
-            Some(_) => None,
-        };
-        let result = exit.unwrap_or_else(Value::empty);
         if run.stack.depth() <= 1 {
             let f = run.stack.pop();
             self.popped(f);
-            run.result = result;
+            run.result = exit.unwrap_or_else(Value::empty);
             run.halted = halted;
             // Now, not at the run's end: a run left by a button's « exit »
             // ends after the button's script.
@@ -2786,13 +3017,12 @@ impl Engine {
             self.popped(f);
             self.close_block(host, run);
             let kind = kind.unwrap_or_default();
+            let result = exit.unwrap_or_else(Value::empty);
             return self.trigger_returned(run, host, kind, &result);
         }
         // The caller reads the result and goes on after its Perform
         // Script, whose error is the sub-script's last one (SCR-03 §2.2).
-        let f = run
-            .stack
-            .ret((!result.is_empty()).then_some(result).or(kept));
+        let f = run.stack.ret(exit);
         self.popped(f);
         self.close_block(host, run);
         if let Some(top) = run.stack.top_mut() {
@@ -2836,7 +3066,14 @@ impl Engine {
                 self.complete(run, host, Flow::Next, error::USER_CANCELED)
             }
             (Pending::Ui(UiPending::Done), _) => self.complete(run, host, Flow::Next, 0),
-            (Pending::Dialog { inputs, commits }, a) => {
+            (
+                Pending::Dialog {
+                    inputs,
+                    commits,
+                    numbers,
+                },
+                a,
+            ) => {
                 let a = match a {
                     Answer::Dialog(d) => d,
                     _ => DialogAnswer {
@@ -2844,7 +3081,11 @@ impl Engine {
                         inputs: Vec::new(),
                     },
                 };
-                self.last_choice = a.button;
+                // SCR-21 §4: the button's own number, not its place among
+                // those shown.
+                let at = a.button.checked_sub(1).and_then(|i| numbers.get(i));
+                let at = at.filter(|n| **n > 0);
+                self.last_choice = at.map_or(a.button, |n| usize::from(*n));
                 let mut err = 0;
                 if fmstore::runtime::windowsteps::dialog_commits(&commits, a.button) {
                     for (t, v) in inputs.iter().zip(a.inputs) {
@@ -2860,7 +3101,7 @@ impl Engine {
                             // Read as in the field's edit box.
                             Target::Field(f) => {
                                 let v = self.retyped(host, *f, &v);
-                                let set = |v| self.set_field(host, *f, Value::text(v));
+                                let set = |v| self.put_field(host, *f, &Value::text(v));
                                 if let Err(e) = v.and_then(set) {
                                     err = e;
                                 }
@@ -2886,6 +3127,8 @@ impl Engine {
             (Pending::Alert, Answer::Continue) => {}
             (Pending::Alert, _) => {
                 run.alerts.clear();
+                // The user knows why it stops.
+                self.session.last_error = error::USER_CANCELED as u16;
                 Self::halt(run);
             }
             (Pending::Confirm, Answer::Cancel) => {
@@ -3009,11 +3252,23 @@ impl Engine {
             .chain(self.windows.iter().rev())
             .map(|x| (x.z, own.clone(), x.name.clone()))
             .chain(host.other_windows().into_iter().map(|(f, n, z)| (z, f, n)))
+            // SCR-16 W04: one with an empty title is not listed.
+            .filter(|x| !x.2.is_empty())
             .collect();
         all.sort_by_key(|x| std::cmp::Reverse(x.0));
         let ws = &mut host.db().windows;
         ws.file = own;
         ws.all = all.into_iter().map(|(_, f, n)| (f, n)).collect();
+        // The calculation fields read now see this window, not the one last
+        // drawn (without its found set, as the application gives it).
+        if ws.front.0.is_some() {
+            let front = Window {
+                found: Default::default(),
+                saved: BTreeMap::new(),
+                ..w.clone()
+            };
+            ws.front = engine::Front(Some(Arc::new(FrontWindow(front))));
+        }
         let db = host.db();
         let layout = seen_layout(db, w.layout);
         let total = db.table(table).map_or(0, |t| t.records.len());
@@ -3048,7 +3303,6 @@ impl Engine {
             num(self.revert_on_error as usize),
         );
         flags.insert("scriptanimationstate", num(self.animation as usize));
-        flags.insert("windowname", Value::text(&w.name));
         // SCH-08 §2.2 (CAL-32): the layout's menu set, empty for the
         // standard set; set 0 is the file's default (v1.1 §2.4).
         let set = self
@@ -3071,15 +3325,7 @@ impl Engine {
             ),
         );
         flags.insert("modifiedfields", Value::text(self.modified_fields(db)));
-        let h = &w.host;
-        flags.insert("quickfindtext", Value::text(&h.quick_find));
-        if !h.file_name.is_empty() {
-            flags.insert("filename", Value::text(&h.file_name));
-            flags.insert("filepath", Value::text(&h.file_path));
-        }
-        if let Some(s) = h.file_size {
-            flags.insert("filesize", Value::int(s as i64));
-        }
+        flags.insert("quickfindtext", Value::text(&w.host.quick_find));
         flags.insert("triggerkeystroke", Value::text(&self.trigger.keystroke));
         flags.insert(
             "triggermodifierkeys",
@@ -3116,32 +3362,6 @@ impl Engine {
         if w.mode == Mode::Preview {
             // PRN-01 §2.2: the page shown.
             flags.insert("pagenumber", num(w.page + 1));
-        }
-        flags.insert(
-            "windowmode",
-            num(match w.mode {
-                Mode::Browse => 0,
-                Mode::Find => 1,
-                Mode::Preview => 2,
-            }),
-        );
-        if let Some(l) = layout {
-            flags.insert("layoutname", Value::text(&l.name));
-            // The layouts of no access do not count (FileMaker 26).
-            let mut seen = db.layouts.iter().filter(|x| layout_seen(db, x.id));
-            let n = seen.position(|x| x.id == l.id).unwrap_or(0) + 1;
-            flags.insert("layoutnumber", num(n));
-            // Records via this layout: 0 none, 1 view only, 2 modifiable.
-            let access = db.layout_records(l.id).saturating_sub(1);
-            flags.insert("layoutaccess", num(access as usize));
-        } else {
-            // FileMaker 26, on a layout of no access.
-            flags.insert("layoutname", Value::empty());
-            flags.insert("layoutnumber", num(0));
-            flags.insert("layoutaccess", num(0));
-        }
-        if let Some(t) = db.table(table) {
-            flags.insert("layouttablename", Value::text(&t.name));
         }
         flags.insert("sortstate", num(w.sort_state()));
         let state = self.open_state(db, &w, table, record);
@@ -3397,7 +3617,7 @@ impl Engine {
         let key = engine::rep_key(f.field, rep);
         if choice.how == ReplaceHow::Calc {
             // Evaluated per record, with the script's variables.
-            let c = choice.calc.as_ref().ok_or(error::UNAVAILABLE)?;
+            let c = choice.calc.as_ref().ok_or(error::NOT_GIVEN)?;
             let full = db.access.elevated;
             let (mut i, mut done) = (0, Ok(()));
             for &(parent, r) in records {
@@ -3430,10 +3650,8 @@ impl Engine {
                         break;
                     }
                 };
-                let db = host.db();
-                let text = db.store_value(table, f.field, &v);
-                let with = ReplaceWith::Value(text);
-                let _ = replace_field_contents(db, table, &[r], key, &with, auto_enter);
+                let with = ReplaceWith::Result(v);
+                let _ = replace_field_contents(host.db(), table, &[r], key, &with, auto_enter);
             }
             let now = host.window();
             now.current = w.current;
@@ -3441,6 +3659,9 @@ impl Engine {
             return done;
         }
         if choice.how == ReplaceHow::Serial {
+            if !engine::replace::takes_serials(db, table, f.field) {
+                return Err(error::NOT_GIVEN);
+            }
             // SCR-13 §2.2 through fmstore::runtime::fieldsteps.
             let (values, next) =
                 fieldsteps::serials(&choice.initial, choice.increment, records.len());
@@ -3495,13 +3716,15 @@ impl Engine {
             let (shown, ..) = Self::context(host);
             let w = host.window();
             // Looked for only while the order holds.
-            if let Some(old) = old
-                && shown == *table
-                && w.sorted
-                && !w.sort_stale
-            {
-                let sort = w.sort.clone();
-                if sort_key_changed(host.db(), *table, *r, old, &sort) {
+            if shown == *table && w.sorted && !w.sort_stale {
+                let (sort, kept) = (w.sort.clone(), w.sort_kept);
+                let moves = match old {
+                    Some(old) => sort_key_changed(host.db(), *table, *r, old, &sort),
+                    // FND-04 §2.8 (M04): a new record goes to its sorted
+                    // place when the order is kept.
+                    None => kept,
+                };
+                if moves {
                     let w = host.window();
                     w.sort_stale = w.found.contains(r);
                 }
@@ -3512,6 +3735,8 @@ impl Engine {
         }
         self.settle_removed(me);
         self.close_open(me);
+        // The application's own were committed with them.
+        host.db().windows.made = self.related_made(host.db()).collect();
         self.edits.clear();
         Ok(())
     }
@@ -3546,7 +3771,9 @@ impl Engine {
         db.visit(table, r);
         self.last_visited = Some((table, r));
         let id = db.table(table).and_then(|t| t.records.get(r));
-        self.touched(me, id.map(|x| (table, x.id)), old.is_none());
+        let made = id.map(|x| (table, x.id));
+        self.touched(me, made, old.is_none());
+        db.windows.made.retain(|m| Some(*m) != made);
     }
 
     /// The validation a commit makes of the `open` records: the first
@@ -3607,6 +3834,11 @@ impl Engine {
         }
         match (&s.params, s.id) {
             (_, id::COMMENT) => {}
+            // 🔸 A script of another file: its number there means nothing
+            // here (SCH-D6 R8). ponytail: that file's scripts are not run.
+            (StepParams::PerformScript { .. }, _) if s.script_source().is_some() => {
+                return Err(error::SCRIPT_MISSING);
+            }
             (StepParams::PerformScript { script, parameter }, _) => {
                 let p = self
                     .eval_opt(host, frame, parameter)?
@@ -3649,8 +3881,8 @@ impl Engine {
                     Ok(v) => v.unwrap_or_else(Value::empty),
                     Err(_) => Value::text("?"),
                 };
-                let rep = self.repetition(host, frame, repetition)?;
-                self.put_var(frame, name, rep as i64, v);
+                let rep = self.repetition(host, frame, repetition)?.max(1);
+                self.put_var(frame, name, rep, v);
             }
             (
                 StepParams::SetField {
@@ -3660,14 +3892,23 @@ impl Engine {
                 },
                 _,
             ) => {
+                let mut f = field.ok_or(error::FIELD_MISSING)?;
+                // SCR-D2 R13, R15: the formula counts only when the step has
+                // no fixed repetition; it comes before the value, cut to a
+                // whole number. One the field has not: 111, nothing written.
+                if f.repetition == 0
+                    && let Some(c) = repetition
+                {
+                    let v = self.eval(host, frame, c).ok();
+                    let n = v.and_then(|v| number(host.db(), &v)).unwrap_or(0.0);
+                    f.repetition = match n.trunc() {
+                        n if (1.0..=f64::from(u16::MAX)).contains(&n) => n as u16,
+                        _ => return Err(error::REPETITION_MISSING),
+                    };
+                }
                 let v = self
                     .eval_opt(host, frame, value)?
                     .unwrap_or_else(Value::empty);
-                let rep = self.repetition(host, frame, repetition)?;
-                let mut f = field.ok_or(error::FIELD_MISSING)?;
-                if repetition.is_some() {
-                    f.repetition = rep as u16;
-                }
                 self.set_field(host, f, v)?;
             }
             (
@@ -3729,6 +3970,14 @@ impl Engine {
                     (None, Some(f)) => {
                         let text = engine::stored_text(&v, &host.db().locale);
                         self.insert_step(host, f, &text, select)?;
+                        // CAL-11 §2.8. ponytail: kept only when the result is
+                        // the whole value; one inserted within a text takes
+                        // the formats around it.
+                        if matches!(v.plain_ref(), Value::Styled { .. })
+                            && let Some((t, r, key)) = Self::field_key(host, f)
+                        {
+                            host.db().store_styles(t, r, key, &v);
+                        }
                         // 🔸 The date, time and user name steps.
                         if s.id == id::INSERT_CALCULATED_RESULT {
                             self.data_entry(host, f);
@@ -3757,8 +4006,8 @@ impl Engine {
                 self.set_field(host, f, v)?;
             }
             (StepParams::Other, id::REPLACE_FIELD_CONTENTS) => {
-                // Parameters (FORMAT.md §8): [129] k3 = with (2 serial
-                // numbers, 3 calculation, otherwise current contents),
+                // Parameters (FORMAT.md §8): [129] k3 = with (1 current
+                // contents, 2 serial numbers, 3 calculation),
                 // [128] calculation, [130] increment, [131] initial value,
                 // [132] update Entry Options, [133] use Entry Options,
                 // [134] perform auto-enter.
@@ -3785,6 +4034,9 @@ impl Engine {
                 }
                 let found = host.window().found.clone();
                 let choice = self.chosen.take();
+                // A step that does not say what to put there replaces
+                // nothing without its dialog (SCR-D2 §2.6).
+                let given = choice.is_some() || matches!(s.raw_params.byte(1), Some(1..=3));
                 let choice = choice.unwrap_or_else(|| replace_choice(s, field.as_ref()));
                 // SCR-13 v1.6: the menu command's dialog.
                 let dialog = s.options & io::NO_DIALOG == 0;
@@ -3799,6 +4051,9 @@ impl Engine {
                     if let Some(q) = self.confirm(dialog, &q, "Replace", ask) {
                         return Ok(q);
                     }
+                }
+                if !given {
+                    return Err(error::NOT_GIVEN);
                 }
                 let records = engine::replace::replaced_records(host.db(), to, &found, f.to);
                 if host.db().foreign(table).is_none() {
@@ -3817,8 +4072,13 @@ impl Engine {
                 // backward, 2 all) and replace calculation; [130] across
                 // the current record, [131] within the current field,
                 // [132] match case, [133] whole word. « Within: current
-                // field » searches the active field only; with no active
-                // field, every field of the layout (🔸).
+                // field » searches the active field only (905 without one,
+                // APP-D2 R7).
+                // R26: nothing in Preview mode. 🔸 In Find mode it works on
+                // the requests; that is not done, and no record changes.
+                if matches!(host.window().mode, Mode::Preview | Mode::Find) {
+                    return Err(error::UNAVAILABLE);
+                }
                 let active = host.window().field;
                 self.commit(host)?;
                 let p = &s.raw_params;
@@ -3842,7 +4102,8 @@ impl Engine {
                     _ => Direction::Forward,
                 };
                 let current_only = p.byte(2) == Some(1);
-                let (table, _, _) = Self::context(host);
+                let current_field = p.byte(3) == Some(1);
+                let (table, to, _) = Self::context(host);
                 let w = host.window().clone();
                 let records: Vec<usize> = if current_only {
                     w.found.get(w.current).copied().into_iter().collect()
@@ -3855,28 +4116,50 @@ impl Engine {
                         l.objects
                             .iter()
                             .filter(|o| o.kind == 1)
-                            .filter_map(|o| o.field.map(|x| x.1 as u32))
+                            // The record's own fields: a related one has a
+                            // number that means another field here.
+                            // ponytail: related fields are not searched.
+                            .filter_map(|o| o.field.filter(|x| (x.0 & 0xFFF) as u32 == to))
+                            .map(|x| x.1 as u32)
                             .collect()
                     })
                     .unwrap_or_default();
-                if let Some(f) = active.filter(|f| {
-                    p.byte(3) == Some(1) && db.table_of(f.to).map(|t| t.id) == Some(table)
-                }) {
+                if current_field {
+                    let f = active.ok_or(error::NO_ACTIVE_FIELD)?;
+                    // 🔸 A related field: not searched, so refused.
+                    if f.to != to {
+                        return Err(error::UNAVAILABLE);
+                    }
                     fields = vec![f.field];
-                }
-                // A layout without fields (or none): every field of the table.
-                if fields.is_empty() {
-                    fields = db
-                        .table(table)
-                        .map(|t| t.fields.iter().map(|f| f.id).collect())
-                        .unwrap_or_default();
                 }
                 let op = p.byte(0).unwrap_or(0);
                 if op != 0 && db.foreign(table).is_some() {
                     return Err(engine::FIELD_DENIED);
                 }
                 if op == 3 {
-                    engine::replace::replace_all(db, table, &records, &fields, &q);
+                    // « With dialog » is for Replace All only (APP-D2 R25).
+                    let ask = Ask::ReplaceAll {
+                        q: q.clone(),
+                        current_only,
+                        current_field,
+                        dir,
+                    };
+                    let dialog = s.options & io::NO_DIALOG == 0;
+                    let question = replace_all_question(&q);
+                    if let Some(x) = self.confirm(dialog, &question, "OK", ask) {
+                        return Ok(x);
+                    }
+                    let (free, held): (Vec<usize>, Vec<usize>) =
+                        (records.into_iter()).partition(|&r| self.free(host, table, &[r]).is_ok());
+                    let db = host.db();
+                    let left = engine::replace::prohibited_hits(db, table, &free, &fields, &q);
+                    engine::replace::replace_all(db, table, &free, &fields, &q);
+                    if !engine::replace::hits(db, table, &held, &fields, &q).is_empty() {
+                        return Err(error::LOCKED_LEFT);
+                    }
+                    if left > 0 {
+                        return Err(error::FIELDS_LEFT);
+                    }
                 } else {
                     let start = (w.current > 0 && !current_only).then(|| Hit {
                         pos: w.current - 1,
@@ -3887,8 +4170,10 @@ impl Engine {
                         .ok_or(error::RECORD_MISSING)?;
                     let mut go = hit.pos;
                     if op != 0 {
-                        engine::replace::replace_hit(db, table, &records, &q, &hit);
+                        self.free(host, table, &records[hit.pos..=hit.pos])?;
+                        engine::replace::replace_hit(host.db(), table, &records, &q, &hit);
                     }
+                    let db = host.db();
                     if op == 1 {
                         let after = Hit {
                             range: hit.range.start..hit.range.start + q.replace.len(),
@@ -3950,6 +4235,11 @@ impl Engine {
                 _,
             ) => {
                 let n = self.eval_dest(host, frame, dest)?;
+                // PRN-01 §2.2: the pages of what is shown now.
+                if host.window().mode == Mode::Preview && host.window().pages == 0 {
+                    let pages = host.preview_pages();
+                    host.window().pages = pages;
+                }
                 let w = host.window();
                 // LAY-07 §2.4: in Preview it moves by page and keeps the
                 // record.
@@ -3991,8 +4281,7 @@ impl Engine {
                 }
                 // SCR-11 v1.3 §2.2: the repetition given, or 1, provided
                 // some object on the layout shows it; otherwise 102 and no
-                // field active. Whether the field is on the layout at all
-                // stays the host's (`Host::go_to_field`).
+                // field active, as for a field not on the layout (N06).
                 let mut field = *field;
                 if let Some(f) = &mut field {
                     let count = host
@@ -4002,8 +4291,7 @@ impl Engine {
                         .map_or(1, |d| d.def.max_repetitions());
                     let rep = (f.repetition > 0).then_some(f.repetition);
                     let objs = field_objects(host, f.to, f.field);
-                    let shows =
-                        |r| objs.is_empty() || objs.iter().any(|&(a, n)| object_shows(a, n, r));
+                    let shows = |r| objs.iter().any(|&(a, n)| object_shows(a, n, r));
                     let Some(rep) = navsteps::wanted_repetition(rep, count, shows) else {
                         host.window().field = None;
                         host.window().portal_row = 0;
@@ -4018,12 +4306,18 @@ impl Engine {
                 host.window().object.clear();
                 steps::leave_portal(host);
                 self.enter_portal(host);
-                let len = match field {
-                    Some(f) => self.field_value(host, f).map_or(0, |v| v.chars().count()),
-                    None => 0,
-                };
-                // SCR-12 §2.2: all of it, else the insertion point at the end.
-                host.window().selection = if *select { (0, len) } else { (len, 0) };
+                match field {
+                    Some(f) => {
+                        // SCR-11 §2.2: in a portal's row the object is named
+                        // too (`pt`), as Go to Portal Row leaves it unnamed.
+                        if host.window().portal_row > 0 {
+                            let o = field_object(host, f);
+                            host.window().object = o.unwrap_or_default();
+                        }
+                        self.place_cursor(host, f, *select);
+                    }
+                    None => host.window().selection = (0, 0),
+                }
             }
             (StepParams::GoToObject { name, repetition }, _) => {
                 let n = self
@@ -4032,8 +4326,9 @@ impl Engine {
                     .unwrap_or_default();
                 let r = match repetition {
                     Some(_) => {
+                        // 0 and below are no repetition shown: 102.
                         let r = self.repetition(host, frame, repetition)?;
-                        Some(u16::try_from(r).unwrap_or(u16::MAX))
+                        Some(u16::try_from(r.max(0)).unwrap_or(u16::MAX))
                     }
                     None => None,
                 };
@@ -4073,12 +4368,14 @@ impl Engine {
                 host.window().object.clone_from(&n);
                 // A field object becomes the active field.
                 if let Some((t, f, _)) = field {
-                    host.window().field = Some(FieldRef {
+                    let f = FieldRef {
                         to: (t & 0xFFF) as u32,
                         field: f as u32,
                         repetition: rep,
-                    });
+                    };
+                    host.window().field = Some(f);
                     steps::leave_portal(host);
+                    self.place_cursor(host, f, false);
                 } else if let Some(p) = self.portal_where(host, |_, o| o.name == n) {
                     // SCR-11 §2.4: a portal: its first reachable row, no
                     // field; none when nothing is related.
@@ -4101,17 +4398,19 @@ impl Engine {
                     message: self.eval_shown(host, frame, message)?,
                     ..Default::default()
                 };
-                let mut commits = Vec::new();
-                for b in buttons {
+                let (mut commits, mut numbers) = (Vec::new(), Vec::new());
+                for (i, b) in buttons.iter().enumerate() {
                     let t = self.eval_shown(host, frame, &b.label)?;
                     if !t.is_empty() {
                         d.buttons.push(t);
                         commits.push(b.commit);
+                        numbers.push(i as u8 + 1);
                     }
                 }
                 if d.buttons.is_empty() {
                     d.buttons.push("OK".into());
                     commits.push(true);
+                    numbers.push(1);
                 }
                 // SCR-21 v1.1 §2.3.1: up to three, a field or a variable.
                 // v1.2 §2.3.2: each shows its target's value (an unset
@@ -4137,15 +4436,21 @@ impl Engine {
                     targets.push(i.target.clone());
                 }
                 let inputs = targets;
-                d.commits = std::array::from_fn(|i| commits.get(i) == Some(&true));
+                let commits = std::array::from_fn(|i| commits.get(i) == Some(&true));
+                let numbers = std::array::from_fn(|i| numbers.get(i).copied().unwrap_or(0));
+                d.commits = commits;
                 return Ok(Flow::Suspend(
                     Suspend::Dialog(d),
-                    Pending::Dialog { inputs, commits },
+                    Pending::Dialog {
+                        inputs,
+                        commits,
+                        numbers,
+                    },
                 ));
             }
             (StepParams::Pause(duration), id::PAUSE_RESUME) => {
                 let secs = match self.eval_opt(host, frame, duration)? {
-                    Some(v) => v.to_text().trim().parse::<f64>().ok(),
+                    Some(v) => number(host.db(), &v),
                     None => None,
                 };
                 return Ok(Flow::Suspend(Suspend::Pause(secs), Pending::Pause));
@@ -4236,6 +4541,12 @@ impl Engine {
                 self.moved_foreign(host, &foreign);
                 self.put_back(host, back);
                 host.window().portal_row = 0;
+                if dirty {
+                    // SCR-04 §2.4, G04: the field is left, then the event,
+                    // once the values are back.
+                    self.reverted_events = triggers::reverted(host);
+                    host.window().leave_field();
+                }
             }
             (
                 StepParams::Commit {
@@ -4297,6 +4608,12 @@ impl Engine {
                     vec![Request::default()]
                 };
                 w.current_request = 0;
+                // SCR-04 §2.3, §2.6 (ME): the first field is active.
+                let field = w.field.or_else(|| steps::first_find_field(host));
+                host.window().field = field;
+                if let Some(f) = field {
+                    self.place_cursor(host, f, false);
+                }
                 if *pause {
                     return Ok(Flow::Suspend(Suspend::Pause(None), Pending::Pause));
                 }
@@ -4365,7 +4682,7 @@ impl Engine {
             (StepParams::Records { count, .. }, id::OMIT_MULTIPLE) => {
                 self.commit(host)?;
                 let n = match self.eval_opt(host, frame, count)? {
-                    Some(v) => v.to_text().trim().parse::<f64>().ok(),
+                    Some(v) => number(host.db(), &v),
                     None => Some(1.0),
                 };
                 let w = host.window();
@@ -4376,8 +4693,17 @@ impl Engine {
                     w.unsort_empty();
                 }
             }
-            (StepParams::Sort { keys, dialog, .. }, id::SORT) => {
+            (
+                StepParams::Sort {
+                    keys,
+                    dialog,
+                    restore,
+                },
+                id::SORT,
+            ) => {
                 self.commit(host)?;
+                // SCR-15 §2.1: the keys count with « Specify sort order » only.
+                let keys = if *restore { &keys[..] } else { &[] };
                 may_sort(host.db(), keys.iter().map(|k| k.at()))?;
                 if !keys.is_empty() {
                     let (table, to, _) = Self::context(host);
@@ -4462,11 +4788,11 @@ impl Engine {
         host: &mut dyn Host,
         frame: &mut Frame,
         c: &Option<Calc>,
-    ) -> Result<usize, u32> {
+    ) -> Result<i64, u32> {
         Ok(match self.eval_opt(host, frame, c)? {
             // 🔸 The code; never another repetition's value replaced.
             Some(Value::Text(t)) if t == "?" => return Err(error::FIELD_MISSING),
-            Some(v) => v.to_text().trim().parse::<usize>().unwrap_or(1).max(1),
+            Some(v) => number(host.db(), &v).map_or(1, |n| n as i64),
             None => 1,
         })
     }
@@ -4483,8 +4809,8 @@ impl Engine {
             RecordDest::Previous => Dest::Previous,
             RecordDest::Next => Dest::Next,
             RecordDest::ByCalc(c) => {
-                let v = self.eval(host, frame, c)?.to_text();
-                Dest::Nth(v.trim().parse::<f64>().unwrap_or(0.0))
+                let v = self.eval(host, frame, c)?;
+                Dest::Nth(number(host.db(), &v).unwrap_or(0.0))
             }
         })
     }
@@ -4512,10 +4838,10 @@ impl Engine {
             }
             LayoutDest::NumberByCalc(c) => {
                 // SCR-11 §2.1: text is converted to a number.
-                let n = self.eval(host, frame, c)?.to_num().map(|n| n.to_f64());
+                let v = self.eval(host, frame, c)?;
                 let db = host.db();
-                // FileMaker 26: those of no access do not count.
-                let all = db.layouts.iter().filter(|l| layout_seen(db, l.id));
+                let n = number(db, &v);
+                let all = host_gets::numbered_layouts(db);
                 let all = all.map(|l| (l.id, l.is_layout()));
                 navsteps::layout_numbered(all, n).unwrap_or(0)
             }
@@ -4543,11 +4869,19 @@ impl Engine {
         }
         let w = host.window();
         w.layout = layout;
+        // Its pages are counted when asked for (0); the first one shows.
+        (w.page, w.pages) = (0, 0);
         w.leave_field();
         if old.map(|o| o.0) == Some(to) {
             return Ok(());
         }
-        w.change_occurrence(old, new);
+        if let Some(l) = w.take_left(to)
+            && !w.saved.contains_key(&to)
+            && let Some(s) = FoundState::left(host.db(), to, &l)
+        {
+            host.window().saved.insert(to, Arc::new(s));
+        }
+        host.window().change_occurrence(old, new);
         Ok(())
     }
 
@@ -4591,24 +4925,8 @@ impl Engine {
     /// A stored path is read with no dialog (stored as a reference with
     /// option `0x800`); otherwise the host asks for the file.
     fn container_step(&mut self, host: &mut dyn Host, frame: &Frame, s: &Step) -> Result<(), u32> {
-        // SCR-24 §2.4 (I01, I02): Insert Picture goes to the active field;
-        // none, or one that is not a container: 3, nothing changed.
-        let f = match s.inline_field() {
-            Some(f) => f,
-            None if s.id == INSERT_PICTURE => host.window().field.ok_or(error::UNAVAILABLE)?,
-            None => return Err(error::FIELD_MISSING),
-        };
-        if s.id == INSERT_PICTURE
-            && host
-                .db()
-                .table_of(f.to)
-                .and_then(|t| t.field(f.field))
-                .is_none_or(|x| x.data_type != fmp12::schema::DataType::Container)
-        {
-            return Err(error::UNAVAILABLE);
-        }
         if s.id != EXPORT_FIELD_CONTENTS {
-            may_enter(host, f)?;
+            let f = file_target(host, s)?;
             let file = match self.insert_stored(host, frame, s) {
                 Some(r) => {
                     let file = r?;
@@ -4637,6 +4955,7 @@ impl Engine {
             };
             return self.set_field(host, f, Value::Container(file));
         }
+        let f = s.inline_field().ok_or(error::FIELD_MISSING)?;
         let (t, r) = Self::field_record(host, f)?;
         let db = host.db();
         match db.value_rep(t, r, f.field, f.repetition.max(1) as u32) {
@@ -4662,6 +4981,28 @@ impl Engine {
         let (t, r) = Self::field_record(host, f).ok()?;
         let rep = f.repetition.max(1).into();
         Some(host.db().field_text(t, r, f.field, rep))
+    }
+
+    /// The characters in field `f`'s edit box ([`Self::edit_text`]), or in
+    /// the current request's criterion: what a selection counts.
+    pub(crate) fn edit_len(&mut self, host: &mut dyn Host, f: FieldRef) -> usize {
+        if host.window().mode == Mode::Find {
+            let to = Self::context(host).1;
+            let key = criterion_key(host.db(), to, f.to, f.field);
+            let w = host.window();
+            let q = w.requests.get(w.current_request);
+            let c = q.and_then(|q| q.criteria.iter().find(|c| c.0 == key));
+            return c.map_or(0, |c| c.1.chars().count());
+        }
+        let v = self.field_value(host, f);
+        v.map_or(0, |v| Self::edit_text(host, f, &v).chars().count())
+    }
+
+    /// Field `f`, just made active, takes its own selection: all of it, else
+    /// the insertion point at its end (SCR-12 §2.2, CAL-34 §2.1).
+    pub(crate) fn place_cursor(&mut self, host: &mut dyn Host, f: FieldRef, all: bool) {
+        let len = self.edit_len(host, f);
+        host.window().selection = if all { (0, len) } else { (len, 0) };
     }
 
     /// Whether the account may see field `f` of the current record (or
@@ -4733,7 +5074,14 @@ impl Engine {
         if !select && !Self::sees(host, f) {
             return Err(engine::RECORD_DENIED);
         }
-        let old = self.field_value(host, f).unwrap_or_default();
+        let stored = self.field_value(host, f).unwrap_or_default();
+        // 🔸 A container's text is its file's name: no text joins it, which
+        // would lose the file.
+        if !select && !stored.is_empty() && is_container(host, f) {
+            return Err(error::UNAVAILABLE);
+        }
+        // The selection counts the edit box's text.
+        let old = Self::edit_text(host, f, &stored);
         let len = u32::try_from(old.chars().count()).unwrap_or(u32::MAX);
         let w = host.window();
         let active = (w.field == Some(f)).then(|| {
@@ -4741,7 +5089,10 @@ impl Engine {
             (at as u32 + 1, n as u32)
         });
         let sel = editsteps::target(select, active, len);
-        let (new, at) = editsteps::splice(&old, sel, text);
+        let (mut new, at) = editsteps::splice(&old, sel, text);
+        if old != stored && sel.1 < len {
+            new = self.retyped(host, f, &new)?;
+        }
         let zero = |(at, n): (u32, u32)| (at as usize - 1, n as usize);
         let sels = Some((zero(sel), zero((at, 0))));
         self.edit_field(host, f, Value::text(new), action, sels)?;
@@ -4772,11 +5123,27 @@ impl Engine {
             && !db.in_range(&fd, &engine::typed_in(&text, fd.data_type, &db.locale))
     }
 
+    /// Set Field: the value as a whole, so its formats are the result's and
+    /// none of those before (CAL-11 §2.6, §2.8).
     fn set_field(&mut self, host: &mut dyn Host, f: FieldRef, v: Value) -> Result<(), u32> {
+        if let Some((t, r, key)) = self.put_field(host, f, &v)? {
+            host.db().store_styles(t, r, key, &v);
+        }
+        Ok(())
+    }
+
+    /// Stores `v` in field `f`, what the text keeps of the old one keeping
+    /// its formats; the value's place, `None` for a criterion.
+    fn put_field(
+        &mut self,
+        host: &mut dyn Host,
+        f: FieldRef,
+        v: &Value,
+    ) -> Result<Option<FieldKey>, u32> {
         let (_, to, _) = Self::context(host);
         let mode = host.window().mode;
         // Insert Text in a block that skips validation: checked at commit.
-        let out_of_range = !self.entry_skip && Self::out_of_range(host, f, &v);
+        let out_of_range = !self.entry_skip && Self::out_of_range(host, f, v);
         let db = host.db();
         if mode != Mode::Find
             && let Some(code) = db.write_error(f.to)
@@ -4796,11 +5163,14 @@ impl Engine {
             // REC-07 X09: a calculation cannot be set.
             return Err(fmstore::transactions::FIELD_NOT_MODIFIABLE.into());
         }
+        if mode != Mode::Find && u32::from(f.repetition) > engine::repetitions(fd) {
+            return Err(error::REPETITION_MISSING);
+        }
         if mode != Mode::Find && out_of_range {
             return Err(engine::Rule::Range.code());
         }
         if mode == Mode::Find {
-            let (key, text) = (criterion_key(db, to, f.to, f.field), db.typed_text(&v));
+            let (key, text) = (criterion_key(db, to, f.to, f.field), db.typed_text(v));
             let w = host.window();
             let q = w
                 .requests
@@ -4808,7 +5178,7 @@ impl Engine {
                 .ok_or(error::RECORD_MISSING)?;
             q.criteria.retain(|(x, _)| *x != key);
             q.criteria.push((key, text));
-            return Ok(());
+            return Ok(None);
         }
         let key = engine::rep_key(f.field, f.repetition.max(1) as u32);
         let r = match Self::field_record(host, f) {
@@ -4821,9 +5191,10 @@ impl Engine {
             return Err(code);
         }
         // Containers join the table's store (Base64Decode, Insert File…).
-        let text = db.store_value(tid, f.field, &v);
+        let text = db.store_value(tid, f.field, v);
         if db.foreign(tid).is_some() {
-            return self.set_foreign(host, (tid, r, f.field), key, text, &v);
+            self.set_foreign(host, (tid, r, f.field), key, text)?;
+            return Ok(Some((tid, r, key)));
         }
         let ti = db
             .tables
@@ -4850,11 +5221,7 @@ impl Engine {
         if !host.db().tables[ti].is_global(key) && !self.written.contains(&(tid, r, f.field)) {
             self.written.push((tid, r, f.field));
         }
-        // CAL-11: styled text keeps its runs.
-        if matches!(v.plain_ref(), calc::Value::Styled { .. }) {
-            host.db().store_styles(tid, r, key, &v);
-        }
-        Ok(())
+        Ok(Some((tid, r, key)))
     }
 
     /// Set Field `f` with no related record, or on a portal's creation
@@ -4890,6 +5257,7 @@ impl Engine {
         if let (Some(p), Some(id)) = (row.filter(|p| p.to == f.to && p.record == 0), id) {
             p.record = id;
         }
+        host.db().windows.made.extend(id.map(|id| (table, id)));
         Ok(r)
     }
 
@@ -4912,18 +5280,13 @@ impl Engine {
         (table, r, field): (u32, usize, u32),
         key: u32,
         text: String,
-        v: &Value,
     ) -> Result<(), u32> {
         self.lock(host, table, r).map_err(u32::from)?;
         let was = host.db().table(table).and_then(|t| t.records.get(r));
         let was = was.cloned().ok_or(error::RECORD_MISSING)?;
         self.reopen(table, r, was);
         let auto = self.auto_enter();
-        let db = host.db();
-        db.set_values_with(table, r, &[(key, text)], auto);
-        if matches!(v.plain_ref(), calc::Value::Styled { .. }) {
-            db.store_styles(table, r, key, v);
-        }
+        host.db().set_values_with(table, r, &[(key, text)], auto);
         if !self.written.contains(&(table, r, field)) {
             self.written.push((table, r, field));
         }
@@ -4950,7 +5313,12 @@ impl Engine {
         sels: Option<((usize, usize), (usize, usize))>,
     ) -> Result<(), u32> {
         let before = self.field_value(host, f);
-        self.set_field(host, f, v)?;
+        self.put_field(host, f, &v)?;
+        // ponytail: what a container held is not undone: its text here is
+        // its file's name. Keep the value itself to bring it back.
+        if is_container(host, f) {
+            return Ok(());
+        }
         let (Some(before), Some(key)) = (before, Self::field_key(host, f)) else {
             return Ok(());
         };
@@ -4972,6 +5340,14 @@ impl Engine {
         self.edits
             .push(action, key, (before, sel), (after, w.selection));
         Ok(())
+    }
+
+    /// Whether the active field is the one the undo history is of.
+    fn in_edited_field(&self, host: &mut dyn Host) -> bool {
+        self.edits.top_key().is_some_and(|top| {
+            let f = host.window().field;
+            f.and_then(|f| Self::field_key(host, f)) == Some(*top)
+        })
     }
 
     /// Undo/Redo (step 45, APP-04 §2.4): the last change of the active
@@ -5191,7 +5567,7 @@ pub fn after_removal(del: &[usize], r: usize) -> Option<usize> {
 }
 
 /// Whether record `r` of `table`, `old` before it was edited, has another
-/// value in one of the fields `sort` (related keys are not looked at).
+/// value in one of the fields `sort`.
 pub fn sort_key_changed(
     db: &Database,
     table: u32,
@@ -5221,6 +5597,9 @@ pub fn sort_key_changed(
         // edit of its record; its value before the edit is not known.
         old.values.get(&key) != now.values.get(&key)
             || deps.contains(f)
+            // ponytail: a related key as an unstored calculation: any edit
+            // may have changed the match field (FND-04 §2.5).
+            || t.field(*f).is_none()
             || (t.field(*f)).is_some_and(|f| f.calc.is_some() && !f.def.stored())
     })
 }

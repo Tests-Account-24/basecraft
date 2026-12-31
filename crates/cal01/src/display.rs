@@ -240,7 +240,7 @@ pub struct TimeFormat {
     /// Bytes 153 (default none) and 154 (default zero).
     pub hour_lead: Lead,
     pub minsec_lead: Lead,
-    /// Bytes 155–156.
+    /// Bytes 156–157.
     pub separator: char,
 }
 

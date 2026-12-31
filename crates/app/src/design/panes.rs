@@ -290,12 +290,14 @@ fn words(s: &str) -> egui::WidgetInfo {
     info
 }
 
-/// A white box with a light border holding a one-line editor.
+/// A white box with a light border holding a one-line editor, its text in
+/// `ink`.
 fn edit_box(
     ui: &mut egui::Ui,
     r: Rect,
     buf: &mut String,
     salt: impl std::hash::Hash + std::fmt::Debug,
+    ink: Color32,
 ) -> egui::Response {
     ui.painter().rect_filled(r, 0.0, Color32::WHITE);
     ui.painter().rect_stroke(
@@ -314,7 +316,7 @@ fn edit_box(
             .margin(egui::Margin::symmetric(3, 0))
             .align(egui::Align2::LEFT_CENTER)
             .font(chrome::font(9.0))
-            .text_color(Color32::BLACK)
+            .text_color(ink)
             .min_size(r.size())
             .desired_width(r.width() - 6.0),
     );
@@ -862,6 +864,7 @@ impl Designer {
             at(o, [55.0, 62.0, 195.0, 18.0]),
             &mut name,
             "bc_obj_name",
+            Color32::BLACK,
         );
         let r = chrome::named(r, t("Object name"));
         if r.on_hover_text(t("Object name")).changed() && one {
@@ -927,16 +930,22 @@ impl Designer {
                 );
             },
         );
-        // Left, top, right, bottom, width, height (points).
-        let abs = self.layout.absolute(&obj);
-        let vals = [
-            abs.left,
-            abs.top,
-            abs.right,
-            abs.bottom,
-            abs.right - abs.left,
-            abs.bottom - abs.top,
-        ];
+        // Left, top, right, bottom, width, height (points), as shown.
+        let six = |b: &fmp12::layouts::Bounds| {
+            [
+                b.left,
+                b.top,
+                b.right,
+                b.bottom,
+                b.right - b.left,
+                b.bottom - b.top,
+            ]
+            .map(|v| (v * 10.0).round() / 10.0)
+        };
+        // FileMaker 26: those of the rectangle around the objects.
+        let each = ids.iter().filter_map(|i| self.object(*i));
+        let each: Vec<_> = each.map(|o| self.layout.absolute(o)).collect();
+        let vals = six(&super::union(each.iter().cloned()).unwrap_or_default());
         let names = ["Left", "Top", "Right", "Bottom", "Width", "Height"];
         let rows = [(117.0, "Position"), (155.0, ""), (198.0, "Size")];
         let mut set = None;
@@ -954,20 +963,28 @@ impl Designer {
                 let i = row * 2 + col;
                 let x = 55.0 + 96.0 * col as f32;
                 let key = ui.scope_id().with(("bc_pos_box", i));
-                let shown = format!("{}", (vals[i] * 10.0).round() / 10.0);
-                let mut buf: String = ui
-                    .data(|d| d.get_temp(key))
-                    .unwrap_or_else(|| shown.clone());
-                let r = edit_box(ui, at(o, [x, y, 55.0, 18.0]), &mut buf, ("bc_pos", i));
+                // Grey where an object has another number.
+                let ink = if each.iter().all(|b| six(b)[i] == vals[i]) {
+                    Color32::BLACK
+                } else {
+                    chrome::TEXT_OFF
+                };
+                // Kept once something is typed: the number shown can be
+                // typed too, for every object.
+                let typed: Option<String> = ui.data(|d| d.get_temp(key));
+                let mut buf = typed.clone().unwrap_or_else(|| vals[i].to_string());
+                let r = at(o, [x, y, 55.0, 18.0]);
+                let r = edit_box(ui, r, &mut buf, ("bc_pos", i), ink);
                 let r = chrome::named(r, tr(names[i]));
-                if r.has_focus() {
+                let typed = typed.is_some() || r.changed();
+                if typed && r.has_focus() {
                     ui.data_mut(|d| d.insert_temp(key, buf.clone()));
                 } else {
                     ui.data_mut(|d| d.remove::<String>(key));
                 }
-                if r.lost_focus()
+                if typed
+                    && r.lost_focus()
                     && let Ok(v) = buf.trim().replace(',', ".").parse::<f64>()
-                    && v != vals[i]
                 {
                     set = Some((i, v));
                 }
@@ -987,8 +1004,11 @@ impl Designer {
                 );
             }
         }
-        if let Some((i, v)) = set.filter(|_| !Self::locked(&obj)) {
-            self.set_position(id, i, v);
+        if let Some((i, v)) = set {
+            // FileMaker 26: each object gets the number, except a locked one.
+            for (id, _) in self.selected_boxes() {
+                self.set_position(id, i, v);
+            }
         }
         header(ui, at(o, [1.0, 239.0, 256.0, 17.0]), t("Autosizing"));
         self.anchors(ui, o, ids, &obj);
@@ -1040,7 +1060,8 @@ impl Designer {
             let mut shown = format!("{v}");
             ui.add_enabled_ui(false, |ui| {
                 let r = at(o, [137.0, y, 38.0, 21.0]);
-                chrome::named(edit_box(ui, r, &mut shown, ("bc_grid", label)), label);
+                let r = edit_box(ui, r, &mut shown, ("bc_grid", label), Color32::BLACK);
+                chrome::named(r, label);
             });
         }
         text(
@@ -1894,8 +1915,15 @@ impl Designer {
                 b.bottom += v - b.top;
                 b.top = v;
             }
-            2 => b.right = v.max(b.left),
-            3 => b.bottom = v.max(b.top),
+            // FileMaker 26: these two move the object as well, its size kept.
+            2 => {
+                b.left += v - b.right;
+                b.right = v;
+            }
+            3 => {
+                b.top += v - b.bottom;
+                b.bottom = v;
+            }
             4 => b.right = b.left + v.max(0.0),
             _ => b.bottom = b.top + v.max(0.0),
         }
@@ -1909,7 +1937,7 @@ impl Designer {
             };
         }
         // A bar resized: its segments with it.
-        if i > 1 {
+        if i > 3 {
             self.relayout_bar(id);
         }
     }
@@ -2646,7 +2674,8 @@ fn spin(ui: &mut egui::Ui, o: Pos2, [x, y]: [f32; 2], name: &str, v: f64) -> Opt
     let mut buf: String = ui
         .data(|d| d.get_temp(key))
         .unwrap_or_else(|| shown.clone());
-    let r = edit_box(ui, at(o, [x, y, 41.0, 21.0]), &mut buf, ("bc_spin", name));
+    let r = at(o, [x, y, 41.0, 21.0]);
+    let r = edit_box(ui, r, &mut buf, ("bc_spin", name), Color32::BLACK);
     let r = chrome::named(r, name);
     let mut out = None;
     if r.has_focus() {

@@ -5283,6 +5283,11 @@ impl App {
         if !self.or_later(ok, Self::open_manage_database) {
             return;
         }
+        // The file OK writes would have the open transaction's records.
+        if self.in_transaction() {
+            self.error = Some(crate::i18n::transaction_open().into());
+            return;
+        }
         self.flush();
         let table = self.table();
         let dirty = self.dirty;
@@ -5413,9 +5418,22 @@ impl App {
                 self.manage_db = Some(dlg);
             }
             Some(true) => {
-                if let Err(e) = self.commit_manage_database(&dlg) {
-                    dlg.alert = Some(e);
-                    self.manage_db = Some(dlg);
+                let tables = self.doc.iter().flat_map(|d| &d.db.tables);
+                let had = tables
+                    .map(|t| (t.id, t.fields.iter().map(|f| f.id).collect()))
+                    .collect();
+                match self.commit_manage_database(&dlg) {
+                    Ok(()) => {
+                        // Unsaved layout edits hold back the next write.
+                        if self.designer.is_some() {
+                            self.flush();
+                        }
+                        self.place_new_fields(&had);
+                    }
+                    Err(e) => {
+                        dlg.alert = Some(e);
+                        self.manage_db = Some(dlg);
+                    }
                 }
             }
             Some(false) if dlg.changed => {
@@ -5425,6 +5443,54 @@ impl App {
             Some(false) => {}
             None if dlg.discard => {}
             None => self.manage_db = Some(dlg),
+        }
+    }
+
+    /// APP-03 §5, *Add newly defined fields to current layout* (on by
+    /// default): the fields each table has besides those it `had` go on the
+    /// layout shown, when it is on that table. A new table's go on the
+    /// layout made with it, without the standard ones (both as FileMaker Pro
+    /// 26.0.1). In Layout mode they are one more change to save.
+    fn place_new_fields(&mut self, had: &BTreeMap<u32, BTreeSet<u32>>) {
+        let p = crate::prefs::get();
+        if !(p.flag("update_layout") && p.flag("add_fields_to_layout")) {
+            return;
+        }
+        let shown = self.layout;
+        let Some(d) = self.doc.as_mut() else { return };
+        for i in 0..d.layouts.len() {
+            let to = (d.layouts[i].table_occurrence & 0xFFF) as u32;
+            // Another file's table has none defined here.
+            let own = |t: &&engine::Table| d.db.tables.iter().any(|x| x.id == t.id);
+            let Some(t) = d.db.table_of(to).filter(own) else {
+                continue;
+            };
+            let before = had.get(&t.id);
+            if i != shown && before.is_some() {
+                continue;
+            }
+            let standard = standard_fields();
+            let new: Vec<u32> = (t.fields.iter())
+                .filter(|f| match before {
+                    Some(b) => !b.contains(&f.id),
+                    None => !standard.iter().any(|s| s.name == f.name),
+                })
+                .map(|f| f.id)
+                .collect();
+            if new.is_empty() {
+                continue;
+            }
+            let id = d.layouts[i].id;
+            match self.designer.as_mut().filter(|ds| ds.layout.id == id) {
+                Some(ds) => ds.add_new_fields(d, &new),
+                None => {
+                    let mut ds = crate::design::Designer::new(d, i);
+                    ds.add_new_fields(d, &new);
+                    ds.apply(d);
+                    // Undoing a step kept from Layout mode would take them away.
+                    self.edits.layout.take_if(|(l, _)| l.id == id);
+                }
+            }
         }
     }
 
@@ -5508,11 +5574,14 @@ impl App {
             .into());
         }
         let table = |d: &crate::Doc, o: crate::Occ| d.db.table_of(o.0).map(|t| t.id);
-        let was: Vec<_> = self.found.keys().map(|o| (*o, table(d, *o))).collect();
+        // The last sort is known of those not shown yet too.
+        let known = self.found.keys().chain(self.kept_sorts.keys());
+        let was: Vec<_> = known.map(|o| (*o, table(d, *o))).collect();
+        let names = crate::design::field_labels::names(&d.db);
         d.db.reload_schema(&mut d.file, new.bytes().to_vec())
             .map_err(|e| e.to_string())?;
         crate::design::reload_layouts(d);
-        // An occurrence now on another table loses its found set.
+        // An occurrence now on another table loses its found set and sort.
         for (o, _) in was.into_iter().filter(|(o, t)| table(d, *o) != *t) {
             self.found.remove(&o);
             self.current.remove(&o);
@@ -5522,6 +5591,7 @@ impl App {
         }
         self.layout = self.layout.min(d.layouts.len().saturating_sub(1));
         self.dirty = true;
+        self.layouts_follow(&names);
         Ok(())
     }
 }
@@ -6963,6 +7033,172 @@ mod tests {
             let t = d.db.table(d.table_sel.unwrap()).unwrap();
             assert_eq!(t.fields.len(), if on { 5 } else { 0 }, "{name}");
         }
+    }
+
+    /// APP-03 §5: the fields defined go on the layout shown, one under the
+    /// other below the body's lowest object, each with its label; the body
+    /// grows to hold them. A new table's go on its own layout; with the
+    /// setting off, none does.
+    #[test]
+    fn new_fields_on_the_current_layout() {
+        use fmp12::layouts::{Layout, kind, part};
+        fn table<'a>(d: &'a crate::Doc, l: &Layout) -> &'a engine::Table {
+            d.db.table_of((l.table_occurrence & 0xFFF) as u32).unwrap()
+        }
+        // Top, left, height and right of the field named `n`, then of the
+        // label with its name.
+        fn places(d: &crate::Doc, l: &Layout, n: &str) -> Option<[[f64; 4]; 2]> {
+            let id = u64::from(table(d, l).field_by_name(n)?.id);
+            let at = |b: &fmp12::layouts::Bounds| [b.top, b.left, b.bottom - b.top, b.right];
+            let own = |o: &&fmp12::layouts::LayoutObject| o.field.is_some_and(|f| f.1 == id);
+            let field = l.objects.iter().find(own)?;
+            let label = (l.objects.iter())
+                .find(|o| o.kind == kind::TEXT && Some(o.id) == field.label_key)
+                .filter(|o| o.text.as_deref() == Some(n))?;
+            Some([at(&field.bounds), at(&label.bounds)])
+        }
+        fn all(l: &Layout) -> Vec<fmp12::layouts::Bounds> {
+            l.objects.iter().map(|o| o.bounds.clone()).collect()
+        }
+        fn body(l: &Layout) -> (usize, f64, f64) {
+            let i = l.parts.iter().position(|p| p.kind == part::BODY).unwrap();
+            (i, l.parts[i].top, l.parts[i].top + l.parts[i].height)
+        }
+        fn doc<'a>(h: &'a Harness<'_, App>) -> &'a crate::Doc {
+            h.state().doc.as_ref().unwrap()
+        }
+        let define = |h: &mut Harness<'_, App>, fields: &[(&str, Ty)]| {
+            if h.state().manage_db.is_none() {
+                h.state_mut().open_manage_database();
+                h.run_steps(12);
+            }
+            for (n, ty) in fields {
+                create(h, n, *ty);
+            }
+            click(h, "OK");
+            assert!(h.state().manage_db.is_none(), "Manage Database is closed");
+        };
+
+        let mut h = harness();
+        let (i, top, end) = body(&doc(&h).layouts[0]);
+        define(
+            &mut h,
+            &[
+                ("Name", Ty::Text),
+                ("Seeds", Ty::Number),
+                ("Photo", Ty::Container),
+            ],
+        );
+        let d = doc(&h);
+        let l = &d.layouts[0];
+        let [name, label] = places(d, l, "Name").unwrap();
+        let line = name[2];
+        assert_eq!(name, [top, 138.0, line, 391.0]);
+        assert_eq!(label[3], 127.0, "the label ends before the field");
+        assert!(label[0] >= top && label[0] + label[2] <= top + line);
+        // Its text is drawn whole.
+        let drawn = |s: &str| {
+            let same = |c: &egui::epaint::ClippedShape| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text() == s);
+            h.output().shapes.iter().any(same)
+        };
+        for name in ["Name", "Seeds", "Photo"] {
+            assert!(drawn(name), "{name}");
+        }
+        assert_eq!(
+            places(d, l, "Seeds").unwrap()[0],
+            [top + line, 138.0, line, 239.0]
+        );
+        assert_eq!(
+            places(d, l, "Photo").unwrap()[0],
+            [top + 2.0 * line, 138.0, 125.0, 391.0]
+        );
+        assert_eq!(body(l).2, end, "room enough");
+        assert_eq!(l.objects.len(), 6, "a label and a field each");
+        let (seeds, under) = (places(d, l, "Seeds"), l.parts.get(i + 1).map(|p| p.top));
+        let photo = u64::from(table(d, l).field_by_name("Photo").unwrap().id);
+        // Kept by the file.
+        let d = h.state_mut().doc.as_mut().unwrap();
+        let bytes = crate::saved_bytes(d, None).unwrap();
+        let again = fmp12::layouts::layouts(&d.file.replaced(bytes).unwrap()).unwrap();
+        assert_eq!(places(d, &again[0], "Seeds"), seeds);
+
+        // Below the lowest object, here near the body's end: the body grows,
+        // the parts under it move down.
+        for l in [&mut d.layouts[0], &mut d.db.layouts[0]] {
+            let o = l
+                .objects
+                .iter_mut()
+                .find(|o| o.field.is_some_and(|f| f.1 == photo));
+            o.unwrap().bounds.bottom = end - 10.0;
+        }
+        h.state_mut().dirty = true;
+        define(&mut h, &[("Sown", Ty::Date), ("Seen", Ty::Timestamp)]);
+        let l = &doc(&h).layouts[0];
+        assert_eq!(
+            places(doc(&h), l, "Sown").unwrap()[0],
+            [end - 10.0, 138.0, line, 259.0]
+        );
+        assert_eq!(
+            places(doc(&h), l, "Seen").unwrap()[0],
+            [end - 10.0 + line, 138.0, line, 379.0]
+        );
+        assert_eq!(body(l).2, end - 10.0 + 2.0 * line);
+        assert_eq!(
+            l.parts.get(i + 1).map(|p| p.top),
+            under.map(|y| y - 10.0 + 2.0 * line)
+        );
+
+        // A new table's fields go on the layout made with it, without the
+        // standard ones.
+        let was = all(&doc(&h).layouts[0]);
+        h.state_mut().open_manage_database();
+        h.run_steps(12);
+        click(&mut h, "Tables");
+        dlg(&mut h).table_name = "Beds".into();
+        h.run_steps(1);
+        click(&mut h, self::l("Créer", "Create"));
+        let beds = dlg(&mut h).table_sel.unwrap();
+        click(&mut h, self::l("Rubriques", "Fields"));
+        dlg(&mut h).table = beds;
+        h.run_steps(1);
+        define(&mut h, &[("Soil", Ty::Text)]);
+        let d = doc(&h);
+        assert_eq!(all(&d.layouts[0]), was, "the layout shown is left alone");
+        let its = d.layouts.iter().find(|l| table(d, l).id == beds).unwrap();
+        assert_eq!(
+            places(d, its, "Soil").unwrap()[0][..2],
+            [body(its).1, 138.0]
+        );
+        assert_eq!(its.objects.len(), 2);
+
+        // With the setting off, the layout stays as it is.
+        crate::prefs::set_flag("add_fields_to_layout", false);
+        h.state_mut().layout = 0;
+        let long = "Depth of its roots below ground";
+        define(&mut h, &[(long, Ty::Number)]);
+        assert_eq!(all(&doc(&h).layouts[0]), was);
+        crate::prefs::set_flag("add_fields_to_layout", true);
+
+        // A theme's own space above each field.
+        let d = h.state_mut().doc.as_mut().unwrap();
+        for t in &mut d.db.themes {
+            t.field_spacing = 4.0;
+        }
+        let mut ds = crate::design::Designer::new(d, 0);
+        let low = body(&ds.layout).2;
+        let depth = table(d, &ds.layout).field_by_name(long).unwrap().id;
+        let sown = table(d, &ds.layout).field_by_name("Sown").unwrap().id;
+        ds.add_new_fields(d, &[depth, sown]);
+        let tops: Vec<f64> = (ds.layout.objects.iter())
+            .filter(|o| o.field.is_some())
+            .take(2)
+            .map(|o| o.bounds.top)
+            .collect();
+        assert_eq!(tops, [low + line + 8.0, low + 4.0]);
+        // A long label starts at the edge and ends under its field.
+        let label = (ds.layout.objects.iter()).find(|o| o.text.as_deref() == Some(long));
+        let label = label.unwrap().bounds.clone();
+        assert!(label.left == 0.0 && label.right > 138.0);
     }
 
     /// The task's scenario: Create › Blank, a table, fields of every

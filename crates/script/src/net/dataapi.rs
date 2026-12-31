@@ -28,6 +28,9 @@ const BAD_JSON: u32 = 1710;
 /// API's own).
 pub fn message(code: u32) -> &'static str {
     match code {
+        101 if !crate::french() => "Record is missing",
+        102 if !crate::french() => "Field is missing",
+        105 if !crate::french() => "Layout is missing",
         0 => "OK",
         3 => "Command is unavailable",
         101 => "Enregistrement manquant",
@@ -200,7 +203,12 @@ fn json_value(
             Json::String(format!("{m:02}/{d:02}/{y:04}"))
         }
         (Some(fmp12::schema::DataType::Number), _) => {
-            let t = v.to_text();
+            // JSON wants the 0 FileMaker leaves out of `.5` and `-.5`.
+            let t = match engine::as_number(&v).to_text() {
+                t if t.starts_with('.') => format!("0{t}"),
+                t if t.starts_with("-.") => t.replacen('-', "-0", 1),
+                t => t,
+            };
             match serde_json::from_str::<Json>(&t) {
                 Ok(n @ Json::Number(_)) => n,
                 _ => Json::String(t),

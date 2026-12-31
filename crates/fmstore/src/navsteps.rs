@@ -20,8 +20,8 @@ pub fn layout_named<S: AsRef<str>>(
         .map(|l| l.0)
 }
 
-/// Go to Layout by number: entry `n` of the layout list (folders and
-/// separators counted) when it is a layout; `n` a whole number from 1.
+/// Go to Layout by number: entry `n` of `layouts` (separators count,
+/// folders are not in it: LAY-01 §2.4) when it is a layout; `n` a whole number from 1.
 pub fn layout_numbered(
     layouts: impl IntoIterator<Item = (u32, bool)>,
     n: Option<f64>,

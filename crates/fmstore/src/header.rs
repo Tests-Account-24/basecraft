@@ -67,6 +67,72 @@ pub enum HeaderError {
     UnsupportedVersion,
     /// The file is a FileMaker document but is damaged.
     Damaged(Damage),
+    /// Format numbers 1 to 1207 (STO-D3 R2, error 816): an `.fp7`, or an
+    /// early `.fmp12`, which FileMaker converts first.
+    OldFormat,
+    /// A format number above [`LAST_FORMAT`] (STO-D3 R2, error 806): made
+    /// by this later version.
+    LaterFormat(Made),
+}
+
+/// The version that made a file, as its alert names it: the text of key
+/// `03` of root node `02`, or the format number.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Made([u8; 24]);
+
+impl Made {
+    fn new(text: &str) -> Option<Self> {
+        let mut b = [0; 24];
+        b.get_mut(..text.len())?.copy_from_slice(text.as_bytes());
+        Some(Self(b))
+    }
+}
+
+impl fmt::Display for Made {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = std::str::from_utf8(&self.0).unwrap_or_default();
+        f.write_str(text.trim_end_matches('\0'))
+    }
+}
+
+impl fmt::Debug for Made {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self}")
+    }
+}
+
+/// The format number of a new file, and the first one opened as it is
+/// (STO-D3 R2): FileMaker 12 to 26.
+pub const FORMAT: u16 = 1208;
+/// The last format number opened.
+pub const LAST_FORMAT: u16 = 2600;
+
+/// The format number of `file`, the first two bytes of key `05` of root
+/// node `02` (STO-D3 R2); `None` without one, or when it cannot be read.
+pub fn format_number(file: &[u8]) -> Option<u16> {
+    let v = crate::tree::lookup(file, &[vec![2]], &[5]).ok()??;
+    v.first_chunk().map(|b| u16::from_be_bytes(*b))
+}
+
+/// Refuses a file of a format this code does not know, to read or to
+/// write (STO-D3 R2): 0 and [`FORMAT`] to [`LAST_FORMAT`] pass. A file
+/// without a number passes too: parts of a file are read as one; who
+/// opens a user's file looks at [`format_number`].
+pub fn check_format(file: &[u8]) -> Result<(), HeaderError> {
+    match format_number(file) {
+        None | Some(0 | FORMAT..=LAST_FORMAT) => Ok(()),
+        Some(1..FORMAT) => Err(HeaderError::OldFormat),
+        Some(n) => {
+            let text = crate::tree::lookup(file, &[vec![2]], &[3]).ok().flatten();
+            let text = text.and_then(|v| crate::text::decode_text(&v).ok());
+            // The number for no text, or one no version has.
+            let made = text
+                .filter(|t| !t.is_empty() && !t.contains(char::is_control))
+                .and_then(|t| Made::new(&t));
+            let made = made.or_else(|| Made::new(&n.to_string()));
+            Err(made.map_or(HeaderError::UnsupportedVersion, HeaderError::LaterFormat))
+        }
+    }
 }
 
 /// The two "damaged" messages FileMaker gives.
@@ -84,31 +150,56 @@ pub enum Damage {
 
 impl fmt::Display for HeaderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+        let text = match self {
             Self::NotFileMaker => "not a FileMaker document, or badly damaged",
             Self::UnsupportedVersion => "created by another FileMaker version",
             Self::Damaged(Damage::NeedsRecovery) => "damaged; use Recover",
             Self::Damaged(Damage::AccessPermissions) => "access permissions damaged or altered",
-        })
+            Self::OldFormat => "in an older FileMaker format: convert it in FileMaker first",
+            Self::LaterFormat(v) => {
+                return write!(
+                    f,
+                    "created by version {v} of FileMaker, too recent to be opened"
+                );
+            }
+        };
+        f.write_str(text)
     }
 }
 
 impl std::error::Error for HeaderError {}
 
 impl HeaderError {
-    /// The alert FileMaker shows for it (§2.3), with one OK button;
-    /// `file_name` with its extension. In French
+    /// The alert FileMaker shows for it (§2.3; STO-D3 R2, CNV-D1 R3), with
+    /// one OK button; `file_name` with its extension. In French
     /// ([`crate::english::shown`]).
     pub fn alert(&self, file_name: &str) -> String {
+        let made = |v: &dyn fmt::Display| {
+            format!(
+                "“{file_name}” a été créé par la version {v} de FileMaker et ne peut pas être ouvert par cette version. Utilisez la version {v} pour afficher ce fichier."
+            )
+        };
         match self {
             Self::NotFileMaker => format!(
                 "“{file_name}” n'est pas un document FileMaker ou ne peut être ouvert car il est très endommagé."
             ),
-            Self::UnsupportedVersion => format!(
-                "“{file_name}” a été créé par la version 1.0 de FileMaker et ne peut pas être ouvert par cette version. Utilisez la version 1.0 pour afficher ce fichier."
+            Self::UnsupportedVersion => made(&"1.0"),
+            Self::LaterFormat(v) => made(v),
+            Self::OldFormat => format!(
+                "Le fichier “{file_name}” n'a pu être ouvert car il doit être converti dans cette version de FileMaker Pro."
             ),
             Self::Damaged(Damage::NeedsRecovery) => crate::session::damaged_alert(file_name),
             Self::Damaged(Damage::AccessPermissions) => crate::recover::ACCESS_DAMAGED.into(),
+        }
+    }
+
+    /// FileMaker's error number for a format it does not open (STO-D3 R2);
+    /// `None` for the other refusals.
+    pub fn format_error(&self) -> Option<u16> {
+        match self {
+            Self::LaterFormat(_) => Some(806),
+            Self::OldFormat => Some(816),
+            _ => None,
         }
     }
 }

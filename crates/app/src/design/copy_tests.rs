@@ -405,3 +405,38 @@ fn a_formula_with_comments_pasted_into_another_file() {
         assert!(fmp12::calc::compiled(tip).is_ok());
     }
 }
+
+/// Finding 245: a formula with a plug-in's function, renumbered for the
+/// other file, has no executable form there: kept as a comment, it does
+/// not keep the file from being saved.
+#[test]
+fn a_pasted_plugin_formula_does_not_block_the_save() {
+    let _one = crate::fmclip::tests::ONE.lock();
+    let src = crate::ui_tests::shop_app().doc.take().unwrap();
+    let on = |d: &Doc| d.layouts.iter().position(|l| l.name == "Invoices").unwrap();
+    let names = |d: &Doc| fmp12::calc::FileNames::load(&d.file).unwrap();
+    // CAL-42b §2.1, shape E, after `&`.
+    let x = fmp12::calc::compile("Invoices::ClientId&\"x\"", 0, &names(&src)).unwrap();
+    let mut formula = x.tokens;
+    let end = fmp12::save::text_literal_tokens("x");
+    formula.truncate(formula.strip_suffix(&end[..]).unwrap().len());
+    formula.extend(b"\x1D\0\0\x15PLUG\0\x01");
+    assert!(fmp12::calc::compiled(&formula).is_err());
+    let mut ds = Designer::new(&src, on(&src));
+    let o = ds.layout.objects.iter_mut().find(|o| o.id == 100).unwrap();
+    o.tooltip = Some(formula);
+    ds.sel = BTreeSet::from([100]);
+    crate::fmclip::copy_layout(&ds, &src, None);
+    ds.copy();
+    let mut d = other_file();
+    let mut to = Designer::new(&d, on(&d));
+    let mut error = None;
+    assert!(crate::fmclip::paste_foreign(
+        &mut to, &mut d, None, &mut error
+    ));
+    let to = saved(&mut d, &mut to);
+    let tip = to.layout.objects.last().unwrap().tooltip.as_ref().unwrap();
+    let tip = script::xmlcopy::calc_text(tip, &names(&d));
+    assert_eq!(tip, "/*?*/");
+    assert!(error.is_some(), "the user is told");
+}

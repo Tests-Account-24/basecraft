@@ -16,7 +16,7 @@ use eframe::egui;
 use fmp12::scripts::Calc;
 use fmp12::triggers::{Trigger, event};
 
-use crate::{App, Mode};
+use crate::{App, Mode, windows};
 
 /// A trigger that runs: its event and the layout object it is on (`None`:
 /// the layout's or the file's).
@@ -55,6 +55,14 @@ impl App {
     fn file_trigger(&self, ev: u16) -> Option<Trigger> {
         let d = self.doc.as_ref().filter(|_| !self.triggers_off())?;
         d.triggers.file(ev).cloned()
+    }
+
+    /// Closing the file runs a script.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn closing_runs(&self) -> bool {
+        self.layout_trigger(event::LAYOUT_EXIT).is_some()
+            || self.file_trigger(event::WINDOW_CLOSE).is_some()
+            || self.file_trigger(event::LAST_WINDOW_CLOSE).is_some()
     }
 
     /// Queues the file's trigger for `ev`.
@@ -162,10 +170,13 @@ impl App {
     /// The script the event of trigger `key` waited for ended: `ok`, what
     /// was held back is done again, without running the trigger again.
     pub(crate) fn pre_done(&mut self, key: Fired, ok: bool) {
+        // Its False is ignored: the record is reverted already.
+        let ok = ok || key.0 == event::RECORD_REVERT;
         let again = self.leaving.again.take();
         let refused = self.leaving.refused.take();
         let clicked = std::mem::take(&mut self.leaving.clicked);
         if !ok {
+            windows::forget_closing();
             self.leaving.passed.clear();
             self.leaving.shortcut = None;
             self.leaving.was_in = None;
@@ -206,33 +217,39 @@ impl App {
         self.or_later(ok, again)
     }
 
-    /// OnRecordRevert, before Revert Record: false keeps the changes.
-    pub(crate) fn record_revert(&mut self) -> bool {
-        let t = self.layout_trigger(event::RECORD_REVERT);
-        self.run_pre(t, None, Default::default())
-    }
-
-    /// Before window `name` closes: OnLayoutExit when it is the front one,
+    /// Before window `id` closes: OnLayoutExit when it is the front one,
     /// OnWindowClose, and OnLastWindowClose for the file's last window.
     /// False keeps it open; `again` closes it once a script has been
     /// answered.
     ///
     /// ponytail: the scripts run in the front window, also when a
     /// background window closes (without OnLayoutExit then).
-    pub(crate) fn window_close(
-        &mut self,
-        name: &str,
-        again: impl FnOnce(&mut App) + 'static,
-    ) -> bool {
-        let front = name == self.front_name();
-        let last = front && self.window_names().len() == 1;
+    pub(crate) fn window_close(&mut self, id: u32, again: impl FnOnce(&mut App) + 'static) -> bool {
+        let last = id == self.win.id && self.window_names().len() == 1;
+        let ok = self.window_triggers(id, last);
+        self.or_later(ok, again)
+    }
+
+    /// The triggers of [`Self::window_close`]; `last`: no window of the
+    /// file stays open.
+    pub(crate) fn window_triggers(&mut self, id: u32, last: bool) -> bool {
+        let front = id == self.win.id;
         let list = [
             self.layout_trigger(event::LAYOUT_EXIT).filter(|_| front),
             self.file_trigger(event::WINDOW_CLOSE),
             self.file_trigger(event::LAST_WINDOW_CLOSE).filter(|_| last),
         ];
         let ok = self.run_pres(list.map(|t| (t, None)), &Default::default());
-        self.or_later(ok, again)
+        if ok {
+            // Another window's are other events.
+            let its = [
+                event::LAYOUT_EXIT,
+                event::WINDOW_CLOSE,
+                event::LAST_WINDOW_CLOSE,
+            ];
+            self.leaving.passed.retain(|k| !its.contains(&k.0));
+        }
+        ok
     }
 
     /// The events of field objects, in order: OnObjectValidate, OnObjectSave
@@ -535,8 +552,8 @@ impl App {
 
     /// OnLayoutSizeChange after the window's content size changed.
     pub(crate) fn layout_size(&mut self, size: egui::Vec2) {
-        let name = self.front_name();
-        if self.sizes.insert(name, size).is_some_and(|s| s != size) {
+        let id = self.win.id.to_string();
+        if self.sizes.insert(id, size).is_some_and(|s| s != size) {
             self.fire(event::LAYOUT_SIZE_CHANGE);
         }
     }

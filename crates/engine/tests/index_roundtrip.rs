@@ -3,16 +3,22 @@
 //! counters of a fresh `fmstore::index::build_index` (REC-05), for the
 //! sub-indexes W4 flags. Multi-line values are keyed once per line by
 //! fmstore itself (REC-05 v1.2), as FileMaker does.
-//! Uses the FileMaker templates (skipped when absent).
+//! Uses the FileMaker templates (skipped when absent), and a file built here.
 
 // Helpers outside #[test] functions may unwrap, expect and panic too.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use engine::Database;
+use fmp12::schema::{DataType, Indexing};
+use fmp12::schema_edit::{FieldSpec, new_file_in};
+use fmstore::fields::{SideKeys, set_options};
 use fmstore::index::{Lang, Sub, build_index, read_index};
+use fmstore::options::{IndexLang, Options};
 use fmstore::postings::{Counters, lookup, read_counters};
+use fmstore::tables::Author;
 use fmstore::update::Layout;
 
 fn dir() -> Option<PathBuf> {
@@ -95,4 +101,54 @@ fn saved_indexes_match_a_fresh_build() {
         checked += check(&bytes);
     }
     assert!(checked > 0, "no index checked");
+}
+
+/// A field indexed for its words alone (as after a find in FileMaker) and
+/// empty in every record has no index on disk (REC-05 V8). A value typed in
+/// it later is indexed all the same, also after the last one was cleared.
+#[test]
+fn a_value_typed_in_an_empty_field_is_indexed() {
+    let load = |bytes: Vec<u8>| {
+        let file = fmp12::File::from_bytes(bytes).unwrap();
+        (Database::load(&file).unwrap(), file)
+    };
+    let (mut db, mut file) = load(new_file_in("T", fmlocale::en_us()).unwrap());
+    let t = db.tables[0].id;
+    let [name, note] = [("Name", Indexing::All), ("Note", Indexing::None)].map(|(n, indexing)| {
+        let mut f = FieldSpec::new(n, DataType::Text);
+        f.storage.indexing = indexing;
+        db.add_field(&mut file, t, &f).unwrap()
+    });
+    for n in ["Ada Fern", "Ben Moss", "Cora Reed"] {
+        let r = db.new_record(t).unwrap();
+        db.set_values(t, r, &[(name, n.into())]);
+    }
+    let mut bytes = db.save(&file).unwrap();
+    let words = Options::PLAIN
+        .with_word_index(true)
+        .with_index_lang(IndexLang::Known(Lang::English));
+    let who = Author {
+        user: "user1ab",
+        account: "Admin",
+    };
+    let side = SideKeys::default();
+    set_options(&mut bytes, t, note, words, &side, who, Layout::default()).unwrap();
+    (db, file) = load(bytes);
+    let typed: [(usize, &str, &[u32]); 5] = [
+        (1, "two words", &[2]),
+        (0, "one", &[1, 2]),
+        (1, "", &[1]),
+        (0, "", &[]),
+        (2, "back again", &[3]),
+    ];
+    for (r, text, with) in typed {
+        db.set_values(t, r, &[(note, text.into())]);
+        (db, file) = load(db.save(&file).unwrap());
+        let index = read_index(file.bytes(), t, note as u16).unwrap();
+        let ids: BTreeSet<u32> = index.into_values().flatten().collect();
+        assert_eq!(ids, with.iter().copied().collect(), "{text:?}");
+        // Name's index stays right too.
+        let fields = 1 + usize::from(!with.is_empty());
+        assert_eq!(check(file.bytes()), fields, "{text:?}");
+    }
 }

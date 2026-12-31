@@ -14,6 +14,11 @@ pub fn set_english(on: bool) {
     ENGLISH.with(|e| e.set(on));
 }
 
+/// [`set_english`]'s setting.
+pub(crate) fn is_english() -> bool {
+    ENGLISH.with(Cell::get)
+}
+
 /// `text` in the interface's language.
 pub fn shown(text: &str) -> String {
     match ENGLISH.with(Cell::get) {
@@ -316,6 +321,10 @@ const TEXTS: &[(&str, &str)] = &[
         "{} fichier(s) de “{}” n'ont pu être importés car ils ne sont pas du type spécifié.",
         "{} file(s) of “{}” could not be imported because they are not of the specified type.",
     ),
+    (
+        "Erreur de script personnalisée : [{}] {}",
+        "Custom script error: [{}] {}",
+    ),
     ("Texte", "Text"),
     ("Nom du fichier", "File name"),
     ("Chemin d'accès au fichier", "File path"),
@@ -369,8 +378,12 @@ const TEXTS: &[(&str, &str)] = &[
         "“{}” cannot be opened because it is damaged. Use the Recover command to recover the file.",
     ),
     (
-        "“{}” a été créé par la version 1.0 de FileMaker et ne peut pas être ouvert par cette version. Utilisez la version 1.0 pour afficher ce fichier.",
-        "“{}” was created by FileMaker version 1.0 and cannot be opened by this version. Use version 1.0 to view this file.",
+        "“{}” a été créé par la version {} de FileMaker et ne peut pas être ouvert par cette version. Utilisez la version {} pour afficher ce fichier.",
+        "“{}” was created by version {} of FileMaker and cannot be opened by this version. Use version {} to view this file.",
+    ),
+    (
+        "Le fichier “{}” n'a pu être ouvert car il doit être converti dans cette version de FileMaker Pro.",
+        "“{}” could not be opened because it is in an older format: convert it in FileMaker Pro first.",
     ),
     // Check Consistency and Recover (STO-06): what they show.
     (

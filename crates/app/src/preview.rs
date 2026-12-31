@@ -68,13 +68,14 @@ fn block(s: &Shape) -> Option<&TextBlock> {
 
 /// The page Preview lays out: the paper of File › Print Setup… (A4
 /// portrait by default) with the default printer's non-printable bands
-/// (VIS-34 v1.1: 11 pt left and top, 12 pt right; 🔸 the bottom one not
-/// seen, taken as the top's), or the layout's fixed margins when its
-/// print setup stores them. ponytail: the bands are the default printer's
+/// (VIS-34 v1.1: 11 pt left and top, 12 pt right; the bottom one, not
+/// seen, leaves the printable height of [`pdf_paper`], 818 points on A4 and
+/// 571 across it, PRN-01 v1.12 §2.8.1: the pages break alike), or the
+/// layout's fixed margins when its print setup stores them. ponytail: the bands are the default printer's
 /// as measured, kept on every paper and orientation; a real printer's
 /// would come from its driver.
 pub(crate) fn paper(setup: print::PageSetup, layout: &Layout) -> print::Paper {
-    page_setup(setup, layout, [11.0, 12.0, 11.0, 11.0])
+    page_setup(setup, layout, [11.0, 12.0, 13.0, 11.0])
 }
 
 /// The page Save as PDF and Print lay out: the Print Setup paper with 12
@@ -96,21 +97,23 @@ fn page_setup(setup: print::PageSetup, layout: &Layout, margins: [f64; 4]) -> pr
     })
 }
 
-/// Draws page `page` of the preview and returns the page count.
+/// Draws page `page` of the preview and returns the page count. `table`:
+/// `layout` is Table view's, from [`crate::App::table_on_paper`].
 pub fn draw(
     ui: &mut egui::Ui,
     doc: &Doc,
     layout: &Layout,
+    table: bool,
     found: &[usize],
     sort: &[(u32, engine::Order)],
     page: usize,
 ) -> usize {
     let paper = paper(doc.page_setup, layout);
-    let table = doc
+    let t = doc
         .db
         .table_of((layout.table_occurrence & 0xFFF) as u32)
         .map_or(0, |t| t.id);
-    let shown = doc.shown(table, found, sort);
+    let shown = doc.shown(t, found, sort);
     let pages = shown.pages(&doc.db, layout, &paper);
     let at = page.min(pages.len().saturating_sub(1));
     let Some(p) = pages.get(at) else {
@@ -192,6 +195,7 @@ pub fn draw(
         let print = print::PrintOptions {
             references: Some(&crate::container::references(doc)),
             tr,
+            table: table.then_some(layout),
             ..Default::default()
         };
         print::preview(
@@ -294,7 +298,7 @@ mod tests {
         });
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            super::draw(ui, d, &l, &[0], &[], 0);
+            super::draw(ui, d, &l, false, &[0], &[], 0);
         });
         let texts: Vec<String> = out
             .shapes
@@ -308,6 +312,43 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Pg 1/."), "{texts:?}");
         let flag = d.db.eval_source("Get ( PageNumber )", 0, 0, None);
         assert_eq!(flag.to_text(), "0");
+    }
+
+    /// PRN-01 v1.12 §2.8.1 (V01, V02): Preview has the PDF's printable
+    /// height, upright and across, so as many pages.
+    #[test]
+    fn preview_breaks_pages_as_the_pdf() {
+        use fmp12::layouts::part;
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut l = d.layouts[app.layout].clone();
+        l.objects.clear();
+        for (landscape, header, body) in [(false, 110.0, 354.0), (true, 100.0, 235.5)] {
+            let one = |kind, top, height| fmp12::layouts::Part {
+                kind,
+                top,
+                height,
+                ..Default::default()
+            };
+            l.parts = vec![
+                one(part::HEADER, 0.0, header),
+                one(part::BODY, header, body),
+            ];
+            let setup = print::PageSetup {
+                landscape,
+                ..Default::default()
+            };
+            let pages = |paper: print::Paper| {
+                let pages = print::paginate(&d.db, &l, &[0, 0, 0, 0], &[], &paper);
+                (
+                    paper.height - paper.margins[0] - paper.margins[2],
+                    pages.len(),
+                )
+            };
+            let preview = pages(super::paper(setup, &l));
+            assert_eq!(preview, pages(super::pdf_paper(setup, &l)));
+            assert_eq!(preview.1, 2, "two bodies of {body} on a page");
+        }
     }
 
     /// A button and a popover button with icons: Preview draws both icons
@@ -348,7 +389,7 @@ mod tests {
         let d = app.doc.as_ref().unwrap();
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            super::draw(ui, d, &l, &[0], &[], 0);
+            super::draw(ui, d, &l, false, &[0], &[], 0);
         });
         let texts: Vec<String> = out
             .shapes
@@ -587,7 +628,7 @@ mod tests {
     fn concealed_in_body_and_rows() {
         let texts = texts(&preview(2));
         let n = |s: &str| texts.iter().filter(|t| *t == s).count();
-        assert_eq!((n("\u{2022}".repeat(7).as_str()), n("hunter2")), (6, 0));
+        assert_eq!((n("\u{2022}".repeat(8).as_str()), n("hunter2")), (6, 0));
     }
 
     /// A hidden group's field, a hidden portal's rows and a hidden chart

@@ -135,6 +135,15 @@ pub struct Kept {
     pub(crate) keep: bool,
 }
 
+/// The fields and directions of `keys`: a value list's order is ascending.
+fn orders(keys: &[Key]) -> Vec<(u32, engine::Order)> {
+    let by = |o: &SortOrder| match o {
+        SortOrder::Descending => engine::Order::Descending,
+        _ => engine::Order::Ascending,
+    };
+    keys.iter().map(|(f, o)| (*f, by(o))).collect()
+}
+
 pub struct SortDialog {
     pub order: Vec<Key>,
     /// Field picked in the left list, key picked in the right one.
@@ -881,8 +890,11 @@ impl App {
             self.m5.clip = Some(c);
         }
         // Install OnTimer Script: the script runs every interval while
-        // no other script runs (as FileMaker, it waits for idle).
+        // no other script runs (as FileMaker, it waits for idle). Never in
+        // Layout mode, whose unsaved changes a script would apply (SCR-D5
+        // R3): due meanwhile, it runs once the mode is left.
         match self.engine.as_ref().and_then(|e| e.timer.clone()) {
+            Some(_) if self.mode() == crate::Mode::Layout => {}
             Some(tm) => {
                 let now = ctx.input(|i| i.time);
                 let since = *self.m5.timer_at.get_or_insert(now);
@@ -1033,17 +1045,62 @@ impl App {
         self.sorted.insert(o, !keys.is_empty());
         self.stale_sorts.remove(&o);
         self.current.insert(o, at.unwrap_or(0));
-        let last = keys
-            .iter()
-            .map(|(f, o)| {
-                let o = match o {
-                    SortOrder::Descending => engine::Order::Descending,
-                    _ => engine::Order::Ascending,
+        self.last_sort.insert(o, orders(keys));
+    }
+
+    /// Reads what FileMaker left each occurrence of the file just opened on
+    /// (FORMAT.md §13). The window follows it once it shows the occurrence
+    /// ([`Self::take_left`]): with all of them sorted here, a large file
+    /// would be slow to open.
+    pub(crate) fn restore_lists(&mut self) {
+        let Some(d) = &self.doc else { return };
+        // None for another file's table, not open yet.
+        let of = d.db.occurrences.iter();
+        let of = of.filter_map(|oc| Some((oc.id, d.db.table_of(oc.id)?.id)));
+        let of: Vec<_> = of.collect();
+        let mut left = BTreeMap::new();
+        for (to, mut l) in fmp12::graph::record_lists(&d.file, &of) {
+            l.sort = script::keys_left(&d.db, &l.sort);
+            // An order by a summary field or in a language is not kept: the
+            // dialog's keys do not hold them.
+            let plain = |k: &SortKey| k.summary.is_none() && k.language == 0;
+            l.keep &= l.sort.iter().all(plain);
+            let keys = l.sort.iter().map(|k| (script::list_key(to, k), k.order));
+            let keys: Vec<Key> = keys.collect();
+            let o = crate::Occ(to);
+            if l.sorted {
+                self.last_sort.insert(o, orders(&keys));
+            }
+            // Else as without a list: every record, unsorted, the first one
+            // current.
+            let says = l.sorted || l.current.is_some() || !l.found.is_empty();
+            if !keys.is_empty() {
+                let kept = Kept {
+                    keys,
+                    blank_last: l.blank_last,
+                    keep: l.keep,
                 };
-                (*f, o)
-            })
-            .collect();
-        self.last_sort.insert(o, last);
+                self.kept_sorts.insert(o, kept);
+            }
+            if says {
+                left.insert(to, l.into());
+            }
+        }
+        self.win.left_on = left.into();
+    }
+
+    /// The first time the window shows occurrence `o`, what FileMaker left
+    /// it on is its found set, unless it has one already.
+    pub(crate) fn take_left(&mut self, o: crate::Occ) {
+        if let Some(l) = self.win.take_left(o.0)
+            && !self.found.contains_key(&o)
+            && let Some(d) = &self.doc
+            && let Some(s) = script::FoundState::left(&d.db, o.0, &l)
+        {
+            self.current.insert(o, s.current);
+            self.sorted.insert(o, s.sorted);
+            self.found.insert(o, s.found.into_inner());
+        }
     }
 
     /// The Sort dialog (« Tri »), drawn as FileMaker's WPF dialog as
@@ -1979,20 +2036,8 @@ recherche enregistrée ou en modifier les critères de recherche.",
         if !self.revertible() {
             return;
         }
-        if !self.record_revert() {
-            // What was to follow the revert follows it then.
-            let next = self.leaving.again.take();
-            self.or_later(false, move |a| {
-                a.revert_record();
-                a.leaving.again = next;
-                a.go_on(a.editing.is_none());
-            });
-            return;
-        }
-        // OnRecordRevert's script may move, commit or delete the record.
-        if !self.revertible() {
-            return;
-        }
+        // Its script runs once the values are back (SCR-04 §2.4).
+        self.fire(fmp12::triggers::event::RECORD_REVERT);
         self.revert_typing();
         self.m8.drafts.clear();
         // Other files' records go back with it (a portal's rows), or alone.

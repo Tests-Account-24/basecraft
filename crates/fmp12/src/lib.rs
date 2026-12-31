@@ -376,6 +376,8 @@ impl File {
             return Err(Error::Encrypted);
         }
         Header::open(&bytes).map_err(Error::Header)?;
+        // STO-D3 R2: a file of an older or a later format is not read.
+        fmstore::header::check_format(&bytes).map_err(Error::Header)?;
         bytes.truncate(fmstore::pages::page_count(&bytes) * SECTOR);
         Ok(File {
             bytes,

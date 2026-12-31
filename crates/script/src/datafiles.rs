@@ -163,11 +163,7 @@ impl Engine {
             INSERT_OBJECT => Err(err::COMMAND_UNKNOWN),
             INSERT_PDF | INSERT_AUDIO_VIDEO => {
                 // No field in the step and none active: 3 (FileMaker 26).
-                let f = s
-                    .inline_field()
-                    .or(host.window().field)
-                    .ok_or(error::UNAVAILABLE)?;
-                crate::may_enter(host, f)?;
+                let f = crate::file_target(host, s)?;
                 let (name, data) = host.pick_file(false).ok_or(error::USER_CANCELED)?;
                 let file = calc::value::Container {
                     name,
@@ -375,8 +371,16 @@ impl Engine {
                 let pdf = self.more.pdf.as_ref().ok_or(err::COMMAND_INVALID)?.write();
                 // Root key 139: 0 a file, 1 the target (field or variable).
                 if self.from(s) == 1 {
+                    // SCR-23 §2.1: *Nom de fichier*, part `0001`.
+                    let name = match s.raw_params.calc(1) {
+                        Some(c) => self.eval(host, frame, &c)?.to_text(),
+                        None => String::new(),
+                    };
                     let v = Value::Container(calc::value::Container {
-                        name: "Untitled.pdf".into(),
+                        name: match name.trim().is_empty() {
+                            true => "Untitled.pdf".into(),
+                            false => name,
+                        },
                         data: pdf,
                         ..Default::default()
                     });
@@ -501,21 +505,20 @@ impl Engine {
             return Ok(None);
         }
         match s.raw_params.calc(1) {
-            Some(c) => Ok(Some(
-                self.eval(host, frame, &c)?
-                    .to_text()
-                    .trim()
-                    .parse()
-                    .unwrap_or(0.0),
-            )),
+            Some(c) => {
+                let v = self.eval(host, frame, &c)?;
+                Ok(Some(crate::number(host.db(), &v).unwrap_or(0.0)))
+            }
             None => Ok(None),
         }
     }
 
-    /// Root key 139 of the PDF steps: 0 a file, 1 a field or variable.
+    /// Root key 139 of the PDF steps, 132 of Print PDF: 0 a file, 1 a
+    /// field or variable.
     fn from(&self, s: &Step) -> u32 {
+        let key = if s.id == PRINT_PDF { 132 } else { 139 };
         s.raw_params
-            .get(&[], 139)
+            .get(&[], key)
             .and_then(|b| b.try_into().ok())
             .map_or(0, u32::from_be_bytes)
     }
@@ -527,12 +530,11 @@ impl Engine {
         frame: &mut Frame,
         s: &Step,
     ) -> Result<Vec<u8>, u32> {
-        if s.id != PRINT_PDF && self.from(s) == 1 {
+        if self.from(s) == 1 {
             let v = match target(s) {
                 Target::Variable(n) => variable(&self.session.globals, frame, &n),
                 Target::Field(f) => {
-                    let (table, _, rec) = Self::context(host);
-                    let rec = rec.ok_or(error::RECORD_MISSING)?;
+                    let (table, rec) = Self::field_record(host, f)?;
                     let rep = f.repetition.max(1) as u32;
                     host.db()
                         .shown_value(table, rec, f.field, rep, None)
@@ -646,7 +648,10 @@ impl Engine {
         let var = |n: &str| variable(globals, frame, n).to_text();
         let path = fmstore::runtime::resolve_paths(&dir, &lines, &var, &fmstore::runtime::RealFs)
             .map_err(u32::from)?;
-        if !self.more.open_sources.iter().any(|(_, p)| *p == path) {
+        let own = dir.join(format!("{}.fmp12", host.window().host.file_name));
+        let mut open = self.more.open_sources.iter().map(|(_, p)| p);
+        let same = |p: &std::path::PathBuf| fmstore::session::same_file(p, &path);
+        if !same(&own) && !open.any(same) {
             self.more.open_sources.push((id, path.clone()));
         }
         if hidden {

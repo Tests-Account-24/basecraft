@@ -186,6 +186,47 @@ fn returns_alone_are_an_empty_value() {
     }
 }
 
+/// A repeating number field: a full build lists every repetition (IDX-D1
+/// R17), a save the one written last (REC-04 §2.5, r27), and a save of
+/// another field leaves the keys there are.
+#[test]
+fn a_full_build_lists_every_repetition() {
+    use fmstore::index::update_indexes;
+    let (mut f, t, [k, n]) = sample();
+    let mut r = Record::default();
+    let reps = [(1, "700"), (2, "800"), (3, "900")];
+    let reps = reps.map(|(i, v)| (i, v.to_string())).into();
+    r.fields.insert(n, reps);
+    let id = create_record_with(&mut f, t, &r, WriteWith::default(), LAY).unwrap();
+    let keys = |f: &[u8]| -> Vec<Key> {
+        let all = read_index(f, t, n).unwrap().into_iter();
+        let mine = all.filter(|(_, ids)| ids.contains(&id));
+        mine.map(|((_, key), _)| key).collect()
+    };
+    let [k7, k8, k9] = [0x81, 0x91, 0xA1].map(|d| vec![0x80, 0x03, d, 0x10]);
+    assert_eq!(keys(&f), [k9.clone()]);
+    let (mut f, _) = run(&f, IndexTiming::Now);
+    let all = [k7.clone(), k8, k9];
+    assert_eq!(keys(&f), all);
+    let (at, _) = scan_items(&f)
+        .unwrap()
+        .into_iter()
+        .rfind(|(x, v)| {
+            x.full.len() == 4 && x.full[1] == [5] && *v == fmstore::text::encode_text("800")
+        })
+        .unwrap();
+    let save = |f: &mut Vec<u8>, key: Vec<u8>, v: &str| {
+        let old = f.clone();
+        let at = ItemKey::value([&at.full[..3], &[key]].concat());
+        put(f, at, fmstore::text::encode_text(v), LAY).unwrap();
+        update_indexes(f, &old, t, &[id].into(), LAY).unwrap();
+    };
+    save(&mut f, vec![k as u8], "autre");
+    assert_eq!(keys(&f), all, "another field");
+    save(&mut f, vec![n as u8], "7000");
+    assert_eq!(keys(&f), [vec![0x80, 0x04, 0x81, 0x11]]);
+}
+
 /// Random values and random damage under `t/01`: after Recover every index
 /// is exact, or gone with its flags; no index damage changes a record.
 #[test]

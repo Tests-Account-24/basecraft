@@ -80,8 +80,7 @@ pub fn read_system_locale() {
 /// elsewhere the usual ones of its region ([`fmlocale::from_tag`]).
 pub fn computer_formats() -> Option<fmlocale::LocaleElements> {
     if cfg!(windows) {
-        command("reg", &["query", r"HKCU\Control Panel\International"])
-            .and_then(|out| fmlocale::from_windows(&windows_settings(&out)?))
+        fmlocale::from_windows(&windows_settings(windows_formats()?)?)
     } else if cfg!(target_os = "macos") {
         // ponytail: the first preferred language with the region, not the
         // formats set by hand in System Settings.
@@ -91,13 +90,46 @@ pub fn computer_formats() -> Option<fmlocale::LocaleElements> {
     }
 }
 
+/// The region whose formats the computer has, `US`, for its usual paper;
+/// `None` when it is not known, as in the browser.
+pub fn computer_region() -> Option<String> {
+    let locale = if cfg!(windows) {
+        // Not `os_locale`, the language Windows itself is in.
+        windows_setting(windows_formats()?, "LocaleName")
+    } else if cfg!(target_os = "macos") {
+        os_locale()
+    } else {
+        posix_locale(env, "LC_PAPER")
+    };
+    region(&locale?)
+}
+
+/// The region of a locale: `US` of `en-US`, `RS` of `sr_Latn_RS.UTF-8`.
+fn region(tag: &str) -> Option<String> {
+    let mut parts = tag.split(['.', '@']).next()?.split(['-', '_']).skip(1);
+    parts.find(|p| p.len() == 2).map(str::to_ascii_uppercase)
+}
+
+/// The user's regional settings in Windows, as `reg` prints them.
+fn windows_formats() -> Option<&'static str> {
+    static OUT: OnceLock<Option<String>> = OnceLock::new();
+    // A busy computer can take more than `COMMAND_LIMIT` to start `reg`, and
+    // a file made meanwhile would keep other formats than the user's.
+    let limit = Duration::from_secs(30);
+    let args = ["query", r"HKCU\Control Panel\International"];
+    let read = || command_within("reg", &args, limit);
+    OUT.get_or_init(read).as_deref()
+}
+
+/// The locale the variables give for what `name`, `LC_PAPER`, is for.
+fn posix_locale(var: impl Fn(&str) -> Option<String>, name: &str) -> Option<String> {
+    ["LC_ALL", name, "LANG"].iter().find_map(|v| var(v))
+}
+
 /// The formats the locale variables name: `LC_TIME`'s, numbers as
 /// `LC_NUMERIC` (often another region's than `LANG`).
 fn posix_formats(var: impl Fn(&str) -> Option<String>) -> Option<fmlocale::LocaleElements> {
-    let of = |name: &str| {
-        let tag = ["LC_ALL", name, "LANG"].iter().find_map(|v| var(v))?;
-        fmlocale::from_tag(&tag)
-    };
+    let of = |name: &str| fmlocale::from_tag(&posix_locale(&var, name)?);
     let numbers = of("LC_NUMERIC")?;
     Some(fmlocale::LocaleElements {
         decimal_sep: numbers.decimal_sep,
@@ -123,13 +155,7 @@ pub fn follow_file_locale(file: &'static fmlocale::LocaleElements) {
 /// one that is not ASCII is the language's. A language LOC-01 does not
 /// describe has English names, as a file of it ([`crate::value::preset`]).
 fn windows_settings(out: &str) -> Option<fmlocale::WindowsSettings> {
-    let raw = |name: &str| {
-        out.lines().find_map(|l| {
-            let v = l.trim_start().strip_prefix(name)?.trim_start();
-            let v = v.strip_prefix("REG_SZ")?;
-            Some(v.strip_prefix("    ").unwrap_or("").to_string())
-        })
-    };
+    let raw = |name: &str| windows_setting(out, name);
     let name = raw("LocaleName")?;
     let lang = fmlocale::language_data(name.split('-').next()?).unwrap_or(fmlocale::en_us());
     // Its region's usual symbols, for what the console loses (`£`).
@@ -159,6 +185,15 @@ fn windows_settings(out: &str) -> Option<fmlocale::WindowsSettings> {
             .map_or(lang.currency_leading, |v| matches!(v.as_str(), "0" | "2")),
         measure: u32::from(raw("iMeasure").map_or(!lang.metric, |v| v != "0")),
         locale_name: lang.iso_lang_code.clone(),
+    })
+}
+
+/// One of the settings in `reg query`'s output.
+fn windows_setting(out: &str, name: &str) -> Option<String> {
+    out.lines().find_map(|l| {
+        let v = l.trim_start().strip_prefix(name)?.trim_start();
+        let v = v.strip_prefix("REG_SZ")?;
+        Some(v.strip_prefix("    ").unwrap_or("").to_string())
     })
 }
 
@@ -850,6 +885,36 @@ mod tests {
         assert_eq!(of(&all), Some((fmlocale::DateOrder::Ymd, ',')));
         assert_eq!(of(&[mixed[0], ("LC_NUMERIC", "C")]), None);
         assert_eq!(of(&[]), None);
+    }
+
+    /// The region, for the usual paper: `LC_PAPER` may be another's than
+    /// `LANG`; a language alone and `C` have none.
+    #[test]
+    fn regions() {
+        for (tag, want) in [
+            ("en-US", Some("US")),
+            ("fr_CA.UTF-8", Some("CA")),
+            ("sr_Latn_RS", Some("RS")),
+            ("ca_ES@valencia", Some("ES")),
+            ("es-419", None),
+            ("fr", None),
+            ("C.UTF-8", None),
+        ] {
+            assert_eq!(region(tag).as_deref(), want, "{tag}");
+        }
+        let of = |vars: &[(&str, &str)]| {
+            let get = |n: &str| Some(vars.iter().find(|v| v.0 == n)?.1.to_string());
+            region(&posix_locale(get, "LC_PAPER")?)
+        };
+        let paper = [("LANG", "en_US.UTF-8"), ("LC_PAPER", "de_DE.UTF-8")];
+        assert_eq!(of(&paper[..1]).as_deref(), Some("US"));
+        assert_eq!(of(&paper).as_deref(), Some("DE"));
+        let all = [paper[0], paper[1], ("LC_ALL", "es_MX")];
+        assert_eq!(of(&all).as_deref(), Some("MX"));
+        assert_eq!(of(&[]), None);
+        let reg = "\r\nHKEY_CURRENT_USER\\Control Panel\\International\r\n    \
+                   Locale    REG_SZ    00000409\r\n    LocaleName    REG_SZ    en-US\r\n";
+        assert_eq!(windows_setting(reg, "LocaleName").as_deref(), Some("en-US"));
     }
 
     #[test]

@@ -477,6 +477,69 @@ fn only_texts_are_fitted() {
     assert_ne!(object(&app, id).bounds.right, 400.0);
 }
 
+/// FileMaker 26: a text's box grows downwards with its type, from Format ›
+/// Size and from the Inspector alike, and never gets lower again.
+#[test]
+fn a_larger_text_has_a_higher_box() {
+    use egui::accesskit::Role::SpinButton;
+    let ctx = egui::Context::default();
+    let size = crate::textstyle::Fmt::Size;
+    let mut app = layout_app();
+    let id = text(&mut app);
+    // 23 points high again, `right` its right edge.
+    let low = |app: &mut App, right: f64, flags: u64| {
+        let o = app.designer.as_mut().unwrap().object_mut(id).unwrap();
+        (o.bounds.right, o.bounds.bottom) = (right, 123.0);
+        o.text_flags = Some(flags);
+    };
+    let high = |app: &App| {
+        let b = &object(app, id).bounds;
+        assert_eq!((b.left, b.top), (200.0, 100.0));
+        b.bottom - b.top
+    };
+    app.format_any(&ctx, &size(24));
+    let line = high(&app);
+    // 31 in Helvetica Neue.
+    assert!((30.0..40.0).contains(&line), "{line}");
+    app.format_any(&ctx, &size(12));
+    assert_eq!(high(&app), line);
+    // Wrapped in 90 points: three lines, 30 points apart.
+    low(&mut app, 290.0, fmstore::layouts::TEXT_WRAP);
+    app.format_any(&ctx, &size(24));
+    assert_eq!(object(&app, id).bounds.right, 290.0);
+    assert!(high(&app) >= 90.0, "{}", high(&app));
+    // With room for one line it wraps in the same width too.
+    low(&mut app, 600.0, fmstore::layouts::TEXT_WRAP);
+    app.format_any(&ctx, &size(24));
+    assert_eq!(object(&app, id).bounds.right, 600.0);
+    assert_eq!(high(&app), line);
+
+    app.format_any(&ctx, &size(12));
+    low(&mut app, 400.0, 0);
+    let mut h = crate::ui_tests::harness_for(app);
+    h.run_steps(3);
+    h.get_by_label(tr("Appearance")).click();
+    h.run_steps(3);
+    h.get_by_role_and_label(SpinButton, tr("Size"))
+        .set_value_accesskit(24.0);
+    h.run_steps(3);
+    assert_eq!(high(h.state()), line);
+    // Dragged past 100 points and back: as high as the last size needs.
+    low(h.state_mut(), 400.0, 0);
+    let at = h.get_by_role_and_label(SpinButton, tr("Size")).rect();
+    let at = |x: f32| at.center() + Vec2::new(x, 0.0);
+    h.drag_at(at(0.0));
+    for x in [50.0, 100.0, 5.0] {
+        h.hover_at(at(x));
+        h.run_steps(1);
+    }
+    h.drop_at(at(5.0));
+    h.run_steps(3);
+    let now = look_of(h.state(), id).font_size;
+    assert!((25.0..40.0).contains(&now), "{now}");
+    assert!((30.0..60.0).contains(&high(h.state())));
+}
+
 /// A text in a group made bold: the group is refitted round its members.
 #[test]
 fn a_group_follows_a_text_fitted() {

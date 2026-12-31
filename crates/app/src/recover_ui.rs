@@ -381,6 +381,39 @@ mod tests {
         }
     }
 
+    /// STO-01 §2.3, STO-02 §2.5: a damaged file is not opened, and
+    /// FileMaker's alert names it, in the program's language.
+    #[test]
+    fn a_damaged_file_is_refused_with_its_name() {
+        const PAGE: usize = 4096;
+        let dir = temp("damaged");
+        let src = dir.join("Shop.fmp12");
+        let good = fmp12::schema_edit::new_file("Shop").unwrap();
+        let leaf = fmstore::tree::leaf_starts(&good).unwrap()[1].1 as usize;
+        for (page, says) in [
+            (0, "“Shop.fmp12” is not a FileMaker file"),
+            (
+                1,
+                "“Shop.fmp12” cannot be opened because it is damaged. Use the Recover command",
+            ),
+            (
+                leaf,
+                "“Shop.fmp12” cannot be opened because it is damaged. Use the Recover command",
+            ),
+        ] {
+            let mut bytes = good.clone();
+            bytes[page * PAGE..(page + 1) * PAGE].fill(0);
+            std::fs::write(&src, &bytes).unwrap();
+            let mut app = App::default();
+            app.load_path(&src);
+            assert!(app.doc.is_none() && app.error.is_none(), "{page}");
+            let alert = fmstore::english::english(&app.messages[0].1);
+            assert!(alert.starts_with(says), "{page}: {alert}");
+            assert_eq!(std::fs::read(&src).unwrap(), bytes);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A recovery whose file cannot be written is not logged as finished.
     #[test]
     fn an_unwritten_recovery_is_logged_as_failed() {
