@@ -807,3 +807,45 @@ fn p09_one_line_runs_out_of_the_box() {
         "{clip:?}"
     );
 }
+
+/// Measured in Browse mode of FileMaker Pro 26.0.1: a text object shows
+/// every line that begins in its text box, cut at the box's bottom; a field
+/// the lines that end inside its border.
+#[test]
+fn a_text_shows_its_last_line() {
+    use fmstore::layouts::OBJ_TEXT;
+    let data = face();
+    let tt = TrueType::parse(&data).unwrap_or_else(|| panic!("synthetic font"));
+    let fonts = [tt];
+    // Two lines, 15 points apart, 1 point inside the object.
+    for (kind, high, shown, cut) in [
+        (OBJ_TEXT, 30.0, 2, 29.0),
+        (OBJ_TEXT, 20.0, 2, 19.0),
+        (OBJ_TEXT, 16.0, 1, 15.0),
+        (OBJ_FIELD, 31.0, 2, 31.0),
+        (OBJ_FIELD, 30.0, 1, 30.0),
+    ] {
+        let o = obj(kind, 1, b(0.0, 0.0, 200.0, high));
+        let items = render_layout(
+            std::slice::from_ref(&o),
+            &|_, _| Some("one\rtwo".to_string()),
+            2,
+            &|_| vec![],
+            &fonts,
+            &|_| RenderStyle {
+                border: None,
+                pad_left: 1.0,
+                pad_top: 1.0,
+                pad_right: 1.0,
+                pad_bottom: 1.0,
+                ..RenderStyle::basecraft(kind)
+            },
+        );
+        assert_eq!(blocks(&items, 1).len(), shown, "kind {kind}, {high} points");
+        let mut lines = items.iter().filter(|i| matches!(i.shape, Shape::Block(_)));
+        assert!(
+            lines.all(|i| i.clip.bottom == cut),
+            "kind {kind}, {high} points"
+        );
+    }
+}

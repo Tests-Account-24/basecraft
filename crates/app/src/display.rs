@@ -118,7 +118,10 @@ pub fn style(lk: &Look, kind: u64) -> RenderStyle {
     } else {
         lk.insets()
     };
-    let [top, right, bottom, left] = [0, 1, 2, 3].map(|i| f64::from(lk.padding[i] + more[i]));
+    // A text object without a border keeps `lk.least` free all the same.
+    let inset = lk.insets();
+    let pad = |i: usize| lk.padding[i] + more[i] + (lk.least - inset[i]).max(0.0);
+    let [top, right, bottom, left] = [0, 1, 2, 3].map(|i| f64::from(pad(i)));
     RenderStyle {
         // A gradient or a translucent fill is painted under the box
         // instead ([`draw`]).
@@ -343,9 +346,9 @@ pub fn one_line_height(lk: &Look) -> f64 {
 }
 
 /// The height text object `o` needs to show all of `text`, `w` points
-/// wide. FileMaker 26: a line box for each line, and 2 points (Helvetica
-/// Neue: 17 at 12 points, 31 at 24, 116 for two lines at 48). LAY-08's
-/// lines are 1.25 × their size apart, which may take more.
+/// wide. FileMaker 26: a line box for each line, and 1 point above and
+/// below (Helvetica Neue: 17 at 12 points, 31 at 24, 116 for two lines at
+/// 48). LAY-08's lines are 1.25 × their size apart, which may take more.
 pub fn text_height(o: &LayoutObject, lk: &Look, w: f64, text: &str) -> f64 {
     let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, 1e5));
     let items = render(o, lk, r, Some(text)).0;
@@ -354,7 +357,8 @@ pub fn text_height(o: &LayoutObject, lk: &Look, w: f64, text: &str) -> f64 {
     let st = style(lk, o.kind);
     let inset = st.pad_top + st.pad_bottom + 2.0 * st.border.map_or(0.0, |b| b.width);
     let line = one_line_height(lk) - inset;
-    (inset + (n * line + 2.0).max(n * st.leading * st.size)).ceil()
+    let apart = line.max(st.leading * st.size);
+    (inset + (n - 1.0) * apart + line).ceil()
 }
 
 /// The width of `text` on one line in `lk`'s font.

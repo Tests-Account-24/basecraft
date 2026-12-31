@@ -145,6 +145,8 @@ pub struct Look {
     pub valign: u8,
     /// Padding: top, right, bottom, left.
     pub padding: [f32; 4],
+    /// What stays free inside the edge without a border ([`least_inset`]).
+    pub least: f32,
     /// `-fm-icon-color` of the `.icon` element (buttons' icons); `None`:
     /// the text colour.
     pub icon_color: Option<Color>,
@@ -170,7 +172,8 @@ impl Default for Look {
             fonts: Default::default(),
             align: 0,
             valign: 1,
-            padding: [2.0; 4],
+            padding: PADDING,
+            least: 0.0,
             icon_color: None,
             radii: [0.0; 4],
         }
@@ -188,6 +191,12 @@ impl Look {
     pub fn insets(&self) -> [f32; 4] {
         let w = |s: &(f32, Color)| if drawn(s) { s.0 } else { 0.0 };
         [0, 1, 2, 3].map(|i| w(&self.borders[i]) + w(&self.inner_borders[i]))
+    }
+
+    /// How far inside the bounds the text box lies: top, right, bottom, left.
+    pub fn room(&self) -> [f32; 4] {
+        let inset = self.insets();
+        [0, 1, 2, 3].map(|i| self.padding[i] + inset[i].max(self.least))
     }
 
     /// The one border drawn alike on the four sides, in a solid line.
@@ -208,7 +217,11 @@ fn color(c: fmp12::theme::Rgba) -> Color {
 /// Effective look of an object style under `theme`, in the normal state.
 pub fn resolve(theme: Option<&Theme>, style: &ObjectStyle) -> Look {
     let Some(th) = theme else {
-        return Look::default();
+        return Look {
+            padding: default_padding(style.object_type, PADDING),
+            least: least_inset(style.object_type),
+            ..Look::default()
+        };
     };
     resolve_box(th, style, SELF)
 }
@@ -234,6 +247,8 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
             .resolve(style, fmp12::theme::ICON, NORMAL)
             .color(prop::ICON_COLOR)
             .map(color),
+        padding: default_padding(style.object_type, PADDING),
+        least: least_inset(style.object_type),
         ..Look::default()
     };
     let font_size = p.length(prop::FONT_SIZE).map_or(12.0, |x| x.pt(12.0, 12.0));
@@ -254,9 +269,9 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
         };
         l.borders[i as usize] = side(&p);
         l.inner_borders[i as usize] = side(&inner);
-        l.padding[i as usize] = inner
-            .length(prop::PADDING + i)
-            .map_or(2.0, |x| x.pt(font_size, 0.0) as f32);
+        if let Some(x) = inner.length(prop::PADDING + i) {
+            l.padding[i as usize] = x.pt(font_size, 0.0) as f32;
+        }
     }
     l.fx = Effects::of(&p, &inner, font_size);
     // A corner without its own takes the first's.
@@ -309,6 +324,29 @@ pub fn default_valign(object_type: u32) -> u8 {
     match object_type {
         61 | 70 => 0,
         _ => 1,
+    }
+}
+
+/// 🔸 The padding of the objects whose style and theme give none, but
+/// texts ([`default_padding`]).
+const PADDING: [f32; 4] = [2.0; 4];
+
+/// The padding (top, right, bottom, left) of an object whose style and
+/// theme give none: FileMaker Pro 26.0.1's Inspector shows 0 for a text
+/// object. The other kinds have `other`.
+pub fn default_padding(object_type: u32, other: [f32; 4]) -> [f32; 4] {
+    match object_type {
+        70 => [0.0; 4],
+        _ => other,
+    }
+}
+
+/// What stays free inside an object's edge when no border is wider: 1 point
+/// in a text object (FileMaker Pro 26.0.1, on screen and on paper).
+pub fn least_inset(object_type: u32) -> f32 {
+    match object_type {
+        70 => 1.0,
+        _ => 0.0,
     }
 }
 

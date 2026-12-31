@@ -37,6 +37,9 @@ pub struct Look {
     pub valign: u8,
     /// Padding: top, right, bottom, left.
     pub padding: [f32; 4],
+    /// What stays free inside the edge without a border
+    /// ([`print::look::least_inset`]).
+    pub least: f32,
     /// Bold text (`font-weight: bold`).
     pub bold: bool,
     /// `font-style: italic`.
@@ -76,6 +79,7 @@ impl Default for Look {
             valign: 1,
             // LAY-08 §2.6: the inspector's default.
             padding: PADDING,
+            least: 0.0,
             bold: false,
             italic: false,
             faces: 0,
@@ -145,8 +149,13 @@ pub fn portal_row(
 /// [`resolve_in`] with `element` as the box; another than `.self` has no
 /// `.inner_border` nor `.text` of its own.
 fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: u32) -> Look {
+    let own = Look {
+        padding: print::look::default_padding(style.object_type, PADDING),
+        least: print::look::least_inset(style.object_type),
+        ..Look::default()
+    };
     let Some(th) = theme else {
-        return Look::default();
+        return own;
     };
     let p = th.resolve(style, element, state);
     let part = |e| match element {
@@ -159,7 +168,7 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
             .resolve(style, fmp12::theme::ICON, state)
             .color(prop::ICON_COLOR)
             .map(color),
-        ..Look::default()
+        ..own
     };
     if let Some(d) = th
         .resolve(style, fmp12::theme::DOT, NORMAL)
@@ -187,9 +196,9 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
         };
         l.borders[i as usize] = side(&p);
         l.inner_borders[i as usize] = side(&inner);
-        l.padding[i as usize] = inner
-            .length(prop::PADDING + i)
-            .map_or(PADDING[i as usize], |x| x.pt(font_size, 0.0) as f32);
+        if let Some(x) = inner.length(prop::PADDING + i) {
+            l.padding[i as usize] = x.pt(font_size, 0.0) as f32;
+        }
     }
     // Corner radii are (horizontal, vertical) pairs.
     // A corner without its own takes the first's (as before LAY-14).
@@ -352,7 +361,7 @@ impl Look {
     /// §2.6), as [`crate::display::text_box`].
     pub fn content_rect(&self, r: Rect) -> Rect {
         let inset = self.insets();
-        let [t, ri, b, le] = [0, 1, 2, 3].map(|i| self.padding[i] + inset[i]);
+        let [t, ri, b, le] = [0, 1, 2, 3].map(|i| self.padding[i] + inset[i].max(self.least));
         Rect::from_min_max(r.min + Vec2::new(le, t), r.max - Vec2::new(ri, b))
     }
 
@@ -385,9 +394,9 @@ impl Look {
         self.faces == 0 && self.spacing == 1.0
     }
 
-    /// [`Self::paint_text`] clipped to `clip`; with `wrap` (LAY-09
-    /// v1.7 §2.5, P09) broken between words to the content width, the
-    /// lines after the first that pass this y not drawn.
+    /// [`Self::paint_text`] clipped to `clip`; with `wrap` broken between
+    /// words to the content width, the lines after the first that pass
+    /// this y not drawn (a field's value; no such y for a text object).
     fn paint_text_in(
         &self,
         painter: &egui::Painter,
@@ -455,17 +464,21 @@ impl Look {
         f: impl Fn(&str) -> String,
     ) {
         // LAY-09 v1.7 §2.5 (P09): in Browse (and Layout) mode a one-line
-        // text read from a file runs out of the box across.
-        let clip = if o.wraps() == Some(false) {
-            r.expand2(Vec2::new(r.width() + 1e4, 0.0))
-        } else {
-            r
+        // text read from a file runs out of the box across. FileMaker Pro
+        // 26.0.1 cuts every text's lines at the text box's bottom.
+        let across = match o.wraps() {
+            Some(false) => r.width() + 1e4,
+            _ => 0.0,
         };
+        let clip = r
+            .expand2(Vec2::new(across, 0.0))
+            .with_max_y(self.content_rect(r).bottom());
         // A text read with bit `02` wraps inside the content width; without
         // a stored 7.1, one line per paragraph as before.
         let text = o.text.as_deref().unwrap_or("");
         let runs = (o.char_runs(), o.paragraph_aligns());
-        let wrap = (o.wraps() == Some(true)).then(|| self.content_rect(r).bottom());
+        // (No line is left out: the clip cuts them.)
+        let wrap = (o.wraps() == Some(true)).then_some(f32::INFINITY);
         self.paint_runs_in(painter, (r, clip), text, (&runs.0, &runs.1), wrap, f);
     }
 
@@ -677,8 +690,8 @@ impl Look {
 }
 
 /// `clip` cut below the last row (row bottoms in order) that ends above
-/// `bottom`, the first row always kept (LAY-09 v1.7 §2.5, P09: wrapped
-/// lines past the bottom are not drawn).
+/// `bottom`, the first row always kept (LAY-08 §2.3: the lines of a field's
+/// value that do not fit whole are not drawn).
 fn fitting(clip: Rect, rows: impl IntoIterator<Item = f32>, bottom: f32) -> Rect {
     let end = rows
         .into_iter()
@@ -946,6 +959,96 @@ mod tests {
                 })
                 .fold(f32::MAX, f32::min);
             assert!(top >= r.top() - 1.0, "{valign} {spacing}: {top}");
+        }
+    }
+
+    /// Measured in Browse mode of FileMaker Pro 26.0.1: a text object's text
+    /// box is the object less its padding (0 unless given), and less its
+    /// border or, without one, 1 point. Every line that begins in the box is
+    /// drawn, and cut at its bottom, with styled words or without.
+    #[test]
+    fn a_text_is_cut_at_its_text_box() {
+        let pt = |value| {
+            Value::Length(Length {
+                value,
+                unit: Unit::Pt,
+            })
+        };
+        let black = Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
+        let ctx = egui::Context::default();
+        let o = fmp12::layouts::LayoutObject {
+            kind: fmp12::layouts::kind::TEXT,
+            text: Some("one\rtwo".into()),
+            text_flags: Some(fmstore::layouts::TEXT_WRAP),
+            ..Default::default()
+        };
+        for (high, border, pad, lines, inside, cut) in [
+            (16.0, 0.0, None, 1, 1.0, 15.0),
+            (20.0, 0.0, None, 2, 1.0, 19.0),
+            (30.0, 0.0, None, 2, 1.0, 29.0),
+            (28.0, 0.0, Some(2.0), 2, 3.0, 25.0),
+            (36.0, 0.0, Some(8.0), 2, 9.0, 27.0),
+            (36.0, 4.0, Some(2.0), 2, 6.0, 30.0),
+        ] {
+            let mut style = ObjectStyle {
+                object_type: 70,
+                ..Default::default()
+            };
+            for i in 0..4 {
+                let own = style.local.entry((SELF, NORMAL)).or_default();
+                if border > 0.0 {
+                    own.insert(prop::BORDER_STYLE + i, Value::Enum(5));
+                    own.insert(prop::BORDER_WIDTH + i, pt(border));
+                    own.insert(prop::BORDER_COLOR + i, Value::Color(black));
+                }
+                let inner = style.local.entry((INNER_BORDER, NORMAL)).or_default();
+                if let Some(pad) = pad {
+                    inner.insert(prop::PADDING + i, pt(pad));
+                }
+            }
+            let lk = resolve(Some(&Theme::default()), &style);
+            let case = format!("{high} points, border {border}, padding {pad:?}");
+            let r = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(100.0, high));
+            let text_box =
+                Rect::from_min_max(egui::pos2(inside, inside), egui::pos2(100.0 - inside, cut));
+            assert_eq!(lk.content_rect(r), text_box, "{case}");
+            assert_eq!(crate::display::text_box(&lk, o.kind, r), text_box, "{case}");
+
+            let (items, _) = crate::display::render(&o, &lk, r, o.text.as_deref());
+            let drawn: Vec<f64> = (items.iter())
+                .filter(|i| matches!(i.shape, fmstore::pdf::Shape::Block(_)))
+                .map(|i| i.clip.bottom)
+                .collect();
+            assert_eq!(drawn, vec![f64::from(cut); lines], "{case}");
+
+            let styled = Look {
+                faces: fmp12::layouts::face::UNDERLINE,
+                ..lk.clone()
+            };
+            for lk in [&lk, &styled] {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    lk.paint_styled(ui.painter(), r, &o, str::to_string);
+                });
+                out.textures_delta.clear();
+                let mut shown = Vec::new();
+                for s in &out.shapes {
+                    if let egui::Shape::Text(t) = &s.shape
+                        && t.galley.job.sections.iter().any(|x| x.format.color.a() > 0)
+                    {
+                        let end = s.clip_rect.bottom();
+                        let tops = t.galley.rows.iter().map(|row| t.pos.y + row.pos.y);
+                        shown.extend(tops.filter(|top| *top < end).map(|_| end));
+                    }
+                }
+                assert_eq!(shown.len(), lines, "{case}: {shown:?}");
+                assert!(shown.iter().all(|end| *end <= cut), "{case}: {shown:?}");
+                assert!(lines == 1 || shown == vec![cut; lines], "{case}: {shown:?}");
+            }
         }
     }
 
