@@ -50,26 +50,11 @@ const CONTRIBUTORS: [(&str, &str, &str); 3] = [
 /// BaseCraft's logo in `r`, from the picture at least as large as `r` is on
 /// the screen (at a scale of 200 % too).
 fn logo(ui: &egui::Ui, r: egui::Rect) {
-    let large = r.width() * ui.ctx().pixels_per_point() > 128.0;
-    let id = egui::Id::NULL.with(("basecraft_logo", large));
-    let tex = ui.data(|d| d.get_temp::<egui::TextureHandle>(id));
-    let tex = tex.or_else(|| {
-        let png: &[u8] = match large {
-            true => include_bytes!("../../../assets/icon/basecraft-256.png"),
-            false => include_bytes!("../../../assets/icon/basecraft-128.png"),
-        };
-        let i = eframe::icon_data::from_png_bytes(png).ok()?;
-        let size = [i.width as usize, i.height as usize];
-        let img = egui::ColorImage::from_rgba_unmultiplied(size, &i.rgba);
-        let t = ui
-            .ctx()
-            .load_texture("basecraft_logo", img, egui::TextureOptions::LINEAR);
-        ui.data_mut(|d| d.insert_temp(id, t.clone()));
-        Some(t)
-    });
-    if let Some(t) = tex {
-        egui::Image::new(&t).alt_text("Logo").paint_at(ui, r);
-    }
+    let png: &[u8] = match r.width() * ui.ctx().pixels_per_point() > 128.0 {
+        true => include_bytes!("../../../assets/icon/basecraft-256.png"),
+        false => include_bytes!("../../../assets/icon/basecraft-128.png"),
+    };
+    crate::container::picture(ui.painter(), r, png, true);
 }
 
 fn l(fr: &'static str, en: &'static str) -> &'static str {
