@@ -2460,7 +2460,7 @@ const TWELVE: [&str; 12] = [
 fn set_rows(w: f64, h: f64, values: &[&str]) -> Vec<Vec<String>> {
     let tw = |s: &str| f64::from(chart::text_width(s, 16.0, false));
     let widths: Vec<f64> = values.iter().map(|v| tw(v)).collect();
-    let pitch = set_pitch(16.0);
+    let pitch = set_pitch(16.0, None);
     let mut rows: Vec<Vec<String>> = Vec::new();
     for (i, x, y) in set_cells(w, h, pitch, &widths) {
         let r = (y / pitch) as usize;
@@ -2539,6 +2539,61 @@ fn lay08_value_set_vectors() {
             s(&["Mars", "Juin", "Septembre", "Décembre"])
         ]
     );
+}
+
+/// How many rows a set holds, seen in FileMaker Pro 26.0.1 on a Mac with
+/// rows 14 points apart: the last one may lack a point.
+#[test]
+fn a_sets_last_row_may_lack_a_point() {
+    let rows = |h: f64| {
+        let cells = set_cells(66.0, h, 14.0, &[12.0; 6]);
+        cells.iter().filter(|c| c.1 == 0.0).count()
+    };
+    let two = [(26.0, 1), (27.0, 2), (40.0, 2)];
+    let more = [(42.0, 3), (54.0, 3), (56.0, 4), (68.0, 4), (70.0, 5)];
+    for (h, n) in two.into_iter().chain(more) {
+        assert_eq!(rows(h), n, "{h} points high");
+    }
+}
+
+/// On paper a set's rows are as far apart as the lines of a text in the same
+/// style (FileMaker Pro 26.0.1 on a Mac), so three values fit below each
+/// other where three lines do. Elsewhere LAY-08 v1.2 §2.7 holds.
+#[test]
+fn a_printed_sets_rows_are_lines_apart() {
+    let lk = look::Look {
+        font_size: 12.0,
+        family: Some("arial,sans-serif".into()),
+        padding: [0.0; 4],
+        valign: 0,
+        ..Default::default()
+    };
+    // Each text's left edge, and how far it is below the first one.
+    let places = |out: &Out| -> Vec<(f64, f64)> {
+        let b = blocks(out);
+        let place = |x: &(String, PdfBounds, [f64; 3])| (x.1.left, x.1.top - b[0].1.top);
+        b.iter().map(place).collect()
+    };
+    let mut text = Out::default();
+    text.page(&Paper::letter());
+    text.text(&lk, (0.0, 100.0, 160.0, 80.0), "one\rtwo\rthree");
+    let apart = if cfg!(target_os = "macos") {
+        places(&text)[1].1
+    } else {
+        18.0
+    };
+    let mut set = Out::default();
+    set.page(&Paper::letter());
+    let items = ["one", "two", "three"].map(|v| (v.to_string(), v == "two"));
+    paint_set(
+        &mut set,
+        &lk,
+        (0.0, 100.0, 160.0, 3.0 * apart),
+        false,
+        &items,
+    );
+    let below = |n: f64| (SET_BOX, n * apart);
+    assert_eq!(places(&set), [below(0.0), below(1.0), below(2.0)]);
 }
 
 /// LAY-08 v1.2 §2.7 in print: a checkbox set prints its value list's
