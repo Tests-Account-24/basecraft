@@ -122,34 +122,81 @@ fn column(layout: &Layout, field: (u32, u32)) -> Option<&Column> {
 }
 
 /// The fields of `layout`'s table (occurrence, field), the hidden ones too:
-/// in the file's order, then the others of the form's body from top to
-/// bottom, those equally high from left to right.
+/// in the file's order, then the others of the form ([`form_fields`]).
+fn table_fields(d: &Doc, layout: &Layout) -> Vec<(u32, u32)> {
+    let form = form_fields(layout);
+    let exists = |(to, f)| d.db.table_of(to).is_some_and(|t| t.field(f).is_some());
+    let kept = layout.table.columns.iter();
+    let kept = kept.filter(|c| form.contains(&c.field) || c.added && exists(c.field));
+    let mut seen = BTreeSet::new();
+    (kept.map(|c| c.field).chain(form.iter().copied()))
+        .filter(|f| seen.insert(*f))
+        .collect()
+}
+
+/// The fields of the form's body (occurrence, field) from top to bottom,
+/// those equally high from left to right.
 ///
 /// Measured in FileMaker Pro 26.0.1: a field at the bottom of the form had
 /// the last column, and the first one once it stood above the others; one 2
 /// points higher than its neighbour, but further right, came before it; with
 /// every field in the top navigation, the table had no column.
-fn table_fields(d: &Doc, layout: &Layout) -> Vec<(u32, u32)> {
-    // An object is in the first part that ends below its top edge.
-    let in_body = |top: f64| {
-        let part = layout.parts.iter().find(|p| top < p.top + p.height);
-        (part.or(layout.parts.last())).is_none_or(|p| p.kind == part::BODY)
-    };
+fn form_fields(layout: &Layout) -> Vec<(u32, u32)> {
     let place = |o: &LayoutObject| {
         let (to, f, _) = o.field.filter(|_| o.kind == 1)?;
         let b = layout.absolute(o);
-        in_body(b.top).then_some((b.top, b.left, ((to & 0xFFF) as u32, f as u32)))
+        in_body(layout, o).then_some((b.top, b.left, ((to & 0xFFF) as u32, f as u32)))
     };
     let mut form: Vec<_> = layout.objects.iter().filter_map(place).collect();
     form.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    let on_form = |f| form.iter().any(|x| x.2 == f);
-    let exists = |(to, f)| d.db.table_of(to).is_some_and(|t| t.field(f).is_some());
-    let kept = layout.table.columns.iter();
-    let kept = kept.filter(|c| on_form(c.field) || c.added && exists(c.field));
-    let mut seen = BTreeSet::new();
-    (kept.map(|c| c.field).chain(form.iter().map(|x| x.2)))
-        .filter(|f| seen.insert(*f))
-        .collect()
+    form.into_iter().map(|x| x.2).collect()
+}
+
+/// Whether `o` is in the body of `layout`'s form: an object is in the first
+/// part that ends below its top edge.
+fn in_body(layout: &Layout, o: &LayoutObject) -> bool {
+    let top = layout.absolute(o).top;
+    let part = layout.parts.iter().find(|p| top < p.top + p.height);
+    (part.or(layout.parts.last())).is_none_or(|p| p.kind == part::BODY)
+}
+
+/// [`form_fields`], and those that texts of the body merge: FileMaker Pro
+/// 26.0.1 has columns for these too.
+fn body_fields(layout: &Layout) -> BTreeSet<(u32, u32)> {
+    let mut all: BTreeSet<_> = form_fields(layout).into_iter().collect();
+    for o in layout.objects.iter().filter(|o| in_body(layout, o)) {
+        fmstore::merge::scan(o.text.as_deref().unwrap_or_default(), |open, inner| {
+            all.extend(fmp12::layouts::merge_ref(inner).filter(|_| open == '<'));
+            None
+        });
+    }
+    all
+}
+
+/// Brings `now`'s table in step with its form, changed since `was`, as
+/// FileMaker Pro 26.0.1 does when it saves a layout. A field that left the
+/// body loses its column; those added in *Modify Table View* have no field
+/// there, and stay. One that came has the last column when the table has an
+/// order of its own, else its place in the form's.
+pub(crate) fn follow_form(d: &Doc, was: &Layout, now: &mut Layout) {
+    let (before, after) = (body_fields(was), body_fields(now));
+    let left = |c: &Column| !c.added && before.contains(&c.field) && !after.contains(&c.field);
+    now.table.columns.retain(|c| !left(c));
+    if now.table.heights.is_none() {
+        return;
+    }
+    let form = form_fields(now);
+    let own_order = now.options & setup::TABLE_ORDER != 0;
+    for (i, field) in form.iter().enumerate() {
+        if before.contains(field) || column(now, *field).is_some() {
+            continue;
+        }
+        let new = made_column(d, now, *field);
+        let columns = &mut now.table.columns;
+        let earlier = |c: &Column| own_order || form[..i].contains(&c.field);
+        let at = columns.iter().rposition(earlier).map_or(0, |i| i + 1);
+        columns.insert(at, new);
+    }
 }
 
 /// Puts what `order` names in `all` in that order, in the places it has
@@ -160,6 +207,18 @@ fn reorder<T: Clone, K: PartialEq>(all: &mut [T], order: &[K], name: impl Fn(&T)
     named.sort_by_key(place);
     let places = all.iter_mut().filter(|x| place(x).is_some());
     places.zip(named).for_each(|(x, new)| *x = new);
+}
+
+/// A new column of `field` in `layout`'s table.
+fn made_column(d: &Doc, layout: &Layout, field: (u32, u32)) -> Column {
+    let x = d.db.table_of(field.0).and_then(|t| t.field(field.1));
+    let num = x.is_some_and(|x| x.data_type == DataType::Number);
+    Column {
+        field,
+        width: default_width(num).into(),
+        hidden: false,
+        added: front(d, layout, field).is_none(),
+    }
 }
 
 /// `layout`'s table as the file is to keep it, with a column of `field`: as
@@ -175,14 +234,7 @@ fn kept_table(d: &Doc, layout: &Layout, field: (u32, u32)) -> Table {
     };
     for (to, f) in all.into_iter().chain([field]) {
         if table.columns.iter().all(|c| c.field != (to, f)) {
-            let x = d.db.table_of(to).and_then(|t| t.field(f));
-            let num = x.is_some_and(|x| x.data_type == DataType::Number);
-            table.columns.push(Column {
-                field: (to, f),
-                width: default_width(num).into(),
-                hidden: false,
-                added: front(d, layout, (to, f)).is_none(),
-            });
+            table.columns.push(made_column(d, layout, (to, f)));
         }
     }
     table.heights = table.heights.or_else(|| {
