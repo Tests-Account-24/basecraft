@@ -6,6 +6,8 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-31
+
 ### Added
 
 - On a Mac, the menus are in the menu bar at the top of the screen, custom menu sets too. Thank you to
@@ -1299,7 +1301,8 @@ issue #1, among others:
   macOS and the web.
 - The builds are not code-signed.
 
-[Unreleased]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.4...main
+[Unreleased]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.5...main
+[0.1.5]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/ripleyXLR8/basecraft/compare/v0.1.1...v0.1.2
