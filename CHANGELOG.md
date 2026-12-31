@@ -13,6 +13,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - Database Design Report: file options, script triggers, themes, menu sets and data sources.
 - About BaseCraft shows the logo and the main contributors, and Release Notes opens the list of versions.
 - On a Mac, printing uses the Mac's own print dialog. Thank you to [@rhaksw](https://github.com/rhaksw) (#95).
+- On a Mac, a field takes emoji from the Mac's picker, and dictated words. Thank you to [@rhaksw](https://github.com/rhaksw) (#115).
 
 ### Changed
 
@@ -51,6 +52,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - On a Mac, Insert > Picture in Layout mode starts in the folder used last. Thank you to [@rhaksw](https://github.com/rhaksw) (#107).
 - On a Mac, menus and dialogs use Helvetica Neue, easier to read. Thank you to [@rhaksw](https://github.com/rhaksw) (#108).
 - Keystroke triggers: the up arrow gives code 29 and the right arrow 30, as in FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#113).
+- On a Mac, the keypad's Enter saves the record, and "Go to next object using: Enter" works. Thank you to [@rhaksw](https://github.com/rhaksw) (#114).
 - Replace Field Contents refuses an empty or wrong formula and changes nothing. Replace in Find/Replace acts only on the match still on screen.
 - Imported text files keep their accents when saved by Windows, also in Convert, in folder imports and with `basecraft-cli import`.
 - Excel import: text made of digits stays text in text and date fields. `.xlsm` files are read.
