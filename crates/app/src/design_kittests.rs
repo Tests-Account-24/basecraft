@@ -2382,6 +2382,60 @@ fn insert_merge_field_dialog() {
     assert!(t.is_some(), "a merge field text object");
 }
 
+/// Claris help, « Adding text »: a click with the text tool shows an
+/// insertion point, and the new text is what is typed there, on one line.
+/// One undo step takes it away; with nothing typed, no object stays.
+#[test]
+fn text_tool_starts_empty() {
+    const TITLE: &str = "Riverside Singers";
+    let mut h = layout_mode();
+    let texts = |h: &Harness<'_, App>| -> Vec<String> {
+        let all = &designer(h).layout.objects;
+        all.iter().filter_map(|o| o.text.clone()).collect()
+    };
+    let before = texts(&h);
+    let row = {
+        let all = &designer(&h).layout.objects;
+        all.iter().find(|o| o.id == 100).unwrap().bounds.top as f32
+    };
+    let place =
+        |x: f32, h: &Harness<'_, App>| designer(h).canvas_origin + egui::vec2(x, row + 50.0);
+    let start = |h: &mut Harness<'_, App>| {
+        h.get_by_label(tr("Text tool")).click();
+        h.run_steps(2);
+        let at = place(40.0, h);
+        click_at(h, at);
+        h.run_steps(1);
+    };
+    start(&mut h);
+    h.event(egui::Event::Text(TITLE.into()));
+    h.run_steps(3);
+    let rows: Vec<usize> = (all_shapes(&h).iter())
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == TITLE => Some(t.galley.rows.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows, [1], "typed on one line");
+    let away = place(500.0, &h);
+    click_at(&mut h, away);
+    h.run_steps(1);
+    let mut now = texts(&h);
+    now.retain(|t| !before.contains(t));
+    assert_eq!(now, [TITLE]);
+    let undo = |h: &mut Harness<'_, App>| {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(2);
+    };
+    undo(&mut h);
+    assert_eq!(texts(&h), before, "one step");
+    start(&mut h);
+    click_at(&mut h, away);
+    h.run_steps(1);
+    assert_eq!(texts(&h), before, "nothing typed");
+    assert!(!designer(&h).changed());
+}
+
 /// Set Tab Order's panel (VIS-78): the button `label` (the layout's own
 /// panes may have one of the same name).
 fn tab_panel_button(h: &mut Harness<'_, App>, label: &str) {

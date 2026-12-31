@@ -70,6 +70,8 @@ All notable changes to BaseCraft are listed here. The format follows
   [@rhaksw](https://github.com/rhaksw) (#74).
 - In Layout mode, the shortcuts of the View, Layouts and Arrange menus work. Thank you to
   [@rhaksw](https://github.com/rhaksw) (#73).
+- In Layout mode, a new text starts empty; it started with the word "Text". Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#75).
 - In Layout mode, a text's box grows with its type. Thank you to [@rhaksw](https://github.com/rhaksw) (#72).
 - Every shortcut shown in a menu runs its command, with exactly its keys, and does nothing where the command
   is grey. Keyboards with a French layout are covered.
