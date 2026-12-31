@@ -886,20 +886,24 @@ pub const SET_BOX: f64 = 22.0;
 /// [`SET_BOX`]).
 pub const SET_GAP: f64 = 8.0;
 
-/// LAY-08 v1.2 §2.7: the row pitch of a set in `size` pt text, 24 pt at
-/// 16 pt. 🔸 Other sizes: in proportion.
-pub fn set_pitch(size: f64) -> f64 {
-    size * 1.5
+/// How far apart the rows of a set in `size` pt text are: as its lines,
+/// where their rule is known ([`fp::line`]; measured in FileMaker Pro 26.0.1
+/// on a Mac, six fonts in five sizes). Else LAY-08 v1.2 §2.7: 24 pt at 16 pt.
+/// 🔸 There other sizes: in proportion.
+pub fn set_pitch(size: f64, line: Option<fp::Line>) -> f64 {
+    line.map_or(size * 1.5, |l| l.height())
 }
 
 /// LAY-08 v1.2 §2.7: where the items of a set `w` × `h` points go, given
 /// their text widths: (item, x, y) from the object's top-left corner. As
-/// many rows as the height holds at `pitch` (at least one), down the
+/// many rows as the height holds at `pitch` (at least one; the last one may
+/// lack a point, FileMaker Pro 26.0.1 on a Mac), down the
 /// columns first, each column as wide as its widest item ([`SET_BOX`] +
 /// text) plus [`SET_GAP`]; a column starting at or past `w` is left out.
 /// The caller clips the rest at the object's right edge (no wrapping).
 pub fn set_cells(w: f64, h: f64, pitch: f64, text_widths: &[f64]) -> Vec<(usize, f64, f64)> {
-    let rows = ((h / pitch).floor() as usize).max(1);
+    // The point, and what a place loses as an `f32`.
+    let rows = (((h + 1.01) / pitch).floor() as usize).max(1);
     let mut out = Vec::new();
     let mut x = 0.0;
     for (c, col) in text_widths.chunks(rows).enumerate() {
@@ -2059,7 +2063,7 @@ fn paint_sides(
 fn paint_set(out: &mut Out, lk: &Look, r: Rect, radio: bool, items: &[(String, bool)]) {
     let (x0, y0, w, h) = r;
     let size = f64::from(lk.font_size.max(4.0));
-    let pitch = set_pitch(size);
+    let pitch = set_pitch(size, out.empty_line(lk, size));
     let tw = |s: &str| f64::from(chart::text_width(s, size as f32, lk.bold));
     let widths: Vec<f64> = items.iter().map(|i| tw(&i.0)).collect();
     let mut plain = lk.clone();
