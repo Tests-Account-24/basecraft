@@ -98,15 +98,25 @@ fn column(layout: &Layout, field: (u32, u32)) -> Option<&Column> {
 }
 
 /// The fields of `layout`'s table (occurrence, field), the hidden ones too:
-/// in the file's order, then the form's others from left to right.
+/// in the file's order, then the others of the form's body from top to
+/// bottom, those equally high from left to right.
+///
+/// Measured in FileMaker Pro 26.0.1: a field at the bottom of the form had
+/// the last column, and the first one once it stood above the others; one 2
+/// points higher than its neighbour, but further right, came before it; with
+/// every field in the top navigation, the table had no column.
 fn table_fields(d: &Doc, layout: &Layout) -> Vec<(u32, u32)> {
+    // An object is in the first part that ends below its top edge.
+    let in_body = |top: f64| {
+        let part = layout.parts.iter().find(|p| top < p.top + p.height);
+        (part.or(layout.parts.last())).is_none_or(|p| p.kind == part::BODY)
+    };
     let place = |o: &LayoutObject| {
         let (to, f, _) = o.field.filter(|_| o.kind == 1)?;
         let b = layout.absolute(o);
-        Some((b.left, b.top, ((to & 0xFFF) as u32, f as u32)))
+        in_body(b.top).then_some((b.top, b.left, ((to & 0xFFF) as u32, f as u32)))
     };
     let mut form: Vec<_> = layout.objects.iter().filter_map(place).collect();
-    // Left to right, then top to bottom (VIS-33: Nom, Id, NomMaj).
     form.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let on_form = |f| form.iter().any(|x| x.2 == f);
     let exists = |(to, f)| d.db.table_of(to).is_some_and(|t| t.field(f).is_some());
@@ -288,8 +298,8 @@ impl App {
 
     /// The fields of table `t` with a column on `layout`, and whether it
     /// shows, here and in the file: the layout's, in the file's order, the
-    /// others left to right, then the fields added. While *Modify Table
-    /// View* is open, those it lists.
+    /// others in the form's ([`table_fields`]), then the fields added. While
+    /// *Modify Table View* is open, those it lists.
     pub(crate) fn table_rows(&self, t: u32, layout: &Layout) -> Vec<(u32, bool)> {
         if let Some(m) = self.views.modify.as_ref().filter(|m| m.layout == layout.id) {
             return m.rows.clone();

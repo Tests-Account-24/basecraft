@@ -10,6 +10,7 @@
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use fmp12::layouts::kind as K;
+use fmp12::layouts::part::BODY;
 
 use super::*;
 use crate::journey_tests::{J, press};
@@ -445,24 +446,11 @@ impl J {
     /// the other; saved, back to Browse mode.
     fn place(&mut self, names: &[&str]) {
         assert!(self.menu(&["View", "Layout Mode"]), "View › Layout Mode");
-        let y0 = self
-            .app()
-            .designer
-            .as_ref()
-            .unwrap()
-            .layout
-            .objects
-            .iter()
-            .map(|o| {
-                self.app()
-                    .designer
-                    .as_ref()
-                    .unwrap()
-                    .layout
-                    .absolute(o)
-                    .bottom
-            })
-            .fold(30.0, f64::max) as f32;
+        // Below the others, in the body: Table view shows no other field.
+        let l = &self.app().designer.as_ref().unwrap().layout;
+        let body = l.parts.iter().find(|p| p.kind == BODY).unwrap();
+        let bottoms = l.objects.iter().map(|o| l.absolute(o).bottom);
+        let y0 = bottoms.fold(body.top, f64::max) as f32;
         for (i, n) in names.iter().enumerate() {
             assert!(self.click(tr("Field/Control tool")), "no Field tool");
             self.draw_at(160.0, y0 + 10.0 + 32.0 * i as f32);
