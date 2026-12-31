@@ -161,6 +161,10 @@ fn script_workspace_flow() {
     h.run_steps(2);
     h.get_by_label(tr("Run")).click();
     h.run_steps(3);
+    // REC-07 §2.1: Run asks before it saves.
+    let save_all = ["Save All", "Enregistrer tout"][usize::from(i18n::french())];
+    h.get_by_label(save_all).click();
+    h.run_steps(3);
     shot(&mut h, "16_ws_ran");
     let app = h.state();
     assert!(!app.workspace.dirty, "Run saves first");

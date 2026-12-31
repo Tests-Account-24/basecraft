@@ -1197,8 +1197,9 @@ impl App {
         }
     }
 
-    /// REC-07 §2.1 (X14), SCR-10 §2.4: a script with unbalanced blocks is not
-    /// saved: the alert, and the workspace stays open on the step.
+    /// REC-07 §2.1 (X14), SCR-10 §2.4: a script with unbalanced blocks, or a
+    /// data file step without its options ([`workspace::Workspace::incomplete_step`]),
+    /// is not saved: the alert, and the workspace stays open on the step.
     fn refused_scripts(&mut self) -> bool {
         let refused = self
             .workspace
@@ -1207,15 +1208,16 @@ impl App {
             .filter_map(|s| Some((s, script::invalid_step(&s.steps)?)))
             // One the file already has so does not stop the others.
             .find(|(s, _)| self.engine.as_ref().is_none_or(|e| !e.scripts.contains(s)))
-            .map(|(s, i)| (s.id, i));
-        let Some((id, step)) = refused else {
+            .map(|(s, i)| (s.id, i, fmstore::transactions::INVALID_STEP.to_string()));
+        let saved = self.engine.as_ref().map_or(&[][..], |e| &e.scripts);
+        let refused = refused.or_else(|| self.workspace.incomplete_step(saved));
+        let Some((id, step, msg)) = refused else {
             return false;
         };
         self.workspace.show_step(id, step);
         self.workspace.save = false;
         self.workspace.open = true;
-        self.workspace.run = None;
-        let msg = fmstore::transactions::INVALID_STEP.to_string();
+        (self.workspace.run, self.workspace.debug) = (None, false);
         self.messages.push((String::new(), msg));
         true
     }
@@ -4574,6 +4576,17 @@ impl App {
     /// Workspace's copy; a new script's id goes back to the designer.
     fn layout_script_ops(&mut self, ops: Vec<design::controls_ui::ScriptOp>) {
         use design::controls_ui::ScriptOp;
+        // Beside a script with full access the file could not be saved any
+        // more, its records included.
+        let locked = !ops.is_empty()
+            && self.doc.as_ref().is_some_and(|d| {
+                fmstore::scripts::any_full_access(d.file.bytes()).unwrap_or(false)
+            });
+        if locked {
+            let why = workspace::tw(fmstore::scripts::FULL_ACCESS_REFUSED);
+            self.messages.push((String::new(), why.into()));
+            return;
+        }
         for op in ops {
             self.note_script_ids();
             let Some(e) = self.engine.as_mut() else {

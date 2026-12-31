@@ -685,3 +685,355 @@ fn folders_and_menu_flag_round_trip() {
     let all = read_scripts(&out).unwrap();
     assert!(!all[&1].in_menu() && all[&6].in_menu());
 }
+
+/// A script with the full-access flag: the list of scripts cannot change,
+/// everything else can.
+#[test]
+fn a_full_access_script_keeps_the_list_as_it_is() {
+    let mut b = include_bytes!("../assets/blank.fmp12").to_vec();
+    let def = fmstore::scripts::ScriptDef {
+        name: "Admin".into(),
+        in_menu: true,
+        full_access: true,
+        ..Default::default()
+    };
+    let who = fmstore::tables::Author {
+        user: "u",
+        account: "Admin",
+    };
+    fmstore::scripts::create_script(&mut b, &def, None, who, Default::default()).unwrap();
+    let f = fmp12::File::from_bytes(b).unwrap();
+    let list = scripts(&f).unwrap();
+    let mut more = list.clone();
+    more.push(Script {
+        id: 9,
+        name: "New".into(),
+        ..Default::default()
+    });
+    for l in [&more[..], &[]] {
+        let e = save_scripts(&f, l).unwrap_err().to_string();
+        assert!(e.contains("full access"), "{e}");
+    }
+    let mut edited = list;
+    edited[0].name = "Admin 2".into();
+    edited[0].steps.push(Step::new(id::BEEP));
+    let out = fmp12::File::from_bytes(save_scripts(&f, &edited).unwrap()).unwrap();
+    assert_eq!(key8(&out), key8(&f));
+    let s = fmstore::scripts::read_scripts(out.bytes()).unwrap();
+    let s = s.values().next().unwrap();
+    assert!(s.full_access() && s.name == "Admin 2" && s.steps.len() == 1);
+}
+
+/// New steps carry the bytes FileMaker gives them, as the constructors of
+/// `fmstore` write them from the specs: (bytes 22–23, options).
+#[test]
+fn new_steps_have_filemakers_bytes() {
+    use fmp12::scripts::{Calc, LayoutDest, RecordDest};
+    let of = |s: &Step| {
+        let mut s = s.clone();
+        s.sync();
+        (s.arg, s.options)
+    };
+    for (step, want) in [
+        (id::SET_ERROR_CAPTURE, (0, 0x3_0000)),
+        (id::ALLOW_USER_ABORT, (0, 0x1_0000)),
+        (id::SET_REVERT_ON_ERROR, (0, 0x3_0000)),
+        (id::LOOP, (0, 0x100)),
+        (id::PAUSE_RESUME, (0, 2)),
+        (id::GO_TO_LAYOUT, (0, 0)),
+        (id::GO_TO_RECORD, (4, 2)),
+        (id::INSTALL_MENU_SET, (0, 8)),
+        (id::SET_FIELD_BY_NAME, (0, 0x800_0000)),
+        (46, (0, 0x1000)),
+        (48, (0, 0x1200)),
+        (74, (0, 2)),
+        (97, (0, 2)),
+        (132, (0, 0x200)),
+    ] {
+        assert_eq!(of(&Step::new(step)), want, "step {step}");
+    }
+    assert_eq!(Step::new(id::INSTALL_MENU_SET).raw[6..9], [2, 1, 0]);
+    let calc = Calc(
+        fmp12::calc::compile("2", 0, &fmp12::calc::FileNames::default())
+            .unwrap()
+            .tokens,
+    );
+    let made = |step: u16, p: StepParams| {
+        let mut s = Step::new(step);
+        s.params = p;
+        s.sync();
+        s
+    };
+    // Off: `0001`. A pause: 1 and `4002`, then 0 and `0002`.
+    let s = made(id::SET_REVERT_ON_ERROR, StepParams::Switch(false));
+    assert_eq!(of(&s), (0, 0x1_0000));
+    let mut s = made(id::PAUSE_RESUME, StepParams::Pause(Some(calc.clone())));
+    assert_eq!(of(&s), (1, 0x4002));
+    s.params = StepParams::Pause(None);
+    assert_eq!(of(&s), (0, 2));
+    // Go to Layout, by name with an empty reference.
+    let to = |dest| StepParams::GoToLayout { dest, animation: 0 };
+    let s = made(id::GO_TO_LAYOUT, to(LayoutDest::Original));
+    assert_eq!(of(&s), (1, 2));
+    let s = made(id::GO_TO_LAYOUT, to(LayoutDest::Layout(3)));
+    assert_eq!((of(&s), &s.raw[6..9]), ((5, 0xA), &[2, 1, 3][..]));
+    let s = made(id::GO_TO_LAYOUT, to(LayoutDest::NameByCalc(calc.clone())));
+    assert_eq!((of(&s), &s.raw[6..9]), ((3, 0x400A), &[2, 1, 0][..]));
+    // `FFFFFFFF` for every record destination.
+    let s = made(
+        id::GO_TO_RECORD,
+        StepParams::GoToRecord {
+            dest: RecordDest::First,
+            exit_after_last: false,
+            dialog: true,
+        },
+    );
+    assert_eq!(s.arg, 1);
+    assert_eq!(s.raw_params.get(&[128], 3), Some(vec![0xFF; 4]));
+    // Set Variable's repetition 1 is written, and reads as none given.
+    let set = StepParams::SetVariable {
+        name: "$a".into(),
+        value: Some(calc),
+        repetition: None,
+    };
+    let s = made(id::SET_VARIABLE, set.clone());
+    assert!(s.raw_params.calc(2).is_some());
+    // The flag says a formula is there, and only then.
+    let none = StepParams::SetVariable {
+        name: "$a".into(),
+        value: None,
+        repetition: None,
+    };
+    let n = made(id::SET_VARIABLE, none);
+    assert_eq!(n.options & 0x4000 != 0, n.raw_params.calc(2).is_some());
+    let blank = fmp12::File::from_bytes(include_bytes!("../assets/blank.fmp12").to_vec()).unwrap();
+    let list = [Script {
+        id: 1,
+        name: "S".into(),
+        steps: vec![s],
+        ..Default::default()
+    }];
+    let out = fmp12::File::from_bytes(save_scripts(&blank, &list).unwrap()).unwrap();
+    assert_eq!(scripts(&out).unwrap()[0].steps[0].params, set);
+}
+
+/// A formula over 1000 bytes is cut as every long value is, in the form
+/// `fmstore` reads, and comes back whole.
+#[test]
+fn long_formulas_are_cut() {
+    use fmp12::scripts::Calc;
+    let src = format!("\"{}\"", "abcdefghij".repeat(90)) + &" & \"abcdefghij\"".repeat(80);
+    let calc = Calc(
+        fmp12::calc::compile(&src, 0, &fmp12::calc::FileNames::default())
+            .unwrap()
+            .tokens,
+    );
+    assert!(calc.0.len() > 1000);
+    let mut s = Step::new(id::EXIT_SCRIPT);
+    s.params = StepParams::ExitScript(Some(calc.clone()));
+    let blank = fmp12::File::from_bytes(include_bytes!("../assets/blank.fmp12").to_vec()).unwrap();
+    let list = [Script {
+        id: 1,
+        name: "S".into(),
+        steps: vec![s],
+        ..Default::default()
+    }];
+    let out = fmp12::File::from_bytes(save_scripts(&blank, &list).unwrap()).unwrap();
+    let node = [17, 5, 1, 5, 1, 128, 5];
+    for e in write::entries(&out).unwrap() {
+        if ipath(&e).is_some_and(|p| p.starts_with(&node)) {
+            assert!(e.item.len() < 1010);
+        }
+    }
+    let back = scripts(&out).unwrap();
+    assert_eq!(
+        back[0].steps[0].params,
+        StepParams::ExitScript(Some(calc.clone()))
+    );
+    let f = &fmstore::scripts::read_scripts(out.bytes()).unwrap()[&1].steps[0];
+    assert_eq!(f.parts[&0].calc.as_ref().map(|c| &c.source), Some(&calc.0));
+}
+
+/// `list` saved in a blank file and read again.
+fn saved(list: &[Script]) -> fmp12::File {
+    let blank = fmp12::File::from_bytes(include_bytes!("../assets/blank.fmp12").to_vec()).unwrap();
+    fmp12::File::from_bytes(save_scripts(&blank, list).unwrap()).unwrap()
+}
+
+/// Steps as BaseCraft 0.1.2 stored them keep their meaning: Go to Layout
+/// [original layout] as added (0, `000A`), and a pause given a duration
+/// where FileMaker had stored « indefinitely » (0, `4002`).
+#[test]
+fn steps_of_older_versions_keep_their_meaning() {
+    let calc = fmp12::calc::compile("2", 0, &fmp12::calc::FileNames::default()).unwrap();
+    let calc = Calc(calc.tokens);
+    let old = |step: u16, options: u32, params: StepParams| {
+        let mut s = Step::new(step);
+        s.options = options;
+        s.raw[24..28].copy_from_slice(&options.to_be_bytes());
+        s.params = params;
+        s
+    };
+    let original = StepParams::GoToLayout {
+        dest: LayoutDest::Original,
+        animation: 0,
+    };
+    let two = StepParams::Pause(Some(calc.clone()));
+    let mut steps = vec![old(id::GO_TO_LAYOUT, 0xA, original.clone())];
+    for options in [0x4002, 0x4000] {
+        let mut s = old(id::PAUSE_RESUME, options, two.clone());
+        s.raw_params.set_calc(0, Some(&calc));
+        steps.push(s);
+    }
+    let list = [Script {
+        id: 1,
+        name: "S".into(),
+        steps,
+        ..Default::default()
+    }];
+    let back = scripts(&saved(&list)).unwrap().remove(0).steps;
+    // Stored as given: nothing was written anew.
+    let bytes: Vec<_> = back.iter().map(|s| (s.arg, s.options)).collect();
+    assert_eq!(bytes, [(0, 0xA), (0, 0x4002), (0, 0x4000)]);
+    assert_eq!(back[0].params, original);
+    assert_eq!((&back[1].params, &back[2].params), (&two, &two));
+}
+
+/// Formulas of many sizes, around the 1000-byte cut and far over it, come
+/// back whole through both readers, then shorter, then none.
+#[test]
+fn formulas_of_any_size_come_back() {
+    let names = fmp12::calc::FileNames::default();
+    let formula = |n: usize| {
+        let src = format!("\"{}\"", "a".repeat(n % 97 + 1)) + &" & \"abcdefghij\"".repeat(n / 15);
+        Calc(fmp12::calc::compile(&src, 0, &names).unwrap().tokens)
+    };
+    let mut seed = 0x2545_F491_u64;
+    let mut sizes: Vec<usize> = (0..60)
+        .map(|_| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as usize % 6000
+        })
+        .collect();
+    sizes.extend(850..1100);
+    // Near the 30 000 characters a formula may have.
+    sizes.push(29_000);
+    let of = |sizes: &[usize]| {
+        let steps = sizes.iter().map(|n| {
+            let mut s = Step::new(id::EXIT_SCRIPT);
+            s.params = StepParams::ExitScript(Some(formula(*n)));
+            s
+        });
+        [Script {
+            id: 1,
+            name: "S".into(),
+            steps: steps.collect(),
+            ..Default::default()
+        }]
+    };
+    let same = |f: &fmp12::File, want: &[Script]| {
+        let got = scripts(f).unwrap();
+        let stored = fmstore::scripts::read_scripts(f.bytes()).unwrap();
+        for ((g, w), s) in (got[0].steps.iter().zip(&want[0].steps)).zip(&stored[&1].steps) {
+            assert!(g.params == w.params, "{:?}", w.params);
+            let c = s.parts[&0].calc.as_ref().map(|c| &c.source);
+            assert!(c == g.raw_params.calc(0).map(|c| c.0).as_ref());
+        }
+    };
+    let list = of(&sizes);
+    let f = saved(&list);
+    same(&f, &list);
+    sizes.reverse();
+    let mut edited = scripts(&f).unwrap();
+    for (s, w) in edited[0].steps.iter_mut().zip(&of(&sizes)[0].steps) {
+        s.params = w.params.clone();
+    }
+    let g = fmp12::File::from_bytes(save_scripts(&f, &edited).unwrap()).unwrap();
+    same(&g, &edited);
+    for s in &mut edited[0].steps {
+        s.params = StepParams::ExitScript(None);
+    }
+    let h = fmp12::File::from_bytes(save_scripts(&g, &edited).unwrap()).unwrap();
+    assert!(
+        scripts(&h).unwrap()[0].steps.iter().all(|s| s
+            .raw_params
+            .kv
+            .keys()
+            .all(|(p, _)| p.is_empty()))
+    );
+}
+
+/// `fmstore` reads FileMaker's own scripts and writes them back with
+/// no step, option or formula lost (the fillers after a reference become
+/// zeros, SCR-01 v1.2 §2.3.1).
+#[test]
+fn template_steps_replaced_by_themselves() {
+    let mut n = 0;
+    for path in template_files() {
+        let before = std::fs::read(&path).unwrap();
+        let mut b = before.clone();
+        for (id, s) in fmstore::scripts::read_scripts(&before).unwrap() {
+            if s.steps.is_empty() || s.kind() != fmstore::scripts::Kind::Script {
+                continue;
+            }
+            let who = fmp12::save::AUTHOR;
+            fmstore::scripts::replace_steps(&mut b, id, &s.steps, who, Default::default()).unwrap();
+            let back = fmstore::scripts::read_scripts(&b).unwrap();
+            for (x, y) in back[&id].steps.iter().zip(&s.steps) {
+                let mut y = y.clone();
+                y.leftovers[4] = x.leftovers[4];
+                assert!(*x == y, "{} {}", path.display(), s.name);
+            }
+            assert_eq!(back[&id].steps.len(), s.steps.len());
+            n += 1;
+        }
+    }
+    eprintln!("{n} scripts unchanged");
+}
+
+/// SCR-D8 R12, R13: the second position of Else If (its End If) and of Go
+/// to Record (the End Loop around it) follows the steps when one is put
+/// before them, and a step number from 16 512 on is read (R5).
+#[test]
+fn second_positions_follow_the_steps() {
+    let steps = [
+        id::LOOP,
+        id::GO_TO_RECORD,
+        id::END_LOOP,
+        id::IF,
+        id::ELSE_IF,
+        id::ELSE,
+        id::END_IF,
+        id::GO_TO_RECORD,
+    ];
+    let list = [Script {
+        id: 1,
+        name: "S".into(),
+        steps: steps.map(Step::new).to_vec(),
+        ..Default::default()
+    }];
+    let second = |f: &fmp12::File| -> Vec<u32> {
+        let s = scripts(f).unwrap().remove(0).steps;
+        let v = s.iter().filter_map(|s| s.raw_params.get(&[128], 3));
+        v.map(|v| u32::from_be_bytes(v.try_into().unwrap()))
+            .collect()
+    };
+    let f = saved(&list);
+    assert_eq!(second(&f), [2, 6, u32::MAX]);
+    let mut more = scripts(&f).unwrap();
+    more[0].steps.insert(0, Step::new(id::BEEP));
+    let g = fmp12::File::from_bytes(save_scripts(&f, &more).unwrap()).unwrap();
+    assert_eq!(second(&g), [3, 7, u32::MAX]);
+
+    let mut far = scripts(&f).unwrap();
+    far[0].steps.clear();
+    let mut s = Step::new(id::EXIT_SCRIPT);
+    s.raw[..6].copy_from_slice(&[4, 3, 0xC0, 0, 5, 0]);
+    let calc = fmp12::calc::compile("2", 0, &fmp12::calc::FileNames::default()).unwrap();
+    s.params = StepParams::ExitScript(Some(Calc(calc.tokens)));
+    far[0].steps.push(s.clone());
+    let h = fmp12::File::from_bytes(save_scripts(&f, &far).unwrap()).unwrap();
+    let back = scripts(&h).unwrap().remove(0).steps;
+    assert_eq!(back[0].raw[..5], [4, 3, 0xC0, 0, 5]);
+    assert_eq!(back[0].params, s.params);
+}

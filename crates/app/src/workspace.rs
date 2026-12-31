@@ -17,6 +17,7 @@ use fmp12::scripts::{
     Calc, DialogButton, FieldRef, FindRequest, LayoutDest, RecordDest, Script, SortOrder, Step,
     StepParams, Target, id, opt, step_name,
 };
+use fmstore::scripts::FULL_ACCESS_REFUSED;
 use script::text::{self, Names};
 
 use crate::Doc;
@@ -36,20 +37,20 @@ pub fn step_label(id: u16) -> Option<&'static str> {
 }
 
 /// Step categories of the palette (FileMaker's names), with the step ids
-/// they hold; steps not listed go to "Miscellaneous".
+/// they hold; steps not listed go to "Other".
 const CATEGORIES: &[(&str, &[u16])] = &[
     (
         "Control",
         &[
-            1, 164, 210, 62, 103, 90, 68, 125, 69, 70, 71, 72, 73, 85, 86, 141, 148, 142, 205, 206,
-            207, 223, 200, 168, 201, 238, 185, 187, 211,
+            1, 164, 210, 62, 103, 90, 68, 125, 69, 70, 71, 72, 73, 85, 86, 141, 148, 205, 206, 207,
+            223, 200, 168, 201, 238, 185, 187, 211,
         ],
     ),
     (
         "Navigation",
         &[6, 16, 74, 99, 145, 17, 4, 5, 41, 55, 22, 228, 169],
     ),
-    ("Editing", &[45, 46, 47, 48, 49, 50, 130, 128, 129, 167]),
+    ("Editing", &[45, 46, 47, 48, 49, 50, 130, 128, 129]),
     (
         "Fields",
         &[
@@ -70,25 +71,30 @@ const CATEGORIES: &[(&str, &[u16])] = &[
     ),
     (
         "Windows",
-        &[
-            122, 123, 121, 119, 120, 79, 80, 81, 124, 30, 29, 97, 166, 115,
-        ],
+        &[122, 123, 121, 119, 120, 79, 80, 81, 124, 30, 29, 97, 166],
     ),
     (
         "Files",
         &[
-            82, 33, 34, 139, 37, 3, 95, 43, 42, 181, 188, 189, 190, 191, 192, 193, 194, 195, 196,
-            197, 199,
+            82, 33, 34, 139, 37, 3, 95, 43, 42, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197,
+            199,
         ],
     ),
+    ("PDF Files", &[243, 246, 244, 245, 247, 242]),
     ("Accounts", &[134, 135, 136, 137, 138, 83]),
+    // SCR-21 §2.1.
     (
         "Miscellaneous",
         &[
-            89, 87, 93, 66, 63, 111, 224, 117, 175, 146, 237, 57, 67, 102, 44, 239,
+            89, 115, 177, 178, 179, 93, 65, 174, 203, 117, 44, 102, 237, 181, 142, 157, 111, 67,
+            175, 167, 180, 96, 64, 57, 63, 208, 146, 87, 66,
         ],
     ),
 ];
+
+/// Execute URL and Validate Scripts: FileMaker does not offer them
+/// (SCR-24 §2.2). A script that holds one still shows it.
+const NOT_OFFERED: [u16; 2] = [224, 239];
 
 /// The palette's steps, category by category.
 pub(crate) fn palette_steps() -> impl Iterator<Item = u16> {
@@ -119,10 +125,20 @@ pub(crate) fn fresh_step(step: u16) -> Step {
     // All Windows and Scroll Window on none (SCR-16 v1.4 §2.5.1: 0,
     // flags 0000).
     if st.params == StepParams::Other
-        && !matches!(step, 120 | 81)
-        && let Some(a) = shape(step).and_then(|s| s.args.first().copied())
+        && let Some(sh) = shape(step)
     {
-        st.arg = a.0;
+        if !matches!(step, 120 | 81)
+            && let Some(a) = sh.args.first()
+        {
+            st.arg = a.0;
+        }
+        for k in sh.keys {
+            k.put(&mut st, k.default);
+        }
+    }
+    // SCR-12 §2.1: Check Selection has `0001` with or without its options.
+    if step == 18 {
+        st.arg = 1;
     }
     // SCR-16 v1.2 §2.4: New Window starts as the dialog's Document.
     if step == id::NEW_WINDOW {
@@ -161,6 +177,40 @@ enum Slot {
     InputLabel(usize),
 }
 
+/// The repetition of a step on `field`: the number of its reference
+/// (bytes 18–19), none for the first; when that is 0, `formula` (SCR-D2
+/// R13).
+fn shown_repetition(field: Option<FieldRef>, formula: Option<Calc>) -> Option<Calc> {
+    match field.map_or(0, |f| f.repetition) {
+        0 => formula,
+        1 => None,
+        n => {
+            let none = fmp12::calc::FileNames::default();
+            let c = fmp12::calc::compile(&n.to_string(), 0, &none).ok()?;
+            Some(Calc(c.tokens))
+        }
+    }
+}
+
+/// `v` as the repetition of `field`: a whole number goes into its
+/// reference, another formula is given back for parameter 10 (SCR-11
+/// §2.2).
+fn set_repetition(field: &mut Option<FieldRef>, v: Option<Calc>) -> Option<Calc> {
+    let n = match &v {
+        Some(c) => (c.text(&fmp12::calc::FileNames::default()).ok())
+            .and_then(|t| t.trim().parse().ok())
+            .filter(|n| *n > 0),
+        None => Some(1),
+    };
+    let Some(f) = field.as_mut() else {
+        // No field yet to hold the number.
+        return v;
+    };
+    // 0: the formula gives it (SCR-D2 R13, R14).
+    f.repetition = n.unwrap_or(0);
+    v.filter(|_| n.is_none())
+}
+
 fn slot_calc(st: &Step, slot: Slot) -> Option<Calc> {
     if let Slot::Param(p) = slot {
         return st.raw_params.calc(p);
@@ -181,8 +231,18 @@ fn slot_calc(st: &Step, slot: Slot) -> Option<Calc> {
         | (StepParams::SetField { value: c, .. }, Slot::Main)
         | (StepParams::GoToObject { name: c, .. }, Slot::Main)
         | (StepParams::SetVariable { repetition: c, .. }, Slot::Repetition)
+        | (StepParams::GoToObject { repetition: c, .. }, Slot::Repetition)
         | (StepParams::ShowCustomDialog { title: c, .. }, Slot::Title)
         | (StepParams::ShowCustomDialog { message: c, .. }, Slot::Message) => c.clone(),
+        (
+            StepParams::SetField {
+                field, repetition, ..
+            },
+            Slot::Repetition,
+        ) => shown_repetition(*field, repetition.clone()),
+        (StepParams::GoToField { field, .. }, Slot::Repetition) => {
+            shown_repetition(*field, st.raw_params.calc(10))
+        }
         (
             StepParams::GoToLayout {
                 dest: LayoutDest::NameByCalc(c) | LayoutDest::NumberByCalc(c),
@@ -209,12 +269,42 @@ fn set_slot(st: &mut Step, slot: Slot, v: Option<Calc>) {
         if p0 && st.id == id::GO_TO_PORTAL_ROW {
             st.raw_params.put(&[128], 3, vec![0xFF; 4]);
         }
-        let any = (0..16).any(|q| st.raw_params.calc(q).is_some());
+        let is_calc = |k: &(Vec<u32>, u32)| k.0.len() > 1 && k.0[0] >= 128 && k.0[1] == 5;
+        let any = st.raw_params.kv.keys().any(is_calc);
         st.options = (st.options & !opt::CALC) | if any { opt::CALC } else { 0 };
         // Read from Data File's count, Set Data File Position's position.
         if matches!(st.id, 193 | 195) {
             set_bit(&mut st.options, 0x8000, st.raw_params.calc(1).is_some());
         }
+        // Revert Transaction's condition and error code count only with
+        // their option (REC-07 §2.9).
+        if st.id == 207 && p < 2 {
+            let bit = if p == 0 { 0x100 } else { 0x200 };
+            set_bit(&mut st.options, bit, v.is_some());
+        }
+        // Perform JavaScript: how many parameters, from position 10 on;
+        // those after an emptied one move up.
+        if st.id == 175 && p >= 10 {
+            if v.is_none() {
+                let mut q = p;
+                while let Some(c) = st.raw_params.calc(q + 1) {
+                    st.raw_params.set_calc(q, Some(&c));
+                    st.raw_params.set_calc(q + 1, None);
+                    q += 1;
+                }
+            }
+            let n = (10u32..)
+                .take_while(|q| st.raw_params.calc(*q).is_some())
+                .count() as u32;
+            st.raw_params.put(&[128], 3, n.to_be_bytes().to_vec());
+        }
+        return;
+    }
+    // SCR-11 §2.2: a repetition by calculation at parameter 10.
+    if let (StepParams::GoToField { field, .. }, Slot::Repetition) = (&mut st.params, slot) {
+        let c = set_repetition(field, v);
+        st.raw_params.set_calc(10, c.as_ref());
+        set_bit(&mut st.options, opt::CALC, c.is_some());
         return;
     }
     match (&mut st.params, slot) {
@@ -244,8 +334,15 @@ fn set_slot(st: &mut Step, slot: Slot, v: Option<Calc>) {
         | (StepParams::SetField { value: c, .. }, Slot::Main)
         | (StepParams::GoToObject { name: c, .. }, Slot::Main)
         | (StepParams::SetVariable { repetition: c, .. }, Slot::Repetition)
+        | (StepParams::GoToObject { repetition: c, .. }, Slot::Repetition)
         | (StepParams::ShowCustomDialog { title: c, .. }, Slot::Title)
         | (StepParams::ShowCustomDialog { message: c, .. }, Slot::Message) => *c = v,
+        (
+            StepParams::SetField {
+                field, repetition, ..
+            },
+            Slot::Repetition,
+        ) => *repetition = set_repetition(field, v),
         (
             StepParams::GoToLayout {
                 dest: LayoutDest::NameByCalc(c) | LayoutDest::NumberByCalc(c),
@@ -315,6 +412,13 @@ pub struct Workspace {
     script_search: String,
     /// The highest script id known to have been given.
     last_id: u32,
+    /// A script of the file has the full-access flag: the list of scripts
+    /// cannot change. Read when the workspace opens.
+    full_access: Option<bool>,
+    /// What was refused, shown until OK.
+    notice: Option<String>,
+    /// Run (or Debug: `true`) asked with unsaved changes: the question.
+    ask_run: Option<(u32, bool)>,
 }
 
 impl Workspace {
@@ -335,8 +439,11 @@ impl Workspace {
     pub fn show_scripts(&mut self, scripts: &[Script]) {
         if !self.dirty {
             self.scripts = scripts.to_vec();
+            // A text typed and dropped does not show again.
+            self.ed.reset();
         }
         self.open = true;
+        self.full_access = None;
         if self.selected.is_none() {
             self.selected = self
                 .scripts
@@ -356,6 +463,9 @@ impl Workspace {
 
     /// Shows step `i` of the working script `id`.
     pub(crate) fn show_step(&mut self, id: u32, i: usize) {
+        if self.selected != Some(id) {
+            self.ed.reset();
+        }
         self.selected = Some(id);
         self.select_step(Some(i));
     }
@@ -375,6 +485,106 @@ impl Workspace {
             self.step = i;
             self.ed.reset();
         }
+    }
+
+    /// Refuses to add or delete a script, folder or separator beside a
+    /// script with full access: the file could not be saved.
+    fn list_locked(&mut self) -> bool {
+        let locked = self.full_access == Some(true);
+        if locked {
+            self.notice = Some(tw(FULL_ACCESS_REFUSED).to_string());
+        }
+        locked
+    }
+
+    /// Runs script `id`, in the Script Debugger when `debug`; with unsaved
+    /// changes, asks first ([`Self::run_question`]).
+    fn ask_to_run(&mut self, id: Option<u32>, debug: bool) {
+        if self.dirty {
+            self.ask_run = id.map(|id| (id, debug));
+        } else {
+            (self.run, self.debug) = (id, debug);
+        }
+    }
+
+    /// REC-07 §2.1: Save All, then run; No runs the scripts as saved;
+    /// Cancel.
+    fn run_question(&mut self, ctx: &egui::Context) {
+        let Some((id, debug)) = self.ask_run else {
+            return;
+        };
+        let n = self.edited.len().max(1);
+        let ask = if french() {
+            format!(
+                "Actuellement, {n} script(s) dont les modifications ne sont pas enregistrées. Souhaitez-vous enregistrer les modifications avant d'effectuer cette opération ?"
+            )
+        } else {
+            format!("{n} script(s) have unsaved changes. Save the changes before this operation?")
+        };
+        let mut save = None;
+        egui::Modal::new(egui::Id::NULL.with("ws_run_ask")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(ask);
+            ui.horizontal(|ui| {
+                if ui.button(tw("Save All")).clicked() {
+                    save = Some(true);
+                }
+                if ui.button(tr("No")).clicked() {
+                    save = Some(false);
+                }
+                if ui.button(tr("Cancel")).clicked() {
+                    self.ask_run = None;
+                }
+            });
+        });
+        if let Some(save) = save {
+            self.ask_run = None;
+            self.save = save;
+            (self.run, self.debug) = (Some(id), debug);
+        }
+    }
+
+    /// Why the scripts cannot be stored: a data file step with no file or
+    /// no file ID made FileMaker Pro quit (SCR-17 §2.1). One that `saved`,
+    /// the scripts as stored, already has so stops nothing. With the
+    /// script's id and the step.
+    pub(crate) fn incomplete_step(&self, saved: &[Script]) -> Option<(u32, usize, String)> {
+        let old = |s: &Script, st: &Step| {
+            let was = saved.iter().find(|x| x.id == s.id);
+            was.is_some_and(|x| x.steps.contains(st))
+        };
+        let (s, i, st) = (self.scripts.iter())
+            .flat_map(|s| s.steps.iter().zip(1..).map(move |(st, i)| (s, i, st)))
+            .find(|(s, _, st)| {
+                fmstore::scripts::NEEDS_OPTIONS.contains(&st.id)
+                    && match st.id {
+                        191 => st.raw_params.get(&[128], 130).is_none(),
+                        _ => st.raw_params.calc(0).is_none(),
+                    }
+                    && !old(s, st)
+            })?;
+        let (step, script) = (step_label(st.id).unwrap_or("?"), &s.name);
+        let why = if french() {
+            format!(
+                "La ligne {i} du script « {script} », « {step} », n'a pas d'options : FileMaker Pro peut quitter en la lisant. Indiquez son fichier ou son ID de fichier, ou supprimez-la. Les scripts n'ont pas été enregistrés."
+            )
+        } else {
+            format!(
+                "Line {i} of the script \u{201C}{script}\u{201D}, \u{201C}{step}\u{201D}, has no options: FileMaker Pro may quit when it reads it. Give its file or its file ID, or delete it. The scripts were not saved."
+            )
+        };
+        Some((s.id, i - 1, why))
+    }
+
+    fn notice_dialog(&mut self, ctx: &egui::Context) {
+        let Some(n) = self.notice.clone() else { return };
+        egui::Modal::new(egui::Id::NULL.with("ws_notice")).show(ctx, |ui| {
+            ui.set_max_width(420.0);
+            ui.label(n);
+            if ui.button("OK").clicked() {
+                self.notice = None;
+            }
+        });
     }
 
     fn changed(&mut self) {
@@ -434,8 +644,12 @@ impl Workspace {
         if !copied && pasted.is_none() {
             return;
         }
-        let Ok(mut bytes) = fmp12::scripts_save::save_scripts(&doc.file, &self.scripts) else {
-            return;
+        let mut bytes = match fmp12::scripts_save::save_scripts(&doc.file, &self.scripts) {
+            Ok(b) => b,
+            Err(e) => {
+                self.notice = Some(e.to_string());
+                return;
+            }
         };
         if copied && let Some(id) = self.selected {
             use fmstore::clipboard::Selection;
@@ -461,9 +675,17 @@ impl Workspace {
             },
             None => fmstore::clipboard::Target::File,
         };
-        if crate::fmclip::paste(&mut bytes, &xml, target, &doc.db).is_ok()
-            && let Ok(scripts) =
-                fmp12::File::from_bytes(bytes).and_then(|f| fmp12::scripts::scripts(&f))
+        if let Err(e) = crate::fmclip::paste(&mut bytes, &xml, target, &doc.db) {
+            let locked = e == FULL_ACCESS_REFUSED;
+            self.notice = Some(if locked {
+                tw(FULL_ACCESS_REFUSED).into()
+            } else {
+                e
+            });
+            return;
+        }
+        if let Ok(scripts) =
+            fmp12::File::from_bytes(bytes).and_then(|f| fmp12::scripts::scripts(&f))
         {
             self.scripts = scripts;
             self.changed();
@@ -506,6 +728,9 @@ impl Workspace {
     }
 
     fn new_script(&mut self) {
+        if self.list_locked() {
+            return;
+        }
         let id = self.next_id();
         let script = fresh_script(&self.scripts, id, Vec::new());
         let name = script.name.clone();
@@ -524,6 +749,9 @@ impl Workspace {
     /// A new folder and its end marker `--` (options 1 and 2, as
     /// `fmstore::scripts::create_folder` writes them), after the selection.
     fn new_folder(&mut self) {
+        if self.list_locked() {
+            return;
+        }
         let id = self.next_id();
         let base = tw("New Folder");
         let name = std::iter::once(base.to_string())
@@ -596,6 +824,9 @@ impl Workspace {
         let Some(i) = self.scripts.iter().position(|s| s.id == id) else {
             return;
         };
+        if self.list_locked() {
+            return;
+        }
         let end = self.block_end(i);
         let gone = self.scripts.drain(i..=end).map(|s| s.id).max();
         self.note_id(gone.unwrap_or(0));
@@ -620,7 +851,7 @@ impl Workspace {
             .map(|(st, i)| {
                 (
                     i,
-                    crate::fr_names::display(&text::step_text_in(st, names, french())),
+                    text::step_text_with(st, names, french(), &|c| crate::fr_names::display(&c)),
                     st.enabled,
                     st.id == id::COMMENT,
                     odbc_query(st),
@@ -636,6 +867,9 @@ impl Workspace {
         }
         let st = s.steps.remove(from);
         s.steps.insert(to, st);
+        if self.step != Some(from) {
+            self.ed.reset();
+        }
         self.step = Some(to);
         self.changed();
     }
@@ -646,6 +880,8 @@ impl Workspace {
             s.steps.remove(i);
             let n = s.steps.len();
             self.select_step(if n == 0 { None } else { Some(i.min(n - 1)) });
+            // The step now at the same place has its own texts.
+            self.ed.reset();
             self.changed();
         }
     }
@@ -1045,6 +1281,9 @@ impl Workspace {
             return;
         }
         let mut open = true;
+        self.full_access.get_or_insert_with(|| {
+            fmstore::scripts::any_full_access(doc.file.bytes()).unwrap_or(false)
+        });
         let title = format!("{} ({})", tr("Script Workspace"), doc.name);
         crate::wpf::tool_window(ctx, KEY, &title, [1044.0, 641.0], &mut open, |ui| {
             // Ctrl+S in the workspace's own window saves the scripts.
@@ -1065,6 +1304,8 @@ impl Workspace {
                     .send_viewport_cmd(egui::ViewportCommand::CancelClose);
             }
             self.close_question(ui.ctx());
+            self.run_question(ui.ctx());
+            self.notice_dialog(ui.ctx());
         });
         if !open {
             if self.dirty {
@@ -1179,8 +1420,7 @@ impl Workspace {
             .add_enabled(self.selected.is_some(), egui::Button::new(tr("Run")))
             .clicked()
         {
-            self.save = self.dirty;
-            self.run = self.selected;
+            self.ask_to_run(self.selected, false);
         }
     }
 
@@ -1272,11 +1512,7 @@ impl Workspace {
             }
             match key {
                 "New Script" => self.new_script(),
-                "Run" | "Debug" => {
-                    self.save = self.dirty;
-                    self.run = self.selected;
-                    self.debug = key == "Debug";
-                }
+                "Run" | "Debug" => self.ask_to_run(self.selected, key == "Debug"),
                 "Scripts" => self.hide_list = !self.hide_list,
                 "Steps" => self.hide_steps = !self.hide_steps,
                 // ponytail: no compatibility view (every step is shown as
@@ -1299,7 +1535,7 @@ impl Workspace {
             tw("Scripts pane header"),
             self.focus == 0,
         );
-        small_button(
+        if small_button(
             ui,
             at([147.0, 4.0, 16.0, 16.0]),
             tw("Include in Menu"),
@@ -1316,7 +1552,13 @@ impl Workspace {
                     );
                 }
             },
-        );
+        ) && let Some(s) = self
+            .script_mut()
+            .filter(|s| !s.is_folder() && !s.is_separator())
+        {
+            s.options ^= Script::HIDDEN;
+            self.changed();
+        }
         if small_button(
             ui,
             at([172.0, 4.0, 16.0, 16.0]),
@@ -1587,9 +1829,7 @@ impl Workspace {
             self.rename_focus = true;
         }
         if let Some(id) = run_id {
-            // Like Run: the edited version runs.
-            self.save = self.dirty;
-            self.run = Some(id);
+            self.ask_to_run(Some(id), false);
         }
         if let Some((id, name)) = renamed {
             self.rename = None;
@@ -1614,6 +1854,9 @@ impl Workspace {
 
     /// A separator « - » after the selection.
     fn new_separator(&mut self) {
+        if self.list_locked() {
+            return;
+        }
         let id = self.next_id();
         let at = self
             .selected
@@ -1677,7 +1920,7 @@ impl Workspace {
         let texts = self.step_texts(&names);
         // The tab: the eye (preview) and the script's name.
         let eye = at([5.0, 5.0, 15.0, 15.0]);
-        small_button(ui, eye, tw("Eye"), true, |p, r| {
+        small_button(ui, eye, tw("Eye"), false, |p, r| {
             let c = r.center();
             p.add(egui::Shape::ellipse_filled(
                 c,
@@ -2001,7 +2244,7 @@ impl Workspace {
             ui,
             at([w - 42.0, 4.0, 16.0, 16.0]),
             tw("Favorites"),
-            true,
+            false,
             |p, r| {
                 let c = r.center();
                 let pts: Vec<egui::Pos2> = (0..10)
@@ -2082,12 +2325,13 @@ impl Workspace {
             .iter()
             .flat_map(|c| c.1.iter().copied())
             .collect();
-        let rest: Vec<u16> = (1..=247u16).filter(|i| !listed.contains(i)).collect();
+        let offered = || (1..=247u16).filter(|i| !NOT_OFFERED.contains(i));
+        let rest: Vec<u16> = offered().filter(|i| !listed.contains(i)).collect();
         let mut groups: Vec<(&'static str, Vec<u16>)> = vec![("Favorites", FAVORITES.to_vec())];
         groups.extend(CATEGORIES.iter().map(|(c, ids)| (*c, ids.to_vec())));
         groups.push(("Other", rest));
         if self.flat {
-            let mut all: Vec<u16> = (1..=247u16).filter(|i| step_label(*i).is_some()).collect();
+            let mut all: Vec<u16> = offered().filter(|i| step_label(*i).is_some()).collect();
             all.sort_by_key(|i| sort_key(step_label(*i).unwrap_or_default()));
             groups = vec![("", all)];
         }
@@ -2388,6 +2632,9 @@ pub(crate) struct StepEditor {
     /// New Window's options dialog (SCR-16 v1.2 §2.4), while open: the
     /// step as it was (*Annuler* puts it back).
     nw: Option<Step>,
+    /// The file's data sources, menu sets or privilege sets, for the step
+    /// that names one.
+    lists: Option<Vec<(u32, String)>>,
 }
 
 /// Show Custom Dialog's options dialog: the step as it was (*Annuler*
@@ -2406,6 +2653,7 @@ impl StepEditor {
         self.errors.clear();
         self.scd = None;
         self.nw = None;
+        self.lists = None;
     }
 
     /// Edits `st` in place: its options and its calculation fields (whose
@@ -2449,8 +2697,13 @@ impl StepEditor {
             let r = ui
                 .add(egui::TextEdit::singleline(buf).desired_width(ui.available_width() - 40.0))
                 .labelled_by(l.id);
-            if r.lost_focus() && Some(buf.as_str()) != current.as_deref() {
-                apply = Some(buf.clone());
+            if r.lost_focus() {
+                if buf.as_str() != current.as_deref().unwrap_or_default() {
+                    apply = Some(buf.clone());
+                } else {
+                    // Typed back as it was.
+                    self.errors.remove(&slot);
+                }
             }
             if ui
                 .button(button)
@@ -2478,6 +2731,11 @@ impl StepEditor {
         if src.trim().is_empty() {
             set_slot(st, slot, None);
             self.errors.remove(&slot);
+            // Perform JavaScript's next parameters moved up.
+            if st.id == 175 {
+                self.bufs.clear();
+                self.errors.clear();
+            }
             return;
         }
         match names.compile_typed(&crate::fr_names::english(src)) {
@@ -2505,7 +2763,10 @@ impl StepEditor {
         }
         if st.params == StepParams::Other {
             let slots = match shape(st.id) {
-                Some(sh) => raw_edit(ui, st, &sh, doc, scripts, &mut self.bufs),
+                Some(sh) => {
+                    let (bufs, lists) = (&mut self.bufs, &mut self.lists);
+                    raw_edit(ui, st, &sh, doc, scripts, bufs, lists)
+                }
                 None => {
                     stored_params(ui, st, names);
                     Vec::new()
@@ -2559,24 +2820,41 @@ impl StepEditor {
                 calcs.push((tr("Value:"), Slot::Main));
                 calcs.push((tr("Repetition:"), Slot::Repetition));
             }
-            StepParams::SetField { field, .. } => {
+            StepParams::SetField {
+                field, repetition, ..
+            } => {
                 ui.horizontal(|ui| {
                     ui.label(tr("Field:"));
-                    let by_formula = field.is_some_and(|f| f.repetition == 0);
+                    let was = *field;
                     field_picker(ui, "sf_field", doc, field);
-                    // The repetition's formula goes on giving it.
-                    if let Some(f) = field.as_mut().filter(|_| by_formula) {
-                        f.repetition = 0;
+                    if *field != was {
+                        // A formula beside a fixed repetition was not in use.
+                        let c = repetition
+                            .take()
+                            .filter(|_| was.is_none_or(|f| f.repetition == 0));
+                        *repetition = set_repetition(field, c);
+                        self.bufs.remove(&Slot::Repetition);
                     }
                 });
                 calcs.push((tr("Value:"), Slot::Main));
+                calcs.push((tr("Repetition:"), Slot::Repetition));
             }
             StepParams::GoToField { field, select } => {
                 ui.horizontal(|ui| {
                     ui.label(tr("Field:"));
+                    let was = *field;
                     field_picker(ui, "gf_field", doc, field);
+                    if *field != was {
+                        let c = st.raw_params.calc(10);
+                        let c = c.filter(|_| was.is_none_or(|f| f.repetition == 0));
+                        let c = set_repetition(field, c);
+                        st.raw_params.set_calc(10, c.as_ref());
+                        set_bit(&mut st.options, opt::CALC, c.is_some());
+                        self.bufs.remove(&Slot::Repetition);
+                    }
                 });
                 ui.checkbox(select, tr("Select/perform"));
+                calcs.push((tr("Repetition:"), Slot::Repetition));
             }
             StepParams::InsertText {
                 target,
@@ -2624,16 +2902,18 @@ impl StepEditor {
             }
             StepParams::GoToLayout { dest, .. } => {
                 let kinds = [
+                    tw("current layout"),
                     tr("original layout"),
                     tr("Layout"),
                     tr("Layout Name by calculation"),
                     tr("Layout Number by calculation"),
                 ];
                 let mut k = match dest {
-                    LayoutDest::Original => 0,
-                    LayoutDest::Layout(_) => 1,
-                    LayoutDest::NameByCalc(_) => 2,
-                    LayoutDest::NumberByCalc(_) => 3,
+                    LayoutDest::Current => 0,
+                    LayoutDest::Original => 1,
+                    LayoutDest::Layout(_) => 2,
+                    LayoutDest::NameByCalc(_) => 3,
+                    LayoutDest::NumberByCalc(_) => 4,
                 };
                 let old = k;
                 egui::ComboBox::from_id_salt("gl_kind")
@@ -2645,9 +2925,10 @@ impl StepEditor {
                     });
                 if k != old {
                     *dest = match k {
-                        0 => LayoutDest::Original,
-                        1 => LayoutDest::Layout(doc.layouts.first().map_or(0, |l| l.id)),
-                        2 => LayoutDest::NameByCalc(Calc::default()),
+                        0 => LayoutDest::Current,
+                        1 => LayoutDest::Original,
+                        2 => LayoutDest::Layout(doc.layouts.first().map_or(0, |l| l.id)),
+                        3 => LayoutDest::NameByCalc(Calc::default()),
                         _ => LayoutDest::NumberByCalc(Calc::default()),
                     };
                     self.bufs.clear();
@@ -2668,7 +2949,7 @@ impl StepEditor {
                                 }
                             });
                     }
-                    LayoutDest::Original => {}
+                    LayoutDest::Current | LayoutDest::Original => {}
                     _ => calcs.push((tr("Calculation:"), Slot::Main)),
                 }
             }
@@ -2719,6 +3000,7 @@ impl StepEditor {
             }
             StepParams::GoToObject { .. } => {
                 calcs.push((tr("Object Name:"), Slot::Main));
+                calcs.push((tr("Repetition:"), Slot::Repetition));
             }
             // Edited in its options dialog (VIS-31), opened in `edit`.
             StepParams::ShowCustomDialog { .. } => {}
@@ -2896,7 +3178,7 @@ impl StepEditor {
             };
             ui.horizontal(|ui| {
                 ui.label(tw("Layout:"));
-                raw_edit(ui, st, &layout, doc, &[], &mut this.bufs);
+                raw_edit(ui, st, &layout, doc, &[], &mut this.bufs, &mut None);
             });
             for (head, rows) in [
                 ("Size", [(1, "Height"), (2, "Width")]),
@@ -2939,9 +3221,11 @@ impl StepEditor {
             self.calc_modal(ctx, doc, st);
         }
         match done {
-            Some(true) => {}
+            // A formula that does not compile is not dropped: its error
+            // shows.
+            Some(true) if self.errors.is_empty() => {}
             Some(false) => *st = before,
-            None => self.nw = Some(before),
+            _ => self.nw = Some(before),
         }
         if !self.dialog_open() {
             self.bufs.clear();
@@ -3035,7 +3319,13 @@ impl StepEditor {
                 this.inputs_tab(ui, o, st, &names, doc);
             }
             let b = |x: f32| at(o, [x + dw, 527.0 + dh, 94.0, 23.0]);
-            if wpf::button(ui, b(378.0), "OK", true, false).clicked() {
+            // The error of what was typed: OK waits for it.
+            if let Some(e) = this.errors.values().next() {
+                let r = at(o, [14.0, 531.0 + dh, 356.0 + dw, 15.0]);
+                wpf::text_in(ui, r, e, e, Color32::RED);
+            }
+            // The default button on the second tab (VIS-31b).
+            if wpf::button(ui, b(378.0), "OK", true, d.tab == 1).clicked() {
                 done = Some(true);
             }
             if wpf::button(ui, b(486.0), tr("Cancel"), true, false).clicked() {
@@ -3048,10 +3338,10 @@ impl StepEditor {
             }
         });
         match done {
-            Some(true) => {}
+            Some(true) if self.errors.is_empty() => {}
             Some(false) => *st = d.before.clone(),
             None if shut => *st = d.before.clone(),
-            None => self.scd = Some(d),
+            _ => self.scd = Some(d),
         }
         if !self.dialog_open() {
             self.bufs.clear();
@@ -3222,8 +3512,12 @@ impl StepEditor {
                         }))
                     })
                     .unwrap_or(Target::None);
-            } else if !on {
+            } else if was && !on {
                 input.target = Target::None;
+                // Its label goes with it.
+                input.label = None;
+                self.bufs.remove(&Slot::InputLabel(i));
+                self.errors.remove(&Slot::InputLabel(i));
             }
             let def = at(o, [192.0, y - 4.0, 70.0, 23.0]);
             // VIS-31b: active unticked too (picking a target ticks it).
@@ -3369,6 +3663,60 @@ pub(crate) fn tw(key: &'static str) -> &'static str {
     }
     match key {
         "Create folders" => "Créer des dossiers",
+        FULL_ACCESS_REFUSED => {
+            "Un script de ce fichier s'exécute avec les privilèges d'accès intégral. Aucun script, dossier ou séparateur ne peut y être ajouté ni supprimé, et cette option ne peut pas être modifiée. Rien n'a été écrit."
+        }
+        "Save All" => "Enregistrer tout",
+        "current layout" => "modèle actuel",
+        "PDF Files" => "Fichiers PDF",
+        "Open hidden" => "Ouvrir masqué",
+        "Data source:" => "Source de données :",
+        "Menu set:" => "Jeu de menus :",
+        "Privilege set:" => "Jeu de privilèges :",
+        "None" => "Aucun",
+        "Use as file default" => "Utiliser comme jeu par défaut du fichier",
+        "Change password on next login" => "Modifier le mot de passe à la prochaine connexion",
+        PASSWORD => "BaseCraft ne peut pas définir le mot de passe de ce pas.",
+        "Activate" => "Activer",
+        "Deactivate" => "Désactiver",
+        "US English" => "Anglais (États-Unis)",
+        "UK English" => "Anglais (Royaume-Uni)",
+        "Perform:" => "Opération :",
+        "Find next" => "Rechercher le suivant",
+        "Replace and find" => "Remplacer et rechercher",
+        "Replace" => "Remplacer",
+        "Replace all" => "Remplacer tout",
+        "Direction:" => "Sens :",
+        "Forward" => "Vers l'avant",
+        "Backward" => "Vers l'arrière",
+        "All" => "Tout",
+        "Across:" => "Enregistrements :",
+        "All records" => "Tous les enregistrements",
+        "Current record" => "Enregistrement actif",
+        "Within:" => "Rubriques :",
+        "All fields" => "Toutes les rubriques",
+        "Current field" => "Rubrique active",
+        "Match case" => "Respecter la casse",
+        "Match whole words only" => "Mots entiers uniquement",
+        "The find and replace texts are kept as stored." => {
+            "Les textes à rechercher et de remplacement restent tels quels."
+        }
+        "Records being browsed" => "Enregistrements parcourus",
+        "Blank record, as formatted" => "Enregistrement vide, tel que formaté",
+        "Blank record, with boxes" => "Enregistrement vide, avec cadres",
+        "Blank record, underlined" => "Enregistrement vide, souligné",
+        "Blank record, placeholder text" => "Enregistrement vide, texte d'espace réservé",
+        "All pages" => "Toutes les pages",
+        "Number pages from:" => "Numéroter à partir de :",
+        "From page:" => "De la page :",
+        "To page:" => "À la page :",
+        "Store only a reference" => "Stocker uniquement une référence",
+        "Format for fine-tuning" => "Format pour l'affinement",
+        "System prompt:" => "Prompt système :",
+        "Function name:" => "Nom de la fonction :",
+        "Identifier:" => "Identifiant :",
+        "Link if available" => "Lier si disponible",
+        "Account Name:" => "Nom de compte :",
         "Window Style:" => "Style de la fenêtre :",
         "Document" => "Document",
         "Floating Document" => "Document flottant",
@@ -3599,10 +3947,91 @@ struct Shape {
     find: bool,
     /// The related occurrence (`[128]` key 17, Go to Related Record).
     related: bool,
+    /// Bytes 22–23 as a box: 1 when on.
+    arg_box: Option<&'static str>,
+    /// Values in key 3 of the parameters.
+    keys: &'static [Key],
+    /// Root key 139 of the PDF steps: 0 a file, 1 the target (SCR-23).
+    pdf_target: bool,
+    /// The object of the file the step names.
+    names: Named,
     /// What the editor leaves as stored.
     note: Option<&'static str>,
 }
 
+/// An object a step names, out of a list of the file's.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Named {
+    #[default]
+    None,
+    /// Open File, Close File (SCH-05 §2.3).
+    Source,
+    /// Install Menu Set (SCH-08 §2.7).
+    MenuSet,
+    /// Add Account (SCR-18 §2.3).
+    PrivilegeSet,
+}
+
+/// Key 3 of parameter `param`: one of `choices` (4 bytes), or a box (1
+/// byte) without any.
+struct Key {
+    param: u32,
+    label: &'static str,
+    choices: &'static [&'static str],
+    default: u32,
+}
+
+impl Key {
+    fn put(&self, st: &mut Step, v: u32) {
+        let v = if self.choices.is_empty() {
+            vec![u8::from(v != 0)]
+        } else {
+            v.to_be_bytes().to_vec()
+        };
+        st.raw_params.put(&[128 + self.param], 3, v);
+    }
+}
+
+const PASSWORD: &str = "BaseCraft cannot set this step's password.";
+/// Perform Find/Replace's six parameters (SCR-12 §2.7).
+const FIND_REPLACE: &[Key] = &[
+    Key {
+        param: 0,
+        label: "Perform:",
+        choices: &["Find next", "Replace and find", "Replace", "Replace all"],
+        default: 0,
+    },
+    Key {
+        param: 1,
+        label: "Direction:",
+        choices: &["Forward", "Backward", "All"],
+        default: 0,
+    },
+    Key {
+        param: 2,
+        label: "Across:",
+        choices: &["All records", "Current record"],
+        default: 0,
+    },
+    Key {
+        param: 3,
+        label: "Within:",
+        choices: &["All fields", "Current field"],
+        default: 0,
+    },
+    Key {
+        param: 4,
+        label: "Match case",
+        choices: &[],
+        default: 0,
+    },
+    Key {
+        param: 5,
+        label: "Match whole words only",
+        choices: &[],
+        default: 0,
+    },
+];
 const DIALOG: (u32, &str, bool) = (opt::NO_DIALOG, "With dialog", true);
 const SELECT: (u32, &str, bool) = (opt::SELECT, "Select entire contents", false);
 const FOLDERS: (u32, &str, bool) = (0x200, "Create folders", false);
@@ -3703,6 +4132,127 @@ fn shape(step: u16) -> Option<Shape> {
         },
         42 | 43 => Shape {
             flags: &[DIALOG],
+            ..s
+        },
+        // `0003` on (SCR-21); only bit 2 counts (SCR-D8 R18).
+        115 => Shape {
+            flags: &[(opt::ON, "On", false)],
+            ..s
+        },
+        33 => Shape {
+            names: Named::Source,
+            flags: &[(0x100, "Open hidden", false)],
+            ..s
+        },
+        34 => Shape {
+            names: Named::Source,
+            ..s
+        },
+        142 => Shape {
+            names: Named::MenuSet,
+            flags: &[(0x200, "Use as file default", false)],
+            ..s
+        },
+        // SCR-12 §2.7: the two dictionaries known.
+        209 => Shape {
+            args: &[(0x0B, "US English"), (0x0D, "UK English")],
+            ..s
+        },
+        128 => Shape {
+            flags: &[DIALOG],
+            keys: FIND_REPLACE,
+            note: Some("The find and replace texts are kept as stored."),
+            ..s
+        },
+        // Accounts (SCR-18 §2.3). 🔸 Where the passwords go is not known.
+        83 => Shape {
+            flags: &[DIALOG],
+            note: Some(PASSWORD),
+            ..s
+        },
+        134 => Shape {
+            names: Named::PrivilegeSet,
+            arg_box: Some("Change password on next login"),
+            calcs: &[(0, "Account Name:")],
+            note: Some(PASSWORD),
+            ..s
+        },
+        135 => Shape {
+            calcs: &[(0, "Account Name:")],
+            ..s
+        },
+        136 => Shape {
+            arg_box: Some("Change password on next login"),
+            calcs: &[(0, "Account Name:")],
+            note: Some(PASSWORD),
+            ..s
+        },
+        137 => Shape {
+            args: &[(0, "Activate"), (1, "Deactivate")],
+            calcs: &[(0, "Account Name:")],
+            ..s
+        },
+        138 => Shape {
+            flags: &[DIALOG],
+            calcs: &[(0, "Account Name:")],
+            note: Some(PASSWORD),
+            ..s
+        },
+        // The PDF steps (SCR-23); Print PDF's source is kept.
+        244 | 246 => Shape {
+            pdf_target: true,
+            target: Tgt::FieldOrVariable,
+            path: Some(0x20),
+            ..s
+        },
+        245 => Shape {
+            pdf_target: true,
+            target: Tgt::FieldOrVariable,
+            path: Some(0x20),
+            flags: &[FOLDERS],
+            ..s
+        },
+        242 => Shape {
+            flags: &[DIALOG],
+            path: Some(0x20),
+            note: Some("Other options are kept as stored."),
+            ..s
+        },
+        // SCR-24 and SCR-25.
+        56 => Shape {
+            flags: &[(0x800, "Store only a reference", false)],
+            path: Some(0x20),
+            ..s
+        },
+        95 => Shape {
+            flags: &[DIALOG],
+            path: Some(0x20),
+            ..s
+        },
+        152 => Shape {
+            args: &[(1, "Records being browsed"), (2, "Current record")],
+            flags: &[FOLDERS],
+            path: Some(0x20),
+            ..s
+        },
+        // Its parameters are added in `raw_edit`.
+        175 => Shape {
+            calcs: &[(0, "Object Name:"), (1, "Function name:")],
+            ..s
+        },
+        225 => Shape {
+            flags: &[(0x1000, "Format for fine-tuning", false), FOLDERS],
+            path: Some(0x20),
+            calcs: &[(2, "System prompt:")],
+            note: Some("Other options are kept as stored."),
+            ..s
+        },
+        167 | 180 => Shape {
+            calcs: &[(0, "Object Name:")],
+            ..s
+        },
+        208 => Shape {
+            calcs: &[(0, "Identifier:")],
             ..s
         },
         // A calculation.
@@ -3814,13 +4364,17 @@ fn shape(step: u16) -> Option<Shape> {
             ..s
         },
         // A target field (and a calculation).
-        11 | 12 | 46 | 47 | 49 => Shape {
+        11 | 12 | 18 | 46 | 47 | 49 => Shape {
             flags: &[SELECT],
             target: Tgt::Field,
             ..s
         },
         48 => Shape {
-            flags: &[SELECT, (0x200, "Paste without style", false)],
+            flags: &[
+                SELECT,
+                (0x200, "Paste without style", false),
+                (0x4_0000, "Link if available", false),
+            ],
             target: Tgt::Field,
             ..s
         },
@@ -3931,16 +4485,36 @@ fn shape(step: u16) -> Option<Shape> {
             excel: true,
             ..s
         },
+        // PRN-02 v1.4 §2.1a, v1.5 §2.1b.
         144 => Shape {
+            args: &[
+                (1, "Records being browsed"),
+                (2, "Current record"),
+                (3, "Blank record, as formatted"),
+                (4, "Blank record, with boxes"),
+                (5, "Blank record, underlined"),
+                (6, "Blank record, placeholder text"),
+            ],
             flags: &[DIALOG, FOLDERS],
-            path: Some(0),
+            keys: &[Key {
+                param: 1,
+                label: "All pages",
+                choices: &[],
+                default: 1,
+            }],
+            calcs: &[
+                (4, "Number pages from:"),
+                (5, "From page:"),
+                (6, "To page:"),
+            ],
+            path: Some(0x20),
             note: Some("Other options are kept as stored."),
             ..s
         },
         132 => Shape {
             flags: &[FOLDERS, AUTO_OPEN],
             target: Tgt::Field,
-            path: Some(0),
+            path: Some(0x20),
             ..s
         },
         35 => Shape {
@@ -3966,7 +4540,7 @@ fn shape(step: u16) -> Option<Shape> {
                 (2, "Subject:"),
                 (3, "Author:"),
             ],
-            path: Some(0),
+            path: Some(0x20),
             excel: true,
             note: Some("The export order is kept as stored."),
             ..s
@@ -3987,8 +4561,12 @@ fn shape(step: u16) -> Option<Shape> {
             calcs: &[(0, "Request:")],
             ..s
         },
-        190 | 197 => Shape {
+        190 => Shape {
             flags: &[FOLDERS],
+            path: Some(0x20),
+            ..s
+        },
+        197 => Shape {
             path: Some(0x20),
             ..s
         },
@@ -4023,10 +4601,24 @@ fn raw_edit(
     doc: &Doc,
     scripts: &[(u32, String)],
     bufs: &mut BTreeMap<Slot, String>,
+    lists: &mut Option<Vec<(u32, String)>>,
 ) -> Vec<(&'static str, Slot)> {
     if sh.related {
         related_ui(ui, st, doc);
     }
+    if sh.names != Named::None {
+        named_ui(ui, st, sh.names, doc, lists);
+    }
+    if let Some(l) = sh.arg_box {
+        let mut on = st.arg == 1;
+        if ui.checkbox(&mut on, tw(l)).changed() {
+            st.arg = u16::from(on);
+        }
+    }
+    for k in sh.keys {
+        key_ui(ui, st, k);
+    }
+    let arg0 = st.arg;
     if !sh.args.is_empty() {
         let cur = sh
             .args
@@ -4040,9 +4632,16 @@ fn raw_edit(
                     ui.selectable_value(&mut st.arg, *v, tw(n));
                 }
             });
-        // SCR-16 v1.4 §2.5.1: an option set has flags 0002.
-        if matches!(st.id, 120 | 81) && st.arg != 0 {
+        // SCR-16 v1.4 §2.5.1: an option set has flags 0002; so has the
+        // data file steps' format (SCR-17 §2.2).
+        if matches!(st.id, 120 | 81) && st.arg != 0
+            || st.arg != arg0
+                && matches!(st.id, 29 | 30 | 31 | 92 | 97 | 122 | 166 | 192 | 193 | 209)
+        {
             st.options |= 0x2;
+        }
+        if sh.layout && st.arg != arg0 {
+            set_bit(&mut st.options, 0x8, st.arg == 5);
         }
     }
     for (bit, label, off) in sh.flags {
@@ -4051,7 +4650,29 @@ fn raw_edit(
             set_bit(&mut st.options, *bit, on != *off);
         }
     }
-    if sh.target != Tgt::None {
+    // The PDF steps: a file or the target.
+    let mut from = 0;
+    if sh.pdf_target {
+        let b = st.raw_params.get(&[], 139);
+        from = b.and_then(|b| b.last().copied()).unwrap_or(0);
+        let was = from;
+        // *Source*, *Cible* in Close PDF.
+        let second = if st.id == 245 && french() {
+            "Cible"
+        } else if st.id == 245 {
+            "Target"
+        } else {
+            "Source"
+        };
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut from, 0, tw("File"));
+            ui.radio_value(&mut from, 1, second);
+        });
+        if from != was {
+            st.raw_params.put(&[], 139, vec![0, 0, 0, from]);
+        }
+    }
+    if sh.target != Tgt::None && (!sh.pdf_target || from == 1) {
         target_ui(ui, st, doc, sh.target == Tgt::FieldOrVariable);
     }
     if sh.layout && st.arg == 5 {
@@ -4102,7 +4723,7 @@ fn raw_edit(
             st.options |= 0x40;
         }
     }
-    if let Some(bit) = sh.path {
+    if let Some(bit) = sh.path.filter(|_| from == 0) {
         path_ui(ui, st, bit, bufs);
     }
     if sh.excel && !excel_ui(ui, st) {
@@ -4140,11 +4761,121 @@ fn raw_edit(
     if let Some(n) = sh.note {
         ui.label(RichText::new(tw(n)).color(Color32::GRAY));
     }
+    // Perform JavaScript: the parameters given and one more.
+    let js = (10..110).take_while(|p| *p == 10 || st.raw_params.calc(p - 1).is_some());
+    let js = js.filter(|_| st.id == 175);
     sh.calcs
         .iter()
         .filter(|(p, _)| *p != 0 || sh.arg0.is_none_or(|a| a == st.arg))
         .map(|(p, l)| (tw(l), Slot::Param(*p)))
+        .chain(js.map(|p| (tr("Parameter:"), Slot::Param(p))))
         .collect()
+}
+
+/// The editor of [`Key`] `k`.
+fn key_ui(ui: &mut egui::Ui, st: &mut Step, k: &Key) {
+    let mut v = st.raw_params.number(k.param).unwrap_or(k.default);
+    let was = v;
+    if k.choices.is_empty() {
+        let mut on = v != 0;
+        if ui.checkbox(&mut on, tw(k.label)).changed() {
+            v = u32::from(on);
+        }
+    } else {
+        ui.horizontal(|ui| {
+            let l = ui.label(tw(k.label));
+            let cur = k.choices.get(v as usize).map_or("?", |c| tw(c));
+            egui::ComboBox::from_id_salt(("raw_key", k.param))
+                .selected_text(cur)
+                .show_ui(ui, |ui| {
+                    for (i, c) in (0u32..).zip(k.choices) {
+                        ui.selectable_value(&mut v, i, tw(c));
+                    }
+                })
+                .response
+                .labelled_by(l.id);
+        });
+    }
+    if v != was {
+        k.put(st, v);
+    }
+}
+
+/// The object a step names, out of the file's: a data source (root key 32
+/// = `01` id, flag `0x10`), a menu set or a privilege set (bytes 6–8 = `02
+/// 01` id, `02 01 00` for none). `lists` keeps the file's list while the
+/// step is edited.
+fn named_ui(
+    ui: &mut egui::Ui,
+    st: &mut Step,
+    what: Named,
+    doc: &Doc,
+    lists: &mut Option<Vec<(u32, String)>>,
+) {
+    let b = doc.file.bytes();
+    let list = lists.get_or_insert_with(|| match what {
+        Named::Source => (fmstore::occurrences::read_sources(b).unwrap_or_default())
+            .into_iter()
+            .map(|(id, s)| (id, s.name))
+            .collect(),
+        // The standard set, then the file's, as in Layout Setup.
+        Named::MenuSet => {
+            let standard = crate::custom_menus_ui::t("[Standard FileMaker Menus]");
+            let own = fmstore::menus::read_menu_sets(b).unwrap_or_default();
+            let own = own.into_values().filter(|s| !s.standard);
+            std::iter::once((1, standard.to_string()))
+                .chain(own.map(|s| (s.id, s.name)))
+                .collect()
+        }
+        Named::PrivilegeSet => (doc.db.privilege_sets.iter())
+            .map(|p| (p.id, p.name.clone()))
+            .collect(),
+        Named::None => Vec::new(),
+    });
+    let (label, was) = match what {
+        Named::Source => {
+            let v = st.raw_params.get(&[], 0x20);
+            let id = v.and_then(|v| fmstore::tables::parse_id_value(&v));
+            ("Data source:", id)
+        }
+        Named::MenuSet => ("Menu set:", st.inline_id()),
+        _ => ("Privilege set:", st.inline_id()),
+    };
+    let was = was.unwrap_or(0);
+    let mut id = was;
+    ui.horizontal(|ui| {
+        let l = ui.label(tw(label));
+        let cur = match id {
+            0 => tw("None"),
+            _ => (list.iter().find(|x| x.0 == id)).map_or("?", |x| x.1.as_str()),
+        };
+        egui::ComboBox::from_id_salt("raw_named")
+            .selected_text(cur)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut id, 0, tw("None"));
+                for (i, n) in list.iter() {
+                    ui.selectable_value(&mut id, *i, n);
+                }
+            })
+            .response
+            .labelled_by(l.id);
+    });
+    if id == was {
+        return;
+    }
+    if what == Named::Source {
+        set_bit(&mut st.options, 0x10, id != 0);
+        match fmstore::tables::id_value(id).filter(|_| id != 0) {
+            Some(v) => st.raw_params.put(&[], 0x20, v),
+            None => {
+                st.raw_params.kv.remove(&(vec![], 0x20));
+            }
+        }
+        return;
+    }
+    let (script, parameter) = (Some(id), None);
+    let params = StepParams::PerformScript { script, parameter };
+    inline_from(st, id::PERFORM_SCRIPT, params);
 }
 
 /// Go to Related Record's occurrence, `[128]` key 17 = `03 D0 hi lo`
@@ -4519,11 +5250,13 @@ fn field_picker(
                     .selectable_label(f.is_some_and(|x| x.to == t && x.field == y.id), &y.name)
                     .clicked()
                 {
-                    *f = Some(FieldRef {
+                    // The field picked again keeps its repetition.
+                    let same = f.filter(|x| x.to == t && x.field == y.id);
+                    *f = Some(same.unwrap_or(FieldRef {
                         to: t,
                         field: y.id,
                         repetition: 1,
-                    });
+                    }));
                 }
             }
         });
@@ -4848,7 +5581,9 @@ mod kittests {
             let ids: Vec<u16> = s.steps.iter().map(|s| s.id).collect();
             assert_eq!(ids, [open, close]);
             assert_eq!(ws.step, Some(0));
-            assert_eq!(s.steps[0].options, 0);
+            // Loop: « Rafraîchir : Toujours » (SCR-10).
+            let options = if open == id::LOOP { 0x100 } else { 0 };
+            assert_eq!(s.steps[0].options, options);
         }
         for l in [
             "Skip auto-enter options",
@@ -5096,6 +5831,9 @@ mod kittests {
                 .chain(sh.flags.iter().map(|f| f.1))
                 .chain(sh.calcs.iter().map(|c| c.1))
                 .chain(sh.texts.iter().map(|t| t.1))
+                .chain(sh.arg_box)
+                .chain(sh.keys.iter().map(|k| k.label))
+                .chain(sh.keys.iter().flat_map(|k| k.choices).copied())
                 .chain(sh.note);
             for l in labels {
                 let same = l == "Condition" || l.starts_with("UTF");
@@ -5283,5 +6021,453 @@ mod kittests {
             !ids.contains(&12),
             "the new script has the deleted id: {ids:?}"
         );
+    }
+
+    /// A synthetic file with the Script Workspace open on script 1, « S ».
+    fn synthetic(steps: Vec<Step>, full_access: bool) -> Harness<'static, App> {
+        use fmstore::tree::{ItemKey, build_items, scan_items};
+        crate::i18n::set_french(Some(false));
+        let mut app = crate::ui_tests::shop_app();
+        let mut s = fresh_script(&[], 1, steps);
+        s.name = "S".into();
+        let d = app.doc.as_mut().unwrap();
+        let mut b = fmp12::scripts_save::save_scripts(&d.file, &[s]).unwrap();
+        if full_access {
+            let mut m: BTreeMap<_, _> = scan_items(&b).unwrap().into_iter().collect();
+            for at in [
+                &[&[0x11u8][..], &[5], &[1]][..],
+                &[&[0x11], &[1], &[7], &[1]],
+            ] {
+                let key = at.iter().map(|k| k.to_vec()).chain([vec![0xF1]]);
+                m.insert(ItemKey::value(key.collect()), 1u64.to_be_bytes().to_vec());
+            }
+            let m: Vec<_> = m.into_iter().collect();
+            let header = fmstore::header::Header::new(0x1000);
+            b = build_items(header, &m, fmstore::update::Layout::default()).unwrap();
+        }
+        d.file = fmp12::File::from_bytes(b).unwrap();
+        let scripts = fmp12::scripts::scripts(&d.file).unwrap();
+        app.engine.as_mut().unwrap().scripts = scripts;
+        app.doc.as_mut().unwrap().path = None;
+        let mut h = crate::ui_tests::harness_for(app);
+        h.run_steps(3);
+        h.state_mut().open_workspace();
+        h.state_mut().workspace.selected = Some(1);
+        h.run_steps(3);
+        h
+    }
+
+    /// In a file where a script has full access, the list of scripts does
+    /// not change, with a message; its steps are still edited and saved.
+    #[test]
+    fn full_access_keeps_the_list_of_scripts() {
+        let mut h = synthetic(vec![Step::new(id::BEEP)], true);
+        let edits: [fn(&mut Workspace); 4] = [
+            Workspace::new_script,
+            Workspace::new_folder,
+            Workspace::new_separator,
+            Workspace::delete_script,
+        ];
+        for edit in edits {
+            edit(&mut h.state_mut().workspace);
+            h.run_steps(2);
+            let ws = &h.state().workspace;
+            assert_eq!((ws.scripts.len(), ws.dirty), (1, false));
+            h.get_by_label(FULL_ACCESS_REFUSED);
+            h.get_by_label("OK").click();
+            h.run_steps(2);
+            assert!(h.query_by_label(FULL_ACCESS_REFUSED).is_none());
+        }
+        add(&mut h, id::HALT_SCRIPT);
+        assert_eq!(steps(&h, "S").len(), 2);
+        let back = save_and_read(&mut h, "basecraft_ws_full_access.fmp12");
+        assert_eq!(back[0].steps.len(), 2);
+        crate::i18n::set_french(None);
+    }
+
+    /// REC-07 §2.1: Run with unsaved changes asks; No runs the scripts as
+    /// saved, Cancel nothing, Save All the edited ones.
+    #[test]
+    fn run_with_unsaved_changes_asks() {
+        let mut h = synthetic(vec![Step::new(id::BEEP)], false);
+        add(&mut h, id::HALT_SCRIPT);
+        let saved =
+            |h: &Harness<'_, App>| h.state().engine.as_ref().unwrap().scripts[0].steps.len();
+        for (answer, saves) in [("Cancel", 1), ("No", 1), ("Save All", 2)] {
+            h.state_mut().workspace.ask_to_run(Some(1), false);
+            h.run_steps(2);
+            assert_eq!((saved(&h), h.state().workspace.run), (1, None));
+            h.get_all_by_label(answer).last().unwrap().click();
+            h.run_steps(3);
+            assert!(h.state().workspace.ask_run.is_none(), "{answer}");
+            assert_eq!(saved(&h), saves, "{answer}");
+            assert_eq!(h.state().workspace.dirty, saves == 1);
+        }
+        crate::i18n::set_french(None);
+    }
+
+    /// SCR-17 §2.1: a data file step with no file ID is not stored; the
+    /// changes stay in the workspace.
+    #[test]
+    fn a_data_file_step_without_options_is_not_saved() {
+        let mut h = synthetic(vec![Step::new(id::BEEP)], false);
+        add(&mut h, 193);
+        h.state_mut().workspace.save = true;
+        h.run_steps(3);
+        let engine = h.state().engine.as_ref().unwrap();
+        assert_eq!(engine.scripts[0].steps.len(), 1);
+        assert!(h.state().workspace.dirty && h.state().workspace.open);
+        assert!(h.state().messages[0].1.contains("Line 2"));
+        assert_eq!(h.state().workspace.step, Some(1));
+        // Nor by File > Save.
+        h.state_mut().messages.clear();
+        let (ctx, to) = (h.ctx.clone(), std::env::temp_dir().join("bc_no.fmp12"));
+        let kind = fmstore::copies::CopyKind::Copy;
+        (h.state_mut()).save_to(&ctx, false, Some(to.clone()), kind, false);
+        assert!(h.state().messages[0].1.contains("Line 2") && !to.exists());
+        h.run_steps(3);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert!(h.state().messages.is_empty());
+        retype(&mut h, tw("File ID:"), "1");
+        let back = save_and_read(&mut h, "basecraft_ws_data_step.fmp12");
+        assert_eq!(back[0].steps.len(), 2);
+        crate::i18n::set_french(None);
+    }
+
+    /// Editors of steps that had none, or lacked an option, read back from
+    /// the saved file: Go to Layout [current layout], Revert Transaction, Install Menu Set, a PDF step, Add
+    /// Account, Perform Find/Replace, repetitions.
+    #[test]
+    fn more_step_editors_are_saved() {
+        let mut h = synthetic(Vec::new(), false);
+        let pick = |h: &mut Harness<'_, App>, cur: &str, to: &str| {
+            h.get_all_by_role(egui::accesskit::Role::ComboBox)
+                .find(|n| n.accesskit_node().value().as_deref() == Some(cur))
+                .unwrap()
+                .click();
+            h.run_steps(2);
+            h.get_all_by_label(to).last().unwrap().click();
+            h.run_steps(2);
+        };
+        add(&mut h, id::GO_TO_LAYOUT);
+        pick(&mut h, tw("current layout"), tr("original layout"));
+        pick(&mut h, tr("original layout"), tw("current layout"));
+        add(&mut h, 207);
+        retype(&mut h, tw("Condition"), "1");
+        retype(&mut h, tw("Error code:"), "5001");
+        add(&mut h, 142);
+        pick(&mut h, tw("None"), "[Standard FileMaker Menus]");
+        add(&mut h, 246);
+        h.get_by_label("Source").click();
+        h.run_steps(2);
+        add(&mut h, 134);
+        retype(&mut h, tw("Account Name:"), "\"u\"");
+        h.get_by_label(tw("Change password on next login")).click();
+        h.run_steps(2);
+        add(&mut h, 128);
+        pick(&mut h, tw("Find next"), tw("Replace all"));
+        h.get_by_label(tw("Match case")).click();
+        h.run_steps(2);
+        add(&mut h, id::GO_TO_FIELD);
+        add(&mut h, id::SET_FIELD);
+        let field = h.state().doc.as_ref().unwrap().db.occurrences[0].id;
+        for st in h.state_mut().workspace.scripts[0].steps.iter_mut().skip(6) {
+            let f = FieldRef {
+                to: field,
+                field: 1,
+                repetition: 1,
+            };
+            if let StepParams::GoToField { field, .. } | StepParams::SetField { field, .. } =
+                &mut st.params
+            {
+                *field = Some(f);
+            }
+        }
+        h.state_mut().workspace.step = Some(7);
+        h.run_steps(2);
+        retype(&mut h, tr("Repetition:"), "3");
+        h.state_mut().workspace.step = Some(6);
+        h.run_steps(2);
+        retype(&mut h, tr("Repetition:"), "1 + 1");
+        let back = save_and_read(&mut h, "basecraft_ws_more_editors.fmp12");
+        let st = &back[0].steps;
+        // By formula: no fixed one, which would win (SCR-D2 R13).
+        assert!(matches!(&st[6].params,
+            StepParams::GoToField { field: Some(f), .. } if f.repetition == 0));
+        assert!(matches!(
+            &st[0].params,
+            StepParams::GoToLayout {
+                dest: LayoutDest::Current,
+                ..
+            }
+        ));
+        assert_eq!((st[1].id, st[1].options & 0x300), (207, 0x300));
+        assert_eq!((st[2].id, st[2].inline_id()), (142, Some(1)));
+        assert_eq!(st[3].raw_params.get(&[], 139), Some(vec![0, 0, 0, 1]));
+        assert_eq!((st[4].id, st[4].arg), (134, 1));
+        assert_eq!(calc_text(&h, st[4].raw_params.calc(0).as_ref()), "\"u\"");
+        let find = &st[5].raw_params;
+        assert_eq!(find.get(&[128], 3), Some(vec![0, 0, 0, 3]));
+        assert_eq!(find.get(&[132], 3), Some(vec![1]));
+        assert_eq!(calc_text(&h, st[6].raw_params.calc(10).as_ref()), "1 + 1");
+        let StepParams::SetField { field: Some(f), .. } = &st[7].params else {
+            panic!("{:?}", st[7].params)
+        };
+        assert_eq!(f.repetition, 3);
+        crate::i18n::set_french(None);
+    }
+
+    /// A formula that does not compile in the options dialog: OK shows the
+    /// error and keeps the dialog, instead of dropping what was typed.
+    #[test]
+    fn dialog_ok_waits_for_a_formula_that_compiles() {
+        let mut h = synthetic(Vec::new(), false);
+        add(&mut h, id::SHOW_CUSTOM_DIALOG);
+        h.get_by_label(tw("Options…")).click();
+        h.run_steps(3);
+        text_box(&h, tw("Message")).focus();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        text_box(&h, tw("Message")).type_text("1 + (");
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert!(h.state().workspace.ed.scd.is_some(), "still open");
+        assert!(!h.state().workspace.ed.errors.is_empty());
+        crate::i18n::set_french(None);
+    }
+
+    /// An error goes away when the formula is typed back as it was: OK
+    /// closes the dialog again.
+    #[test]
+    fn a_formula_typed_back_clears_its_error() {
+        let mut h = synthetic(Vec::new(), false);
+        add(&mut h, id::EXIT_SCRIPT);
+        retype(&mut h, tr("Result:"), "7");
+        for (text, errors) in [("1 + (", 1), ("7", 0)] {
+            retype(&mut h, tr("Result:"), text);
+            assert_eq!(h.state().workspace.ed.errors.len(), errors, "{text}");
+        }
+        crate::i18n::set_french(None);
+    }
+
+    /// SCR-D8 R18: only bit 2 of a switch counts: « Off » stored `0001` is
+    /// not shown as on.
+    #[test]
+    fn an_off_switch_shows_off() {
+        let mut off = Step::new(115);
+        off.options = opt::SWITCH;
+        let mut h = synthetic(vec![off], false);
+        h.state_mut().workspace.step = Some(0);
+        h.run_steps(2);
+        let toggled = |h: &Harness<'_, App>| {
+            let on = h.get_all_by_label("On").last().unwrap();
+            on.accesskit_node().toggled()
+        };
+        assert_eq!(toggled(&h), Some(egui::accesskit::Toggled::False));
+        crate::i18n::set_french(None);
+    }
+
+    /// SCR-21 §2.1, SCR-24 §2.2: each step offered is in one category, and
+    /// the two steps FileMaker does not offer are not in the list.
+    #[test]
+    fn each_step_has_one_category() {
+        let mut all: Vec<u16> = CATEGORIES.iter().flat_map(|c| c.1).copied().collect();
+        let n = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), n);
+        assert!(!all.iter().any(|i| NOT_OFFERED.contains(i)));
+        assert!(
+            CATEGORIES
+                .iter()
+                .any(|c| c.0 == "PDF Files" && c.1.len() == 6)
+        );
+        assert!(palette_steps().all(|i| !NOT_OFFERED.contains(&i)));
+    }
+
+    /// SCR-D2 R13: the stored number is what runs, so what shows, whatever
+    /// formula is beside it.
+    #[test]
+    fn the_fixed_repetition_shows() {
+        let mut h = synthetic(Vec::new(), false);
+        let calc = |n: &str| {
+            let none = fmp12::calc::FileNames::default();
+            Calc(fmp12::calc::compile(n, 0, &none).unwrap().tokens)
+        };
+        for (repetition, want) in [(0, "7"), (1, ""), (3, "3")] {
+            let field = Some(FieldRef {
+                to: 1,
+                field: 1,
+                repetition,
+            });
+            let mut go = Step::new(id::GO_TO_FIELD);
+            go.params = StepParams::GoToField {
+                field,
+                select: false,
+            };
+            go.raw_params.set_calc(10, Some(&calc("7")));
+            let mut set = Step::new(id::SET_FIELD);
+            set.params = StepParams::SetField {
+                field,
+                value: None,
+                repetition: Some(calc("7")),
+            };
+            for s in [go, set] {
+                let c = slot_calc(&s, Slot::Repetition);
+                assert_eq!(calc_text(&h, c.as_ref()), want, "{repetition}");
+                let doc = h.state().doc.as_ref().unwrap();
+                let names = Names {
+                    db: &doc.db,
+                    scripts: &[],
+                };
+                let line = text::step_text_in(&s, &names, false);
+                assert_eq!(line.contains("[7]"), repetition == 0, "{line}");
+            }
+        }
+        h.run_steps(1);
+        crate::i18n::set_french(None);
+    }
+
+    /// Looking at a step in the editor, its options dialog included,
+    /// changes nothing; a parameter past the sixteenth keeps the flag.
+    #[test]
+    fn viewing_a_step_changes_nothing() {
+        let calc = Calc(fmp12::save::text_literal_tokens("x"));
+        let s = fresh_step(id::SHOW_CUSTOM_DIALOG);
+        let mut h = synthetic(vec![s], false);
+        let st = &mut h.state_mut().workspace.scripts[0].steps[0];
+        if let StepParams::ShowCustomDialog { inputs, .. } = &mut st.params {
+            inputs[1].label = Some(calc.clone());
+        }
+        let before = h.state().workspace.scripts.clone();
+        h.state_mut().workspace.step = Some(0);
+        h.run_steps(2);
+        h.get_by_label(tw("Options…")).click();
+        h.run_steps(3);
+        h.state_mut().workspace.ed.scd.as_mut().unwrap().tab = 1;
+        h.run_steps(3);
+        h.get_by_label("Show input field 2");
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert!(h.state().workspace.ed.scd.is_none());
+        assert_eq!(h.state().workspace.scripts, before);
+        assert!(!h.state().workspace.dirty);
+        let mut s = fresh_step(id::SHOW_CUSTOM_DIALOG);
+        s.raw_params.set_calc(20, Some(&calc));
+        s.options |= opt::CALC;
+        set_slot(&mut s, Slot::Param(1), Some(calc));
+        set_slot(&mut s, Slot::Param(1), None);
+        assert_ne!(s.options & opt::CALC, 0);
+        crate::i18n::set_french(None);
+    }
+
+    /// A text typed in one script's step does not show in the step of the
+    /// same place of the script the debugger goes to.
+    #[test]
+    fn a_typed_text_stays_with_its_script() {
+        let mut ws = Workspace::default();
+        let exit = || vec![Step::new(id::EXIT_SCRIPT)];
+        ws.show_scripts(&[fresh_script(&[], 1, exit()), fresh_script(&[], 2, exit())]);
+        ws.show_step(1, 0);
+        ws.ed.bufs.insert(Slot::Param(0), "typed".into());
+        ws.show_step(1, 0);
+        assert_eq!(ws.ed.bufs.len(), 1);
+        ws.show_step(2, 0);
+        assert!(ws.ed.bufs.is_empty());
+    }
+
+    /// Layout mode's "+" and "-" beside the scripts of a button: refused in
+    /// a file where a script has full access, which could not be saved any
+    /// more.
+    #[test]
+    fn layout_mode_keeps_the_list_of_scripts_too() {
+        use crate::design::controls_ui::ScriptOp;
+        let mut h = synthetic(vec![Step::new(id::BEEP)], true);
+        let app = h.state_mut();
+        app.layout_script_ops(vec![ScriptOp::Delete(1)]);
+        app.layout_script_ops(vec![ScriptOp::New {
+            steps: vec![],
+            button: None,
+        }]);
+        assert_eq!(app.engine.as_ref().unwrap().scripts.len(), 1);
+        assert_eq!(app.messages.len(), 2);
+        assert_eq!(app.messages[0].1, FULL_ACCESS_REFUSED);
+        assert!(!app.dirty);
+        crate::i18n::set_french(None);
+    }
+
+    /// The flag in the list's own copy alone, which the save looks at too,
+    /// locks the list: otherwise each save would then fail.
+    #[test]
+    fn full_access_in_the_list_only() {
+        let mut h = synthetic(vec![Step::new(id::BEEP)], true);
+        let d = h.state_mut().doc.as_mut().unwrap();
+        let mut m = fmstore::tree::scan_items(d.file.bytes()).unwrap();
+        m.retain(|(k, _)| !(k.full.get(1) == Some(&vec![5]) && k.full.last() == Some(&vec![0xF1])));
+        let header = fmstore::header::Header::new(0x1000);
+        let b = fmstore::tree::build_items(header, &m, fmstore::update::Layout::default()).unwrap();
+        d.file = fmp12::File::from_bytes(b).unwrap();
+        h.state_mut().workspace.full_access = None;
+        h.run_steps(2);
+        h.state_mut().workspace.new_script();
+        assert_eq!(h.state().workspace.scripts.len(), 1);
+        crate::i18n::set_french(None);
+    }
+
+    /// A deleted step's formula does not show in the next step, which
+    /// takes its place in the list.
+    #[test]
+    fn a_deleted_step_leaves_its_texts() {
+        let mut h = synthetic(Vec::new(), false);
+        for f in ["\"b\"", "\"a\""] {
+            add(&mut h, id::EXIT_SCRIPT);
+            retype(&mut h, tr("Result:"), f);
+            // The second is put before the first.
+            if f == "\"b\"" {
+                h.state_mut().workspace.select_step(None);
+            } else {
+                h.state_mut().workspace.move_step(1, 0);
+            }
+            h.run_steps(2);
+        }
+        h.state_mut().workspace.delete_step(0);
+        h.run_steps(2);
+        h.get_by_label(tr("Result:")).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        let st = steps(&h, "S");
+        let StepParams::ExitScript(c) = &st[0].params else {
+            panic!("{st:?}")
+        };
+        assert_eq!((st.len(), calc_text(&h, c.as_ref())), (1, "\"b\"".into()));
+        crate::i18n::set_french(None);
+    }
+
+    /// Perform JavaScript: emptying a parameter leaves the next ones, one
+    /// place up. A repetition typed before the field is chosen is kept.
+    #[test]
+    fn javascript_parameters_and_early_repetition() {
+        let mut h = synthetic(Vec::new(), false);
+        let calc = |t: &str| Calc(fmp12::save::text_literal_tokens(t));
+        let mut s = fresh_step(175);
+        for (p, t) in [(10, "a"), (11, "b"), (12, "c")] {
+            set_slot(&mut s, Slot::Param(p), Some(calc(t)));
+        }
+        set_slot(&mut s, Slot::Param(10), None);
+        assert_eq!(s.raw_params.number(0), Some(2));
+        let got = [10, 11, 12].map(|p| s.raw_params.calc(p));
+        assert_eq!(got, [Some(calc("b")), Some(calc("c")), None]);
+        for step in [id::GO_TO_FIELD, id::SET_FIELD] {
+            add(&mut h, step);
+            retype(&mut h, tr("Repetition:"), "3");
+            let st = steps(&h, "S");
+            let c = slot_calc(st.last().unwrap(), Slot::Repetition);
+            assert_eq!(calc_text(&h, c.as_ref()), "3");
+        }
+        crate::i18n::set_french(None);
     }
 }

@@ -1988,6 +1988,9 @@ impl Paster<'_> {
             }
         }
         let Some(p) = kid(e, "PDFOptions") else {
+            // Records being browsed: a step always has a source (PRN-02
+            // §2.1a).
+            s.param = s.param.max(1);
             return;
         };
         let source = p.attr("source").unwrap_or_default();
@@ -2098,7 +2101,7 @@ impl Paster<'_> {
                 steps: vec![],
             };
             let id = scripts::create_script(self.file, &def, None, self.who, self.storage)
-                .map_err(file_err)?;
+                .map_err(|e| ClipError::File(e.to_string()))?;
             self.scripts.entry(given.to_string()).or_insert(id);
             self.out.created.push(("Script".into(), id, name));
             made.push(id);

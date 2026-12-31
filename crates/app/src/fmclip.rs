@@ -260,7 +260,10 @@ pub fn paste(
         account: &account,
     };
     let storage = fmstore::update::Layout::default();
-    fc::paste(bytes, xml, target, Some(&compile), who, storage).map_err(|e| format!("{e:?}"))
+    fc::paste(bytes, xml, target, Some(&compile), who, storage).map_err(|e| match e {
+        fc::ClipError::File(m) => m,
+        e => format!("{e:?}"),
+    })
 }
 
 /// Pastes the clipboard (`text`: what Ctrl+V brought) into the open

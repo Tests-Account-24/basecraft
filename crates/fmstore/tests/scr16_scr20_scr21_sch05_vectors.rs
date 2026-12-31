@@ -1013,9 +1013,9 @@ fn scr21_v11_inputs() {
             && got
                 .buttons
                 .iter()
-                .map(|b| b.as_ref().map(|b| b.commit))
+                .map(|b| b.as_ref().is_some_and(|b| b.commit))
                 .collect::<Vec<_>>()
-                == [Some(true), Some(false), Some(false)],
+                == [true, false, false],
         || format!("{got:?}"),
     );
     // D06: `$v1` (password), `sC`, `$$g3`.
@@ -1113,7 +1113,7 @@ fn scr21_v11_inputs() {
             Some("00"),
             Some("01"),
             Some("00"),
-            None,
+            Some("00"),
         ]
         .map(|x| x.map(String::from))
             && k(1, 1, 0x10).is_some_and(|v| v.len() == 14 && v[12..] == [0, 1])

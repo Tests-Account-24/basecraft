@@ -6,6 +6,20 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- What BaseCraft doesn't understand in a script step is kept when another step is changed.
+- New script steps have FileMaker's default values, and long formulas are stored as FileMaker does.
+- Many more script steps have an editor, and the repetition of Set Field, Go to Field and Go to Object can be typed.
+- Formulas in scripts can call the file's custom functions and show their names.
+- Go to Field goes to the repetition its formula gives.
+- Else If and Go to Record keep pointing to the right place when steps are added or moved.
+- Run or Debug with unsaved changes asks first.
+- An options dialog stays open and shows the error while a formula doesn't compile.
+- A data file step without its file or file ID is no longer saved: FileMaker may quit when it reads it.
+- Scripts with three or more stored find requests are pasted correctly.
+- The debugger's lists scroll and follow the current step.
+
 ## [0.1.5] - 2026-12-31
 
 ### Added

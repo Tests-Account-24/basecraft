@@ -43,8 +43,9 @@
 //!   takes a name index entry whose key is free;
 //! - header `20` = `04` is written on the first create; header `08` (v1.2
 //!   §2.6: a digest of the script list and its full-access flags, 🔸 its
-//!   formula) is never written: kept as it is, also when a script is
-//!   created or its full access changes (FileMaker then refuses the file);
+//!   formula) is never written: kept as it is. In a catalog where a
+//!   script has the full-access flag, nothing is created
+//!   ([`ScriptError::FullAccess`]): FileMaker would refuse the file;
 //! - `05` (with `05/00`) is written only for a script that has steps;
 //! - [`replace_steps`] keeps the numbers given, numbers 0 get new ones;
 //!   [`add_steps`] always numbers anew;
@@ -66,9 +67,9 @@ pub use fmfind::sort::stored::SortEntry;
 use crate::stream::{EncodeError, FileError, FullKey, Key, SLICE_LEN};
 use crate::tables::{
     Author, ENTRIES, HEADER, Items, Meta, NAME, NAME_INDEX, NameError, ORDER_INDEX, TableError,
-    add_entry, check_name, collation_key, commit, get, get_text, id_value, items, join, key_number,
-    marker, new_uid, parse_id_value, parse_key_number, read_cat, read_meta, remove_under, set_text,
-    touch,
+    add_entry, check_name, collation_key, commit, get, get_text, id_value, items, items_under,
+    join, key_number, marker, new_uid, parse_id_value, parse_key_number, read_cat, read_meta,
+    remove_under, set_text, touch, under,
 };
 use crate::tree::{ItemKey, ItemKind};
 use crate::update::{Layout, UpdateError};
@@ -567,6 +568,9 @@ pub enum ScriptError {
     Malformed(&'static str),
     /// The folder a new entry goes into is not a folder.
     NotFolder(u32),
+    /// A script of the catalog runs with full access: the set of scripts
+    /// and their flags cannot change.
+    FullAccess,
     Table(TableError),
 }
 
@@ -575,12 +579,16 @@ impl fmt::Display for ScriptError {
         match self {
             Self::Malformed(w) => write!(f, "malformed {w}"),
             Self::NotFolder(id) => write!(f, "{id} is not a folder"),
+            Self::FullAccess => f.write_str(FULL_ACCESS_REFUSED),
             Self::Table(e) => e.fmt(f),
         }
     }
 }
 
 impl std::error::Error for ScriptError {}
+
+/// [`ScriptError::FullAccess`] in words.
+pub const FULL_ACCESS_REFUSED: &str = "A script of this file runs with full access privileges. Scripts, folders and separators cannot be added to it or deleted from it, and that option cannot be changed. Nothing was written.";
 
 macro_rules! from {
     ($($t:ty),*) => {$(
@@ -648,11 +656,12 @@ pub fn encode_ref(r: Option<ObjRef>, leftover: u8) -> Result<[u8; 10], ScriptErr
     Ok(out)
 }
 
-/// The reference in bytes 6–15 and its leftover byte; `None` for zeros.
+/// The reference in bytes 6–15 and its leftover byte; `None` when its
+/// length is 0 (SCR-D8 R4).
 /// The bytes after the reference are fillers and are not checked
 /// (v1.2 §2.3.1: `BE BF EF` in FileMaker's own files).
 pub fn decode_ref(b: &[u8; 10]) -> Result<(Option<ObjRef>, u8), ScriptError> {
-    if b.iter().all(|&x| x == 0) {
+    if b[0] == 0 {
         return Ok((None, 0));
     }
     let lp = |at: usize| -> Option<(u32, usize)> {
@@ -666,8 +675,10 @@ pub fn decode_ref(b: &[u8; 10]) -> Result<(Option<ObjRef>, u8), ScriptError> {
         return Ok((Some(ObjRef::Variable), 0));
     }
     let leftover = b[at.min(9)];
+    // Only an occurrence (`D0` hi lo) is followed by a field: after a
+    // script or a layout come fillers, whatever they look like.
     let r = match lp(at + 1) {
-        Some((field, _)) if b[at + 1] != 0 => ObjRef::Field(FieldRef {
+        Some((field, _)) if b[1] == 3 && b[2] == 0xD0 => ObjRef::Field(FieldRef {
             occurrence: first,
             field,
         }),
@@ -748,6 +759,9 @@ pub struct Step {
     /// `05/<number>/<key>` for the keys of [`RAW_KEYS`] (IO-01 v1.1 §2.6),
     /// raw, kept as read.
     pub raw: BTreeMap<u8, Vec<u8>>,
+    /// Everything else under `05/<number>` (the PDF steps' key `00 0B`,
+    /// Go to Layout's animation…), keys from there on, kept as read.
+    pub kept: BTreeMap<ItemKey, Vec<u8>>,
 }
 
 /// [`Step::breakpoint`] in bytes 24–25.
@@ -766,7 +780,7 @@ pub struct StoredRequest {
 pub fn encode_step(s: &Step) -> Result<[u8; STEP_LEN], ScriptError> {
     let bad = || ScriptError::Malformed("step number or code");
     let num = id_value(u32::from(s.number)).ok_or_else(bad)?;
-    if num.len() > 3 || s.code > 0x7FFF {
+    if s.code > 0x7FFF {
         return Err(bad());
     }
     let code = if s.enabled {
@@ -776,9 +790,10 @@ pub fn encode_step(s: &Step) -> Result<[u8; STEP_LEN], ScriptError> {
     };
     let l = s.leftovers;
     let mut r = [0; STEP_LEN];
+    r[4..6].copy_from_slice(&l[..2]);
+    // Up to byte 4 from 16 512 on.
     r[0] = num.len() as u8;
     r[1..=num.len()].copy_from_slice(&num);
-    r[4..6].copy_from_slice(&l[..2]);
     r[6..16].copy_from_slice(&encode_ref(s.reference, l[4])?);
     r[16..18].copy_from_slice(&l[2..4]);
     r[18..20].copy_from_slice(&s.repetition.to_be_bytes());
@@ -793,10 +808,11 @@ pub fn encode_step(s: &Step) -> Result<[u8; STEP_LEN], ScriptError> {
 /// The records of `04`, in script order, with no parts.
 pub fn decode_steps(b: &[u8]) -> Result<Vec<Step>, ScriptError> {
     let (recs, rest) = b.as_chunks::<STEP_LEN>();
-    if !rest.is_empty() {
-        return Err(ScriptError::Malformed("step list length"));
-    }
+    // Older files leave out the last record's trailing zeros.
+    let mut last = [0; STEP_LEN];
+    last[..rest.len()].copy_from_slice(rest);
     recs.iter()
+        .chain((!rest.is_empty()).then_some(&last))
         .map(|r| {
             let bad = || ScriptError::Malformed("step record");
             let n = usize::from(r[0]);
@@ -808,7 +824,7 @@ pub fn decode_steps(b: &[u8]) -> Result<Vec<Step>, ScriptError> {
             }
             let number = r
                 .get(1..1 + n)
-                .filter(|_| (2..=3).contains(&n) && r[1 + n..4].iter().all(|&b| b == 0))
+                .filter(|_| (2..=4).contains(&n) && (n != 2 || r[3] == 0))
                 .and_then(parse_id_value)
                 .and_then(|v| u16::try_from(v).ok())
                 .ok_or_else(bad)?;
@@ -843,6 +859,7 @@ fn step_of_record(r: &[u8; STEP_LEN], number: u16) -> Result<Step, ScriptError> 
         requests: None,
         source: None,
         raw: BTreeMap::new(),
+        kept: BTreeMap::new(),
     })
 }
 
@@ -1616,9 +1633,11 @@ pub fn show_custom_dialog(d: CustomDialog) -> Step {
         }
     }
     for (i, b) in (0u16..).zip(&d.buttons) {
+        // SCR-21 D05: `00` for a button not used too.
+        let commit = b.as_ref().is_some_and(|b| b.commit);
+        parts.entry(i + 3).or_default().k03 = Some(vec![u8::from(commit)]);
         let Some(b) = b else { continue };
         parts.entry(i).or_default().name = Some(b.text.clone());
-        parts.entry(i + 3).or_default().k03 = Some(vec![u8::from(b.commit)]);
         if let Some(c) = &b.label {
             parts.entry(i + 5).or_default().calc = Some(c.clone());
         }
@@ -1628,17 +1647,19 @@ pub fn show_custom_dialog(d: CustomDialog) -> Step {
 }
 
 /// The [`CustomDialog`] of a stored step (button `n` present when its
-/// text, label or « valider » is stored; input `n` when its target is).
+/// text or label is stored or it commits; input `n` when its target is).
 pub fn custom_dialog_of(s: &Step) -> CustomDialog {
     let calc = |n: u16| s.parts.get(&n).and_then(|p| p.calc.clone());
     let buttons = [0u16, 1, 2].map(|i| {
         let text = s.parts.get(&i).and_then(|p| p.name.clone());
         let commit = s.parts.get(&(i + 3)).and_then(|p| p.k03.clone());
         let label = calc(i + 5);
-        (text.is_some() || commit.is_some() || label.is_some()).then(|| DialogButton {
+        // An unused button has its « valider » too, off.
+        let commit = commit.is_some_and(|v| v.iter().any(|&b| b != 0));
+        (text.is_some() || commit || label.is_some()).then(|| DialogButton {
             text: text.unwrap_or_default(),
             label,
-            commit: commit.is_some_and(|v| v.iter().any(|&b| b != 0)),
+            commit,
         })
     });
     let inputs = [0u16, 1, 2].map(|n| {
@@ -2188,10 +2209,14 @@ fn header_of(m: &Items) -> ScriptHeader {
 fn parts_of(m: &Items, e: &[Key]) -> BTreeMap<u32, BTreeMap<u16, Part>> {
     let c = join(e, &[&[CALCS]]);
     let mut out: BTreeMap<u32, BTreeMap<u16, Part>> = BTreeMap::new();
-    for k in m.keys().filter(|k| k.full.starts_with(&c)) {
+    for (k, _) in under(m, &c) {
         let (Some(s), Some(p)) = (k.full.get(c.len()), k.full.get(c.len() + 1)) else {
             continue;
         };
+        // A value of the step itself under a 2-byte key, not a part.
+        if k.kind == ItemKind::Value && k.full.len() == c.len() + 2 {
+            continue;
+        }
         let (Some(step), Ok(part)) = (parse_key_number(s), <[u8; 2]>::try_from(p.as_slice()))
         else {
             continue;
@@ -2203,9 +2228,11 @@ fn parts_of(m: &Items, e: &[Key]) -> BTreeMap<u32, BTreeMap<u16, Part>> {
         }
         let at = &k.full[..c.len() + 2];
         let f = join(at, &[&[FORMULA]]);
-        let calc = get(m, join(&f, &[&[EXEC]])).map(|exec| Calc {
-            source: get(m, join(&f, &[&[SOURCE]])).cloned().unwrap_or_default(),
-            exec: exec.clone(),
+        // Over 1 000 bytes, cut as every value (STO-03b).
+        let form = |k: u8| read_cut(m, &join(&f, &[&[k]])).ok().flatten();
+        let calc = form(EXEC).map(|exec| Calc {
+            source: form(SOURCE).unwrap_or_default(),
+            exec,
         });
         parts.insert(
             part,
@@ -2219,6 +2246,53 @@ fn parts_of(m: &Items, e: &[Key]) -> BTreeMap<u32, BTreeMap<u16, Part>> {
                     .and_then(|v| crate::occurrences::parse_paths(v)),
             },
         );
+    }
+    out
+}
+
+/// What is under each step node of `<entry>/05` that [`Step`] does not
+/// model, or that did not read into `parts`, by step number, keys from the
+/// step node on.
+fn kept_of(
+    m: &Items,
+    e: &[Key],
+    parts: &BTreeMap<u32, BTreeMap<u16, Part>>,
+) -> BTreeMap<u32, Items> {
+    let c = join(e, &[&[CALCS]]);
+    let mut out: BTreeMap<u32, Items> = BTreeMap::new();
+    for (k, v) in under(m, &c) {
+        let Some(rel) = k.full.get(c.len() + 1..).filter(|r| !r.is_empty()) else {
+            continue;
+        };
+        let Some(step) = parse_key_number(&k.full[c.len()]) else {
+            continue;
+        };
+        let known = match *rel[0].as_slice() {
+            [UID | SORT | SOURCE_REF] => true,
+            [k] => RAW_KEYS.contains(&k),
+            // A part: its marker and what [`Part`] holds.
+            [a, b] => {
+                let part = u16::from_be_bytes([a, b]);
+                let part = parts.get(&step).and_then(|p| p.get(&part));
+                match rel.get(1).map(Vec::as_slice) {
+                    None => k.kind == ItemKind::Marker,
+                    Some(&[PART_NAME | PART_03 | PART_10]) => true,
+                    Some(&[FORMULA]) => part.is_some_and(|p| p.calc.is_some()),
+                    Some(&[PART_TABLE]) => part.is_some_and(|p| p.table.is_some()),
+                    Some(&[PART_PATH]) => part.is_some_and(|p| p.paths.is_some()),
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        if known {
+            continue;
+        }
+        let key = ItemKey {
+            full: rel.to_vec(),
+            kind: k.kind,
+        };
+        out.entry(step).or_default().insert(key, v.clone());
     }
     out
 }
@@ -2302,13 +2376,11 @@ fn write_stored(m: &mut Items, sp: &[Key], s: &Step) -> Result<(), ScriptError> 
     for at in [&r, &r5, &r6] {
         marker(m, at);
     }
-    let (k, v) = if reqs.len() == 1 {
-        (0x01, vec![])
-    } else {
-        (0x00, vec![0, 0, 0, 6])
-    };
-    m.insert(ItemKey::value(join(&r5, &[&[k]])), v);
     let n = u32::try_from(reqs.len()).map_err(|_| bad.clone())?;
+    // The numbers of the requests, as a set of records (SCR-15 §2.4).
+    for (k, v) in crate::postings::set_entries(&(1..=n).collect()) {
+        m.insert(ItemKey::value(join(&r5, &[&k])), v);
+    }
     m.insert(
         ItemKey::value(join(&r6, &[&[0]])),
         id_value(n).ok_or(TableError::NoId)?,
@@ -2332,10 +2404,12 @@ fn scripts_of(m: &Items) -> Result<BTreeMap<u32, ScriptEntry>, ScriptError> {
     for e in read_cat(m, &base()).entries.into_values() {
         let at = entry_path(e.id)?;
         let mut parts = parts_of(m, &at);
+        let mut kept = kept_of(m, &at, &parts);
         let mut steps = decode_steps(&read_cut(m, &join(&at, &[&[STEPS]]))?.unwrap_or_default())?;
         // `05/00` is the last step number, not a step.
         for s in steps.iter_mut().filter(|s| s.number != 0) {
             s.parts = parts.remove(&u32::from(s.number)).unwrap_or_default();
+            s.kept = kept.remove(&u32::from(s.number)).unwrap_or_default();
             let sk = key_number(u32::from(s.number)).ok_or(TableError::NoId)?;
             let sp = join(&at, &[&[CALCS], &sk]);
             s.uid = get(m, join(&sp, &[&[UID]])).cloned();
@@ -2343,6 +2417,10 @@ fn scripts_of(m: &Items) -> Result<BTreeMap<u32, ScriptEntry>, ScriptError> {
             s.sort = sort.and_then(|v| sort_of(v));
             s.sort_options = sort.map_or(0, |v| sort_options(v));
             s.requests = requests_of(m, &sp);
+            // Requests that do not read are kept as they are.
+            if s.requests.is_some() {
+                s.kept.retain(|k, _| k.full[0] != [REQUESTS]);
+            }
             s.source = get(m, join(&sp, &[&[SOURCE_REF]])).and_then(|v| parse_id_value(v));
             s.raw = RAW_KEYS
                 .iter()
@@ -2517,12 +2595,17 @@ fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptErr
             || s.requests.is_some()
             || s.source.is_some()
             || !s.raw.is_empty()
+            || !s.kept.is_empty()
     }) {
         let sk = key_number(u32::from(s.number)).ok_or(TableError::NoId)?;
         let sp = join(&c, &[&sk]);
         marker(m, &sp);
         let uid = s.uid.clone().unwrap_or_else(new_uid);
         m.insert(ItemKey::value(join(&sp, &[&[UID]])), uid);
+        for (k, v) in &s.kept {
+            let full = sp.iter().chain(&k.full).cloned().collect();
+            m.insert(ItemKey { full, kind: k.kind }, v.clone());
+        }
         write_stored(m, &sp, s)?;
         if let Some(src) = s.source {
             let v = id_value(src).ok_or(TableError::NoId)?;
@@ -2554,13 +2637,9 @@ fn write_steps(m: &mut Items, e: &[Key], steps: &[Step]) -> Result<(), ScriptErr
             if let Some(calc) = &p.calc {
                 let f = join(&pp, &[&[FORMULA]]);
                 marker(m, &f);
-                for (k, v) in [
-                    (CONTEXT, vec![0x01, 0x00]),
-                    (SOURCE, calc.source.clone()),
-                    (EXEC, calc.exec.clone()),
-                ] {
-                    m.insert(ItemKey::value(join(&f, &[&[k]])), v);
-                }
+                m.insert(ItemKey::value(join(&f, &[&[CONTEXT]])), vec![0x01, 0x00]);
+                write_cut(m, &join(&f, &[&[SOURCE]]), &calc.source)?;
+                write_cut(m, &join(&f, &[&[EXEC]]), &calc.exec)?;
             }
         }
     }
@@ -2631,10 +2710,46 @@ pub(crate) fn place_in(
     Ok(())
 }
 
-/// Adds one entry: [`add_entry`], then `F0` / `F1` in the entry and in
-/// header `07/<id>`, and `20`. A name index key already taken is kept.
+/// Adds one entry, unless a script has full access: [`add_entry`], then
+/// `F0` / `F1` in the entry and in header `07/<id>`, and `20`. A name index
+/// key already taken is kept.
 fn add(m: &mut Items, name: &str, f0: u64, f1: u64, who: Author<'_>) -> Result<u32, ScriptError> {
+    if has_full_access(m) {
+        return Err(ScriptError::FullAccess);
+    }
     Ok(add_to(m, &base(), name, f0, f1, who)?.0)
+}
+
+/// The scripts of `file` that run with full access privileges, whatever
+/// their steps are.
+pub fn full_access_scripts(file: &[u8]) -> Result<std::collections::BTreeSet<u32>, ScriptError> {
+    let m = items_under(file, &base())?;
+    let mut out = std::collections::BTreeSet::new();
+    for id in read_cat(&m, &base()).entries.into_keys() {
+        if flags(&m, &entry_path(id)?, F1) & F1_FULL_ACCESS != 0 {
+            out.insert(id);
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a script of `file` has the full-access flag: its list of
+/// scripts cannot change ([`ScriptError::FullAccess`]).
+pub fn any_full_access(file: &[u8]) -> Result<bool, FileError> {
+    Ok(has_full_access(&items_under(file, &base())?))
+}
+
+/// Whether an entry of `11`, or its header copy `01/07/<id>`, has `F1`.
+fn has_full_access(m: &Items) -> bool {
+    let (e, n) = (join(&base(), &[&[ENTRIES]]), join(&header(), &[&[NAMES]]));
+    m.iter().any(|(k, v)| {
+        k.kind == ItemKind::Value
+            && k.full.last().is_some_and(|x| x.as_slice() == [F1])
+            && [&e, &n]
+                .iter()
+                .any(|b| k.full.len() == b.len() + 2 && k.full.starts_with(b))
+            && v.iter().any(|&b| b != 0)
+    })
 }
 
 /// [`add`] in catalog `cat`; returns the id, the entry path and the

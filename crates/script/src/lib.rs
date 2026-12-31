@@ -2231,14 +2231,7 @@ impl Engine {
     /// The scripts of a file.
     pub fn load(file: &fmp12::File) -> Result<Engine, fmp12::Error> {
         let mut e = Engine::new(fmp12::scripts::scripts(file)?);
-        e.full_access = fmstore::scripts::read_scripts(file.bytes())
-            .map(|m| {
-                m.into_iter()
-                    .filter(|(_, s)| s.full_access())
-                    .map(|(id, _)| id)
-                    .collect()
-            })
-            .unwrap_or_default();
+        e.full_access = fmstore::scripts::full_access_scripts(file.bytes()).unwrap_or_default();
         // Each read walks the whole tree: only when the catalogue has
         // entries (its header's key `04`, one lookup).
         let b = file.bytes();
@@ -4289,6 +4282,16 @@ impl Engine {
                         .table_of(f.to)
                         .and_then(|t| t.field(f.field))
                         .map_or(1, |d| d.def.max_repetitions());
+                    // SCR-11 §2.2: by calculation when the step has no
+                    // fixed one, as Set Field; not a repetition: 102.
+                    if f.repetition == 0
+                        && let Some(c) = s.raw_params.calc(10)
+                    {
+                        let v = self.eval(host, frame, &c).ok();
+                        let n = v.and_then(|v| number(host.db(), &v)).unwrap_or(0.0);
+                        // Past the field's last one when below 1.
+                        f.repetition = if n < 1.0 { u16::MAX } else { n as u16 };
+                    }
                     let rep = (f.repetition > 0).then_some(f.repetition);
                     let objs = field_objects(host, f.to, f.field);
                     let shows = |r| objs.iter().any(|&(a, n)| object_shows(a, n, r));
@@ -4823,6 +4826,7 @@ impl Engine {
         dest: &LayoutDest,
     ) -> Result<u32, u32> {
         Ok(match dest {
+            LayoutDest::Current => host.window().layout,
             LayoutDest::Original => frame.body.original_layout,
             LayoutDest::Layout(id) => *id,
             LayoutDest::NameByCalc(c) => {

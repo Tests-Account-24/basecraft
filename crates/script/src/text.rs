@@ -4,7 +4,7 @@
 
 use engine::Database;
 use fmp12::scripts::{
-    Calc, FieldRef, LayoutDest, RecordDest, Script, SortOrder, Step, StepParams, Target, id,
+    Calc, FieldRef, LayoutDest, RecordDest, Script, SortOrder, Step, StepParams, Target, id, opt,
 };
 
 /// Names of fields, occurrences, layouts and scripts for step text, and
@@ -14,7 +14,15 @@ pub struct Names<'a> {
     pub scripts: &'a [Script],
 }
 
+/// The custom functions of `db`, without its folders.
+fn functions(db: &Database) -> impl Iterator<Item = &fmp12::custom_functions::CustomFunction> {
+    (db.custom_functions.list.iter()).filter(|f| f.kind == fmp12::custom_functions::Kind::Function)
+}
+
 impl fmp12::calc::Names for Names<'_> {
+    fn custom_function(&self, id: u32) -> Option<String> {
+        Some(functions(self.db).find(|f| f.id == id)?.name.clone())
+    }
     fn field(&self, to: u32, field: u32) -> Option<String> {
         Some(self.db.table_of(to)?.field(field)?.name.clone())
     }
@@ -31,6 +39,11 @@ impl fmp12::calc::Names for Names<'_> {
 }
 
 impl fmp12::calc::Resolve for Names<'_> {
+    fn custom_functions(&self) -> Vec<(u32, String, usize)> {
+        functions(self.db)
+            .map(|f| (f.id, f.name.clone(), f.params.len()))
+            .collect()
+    }
     fn occurrences(&self) -> Vec<(u32, String)> {
         self.db
             .occurrences
@@ -97,11 +110,18 @@ pub fn step_text(s: &Step, n: &Names) -> String {
 /// names and labels, `Nom [a; b]` instead of `Name [ a ; b ]`.
 /// Calculations keep their English function names.
 pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
+    step_text_with(s, n, fr, &|c| c)
+}
+
+/// [`step_text_in`] with each calculation shown as `formula` gives it, and
+/// nothing else of the line: a comment or a text stays as typed.
+pub fn step_text_with(s: &Step, n: &Names, fr: bool, formula: &dyn Fn(String) -> String) -> String {
+    let calc = |c: &Calc| formula(n.calc(c));
     let w = |en: &'static str| if fr { label_fr(en) } else { en };
     let on = |b: bool| w(if b { "On" } else { "Off" });
     let name = if fr { step_name_fr(s.id) } else { s.name() }
         .map_or_else(|| format!("<unknown> [{}]", s.id), str::to_string);
-    let c = |c: &Option<Calc>| c.as_ref().map(|c| n.calc(c)).unwrap_or_default();
+    let c = |c: &Option<Calc>| c.as_ref().map(calc).unwrap_or_default();
     let mut args: Vec<String> = Vec::new();
     match &s.params {
         StepParams::Comment(t) => {
@@ -140,16 +160,20 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
         } => {
             let rep = repetition
                 .as_ref()
-                .map(|r| n.calc(r))
+                .map(calc)
                 .filter(|r| r != "1")
                 .map(|r| format!("[{r}]"))
                 .unwrap_or_default();
             args.push(format!("{name}{rep}"));
             args.push(format!("{}{}", w("Value: "), c(value)));
         }
-        StepParams::SetField { field, value, .. } => {
+        StepParams::SetField {
+            field,
+            value,
+            repetition,
+        } => {
             if let Some(f) = field {
-                args.push(n.field_ref(f));
+                args.push(repeated(n, f, repetition.as_ref().map(calc)));
             }
             args.push(c(value));
         }
@@ -173,11 +197,12 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
             });
         }
         StepParams::GoToLayout { dest, .. } => args.push(match dest {
+            LayoutDest::Current => w("current layout").into(),
             LayoutDest::Original => w("original layout").into(),
             LayoutDest::Layout(l) => format!("\u{201C}{}\u{201D}", n.layout(*l)),
-            LayoutDest::NameByCalc(x) => format!("{}{}", w("Name by calculation: "), n.calc(x)),
+            LayoutDest::NameByCalc(x) => format!("{}{}", w("Name by calculation: "), calc(x)),
             LayoutDest::NumberByCalc(x) => {
-                format!("{}{}", w("Number by calculation: "), n.calc(x))
+                format!("{}{}", w("Number by calculation: "), calc(x))
             }
         }),
         StepParams::GoToRecord {
@@ -192,7 +217,7 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
                 RecordDest::Next => args.push(w("Next").into()),
                 RecordDest::ByCalc(x) => {
                     args.push(format!("{}{}", w("With dialog: "), on(*dialog)));
-                    args.push(n.calc(x));
+                    args.push(calc(x));
                 }
             }
             if matches!(dest, RecordDest::Previous | RecordDest::Next) {
@@ -208,7 +233,7 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
                 args.push(w("Select/perform").into());
             }
             if let Some(f) = field {
-                args.push(n.field_ref(f));
+                args.push(repeated(n, f, s.raw_params.calc(10).as_ref().map(calc)));
             }
         }
         StepParams::GoToObject { name, repetition } => {
@@ -280,7 +305,7 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
             }
         }
         StepParams::Pause(d) => args.push(match d {
-            Some(d) => format!("{}{}", w("Duration (seconds): "), n.calc(d)),
+            Some(d) => format!("{}{}", w("Duration (seconds): "), calc(d)),
             None => w("Indefinitely").into(),
         }),
         // SCR-13 v1.6. 🔸 How the serial numbers are listed.
@@ -301,6 +326,79 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
                 if s.raw_params.byte(6) == Some(0) {
                     args.push(w("Skip auto-enter options").into());
                 }
+            }
+        }
+        // REC-07 §2.10: the options set.
+        StepParams::Other if s.id == id::OPEN_TRANSACTION => {
+            for (bit, l) in [
+                (0x1000, "Skip auto-enter options"),
+                (opt::SKIP_VALIDATION, "Skip data entry validation"),
+                (0x200, "Override ESS locking conflicts"),
+            ] {
+                if s.options & bit != 0 {
+                    args.push(w(l).into());
+                }
+            }
+        }
+        // Revert Transaction (REC-07 §2.9): the calculations its options
+        // turn on.
+        StepParams::Other if s.id == 207 => {
+            for (p, bit, l) in [
+                (0, 0x100, "Condition: "),
+                (1, 0x200, "Error code: "),
+                (2, 0x200, "Error message: "),
+            ] {
+                if let Some(x) = s.raw_params.calc(p).filter(|_| s.options & bit != 0) {
+                    args.push(format!("{}{}", w(l), calc(&x)));
+                }
+            }
+        }
+        // The PDF steps (SCR-23 §2.1).
+        StepParams::Other if matches!(s.id, 242 | 244..=246) => {
+            use crate::datafiles::{CLOSE_PDF, PRINT_PDF};
+            let from = if s.id == PRINT_PDF { 132 } else { 139 };
+            let target = s
+                .raw_params
+                .get(&[], from)
+                .is_some_and(|b| b.last() == Some(&1));
+            let label = if s.id == CLOSE_PDF {
+                "Save as: "
+            } else {
+                "From: "
+            };
+            args.push(format!(
+                "{}{}",
+                w(label),
+                w(match (target, s.id) {
+                    (false, _) => "File",
+                    (true, CLOSE_PDF) => "Target",
+                    (true, _) => "Source",
+                })
+            ));
+            if target {
+                match (s.raw_params.text(32), s.inline_field()) {
+                    (Some(v), _) => args.push(v),
+                    (None, Some(f)) => args.push(n.field_ref(&f)),
+                    (None, None) => {}
+                }
+                if let Some(x) = s.raw_params.calc(0) {
+                    args.push(calc(&x));
+                }
+            } else {
+                let paths = s.raw_params.get(&[128], 130).unwrap_or_default();
+                let paths = crate::files::decode_path_list(&paths);
+                args.extend(paths.iter().map(|p| format!("\"{p}\"")));
+                if s.id == CLOSE_PDF {
+                    args.push(format!(
+                        "{}{}",
+                        w("Create folders: "),
+                        on(s.options & 0x200 != 0)
+                    ));
+                }
+            }
+            if s.id == PRINT_PDF {
+                let dialog = s.options & crate::io::NO_DIALOG == 0;
+                args.push(format!("{}{}", w("With dialog: "), on(dialog)));
             }
         }
         StepParams::None | StepParams::Other => {}
@@ -363,6 +461,21 @@ pub fn step_text_in(s: &Step, n: &Names, fr: bool) -> String {
     }
 }
 
+/// Field `f` with its repetition by calculation, `rep`, when it has no
+/// fixed one (SCR-D2 R13).
+fn repeated(n: &Names, f: &FieldRef, rep: Option<String>) -> String {
+    match rep.filter(|_| f.repetition == 0) {
+        Some(r) => format!(
+            "{}[{r}]",
+            n.field_ref(&FieldRef {
+                repetition: 1,
+                ..*f
+            })
+        ),
+        None => n.field_ref(f),
+    }
+}
+
 /// Labels of the step text in FileMaker 26's French UI, as it shows them in
 /// the Script Workspace (read from its window through UI Automation).
 fn label_fr(en: &'static str) -> &'static str {
@@ -375,6 +488,18 @@ fn label_fr(en: &'static str) -> &'static str {
         "Select" => "Sélectionner",
         "Target: " => "Cible:",
         "original layout" => "modèle d'origine",
+        "current layout" => "modèle actuel",
+        // REC-07 §2.9, §2.10.
+        "Condition: " => "Condition:",
+        "Error code: " => "Code d'erreur:",
+        "Error message: " => "Message d'erreur:",
+        "Override ESS locking conflicts" => "Outrepasser les conflits de verrouillage ESS",
+        // SCR-23 §2.1.
+        "From: " => "De:",
+        "Save as: " => "Enregistrer sous:",
+        "File" => "Fichier",
+        "Target" => "Cible",
+        "Create folders: " => "Créer des dossiers:",
         // FileMaker shows the calculation alone.
         "Name by calculation: " | "Number by calculation: " => "",
         "First" => "Premièr(e)",
@@ -699,5 +824,59 @@ mod tests {
         .map(st)
         .collect();
         assert_eq!(indents(&steps), [0, 1, 0, 1, 2, 1, 0, 0, 0]);
+    }
+
+    fn names_of(db: &mut Database) {
+        let mut f = fmp12::custom_functions::CustomFunction::default();
+        (f.id, f.name) = (7, "Twice".into());
+        f.params = vec!["n".into()];
+        db.custom_functions.list.push(f);
+    }
+
+    /// A call of a custom function compiles and reads back, and only the
+    /// formulas of a line go through `formula`.
+    #[test]
+    fn custom_functions_in_step_text() -> Result<(), Box<dyn std::error::Error>> {
+        let file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("t")?)?;
+        let mut db = Database::load(&file)?;
+        names_of(&mut db);
+        let n = Names {
+            db: &db,
+            scripts: &[],
+        };
+        let c = n.compile("Twice ( 2 )").map_err(|e| format!("{e:?}"))?;
+        assert_eq!(n.calc(&c), "Twice ( 2 )");
+        let mut s = Step::new(id::SET_VARIABLE);
+        s.params = StepParams::SetVariable {
+            name: "$Twice".into(),
+            value: Some(c),
+            repetition: None,
+        };
+        let up = |t: String| t.to_uppercase();
+        assert_eq!(
+            step_text_with(&s, &n, false, &up),
+            "Set Variable [ $Twice ; Value: TWICE ( 2 ) ]"
+        );
+        Ok(())
+    }
+
+    /// Revert Transaction and the PDF steps show their options.
+    #[test]
+    fn options_in_step_text() -> Result<(), Box<dyn std::error::Error>> {
+        let file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("t")?)?;
+        let db = Database::load(&file)?;
+        let n = Names {
+            db: &db,
+            scripts: &[],
+        };
+        let mut s = Step::new(207);
+        let c = n.compile("5001").map_err(|e| format!("{e:?}"))?;
+        s.raw_params.set_calc(1, Some(&c));
+        assert_eq!(step_text(&s, &n), "Revert Transaction");
+        s.options |= 0x200;
+        assert_eq!(step_text(&s, &n), "Revert Transaction [ Error code: 5001 ]");
+        let pdf = step_text(&Step::new(246), &n);
+        assert!(pdf.ends_with("[ From: File ]"), "{pdf}");
+        Ok(())
     }
 }

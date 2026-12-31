@@ -76,6 +76,9 @@ pub struct Debugger {
     pub pause_on_error: bool,
     /// The step selected in the list, for Set Next Step.
     pub selected: Option<usize>,
+    /// The current step the lists last showed (script id, step): they
+    /// scroll to a new one, and a new script drops the selection.
+    shown: Option<(u32, usize)>,
     /// Disable Script Triggers, until the debugger closes
     /// ([`App::triggers_off`]).
     pub no_triggers: bool,
@@ -288,7 +291,9 @@ impl App {
                         .map(|(st, i)| {
                             (
                                 i,
-                                text::step_text_in(st, &names, i18n::french()),
+                                text::step_text_with(st, &names, i18n::french(), &|c| {
+                                    crate::fr_names::display(&c)
+                                }),
                                 st.enabled,
                             )
                         })
@@ -302,9 +307,12 @@ impl App {
             Some(e) if paused => e.last_error(),
             _ => 0,
         };
-        if !paused {
+        let current = stack.last().map(|l| (l.script, l.step));
+        let moved = current != self.debugger.shown;
+        if current.map(|c| c.0) != self.debugger.shown.map(|c| c.0) {
             self.debugger.selected = None;
         }
+        self.debugger.shown = current;
         let selected = self.debugger.selected;
         let (triggers_off, may_edit) = (self.triggers_off(), self.may_edit_scripts());
         let breakpoints = self.breakpoints();
@@ -414,101 +422,117 @@ impl App {
                 let list = at(o, [1.0, 90.0, 490.0, 272.0]);
                 p.rect_filled(list, 0.0, Color32::WHITE);
                 p.rect_filled(at(o, [1.0, 90.0, 47.0, 272.0]), 0.0, wpf::BG);
-                let mono = |px| crate::fonts::mono(ui.ctx(), px);
+                let ctx = ui.ctx().clone();
+                let mono = |px| crate::fonts::mono(&ctx, px);
                 let level = stack.last();
-                for (i, (indent, line, enabled)) in lines.iter().enumerate() {
-                    let y = 90.0 + 17.0 * i as f32;
-                    if y + 17.0 > 362.0 {
-                        break;
-                    }
-                    let row = at(o, [1.0, y, 490.0, 17.0]);
-                    let current = level.is_some_and(|l| l.step == i);
-                    if current {
-                        p.rect_filled(row, 0.0, rgb(0xCBE8F6));
-                    } else if selected == Some(i) {
-                        p.rect_filled(row, 0.0, rgb(0xE5F3FB));
-                    }
-                    let gutter = at(o, [1.0, y, 47.0, 17.0]);
-                    if let Some(l) = level {
-                        let id = ui.scope_id().with(("dbg_gutter", i));
-                        if ui.interact(gutter, id, egui::Sense::click()).clicked() {
-                            toggle = Some((l.script, i));
-                        }
-                        if breakpoints.contains(&(l.script, i)) {
-                            p.circle_filled(
-                                at(o, [34.0, y + 8.5, 0.0, 0.0]).min,
-                                4.0,
-                                rgb(0xD03030),
+                scroll(
+                    ui,
+                    "dbg_steps",
+                    list,
+                    17.0 * lines.len() as f32,
+                    |ui, top| {
+                        let o = top - egui::vec2(1.0, 90.0);
+                        let p = ui.painter().clone();
+                        for (i, (indent, line, enabled)) in lines.iter().enumerate() {
+                            let y = 90.0 + 17.0 * i as f32;
+                            let row = at(o, [1.0, y, 490.0, 17.0]);
+                            let current = level.is_some_and(|l| l.step == i);
+                            if current && moved {
+                                ui.scroll_to_rect(row, None);
+                            }
+                            if !ui.is_rect_visible(row) {
+                                continue;
+                            }
+                            if current {
+                                p.rect_filled(row, 0.0, rgb(0xCBE8F6));
+                            } else if selected == Some(i) {
+                                p.rect_filled(row, 0.0, rgb(0xE5F3FB));
+                            }
+                            let gutter = at(o, [1.0, y, 47.0, 17.0]);
+                            if let Some(l) = level {
+                                let id = ui.scope_id().with(("dbg_gutter", i));
+                                if ui.interact(gutter, id, egui::Sense::click()).clicked() {
+                                    toggle = Some((l.script, i));
+                                }
+                                if breakpoints.contains(&(l.script, i)) {
+                                    p.circle_filled(
+                                        at(o, [34.0, y + 8.5, 0.0, 0.0]).min,
+                                        4.0,
+                                        rgb(0xD03030),
+                                    );
+                                }
+                            }
+                            if current {
+                                let a = at(o, [7.0, y + 3.0, 16.0, 11.0]);
+                                p.add(egui::Shape::convex_polygon(
+                                    vec![
+                                        a.left_top(),
+                                        a.left_top() + egui::vec2(11.0, 0.0),
+                                        a.right_center(),
+                                        a.left_top() + egui::vec2(11.0, 11.0),
+                                        a.left_bottom(),
+                                    ],
+                                    rgb(0x44DB5E),
+                                    Stroke::NONE,
+                                ));
+                                crate::chrome::region(ui, a, t("Current Step"));
+                            } else {
+                                let n = (i + 1).to_string();
+                                let f = mono(11.0);
+                                let r = at(o, [21.0, y + 1.0, 6.0 * n.len() as f32, 13.0]);
+                                p.text(r.min, Align2::LEFT_TOP, &n, f, rgb(0x666666));
+                                wpf::region(ui, r, &n);
+                                crate::fonts::note(
+                                    ui.ctx(),
+                                    ui.scope_id().with(("bc_region", n.as_str())),
+                                    "Consolas",
+                                    11.0,
+                                );
+                            }
+                            // As the Script Workspace (VIS-07): 7 px character
+                            // cells, the leading and any trailing space included.
+                            let s = line.as_str();
+                            let ink = if *enabled { INK } else { rgb(0xA0A0A0) };
+                            let f = mono(13.0);
+                            let mut job = egui::text::LayoutJob::default();
+                            ui.ctx().fonts_mut(|fs| {
+                                let mut buf = [0; 4];
+                                for c in s.chars() {
+                                    let fmt = egui::TextFormat {
+                                        font_id: f.clone(),
+                                        color: ink,
+                                        extra_letter_spacing: 7.0 - fs.glyph_width(&f, c),
+                                        ..Default::default()
+                                    };
+                                    job.append(c.encode_utf8(&mut buf), 0.0, fmt);
+                                }
+                            });
+                            let g = p.layout_job(job);
+                            let x = 49.0 + 28.0 * *indent as f32;
+                            let w = 7.0 * crate::workspace::line_cells(s) as f32;
+                            let r = at(o, [x, y, w, 17.0]);
+                            p.galley(r.min + egui::vec2(7.0, 1.0), g, ink);
+                            // A click selects the step, for Set Next Step.
+                            let resp = ui.interact(
+                                r,
+                                ui.scope_id().with(("bc_region", i, s)),
+                                egui::Sense::click(),
+                            );
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Group, true, s)
+                            });
+                            if resp.clicked() {
+                                select = Some(i);
+                            }
+                            crate::fonts::note(
+                                ui.ctx(),
+                                ui.scope_id().with(("bc_region", i, s)),
+                                "Consolas",
+                                13.0,
                             );
                         }
-                    }
-                    if current {
-                        let a = at(o, [7.0, y + 3.0, 16.0, 11.0]);
-                        p.add(egui::Shape::convex_polygon(
-                            vec![
-                                a.left_top(),
-                                a.left_top() + egui::vec2(11.0, 0.0),
-                                a.right_center(),
-                                a.left_top() + egui::vec2(11.0, 11.0),
-                                a.left_bottom(),
-                            ],
-                            rgb(0x44DB5E),
-                            Stroke::NONE,
-                        ));
-                        crate::chrome::region(ui, a, t("Current Step"));
-                    } else {
-                        let n = (i + 1).to_string();
-                        let f = mono(11.0);
-                        let r = at(o, [21.0, y + 1.0, 6.0 * n.len() as f32, 13.0]);
-                        p.text(r.min, Align2::LEFT_TOP, &n, f, rgb(0x666666));
-                        wpf::region(ui, r, &n);
-                        crate::fonts::note(
-                            ui.ctx(),
-                            ui.scope_id().with(("bc_region", n.as_str())),
-                            "Consolas",
-                            11.0,
-                        );
-                    }
-                    // As the Script Workspace (VIS-07): 7 px character
-                    // cells, the leading and any trailing space included.
-                    let s = line.as_str();
-                    let ink = if *enabled { INK } else { rgb(0xA0A0A0) };
-                    let f = mono(13.0);
-                    let mut job = egui::text::LayoutJob::default();
-                    ui.ctx().fonts_mut(|fs| {
-                        let mut buf = [0; 4];
-                        for c in s.chars() {
-                            let fmt = egui::TextFormat {
-                                font_id: f.clone(),
-                                color: ink,
-                                extra_letter_spacing: 7.0 - fs.glyph_width(&f, c),
-                                ..Default::default()
-                            };
-                            job.append(c.encode_utf8(&mut buf), 0.0, fmt);
-                        }
-                    });
-                    let g = p.layout_job(job);
-                    let x = 49.0 + 28.0 * *indent as f32;
-                    let w = 7.0 * crate::workspace::line_cells(s) as f32;
-                    let r = at(o, [x, y, w, 17.0]);
-                    p.galley(r.min + egui::vec2(7.0, 1.0), g, ink);
-                    // A click selects the step, for Set Next Step.
-                    let resp = ui.interact(
-                        r,
-                        ui.scope_id().with(("bc_region", s)),
-                        egui::Sense::click(),
-                    );
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, s));
-                    if resp.clicked() {
-                        select = Some(i);
-                    }
-                    crate::fonts::note(
-                        ui.ctx(),
-                        ui.scope_id().with(("bc_region", s)),
-                        "Consolas",
-                        13.0,
-                    );
-                }
+                    },
+                );
                 // The status row.
                 wpf::check(
                     ui,
@@ -545,23 +569,42 @@ impl App {
                 let list = at(o, [1.0, 412.0, 490.0, 80.0]);
                 p.rect_filled(list, 0.0, Color32::WHITE);
                 crate::chrome::region(ui, list, &format!("liste {cs}"));
-                for (i, l) in stack.iter().rev().enumerate() {
-                    let y = 413.0 + 20.0 * i as f32;
-                    if i == 0 {
-                        let r = at(o, [2.0, y, 488.0, 20.0]);
-                        p.rect_filled(r, 0.0, rgb(0xF6F6F6));
-                        p.rect_stroke(r, 0.0, (1.0, rgb(0xDADADA)), egui::StrokeKind::Inside);
-                    }
-                    let tri = at(o, [11.0, y + 6.0, 8.0, 8.0]);
-                    p.add(egui::Shape::convex_polygon(
-                        vec![tri.left_top(), tri.right_center(), tri.left_bottom()],
-                        rgb(0x39B54A),
-                        Stroke::NONE,
-                    ));
-                    crate::chrome::region(ui, tri, "vert");
-                    let s = format!("{} - {file}", l.name);
-                    wpf::text_in(ui, at(o, [23.0, y + 3.0, 470.0, 15.0]), &s, &s, INK);
-                }
+                scroll(
+                    ui,
+                    "dbg_stack",
+                    list,
+                    1.0 + 20.0 * stack.len() as f32,
+                    |ui, top| {
+                        let o = top - egui::vec2(1.0, 412.0);
+                        let p = ui.painter().clone();
+                        for (i, l) in stack.iter().rev().enumerate() {
+                            let y = 413.0 + 20.0 * i as f32;
+                            // The innermost script, first, is shown again.
+                            if i == 0 && moved {
+                                ui.scroll_to_rect(at(o, [2.0, y, 488.0, 20.0]), None);
+                            }
+                            if i == 0 {
+                                let r = at(o, [2.0, y, 488.0, 20.0]);
+                                p.rect_filled(r, 0.0, rgb(0xF6F6F6));
+                                p.rect_stroke(
+                                    r,
+                                    0.0,
+                                    (1.0, rgb(0xDADADA)),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            let tri = at(o, [11.0, y + 6.0, 8.0, 8.0]);
+                            p.add(egui::Shape::convex_polygon(
+                                vec![tri.left_top(), tri.right_center(), tri.left_bottom()],
+                                rgb(0x39B54A),
+                                Stroke::NONE,
+                            ));
+                            crate::chrome::region(ui, tri, "vert");
+                            let s = format!("{} - {file}", l.name);
+                            wpf::text_in(ui, at(o, [23.0, y + 3.0, 470.0, 15.0]), &s, &s, INK);
+                        }
+                    },
+                );
             },
         );
         self.debugger.pause_on_error = pause_on_error;
@@ -628,6 +671,26 @@ impl App {
                 }
             });
     }
+}
+
+/// Shows `rows`, `h` px high, in `list` with a vertical scroll bar when
+/// they do not fit; `rows` gets where their top left corner is.
+fn scroll(
+    ui: &mut egui::Ui,
+    salt: &str,
+    list: egui::Rect,
+    h: f32,
+    rows: impl FnOnce(&mut egui::Ui, egui::Pos2),
+) {
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(salt).max_rect(list));
+    egui::ScrollArea::vertical()
+        .id_salt(salt)
+        .auto_shrink([false, false])
+        .show(&mut child, |ui| {
+            let size = egui::vec2(ui.available_width(), h);
+            let (all, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            rows(ui, all.min);
+        });
 }
 
 /// The debugger toolbar's icon `i` (VIS-61's order), drawn by BaseCraft
@@ -701,5 +764,56 @@ fn var_name(n: &str, r: usize) -> String {
         n.to_string()
     } else {
         format!("{n}[{r}]")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use egui_kittest::kittest::Queryable;
+
+    use super::*;
+
+    /// A script longer than the list: the current step is brought into
+    /// view, two steps with the same text are both shown, and the step
+    /// selected in a script does not apply to the next one stopped.
+    #[test]
+    fn long_scripts_follow_the_current_step() {
+        i18n::set_french(Some(false));
+        let mut h = crate::ui_tests::harness_for(crate::ui_tests::shop_app());
+        h.run_steps(3);
+        let script = |id, name: &str, n: usize| {
+            let mut s = fmp12::scripts::Script::default();
+            (s.id, s.name) = (id, name.into());
+            s.steps = vec![Step::new(fmp12::scripts::id::ALLOW_USER_ABORT); n];
+            s
+        };
+        let e = h.state_mut().engine.as_mut().unwrap();
+        e.scripts.push(script(905, "Long", 40));
+        e.scripts.push(script(906, "Short", 3));
+        h.state_mut().debugger.open = true;
+        h.state_mut().pending_script = Some(905);
+        h.run_steps(3);
+        let line = "Allow User Abort [ Off ]";
+        assert!(
+            h.get_all_by_label(line).count() > 1,
+            "same text, each shown"
+        );
+        assert!(h.query_by_label("40").is_none());
+        h.state_mut().debugger.selected = Some(38);
+        h.state_mut().debug_command(DebugCmd::NextStep);
+        h.run_steps(4);
+        // Line 39 is the current step: its neighbours are in view.
+        h.get_by_label(t("Current Step"));
+        h.get_by_label("38");
+        assert!(h.query_by_label("5").is_none());
+        // Another script: nothing is selected in it.
+        h.state_mut().debugger.selected = Some(2);
+        h.state_mut().debug_go(None, 0.0);
+        h.state_mut().pending_script = Some(906);
+        h.run_steps(3);
+        assert_eq!(h.state().debugger.selected, None);
+        i18n::set_french(None);
     }
 }

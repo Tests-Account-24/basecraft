@@ -260,7 +260,7 @@ fn x7() -> X7 {
         &ScriptDef {
             name: "S2".into(),
             in_menu: false,
-            full_access: true,
+            full_access: false,
             steps: vec![
                 set_variable("$x", calc("1"), calc("1")),
                 go_to_field(Some((fr("t"), 1)), true, None),
@@ -291,6 +291,7 @@ fn x7() -> X7 {
             ROOT_UUID.to_vec(),
         )],
     );
+    let file = s2_full_access(&file, 1);
     X7 {
         file,
         table: t.id,
@@ -314,6 +315,19 @@ fn with_items(file: &[u8], extra: Vec<(ItemKey, Vec<u8>)>) -> Vec<u8> {
     }
     let items: Vec<_> = m.into_iter().collect();
     ok(build_items(Header::new(0x1000), &items, Layout::default()))
+}
+
+/// S2's full-access flag. Nothing can be created while it is on.
+fn s2_full_access(f: &[u8], on: u64) -> Vec<u8> {
+    let key = |p: &[&[u8]]| ItemKey::value(p.iter().map(|k| k.to_vec()).collect());
+    let v = on.to_be_bytes().to_vec();
+    with_items(
+        f,
+        vec![
+            (key(&[&[0x11], &[5], &[2], &[0xF1]]), v.clone()),
+            (key(&[&[0x11], &[1], &[7], &[2], &[0xF1]]), v),
+        ],
+    )
 }
 
 /// `text` without its `hash="…"` attributes.
@@ -1104,7 +1118,7 @@ fn io07_vectors() {
             ..Default::default()
         },
     );
-    let mut f2 = x.file.clone();
+    let mut f2 = s2_full_access(&x.file, 0);
     let lay = Layout::default();
     let sid = ok(create_script(
         &mut f2,
@@ -1334,6 +1348,7 @@ fn io07_v12_vectors() {
         omit: false,
         criteria: vec![(fr(idx), "2...3".into())],
     }]);
+    *f = s2_full_access(f, 0);
     ok(create_script(
         f,
         &ScriptDef {
@@ -1346,6 +1361,7 @@ fn io07_v12_vectors() {
         WHO,
         lay,
     ));
+    *f = s2_full_access(f, 1);
 
     // §2.5.5: MM with its 3 items, and MS1.
     let mm = 25;

@@ -87,6 +87,8 @@ pub mod id {
     pub const GO_TO_OBJECT: u16 = 145;
     pub const OPEN_TRANSACTION: u16 = 205;
     pub const COMMIT_TRANSACTION: u16 = 206;
+    pub const SET_REVERT_ON_ERROR: u16 = 223;
+    pub const INSTALL_MENU_SET: u16 = 142;
 }
 
 /// Step option bits (XML `<Options>`, record bytes 24–27).
@@ -95,8 +97,11 @@ pub mod opt {
     pub const CALC: u32 = 0x4000;
     /// "With dialog: Off" (Delete/Revert/Commit/Sort/Go to Record…).
     pub const NO_DIALOG: u32 = 0x80;
-    /// Set Error Capture / Allow User Abort: On.
+    /// Set Error Capture / Allow User Abort / Set Revert Transaction on
+    /// Error: On, with [`SWITCH`].
     pub const ON: u32 = 0x2_0000;
+    /// The bit those steps have both On and Off (REC-07 v1.2 §2.6).
+    pub const SWITCH: u32 = 0x1_0000;
     /// Go to Field / Insert Text: select (perform).
     pub const SELECT: u32 = 0x1000;
     /// Go to Record: exit after last.
@@ -213,6 +218,8 @@ pub struct FieldRef {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LayoutDest {
+    /// « modèle actuel », a new step's (SCR-11 §2.1).
+    Current,
     Original,
     Layout(u32),
     NameByCalc(Calc),
@@ -326,7 +333,8 @@ pub enum StepParams {
     #[default]
     None,
     Comment(String),
-    /// Set Error Capture, Allow User Abort: On/Off.
+    /// Set Error Capture, Allow User Abort, Set Revert Transaction on
+    /// Error: On/Off.
     Switch(bool),
     /// If, Else If, Exit Loop If.
     Condition(Option<Calc>),
@@ -359,6 +367,7 @@ pub enum StepParams {
         exit_after_last: bool,
         dialog: bool,
     },
+    /// A repetition by calculation is in [`Step::raw_params`] at 10.
     GoToField {
         field: Option<FieldRef>,
         select: bool,
@@ -405,9 +414,8 @@ pub enum StepParams {
         flush_joins: bool,
         flush_external: bool,
     },
-    /// Pause/Resume Script: indefinitely (`None`) or for a duration in
-    /// seconds. ponytail: storage not seen in a sample; the duration is
-    /// read as the calculation of parameter 0 like other steps.
+    /// Pause/Resume Script: indefinitely (`None`, [`Step::arg`] 0) or for
+    /// a duration in seconds (1; SCR-10 §2.1).
     Pause(Option<Calc>),
     Other,
 }
@@ -423,8 +431,8 @@ pub struct Step {
     pub options: u32,
     /// Record bytes 22–23: index (0-based) of the step closing the block for
     /// If/Else If/Else/Loop/Exit Loop If (and of the Loop for End Loop);
-    /// the destination kind for Go to Layout (1 original, 3 name, 4 number,
-    /// 5 layout) and Go to Record (1 first … 5 by calculation).
+    /// the destination kind for Go to Layout (0 current, 1 original, 3 name,
+    /// 4 number, 5 layout) and Go to Record (1 first … 5 by calculation).
     pub arg: u16,
     pub raw: Vec<u8>,
     pub raw_params: RawParams,
@@ -521,7 +529,9 @@ impl Step {
         let dialog = o & opt::NO_DIALOG == 0;
         self.params = match self.id {
             id::COMMENT => StepParams::Comment(p.text(0).unwrap_or_default()),
-            id::SET_ERROR_CAPTURE | id::ALLOW_USER_ABORT => StepParams::Switch(o & opt::ON != 0),
+            id::SET_ERROR_CAPTURE | id::ALLOW_USER_ABORT | id::SET_REVERT_ON_ERROR => {
+                StepParams::Switch(o & opt::ON != 0)
+            }
             id::IF | id::ELSE_IF | id::EXIT_LOOP_IF => StepParams::Condition(p.calc(0)),
             id::PERFORM_SCRIPT => StepParams::PerformScript {
                 script: self.inline_id(),
@@ -531,7 +541,8 @@ impl Step {
             id::SET_VARIABLE => StepParams::SetVariable {
                 name: p.text(0).unwrap_or_default(),
                 value: p.calc(1),
-                repetition: p.calc(2),
+                // FileMaker writes the default repetition too (SCR-01).
+                repetition: p.calc(2).filter(|c| c != default_repetition()),
             },
             id::SET_FIELD => StepParams::SetField {
                 field: self.inline_field(),
@@ -554,6 +565,10 @@ impl Step {
                     (3, Some(c)) => LayoutDest::NameByCalc(c),
                     (4, Some(c)) => LayoutDest::NumberByCalc(c),
                     (5, _) => LayoutDest::Layout(self.inline_id().unwrap_or(0)),
+                    // 0 with these flags: a new step's « modèle d'origine »
+                    // as BaseCraft stored it up to 0.1.4. FileMaker's
+                    // « modèle actuel » has none (SCR-11 §2.1).
+                    (0, _) if o & 0xA != 0xA => LayoutDest::Current,
                     _ => LayoutDest::Original,
                 },
                 animation: p.get(&[], 134).map_or(0, |b| be(&b)),
@@ -619,7 +634,13 @@ impl Step {
                 restore: o & opt::RESTORE != 0,
                 keys: p.get(&[], 10).map(|b| sort_spec(&b)).unwrap_or_default(),
             },
-            id::PAUSE_RESUME => StepParams::Pause(p.calc(0)),
+            // BaseCraft up to 0.1.4 stored a duration without the 1, and
+            // without flag 2 on its own steps; FileMaker's « indéfiniment »
+            // is `0002`, without `CALC`.
+            id::PAUSE_RESUME => StepParams::Pause(
+                p.calc(0)
+                    .filter(|_| self.arg == 1 || o & (opt::CALC | 0x2) != 0x2),
+            ),
             id::REFRESH_WINDOW => StepParams::RefreshWindow {
                 flush_joins: o & opt::FLUSH_JOINS != 0,
                 flush_external: o & opt::FLUSH_EXTERNAL != 0,
@@ -638,6 +659,15 @@ impl Step {
             _ => StepParams::Other,
         };
     }
+}
+
+/// The calculation `1`: Set Variable's repetition when none is given.
+pub(crate) fn default_repetition() -> &'static Calc {
+    static ONE: std::sync::LazyLock<Calc> = std::sync::LazyLock::new(|| {
+        let c = crate::calc::compile("1", 0, &crate::calc::FileNames::default());
+        Calc(c.map(|c| c.tokens).unwrap_or_default())
+    });
+    &ONE
 }
 
 fn be(b: &[u8]) -> u32 {
@@ -718,9 +748,14 @@ pub(crate) fn step_from(raw: Vec<u8>, raw_params: RawParams) -> Step {
 }
 
 /// Number of the record's parameter node `[5].[n]`: bytes 0… are a
-/// length-prefixed `01` + path integer.
+/// length-prefixed length + path integer (`03 C0 00 00` = 16 512, SCR-D8
+/// R5).
 pub(crate) fn step_number(r: &[u8]) -> Option<u32> {
-    id_ref(r.get(1..1 + *r.first()? as usize)?)
+    let b = r.get(1..1 + *r.first()? as usize)?;
+    match b {
+        [3, rest @ ..] => crate::save::key_int(rest),
+        _ => id_ref(b),
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -813,6 +848,8 @@ fn read_scripts(file: &File, params: bool) -> Result<Vec<Script>, Error> {
                         .insert(*key, data.to_vec());
                 }
                 ([17, 5, id, 5, n, rest @ ..], c) if params => {
+                    // `C0 00 00`, 16 512, is not an occurrence's `D0`.
+                    let n = &crate::save::key_int(path[4]).unwrap_or(*n);
                     raw.entry(*id)
                         .or_default()
                         .params

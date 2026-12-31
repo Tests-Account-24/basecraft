@@ -159,10 +159,7 @@ fn sc1() -> Result<Vec<u8>, String> {
             in_menu: false,
             ..script("s6", vec![set_variable("$a", num(1), num(1))])
         },
-        ScriptDef {
-            full_access: true,
-            ..script("s7", vec![commit_records(false)])
-        },
+        script("s7", vec![commit_records(false)]),
         script("s7b", vec![commit_records(true)]),
         script("s8", s8_steps()),
         script(
@@ -197,6 +194,88 @@ fn sc1() -> Result<Vec<u8>, String> {
     Ok(f)
 }
 
+/// [`sc1`] with `s7` run with full access, set last: nothing can be
+/// created once a script has the flag.
+fn sc1_full_access() -> Result<Vec<u8>, String> {
+    let on = 1u64.to_be_bytes().to_vec();
+    with(
+        &sc1()?,
+        vec![
+            (ItemKey::value(p("11/05/08/F1")), on.clone()),
+            (ItemKey::value(p("11/01/07/08/F1")), on),
+        ],
+    )
+}
+
+/// `f` with `add` put in.
+fn with(f: &[u8], add: Vec<(ItemKey, Vec<u8>)>) -> Result<Vec<u8>, String> {
+    let mut m: BTreeMap<_, _> = e(scan_items(f))?.into_iter().collect();
+    m.extend(add);
+    let all: Vec<_> = m.into_iter().collect();
+    e(build_items(Header::new(0x1000), &all, Layout::default()))
+}
+
+/// In a file where a script has the full-access flag, nothing is created,
+/// and the steps can still be edited.
+#[test]
+fn nothing_is_created_beside_a_full_access_script() {
+    let l = Layout::default();
+    let f = sc1_full_access().unwrap_or_default();
+    let mut g = f.clone();
+    let refused = Err(fmstore::scripts::ScriptError::FullAccess);
+    assert_eq!(
+        create_script(&mut g, &script("new", vec![]), None, WHO, l),
+        refused
+    );
+    assert_eq!(create_separator(&mut g, None, WHO, l), refused);
+    assert!(create_folder(&mut g, "new", None, WHO, l).is_err());
+    assert!(g == f, "nothing written");
+    assert_eq!(replace_steps(&mut g, 1, &[halt_script()], WHO, l), Ok(()));
+    // The flag is known even when a step does not read.
+    let bad = (ItemKey::value(p("11/05/01/04")), hex("0201050100"));
+    let g = with(&g, vec![bad]).unwrap_or_default();
+    assert!(read_scripts(&g).is_err());
+    let on = fmstore::scripts::full_access_scripts(&g);
+    assert_eq!(on.map(Vec::from_iter), Ok(vec![8]));
+}
+
+/// What a step node holds that [`Step`] does not model (here the PDF
+/// steps' key `00 0B`), a formula cut in pieces and a last record without
+/// its trailing zeros: all come through an edit of another step.
+#[test]
+fn an_edit_keeps_what_the_other_steps_hold() -> R {
+    let l = Layout::default();
+    let mut f = e(build_items(Header::new(0x1000), &[], l))?;
+    let long = Calc {
+        source: vec![7; 2500],
+        exec: vec![8; 2400],
+    };
+    let steps = vec![set_field(fref(6), long.clone()), halt_script()];
+    let id = e(create_script(&mut f, &script("a", steps), None, WHO, l))?;
+    // Cut as STO-03b does.
+    is(&f, "11/05/01/05/01/0000/05/05/00", Some("000009C4"))?;
+    is(&f, "11/05/01/05/01/0000/05/05", None)?;
+    let k = "11/05/01/05/01/000B";
+    let list = val(&f, "11/05/01/04")?.ok_or("no list")?;
+    let mut f = with(
+        &f,
+        vec![
+            (ItemKey::value(p(k)), vec![0, 0, 0, 1]),
+            (ItemKey::value(p("11/05/01/04")), list[..50].to_vec()),
+        ],
+    )?;
+    let mut steps = e(read_scripts(&f))?[&id].steps.clone();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].parts.len(), 1);
+    steps.insert(1, set_error_capture(true));
+    e(replace_steps(&mut f, id, &steps, WHO, l))?;
+    is(&f, k, Some("00000001"))?;
+    let s = &e(read_scripts(&f))?[&id].steps;
+    assert_eq!(s[0].parts[&0].calc, Some(long));
+    assert_eq!(s[2].code, steps[2].code);
+    Ok(())
+}
+
 fn steps_of(f: &[u8], id: u8) -> Result<String, String> {
     Ok(x(
         &val(f, &format!("11/05/{id:02X}/04"))?.unwrap_or_default()
@@ -223,7 +302,7 @@ fn round(h: &str) -> Result<Step, String> {
 }
 
 fn t_header() -> R {
-    let f = sc1()?;
+    let f = sc1_full_access()?;
     is(&f, "11/01/00", Some("0111"))?;
     is(&f, "11/01/04", Some("00000011"))?;
     is(&f, "11/01/20", Some("04"))?;
@@ -310,7 +389,7 @@ fn t_v07() -> R {
 
 fn t_v08() -> R {
     rec(8, &["02010100 Z16 004B 00000000 0080"])?;
-    let f = sc1()?;
+    let f = sc1_full_access()?;
     is(&f, "11/05/08/F1", Some("0000000000000001"))?;
     is(&f, "11/05/08/F0", None)?;
     is(&f, "11/05/08/05/01", None)?;
@@ -962,6 +1041,8 @@ fn v1201_references() {
         ("03028000000000000000", Some(ObjRef::Object(128))),
         ("0302800D000000000000", Some(ObjRef::Object(141))),
         ("0403D00001000302801E", field(158)),
+        // Fillers that look like one after a script: still a script.
+        ("02011300020106000000", Some(ObjRef::Object(19))),
         // Fillers that do not form an identifier after a script.
         ("020113BEBFEF00000000", Some(ObjRef::Object(19))),
     ] {
@@ -993,4 +1074,60 @@ fn v1203_step_numbers_kept() {
         .collect();
     assert_eq!(back, [5, 1, 3, 4]);
     assert_eq!(is(&f, "11/05/01/05/00", Some("01 0D")), Ok(()));
+}
+
+/// SCR-D8 R4: what follows a missing reference is not checked, and a last
+/// record may be cut anywhere: the script still reads.
+#[test]
+fn fillers_and_a_short_last_record_do_not_stop_the_reader() {
+    let whole = "0201010000000001010000000000000000000001005D000000000000";
+    let mut r = hex(whole);
+    r.extend(hex("02010200000000FBEF"));
+    let s = decode_steps(&r).unwrap_or_default();
+    assert_eq!(s.len(), 2);
+    assert!(s.iter().all(|s| s.reference.is_none()));
+    assert_eq!((s[0].code, s[1].number), (93, 2));
+    // A number from 16 512 on (R5) takes byte 4.
+    let mut far = hex(whole);
+    far[..9].copy_from_slice(&hex("0403C0000500000000"));
+    let s = decode_steps(&far).unwrap_or_default();
+    assert_eq!(s.first().map(|s| s.number), Some(16_517));
+    assert_eq!(
+        s.first().map(encode_step),
+        Some(Ok(far.try_into().unwrap_or([0; 28])))
+    );
+}
+
+/// SCR-15 §2.4: three requests are numbered `0E`, not as two; requests
+/// that do not read are written back as they were.
+#[test]
+fn requests_are_counted_and_kept() {
+    use fmstore::tree::{build_items, scan_items};
+    let mut f = sc1().unwrap_or_default();
+    let mut s = set_variable("$a", num(1), num(1));
+    s.requests = Some(vec![Default::default(); 3]);
+    let w = |f: &mut Vec<u8>, s: &[Step]| replace_steps(f, 1, s, WHO, Layout::default());
+    assert_eq!(w(&mut f, &[s]), Ok(()));
+    let at = |k: &fmstore::tree::ItemKey, end: &[u8]| {
+        k.full.len() == 8 && k.full[5] == [6] && k.full[6..].concat() == end
+    };
+    let mut m = scan_items(&f).unwrap_or_default();
+    let count = m.iter().find(|(k, _)| at(k, &[5, 0]));
+    assert_eq!(count.map(|(_, v)| v.clone()), Some(vec![0, 0, 0, 0x0E]));
+    // Without their number they do not read.
+    m.retain(|(k, _)| !at(k, &[6, 0]));
+    let header = fmstore::header::Header::new(0x1000);
+    let mut f = build_items(header, &m, Layout::default()).unwrap_or_default();
+    let steps = read_scripts(&f).unwrap_or_default()[&1].steps.clone();
+    assert_eq!(steps[0].requests, None);
+    let under = |f: &[u8]| {
+        let mut m = scan_items(f).unwrap_or_default();
+        m.retain(|(k, _)| k.full.len() > 5 && k.full[5] == [6]);
+        m
+    };
+    let before = under(&f);
+    assert!(!before.is_empty());
+    let more = [steps[0].clone(), set_variable("$b", num(1), num(1))];
+    assert_eq!(w(&mut f, &more), Ok(()));
+    assert_eq!(under(&f), before);
 }

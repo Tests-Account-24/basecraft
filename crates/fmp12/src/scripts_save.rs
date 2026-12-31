@@ -38,6 +38,21 @@ impl RawParams {
         self.kv.insert((path.to_vec(), key), v);
     }
 
+    /// [`Self::put`]; over 1000 bytes the value is cut (STO-03b, as every
+    /// long value): `path + [key]` holds its length in key 0 and pieces of
+    /// 1000 bytes in keys 1…. [`Self::get`] joins them.
+    fn put_cut(&mut self, path: &[u32], key: u32, v: Vec<u8>) {
+        if v.len() <= 1000 {
+            return self.put(path, key, v);
+        }
+        let mut sub = path.to_vec();
+        sub.push(key);
+        self.put(&sub, 0, (v.len() as u32).to_be_bytes().to_vec());
+        for (i, c) in v.chunks(1000).enumerate() {
+            self.put(&sub, i as u32 + 1, c.to_vec());
+        }
+    }
+
     /// Drops node `p` when nothing is left in it.
     fn prune(&mut self, p: &[u32]) {
         let used = self.kv.keys().any(|(x, _)| x.starts_with(p))
@@ -81,16 +96,14 @@ impl RawParams {
 
     /// Calculation of parameter `p`: keys 4 (`01 00`), 5 (source tokens)
     /// and 6 (compiled form) of `[128 + p].[5]`.
-    /// ponytail: a token stream over 1000 bytes is stored inline; FileMaker
-    /// may split long values (§6), not seen for calculations yet.
     pub fn set_calc(&mut self, p: u32, c: Option<&Calc>) {
         self.clear(&[128 + p, 5]);
         match c {
             Some(c) => {
                 let path = [128 + p, 5];
                 self.put(&path, 4, vec![1, 0]);
-                self.put(&path, 5, c.0.clone());
-                self.put(&path, 6, compiled(&c.0).unwrap_or_else(|_| c.0.clone()));
+                self.put_cut(&path, 5, c.0.clone());
+                self.put_cut(&path, 6, compiled(&c.0).unwrap_or_else(|_| c.0.clone()));
             }
             None => self.prune(&[128 + p]),
         }
@@ -164,19 +177,35 @@ fn kv_item(key: u32, data: Vec<u8>) -> Entry {
     }
 }
 
-/// Default options of a new step (the most common value in the templates).
+/// Default options of a new step (the most common value in the templates,
+/// or the one the specs give).
 fn default_options(step: u16) -> u32 {
     match step {
         id::PERFORM_SCRIPT => 0x40,
-        id::GO_TO_LAYOUT => 0xA,
-        id::GO_TO_RECORD | id::GO_TO_PORTAL_ROW => 0x2,
+        // SCR-11 §2.1: the current layout, no flag.
+        id::GO_TO_LAYOUT => 0,
+        id::GO_TO_RECORD | id::GO_TO_PORTAL_ROW | id::PAUSE_RESUME => 0x2,
+        // Go to Related Record; the window steps with one option (SCR-16
+        // §2.2); Set Dictionary (SCR-12 §2.7).
+        74 | 29 | 30 | 31 | 92 | 97 | 166 | id::NEW_WINDOW | 209 => 0x2,
+        // Cut, Copy, Clear, Check Selection and Paste, « select entire
+        // contents » (SCR-12 §2.1); Paste also without style.
+        46 | 47 | 49 | 18 => 0x1000,
+        48 => 0x1200,
+        id::PERFORM_FIND_REPLACE => 0x80,
+        // « Rafraîchir : Toujours » (SCR-10).
+        id::LOOP => 0x100,
+        id::INSTALL_MENU_SET => 0x8,
+        // Create folders (SCR-24 §2.5).
+        132 => 0x200,
+        id::SET_FIELD_BY_NAME => 0x800_0000,
         id::GO_TO_FIELD | id::SET_FIELD => 0x1,
         id::INSERT_TEXT => 0x5,
         id::DELETE_RECORD | id::REVERT_RECORD | id::COMMIT | id::OMIT_MULTIPLE => 0x80,
         id::SORT => 0x80,
         id::SET_VARIABLE | id::SHOW_CUSTOM_DIALOG => 0x4,
-        id::SET_ERROR_CAPTURE => opt::ON,
-        id::NEW_WINDOW => 0x8,
+        id::SET_ERROR_CAPTURE | id::SET_REVERT_ON_ERROR => opt::SWITCH | opt::ON,
+        id::ALLOW_USER_ABORT => opt::SWITCH,
         _ => 0,
     }
 }
@@ -254,9 +283,17 @@ impl Step {
             raw: vec![0; STEP_LEN],
             ..Default::default()
         };
+        // An empty reference (SCH-08 v1.5 §2.7).
+        if step == id::INSTALL_MENU_SET {
+            s.raw[6..9].copy_from_slice(&[2, 1, 0]);
+        }
         s.raw[20..22].copy_from_slice(&step.to_be_bytes());
         s.raw[24..28].copy_from_slice(&s.options.to_be_bytes());
         s.decode();
+        // Its default destination is a stored value.
+        if step == id::GO_TO_RECORD {
+            s.rewrite();
+        }
         s
     }
 
@@ -312,7 +349,7 @@ impl Step {
             }
             StepParams::InsertText { target: t, .. } => target(t)?,
             StepParams::GoToLayout { dest, .. } => match dest {
-                LayoutDest::Original => {}
+                LayoutDest::Current | LayoutDest::Original => {}
                 LayoutDest::Layout(l) => *l = m.layout(*l)?,
                 LayoutDest::NameByCalc(c) | LayoutDest::NumberByCalc(c) => calc(c),
             },
@@ -321,7 +358,12 @@ impl Step {
                     calc(c);
                 }
             }
-            StepParams::GoToField { field: f, .. } => field(f)?,
+            StepParams::GoToField { field: f, .. } => {
+                field(f)?;
+                if let Some(c) = s.raw_params.calc(10) {
+                    s.raw_params.set_calc(10, Some(&m.calc(&c)));
+                }
+            }
             StepParams::GoToObject { name, repetition } => {
                 opt(name);
                 opt(repetition);
@@ -369,7 +411,9 @@ impl Step {
                 let known = |(path, key): &(Vec<u32>, u32)| match path[..] {
                     [] => matches!(key, 216 | 217),
                     [128..=u32::MAX] => matches!(key, 0 | 1 | 3),
+                    // Keys 5 and 6 whole, or cut.
                     [128..=u32::MAX, 5] => matches!(key, 4..=6),
+                    [128..=u32::MAX, 5, 5 | 6] => true,
                     _ => false,
                 };
                 if !s.raw_params.long.is_empty() || !s.raw_params.kv.keys().all(known) {
@@ -484,12 +528,16 @@ impl Step {
         let params = self.params.clone();
         let mut o = self.options;
         let p = &mut self.raw_params;
+        // A new step gets what FileMaker 26 writes by default; a stored one
+        // without it (older files) stays without it.
+        let fresh = p.kv.is_empty();
         let mut calc = false;
         match &params {
             StepParams::Comment(t) => {
                 p.set_text(0, (!t.is_empty()).then_some(t.as_str()));
                 set_bit(&mut o, 0x4, !t.is_empty());
             }
+            // Older files have no [`opt::SWITCH`]: a new step has it.
             StepParams::Switch(on) => set_bit(&mut o, opt::ON, *on),
             StepParams::Condition(c) => {
                 p.set_calc(0, c.as_ref());
@@ -513,8 +561,11 @@ impl Step {
             } => {
                 p.set_text(0, Some(name));
                 p.set_calc(1, value.as_ref());
-                p.set_calc(2, repetition.as_ref());
-                calc = value.is_some() || repetition.is_some();
+                let one = crate::scripts::default_repetition();
+                let one = (fresh || p.calc(2).is_some()).then_some(one);
+                let rep = repetition.as_ref().or(one);
+                p.set_calc(2, rep);
+                calc = value.is_some() || rep.is_some();
             }
             StepParams::SetField {
                 field,
@@ -556,22 +607,25 @@ impl Step {
                 if *animation != 0 || p.kv.contains_key(&(vec![], 134)) {
                     p.put(&[], 134, animation.to_be_bytes().to_vec());
                 }
+                // By calculation the reference is empty, not absent (`02 01
+                // 00`, SCR-11 §2.1).
                 let (arg, layout, c) = match dest {
+                    LayoutDest::Current => (0, None, None),
                     LayoutDest::Original => (1, None, None),
-                    LayoutDest::NameByCalc(c) => (3, None, Some(c)),
-                    LayoutDest::NumberByCalc(c) => (4, None, Some(c)),
+                    LayoutDest::NameByCalc(c) => (3, Some(0), Some(c)),
+                    LayoutDest::NumberByCalc(c) => (4, Some(0), Some(c)),
                     LayoutDest::Layout(l) => (5, Some(*l), None),
                 };
                 // Parameter 5, where FileMaker writes it (and reads it).
                 p.set_calc(0, None);
                 p.set_calc(5, c);
                 calc = c.is_some();
-                // 0x8 marks an inline layout; FileMaker 26 also sets 0x2
-                // (older templates have 0x8 alone, kept when present).
+                // 0x8 marks a reference; FileMaker 26 also sets 0x2 (older
+                // templates have 0x8 alone, kept when present). The current
+                // layout has neither.
+                let older = o & 0xA == 0x8;
                 set_bit(&mut o, 0x8, layout.is_some());
-                if layout.is_none() {
-                    o |= 0x2;
-                }
+                set_bit(&mut o, 0x2, arg != 0 && !(older && arg == 5));
                 self.arg = arg;
                 self.set_inline_id(layout);
             }
@@ -588,7 +642,8 @@ impl Step {
                     RecordDest::ByCalc(c) => (5, Some(c)),
                 };
                 p.set_calc(0, c);
-                if c.is_some() {
+                // For every destination (SCR-01 §2.5).
+                if fresh || c.is_some() {
                     p.put(&[128], 3, vec![0xFF; 4]);
                 }
                 calc = c.is_some();
@@ -599,6 +654,7 @@ impl Step {
             StepParams::GoToField { field, select } => {
                 set_bit(&mut o, opt::SELECT, *select);
                 set_bit(&mut o, 0x1, field.is_some());
+                calc = p.calc(10).is_some();
                 let f = *field;
                 self.set_inline_field(f);
             }
@@ -619,8 +675,8 @@ impl Step {
                 // key 3 of 0–2, targets 2 and 3 in key 16 of 1 and 2, a
                 // variable's name at 32 + n.
                 for (n, i) in (0u32..).zip(inputs.iter()) {
-                    p.set_calc(2 + n, i.label.as_ref());
                     let used = i.target != Target::None;
+                    p.set_calc(2 + n, i.label.as_ref().filter(|_| used));
                     p.set_byte(n, used.then_some(u8::from(i.password)));
                     let var = match &i.target {
                         Target::Variable(v) => Some(v.as_str()),
@@ -639,8 +695,9 @@ impl Step {
                     let label = b.and_then(|b| b.label.as_ref());
                     p.set_calc(5 + i, label);
                     p.set_text(i, label.and_then(literal).as_deref());
-                    if let Some(b) = b.filter(|b| b.label.is_some()) {
-                        p.set_byte(3 + i, Some(u8::from(b.commit)));
+                    // `00` for a button not used too (SCR-21 D05).
+                    if fresh || label.is_some() || p.byte(3 + i).is_some() {
+                        p.set_byte(3 + i, Some(u8::from(b.is_some_and(|b| b.commit))));
                     }
                 }
                 calc = true;
@@ -710,6 +767,8 @@ impl Step {
             StepParams::Pause(c) => {
                 p.set_calc(0, c.as_ref());
                 calc = c.is_some();
+                self.arg = u16::from(calc);
+                o |= 0x2;
             }
             StepParams::Sort {
                 dialog,
@@ -758,6 +817,11 @@ pub fn menu_action_items(step: &Step) -> Option<([u8; STEP_LEN], Vec<fmstore::tr
     use fmstore::{stream::Event, tree::ItemKey};
     let mut s = step.clone();
     s.sync();
+    // An empty reference (Install Menu Set with no set, Go to Layout by
+    // calculation) names no object: nothing to place.
+    if s.id != id::PERFORM_SCRIPT && s.inline_id() == Some(0) {
+        s.raw[6..20].fill(0);
+    }
     let record = s.raw.get(..STEP_LEN)?.try_into().ok()?;
     if !fmstore::menus::step_fits(&record) {
         return None;
@@ -822,13 +886,43 @@ pub fn branch_targets(steps: &[Step]) -> Vec<u16> {
 pub const UNLINKED: u16 = u16::MAX;
 
 /// Writes [`branch_targets`] into bytes 22–23 of the block steps; the
-/// steps of an unclosed block keep theirs.
+/// steps of an unclosed block keep theirs. Key 3 of parameter 0 holds a
+/// second position (SCR-D8 R12, R13): Else If's End If, and for Go to
+/// Record and Go to Portal Row the End Loop of the loop around them,
+/// `FFFFFFFF` outside one. FileMaker reads a missing one as 0 and goes on
+/// from there.
 pub fn block_links(steps: &mut [Step]) {
     let targets = branch_targets(steps);
-    for (s, t) in steps.iter_mut().zip(targets) {
-        if t != UNLINKED {
-            s.arg = t;
+    // The End Loop is where an Exit Loop If in the same place goes.
+    let mut exits = steps.to_vec();
+    for s in &mut exits {
+        if matches!(s.id, id::GO_TO_RECORD | id::GO_TO_PORTAL_ROW) {
+            s.id = id::EXIT_LOOP_IF;
         }
+    }
+    let exits = branch_targets(&exits);
+    for i in 0..steps.len() {
+        let mut t = targets[i];
+        if t != UNLINKED {
+            steps[i].arg = t;
+        }
+        let second = match steps[i].id {
+            id::ELSE_IF if t != UNLINKED => {
+                while let Some(s) = steps.get(usize::from(t))
+                    && matches!(s.id, id::ELSE_IF | id::ELSE)
+                {
+                    t = targets[usize::from(t)];
+                }
+                t
+            }
+            id::GO_TO_RECORD | id::GO_TO_PORTAL_ROW if steps[i].enabled => exits[i],
+            _ => continue,
+        };
+        let v = match second {
+            UNLINKED => u32::MAX,
+            t => t.into(),
+        };
+        steps[i].raw_params.put(&[128], 3, v.to_be_bytes().to_vec());
     }
 }
 
@@ -920,7 +1014,8 @@ fn entry_kvl(e: &Entry) -> Option<(Vec<u8>, Vec<u8>)> {
 /// `fmstore::tables::collation_key`) and a script node `[17].[5].[S]` modelled on
 /// what FileMaker writes for a new script; scripts missing from the list
 /// are deleted. When scripts are added or deleted, `[17].[1]` key 8 is
-/// recomputed ([`catalog_digest`]); otherwise it is kept.
+/// recomputed ([`catalog_digest`]); otherwise it is kept. In a file where a
+/// script has the full-access flag they cannot be: refused.
 pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
     let old = crate::scripts::scripts(file)?;
     // Nothing to write: the file as it is (a rewrite costs seconds on a
@@ -929,6 +1024,14 @@ pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
         return Ok(file.bytes().to_vec());
     }
     let mut entries = write::entries_to_rewrite(file)?;
+    let set = |s: &[Script]| s.iter().map(|s| s.id).collect::<BTreeSet<u32>>();
+    let changed = set(scripts) != set(&old);
+    // Not supported beside a script with full access.
+    if changed && entries.iter().any(full_access) {
+        return Err(Error::Security(
+            fmstore::scripts::FULL_ACCESS_REFUSED.into(),
+        ));
+    }
     let olds: BTreeMap<u32, &Script> = old.iter().map(|s| (s.id, s)).collect();
     let news: BTreeSet<u32> = scripts.iter().map(|s| s.id).collect();
     let mut add: Vec<Entry> = Vec::new();
@@ -1077,8 +1180,7 @@ pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
     // full-access flags, not names, steps or order: kept unless scripts
     // were added or deleted. Then it is recomputed by BaseCraft's own
     // [`catalog_digest`] (🔸 the spec has no formula).
-    let set = |v: &[u32]| v.iter().copied().collect::<BTreeSet<u32>>();
-    if set(&ids) != set(&old_ids) {
+    if changed {
         entries.retain(|e| {
             !(ipath(e).as_deref() == Some(&[17, 1]) && entry_kv(e).is_some_and(|(k, _)| k == 8))
         });
@@ -1090,13 +1192,21 @@ pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
     write::build(&file.bytes()[..crate::SECTOR], &entries)
 }
 
+/// Whether `e` is the full-access flag (`F1`, SCR-01 §2.1) of a script, in
+/// its entry or in the header's copy.
+fn full_access(e: &Entry) -> bool {
+    matches!(ipath(e).as_deref(), Some([17, 5, _] | [17, 1, 7, _]))
+        && entry_kv(e).is_some_and(|(k, v)| k == 241 && v.iter().any(|&b| b != 0))
+}
+
 /// `[17].[1]` key 8, the integrity digest FileMaker checks when it opens
 /// the file (it refuses a mismatch as "access privileges damaged"): MD5
 /// over the catalog members `[17].[1].[7].[S]` in id order (folders and
 /// separators included), each fed 8 zero bytes then its name in UTF-16BE,
 /// nothing else. `None` for an empty catalog, which has no key 8.
-/// ponytail: the 8 bytes are "private flags" in the public description;
-/// no member in any file we have carries a key for them, so they are zero.
+/// ponytail: the 8 bytes are "private flags" in the public description,
+/// zero for a member without the full-access flag. How a member with it is
+/// fed is not known: [`save_scripts`] never gets here with one.
 pub fn catalog_digest(entries: &[Entry]) -> Option<[u8; 16]> {
     // id → inline name; (id, key) → chunks of a long name.
     let mut names: BTreeMap<u32, Vec<u8>> = BTreeMap::new();

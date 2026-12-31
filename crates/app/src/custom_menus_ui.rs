@@ -1865,7 +1865,9 @@ fn step_text(st: &Step, doc: &crate::Doc, scripts: &[fmp12::scripts::Script]) ->
         db: &doc.db,
         scripts,
     };
-    crate::fr_names::display(&script::text::step_text_in(st, &names, i18n::french()))
+    script::text::step_text_with(st, &names, i18n::french(), &|c| {
+        crate::fr_names::display(&c)
+    })
 }
 
 /// The item editor's text beside *Action* (v1.8 §2.13).

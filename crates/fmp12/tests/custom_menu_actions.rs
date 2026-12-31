@@ -258,3 +258,21 @@ fn refused_and_old() {
         (&it[1].bytes[12..], &it[1].params)
     );
 }
+
+/// Go to Layout by calculation names no layout in its record (an empty
+/// reference): a menu item keeps it, also after a layout was chosen.
+#[test]
+fn go_to_layout_by_name() {
+    use fmp12::scripts::LayoutDest;
+    let name = Calc(fmstore::containers::text_constant("Bonjour").unwrap());
+    let to = |dest| StepParams::GoToLayout { dest, animation: 0 };
+    let mut s = Step::new(id::GO_TO_LAYOUT);
+    s.params = to(LayoutDest::Layout(300));
+    s.sync();
+    assert!(menu_action_items(&s).is_none());
+    let by_name = to(LayoutDest::NameByCalc(name));
+    s.params = by_name.clone();
+    let mut f = ma();
+    act(&mut f, 0, &s);
+    assert_eq!(menu_action(&items(&f)[0]).unwrap().params, by_name);
+}

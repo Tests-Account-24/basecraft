@@ -1487,7 +1487,7 @@ fn scr21_dialog_inputs_xml() {
         .map(|p| st.parts.get(&p).and_then(|x| x.k03.clone()))
         .collect();
     let k = |b: u8| Some(vec![b]);
-    assert_eq!(k03, [k(0), k(1), k(0), k(1), k(0), None]);
+    assert_eq!(k03, [k(0), k(1), k(0), k(1), k(0), k(0)]);
     let mut buttons = vec![];
     find_all(&e, "Button", &mut buttons);
     let commits: Vec<_> = buttons
@@ -1715,6 +1715,27 @@ fn prn02_f24_pdf_source_xml() {
             "{c}"
         );
     }
+}
+
+/// PRN-02 §2.1a: a step pasted without `<PDFOptions>` has the records
+/// being browsed as source (1), as every stored one has a source.
+#[test]
+fn a_pdf_step_without_options_has_a_source() {
+    let fx = fixture();
+    let mut f = fx.file.clone();
+    let xml = r#"<fmxmlsnippet type="FMObjectList"><Step enable="True" id="144" name="Save Records as PDF"/></fmxmlsnippet>"#;
+    let (id, after) = (fx.s1, None);
+    let target = Target::Script { id, after };
+    ok(paste(
+        &mut f,
+        xml,
+        target,
+        Some(&compiler),
+        WHO,
+        Layout::default(),
+    ));
+    let st = &ok(read_scripts(&f))[&fx.s1].steps[2];
+    assert_eq!((st.code, st.param), (144, 1));
 }
 
 /// One step's XML for the vectors below.

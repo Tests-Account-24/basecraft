@@ -638,3 +638,22 @@ fn the_error_location_is_in_the_interfaces_language() {
         assert_eq!(o.result.to_text(), name);
     }
 }
+
+/// SCR-D2 R13, SCR-11 §2.2: with no fixed repetition, Go to Field goes to
+/// the one its formula gives; a fixed one wins; past the last is 102.
+#[test]
+fn go_to_field_evaluates_its_repetition() {
+    let mut h = TestHost::new(PEOPLE);
+    with_fields(&mut h);
+    let mut e = Engine::new(vec![]);
+    for (fixed, formula, error) in [(0, "2 - 1", 0), (0, "5", 102), (0, "0", 102), (1, "5", 0)] {
+        let mut s = to_field(CITY, false);
+        if let StepParams::GoToField { field: Some(f), .. } = &mut s.params {
+            f.repetition = fixed;
+        }
+        s.raw_params.set_calc(10, Some(&calc(&h, formula)));
+        assert_eq!(one(&mut e, &mut h, s), error, "{fixed} {formula}");
+        let at = h.win.field.map(|f| f.repetition);
+        assert_eq!(at, (error == 0).then_some(1));
+    }
+}
