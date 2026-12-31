@@ -355,7 +355,9 @@ fn text_size(
         let r = (0.0, 0.0, o.bounds.right - o.bounds.left, 0.0);
         lines = out.lines_of(|out| paint_styled(out, lk, r, o, fill));
         if last(filled_lines(text, &[], |_| "x".into())) > Some(kept) {
-            lines.height += f64::from(lk.font_size.max(4.0)) * fp::LEADING * f64::from(lk.spacing);
+            let size = f64::from(lk.font_size.max(4.0));
+            lines.height += (out.empty_line(lk, size))
+                .map_or(size * fp::LEADING * f64::from(lk.spacing), |l| lk.apart(&l));
         }
     }
     shrunk(around(lk, lines), lk, lines)

@@ -95,6 +95,9 @@ pub struct RenderStyle {
     pub pad_bottom: f64,
     /// Line pitch, × size.
     pub leading: f64,
+    /// The line FileMaker makes of the text's font ([`pdf::line`]), which
+    /// says where each baseline is.
+    pub line: Option<pdf::Line>,
     /// A portal's alternate row fill (rows 1, 3, 5…).
     pub alt_fill: Option<[f64; 3]>,
     /// A portal's vertical scroll bar (portal setup; its flag bit is not
@@ -171,6 +174,7 @@ impl RenderStyle {
             pad_right: BASECRAFT_PAD_X,
             pad_bottom: BASECRAFT_PAD_Y,
             leading: LEADING,
+            line: None,
             alt_fill: None,
             scroll_bar: false,
             one_line: false,
@@ -460,7 +464,9 @@ fn draw_object(
     let adv = |r: &Run, c: char| fonts.get(r.font).map_or(0.0, |f| run_advance(f, r, c));
     let lines = pdf::wrap_runs_split(&block, adv, !st.one_line);
     // Vertical alignment; 🔸 overflowing text shows from the top.
-    let free = area.bottom - area.top - lines.len() as f64 * pitch;
+    // FileMaker's last line is at least as high as it is single-spaced.
+    let more = st.line.map_or(0.0, |line| (line.height() - pitch).max(0.0));
+    let free = area.bottom - area.top - lines.len() as f64 * pitch - more;
     let top = area.top
         + match st.valign {
             _ if free < 0.0 => 0.0,
@@ -473,8 +479,9 @@ fn draw_object(
     // half-leading model (module notes): the line box at the bottom puts
     // a 12-point descender one row below LAY-08 G11; at 16 points the
     // half-leading bottom baseline is 0.46 above F35's.
-    let first = match st.valign {
-        VAlign::Middle if lines.len() == 1 && free >= 0.0 => {
+    let first = match (st.line, st.valign) {
+        (Some(line), _) => top + line.ascent,
+        (None, VAlign::Middle) if lines.len() == 1 && free >= 0.0 => {
             let (lbox, base) = pdf::line_box(asc, -desc);
             area.top + (area.bottom - area.top - lbox) / 2.0 + base
         }

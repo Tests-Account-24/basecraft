@@ -134,6 +134,8 @@ pub struct Look {
     pub faces: u16,
     /// Line spacing, in lines ([`line_spacing`]).
     pub spacing: f32,
+    /// The same in points, where the style gives points ([`line_pitch`]).
+    pub pitch: Option<f32>,
     /// Font family list from the font catalog, e.g. "arial,sans-serif"
     /// (`None`: Helvetica).
     pub family: Option<String>,
@@ -173,6 +175,7 @@ impl Default for Look {
             italic: false,
             faces: 0,
             spacing: 1.0,
+            pitch: None,
             family: None,
             fonts: Default::default(),
             align: 0,
@@ -193,6 +196,12 @@ pub fn drawn(s: &(f32, Color)) -> bool {
 }
 
 impl Look {
+    /// How far below `line` the next one is.
+    pub fn apart(&self, line: &fmstore::pdf::Line) -> f64 {
+        let spaced = line.height() * f64::from(self.spacing);
+        self.pitch.map_or(spaced, f64::from)
+    }
+
     /// The borders' widths: top, right, bottom, left (LAY-08 §2.6: drawn
     /// inside the bounds, the content inside them).
     pub fn insets(&self) -> [f32; 4] {
@@ -307,6 +316,7 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
     l.faces = text_faces(&p, &text);
     l.fx.highlight = highlight(&p, &text).unwrap_or(YELLOW);
     l.spacing = line_spacing(&p, &text, font_size, fmstore::pdf::LEADING);
+    l.pitch = line_pitch(&p, &text);
     l.family = text
         .enum_value(prop::FONT_FAMILY)
         .or_else(|| p.enum_value(prop::FONT_FAMILY))
@@ -462,6 +472,14 @@ pub fn line_spacing(own: &Props, text: &Props, font_size: f64, line: f64) -> f32
         }
         _ => 1.0,
     }
+}
+
+/// How far apart an object's lines are, in points, when its style says so.
+pub fn line_pitch(own: &Props, text: &Props) -> Option<f32> {
+    (own.length(prop::LINE_HEIGHT))
+        .or_else(|| text.length(prop::LINE_HEIGHT))
+        .filter(|l| l.unit == Unit::Pt && l.value > 0.0)
+        .map(|l| l.value as f32)
 }
 
 /// `s` in the case its [`fmp12::layouts::face`] bits draw.
