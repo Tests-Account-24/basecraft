@@ -100,16 +100,15 @@ fn list_events(ui: &egui::Ui, field: bool) -> Vec<egui::Event> {
 /// typing goes to the first value, in alphabetical order, at or after what
 /// is typed, else to the last one. A pop-up menu checks its current value
 /// and (🔸 its keyboard was not observed) goes to the first value starting
-/// with what is typed.
+/// with what is typed. `longest`: the longest text `label` gives.
 pub(crate) fn list_rows(
     ui: &mut egui::Ui,
-    list: &crate::memo::Items,
+    (values, longest): (&[String], &str),
     current: &str,
     typing: Option<(&[egui::Event], Language)>,
     more: &[Ask],
     label: impl Fn(&String) -> String,
 ) -> Option<Pick> {
-    let (values, _, longest) = &**list;
     let n = values.len() + more.len();
     let id = ui.scope_id().with("at_hand");
     let (pass, now) = (ui.ctx().cumulative_pass_nr(), ui.input(|i| i.time));
@@ -143,7 +142,7 @@ pub(crate) fn list_rows(
     let line = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * pad.y;
     let step = line.max(ui.spacing().interact_size.y) + space;
     let one_line = |s: &str| s.replace(['\r', '\n'], " ");
-    let widest = std::iter::once(longest.as_str())
+    let widest = std::iter::once(longest)
         .chain(more.iter().map(|a| item(*a)))
         .map(|s| {
             let p = ui.painter();
@@ -468,7 +467,8 @@ pub(crate) fn drop_list(
                             .max_height(room)
                             .show(ui, |ui| {
                                 let label = |v: &String| list.1.get(v).unwrap_or(v).clone();
-                                list_rows(ui, list, s, Some((keys, lang)), more, label)
+                                let rows = (&list.0[..], &*list.2);
+                                list_rows(ui, rows, s, Some((keys, lang)), more, label)
                             })
                             .inner
                     })
@@ -603,9 +603,9 @@ pub(crate) fn pop_open(ctx: &egui::Context, id: egui::Id) -> bool {
 }
 
 /// LAY-15 §2.7: the pop-up menu `id` in `r` on value `s`, with its arrow
-/// (`arrow`): its button, which shows the value as `texts` has it, and what
-/// was picked in its menu, whose first row lies over the field. `list` is
-/// read only while it is open ([`pop_open`], `open`).
+/// (`arrow`): its button and its menu, which show the values as `texts` has
+/// them, and what was picked in the menu, whose first row lies over the
+/// field. `list` is read only while it is open ([`pop_open`], `open`).
 pub(crate) fn pop_up(
     ui: &mut egui::Ui,
     lk: &Look,
@@ -613,7 +613,7 @@ pub(crate) fn pop_up(
     (list, texts, s): (&crate::memo::Items, &Texts, &str),
     more: &[Ask],
 ) -> (egui::Response, Option<Pick>) {
-    let label = |v: &String| list.1.get(v).unwrap_or(v).clone();
+    let label = |v: &String| shown(texts, v).to_string();
     let shown = shown(texts, s);
     let b = pop_button(id);
     let back = b.with("back");
@@ -671,7 +671,10 @@ pub(crate) fn pop_up(
                         let none = egui::Button::new(t("<no values defined>"));
                         ui.add_enabled(false, none);
                     }
-                    list_rows(ui, list, s, None, more, label)
+                    let all = list.0.iter().map(|v| texts.get(v).unwrap_or(v));
+                    let longest = all.max_by_key(|t| t.chars().count());
+                    let rows = (&list.0[..], longest.map_or("", String::as_str));
+                    list_rows(ui, rows, s, None, more, label)
                 })
                 .inner
         });
