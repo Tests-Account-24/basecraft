@@ -3115,6 +3115,12 @@ impl App {
                                 self.workspace.scripts = e.scripts.clone();
                             }
                         }
+                        // FileMaker Pro 26.0.1 shows a table at once, and
+                        // asks for its columns.
+                        if matches!(op, design::LayoutOp::Table { .. }) {
+                            self.finish_layout(design::Then::Exit);
+                            self.choose_columns();
+                        }
                     }
                     Err(e) => self.error = Some(e),
                 }

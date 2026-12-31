@@ -1406,6 +1406,9 @@ agree). `fmp12::layouts::setup`.
   with `0x400_0000` alone the table has no headings. So BaseCraft writes
   the usual ones with that bit (`setup::USUAL`).
 
+  New Layout/Report's Table in FileMaker Pro 26.0.1 gives a layout
+  `0xF_14F3_4A07`, no objects, and a table with only added columns.
+
   ponytail: `0x4000` was only seen with the Table default view; with it
   FileMaker also wrote header fields 13 = 22.0 and 14 = 25.0, the heights
   of a table's row and of its headings: every layout with a stored table

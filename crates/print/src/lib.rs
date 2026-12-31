@@ -258,7 +258,8 @@ fn layout_to(l: &Layout) -> u32 {
 /// the clean-room `fmstore::paginate` (PRN-01) on the printable area, and
 /// maps the placed parts back onto the layout's parts and records: a
 /// leading sub-summary shows its group's first record, a trailing one its
-/// last, the grand summaries the found set's first.
+/// last, and the grand summaries do so for the found set (observed in Preview
+/// of FileMaker Pro 26.0.1).
 pub fn paginate(
     db: &Database,
     layout: &Layout,
@@ -330,6 +331,7 @@ pub fn paginate(
         })
         .collect();
     let first = |r: &Range<usize>| found.get(r.start).copied();
+    let last = |r: &Range<usize>| found.get(r.clone()).and_then(|f| f.last()).copied();
     let rec = |r: Option<&u64>| r.map(|r| *r as usize);
     // The layout part, record and summary group of a placed part; `recs`
     // the records of its page's bodies.
@@ -355,7 +357,7 @@ pub fn paginate(
                 first(&all),
                 all.clone(),
             ),
-            Placed::GrandSummary => (index(&PartKind::GrandSummary)?, first(&all), all.clone()),
+            Placed::GrandSummary => (index(&PartKind::GrandSummary)?, last(&all), all.clone()),
             // Headers and footers show the page's first and last record.
             Placed::Header => (index(&PartKind::Header)?, rec(recs.first()), all.clone()),
             Placed::TitleHeader => (
@@ -1080,7 +1082,8 @@ pub struct Out {
 enum Wrap {
     No,
     /// LAY-09 v1.7 §2.5 (P09), a text object: between words to the text
-    /// box's width; the lines past its bottom, but the first, are not drawn.
+    /// box's width; the lines that begin past its bottom are not drawn, and
+    /// the one across it is cut there (FileMaker Pro 26.0.1).
     Object,
     /// PRN-02 §2.8.5, a field's value: between words, 🔸 a word longer than
     /// the line between letters (as on screen, LAY-08 §2.6); the lines past
@@ -1321,8 +1324,7 @@ impl Out {
     /// bottom to the text box, a field's value and its placeholder alike.
     fn lines(&mut self, lk: &Look, r: Rect, lines: Vec<(Vec<Run>, Align, f64)>, wrap: Wrap) {
         let (x, y, w, h) = r;
-        let inset = lk.insets();
-        let [pt, pr, pb, pl] = [0, 1, 2, 3].map(|i| f64::from(lk.padding[i] + inset[i]));
+        let [pt, pr, pb, pl] = lk.room().map(f64::from);
         let (cx, cy, cw, ch) = (
             x + pl,
             y + pt,
@@ -1376,7 +1378,7 @@ impl Out {
         };
         let bottom = cy + ch;
         for (i, ((runs, align, _), lh)) in lines.into_iter().zip(heights).enumerate() {
-            if wrap == Wrap::Object && i > 0 && top + lh > bottom + 1e-6 {
+            if wrap == Wrap::Object && i > 0 && top >= bottom {
                 break;
             }
             if !runs.is_empty() {

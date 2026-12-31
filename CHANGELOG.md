@@ -149,6 +149,12 @@ All notable changes to BaseCraft are listed here. The format follows
   columns. Thank you to [@rhaksw](https://github.com/rhaksw) (#85).
 - A field that leaves or enters a layout's body leaves or enters its Table View too, in the file as well.
   Thank you to [@rhaksw](https://github.com/rhaksw) (#86).
+- New Layout/Report's Table makes a table and asks for its fields; it made an empty form. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#88).
+- A text of several lines on a layout shows its last line, on screen, in print and PDF. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#89).
+- A field in a trailing grand summary prints the last record's value. Thank you to
+  [@rhaksw](https://github.com/rhaksw) (#90).
 - Undo, inserting and typing in a global field no longer open or stamp the current record, in Table View too.
 - Omit Multiple that empties a sorted found set leaves it unsorted.
 - The Paste script step reads the system clipboard on Windows.

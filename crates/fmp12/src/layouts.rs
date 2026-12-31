@@ -860,6 +860,9 @@ pub mod setup {
     /// its headings. It writes them with its own first change; when only
     /// another one is stored, it takes these as off.
     pub const USUAL: u64 = 0xF_00F3_0801;
+    /// The options FileMaker Pro 26.0.1 gives New Layout/Report's *Table*:
+    /// Table view only, its columns in an order of their own.
+    pub const TABLE_ONLY: u64 = 0xF_14F3_4A07;
     /// [`super::Layout::flags`]: a folder of the layout list.
     pub const FOLDER: u64 = 0x1;
     /// The end of a folder (`--`, LAY-01 §2.1); a separator has no flag:

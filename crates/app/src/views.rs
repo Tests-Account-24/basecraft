@@ -91,19 +91,27 @@ const PLUS: f32 = 16.0;
 /// What a click in the header does, once the table is drawn.
 type Action = Box<dyn FnOnce(&mut App)>;
 
-/// FileMaker's default widths: 75 for numbers, 120 for the rest.
-fn default_width(num: bool) -> f32 {
-    if num { 75.0 } else { 120.0 }
+/// FileMaker's default widths: 75 for a number on the form, 120 for the
+/// rest, a number that only the table has too (FileMaker Pro 26.0.1).
+fn default_width(d: &Doc, layout: &Layout, field: (u32, u32)) -> f32 {
+    let x = d.db.table_of(field.0).and_then(|t| t.field(field.1));
+    let num = x.is_some_and(|x| x.data_type == DataType::Number);
+    if num && front(d, layout, field).is_some() {
+        75.0
+    } else {
+        120.0
+    }
 }
 
 impl State {
     /// The width of field `f`'s column on `layout`: as dragged, else the
     /// file's.
-    fn width(&self, layout: &Layout, f: u32, num: bool) -> f32 {
+    fn width(&self, d: &Doc, layout: &Layout, f: u32) -> f32 {
         let dragged = self.widths.get(&(layout.id, f)).copied();
         dragged.unwrap_or_else(|| {
-            let to = (layout.table_occurrence & 0xFFF) as u32;
-            column(layout, (to, f)).map_or(default_width(num), |c| c.width as f32)
+            let at = ((layout.table_occurrence & 0xFFF) as u32, f);
+            let default = || default_width(d, layout, at);
+            column(layout, at).map_or_else(default, |c| c.width as f32)
         })
     }
 }
@@ -211,11 +219,9 @@ fn reorder<T: Clone, K: PartialEq>(all: &mut [T], order: &[K], name: impl Fn(&T)
 
 /// A new column of `field` in `layout`'s table.
 fn made_column(d: &Doc, layout: &Layout, field: (u32, u32)) -> Column {
-    let x = d.db.table_of(field.0).and_then(|t| t.field(field.1));
-    let num = x.is_some_and(|x| x.data_type == DataType::Number);
     Column {
         field,
-        width: default_width(num).into(),
+        width: default_width(d, layout, field).into(),
         hidden: false,
         added: front(d, layout, field).is_none(),
     }
@@ -401,8 +407,8 @@ fn related_columns(d: &Doc, t: u32, layout: &Layout) -> (Vec<(u32, u32, String)>
         let kept = column(layout, (to, f));
         if kept.is_none_or(|c| !c.hidden) {
             related.push((to, f, format!("::{}", field.name)));
-            let default = default_width(field.data_type == DataType::Number);
-            widths.push(kept.map_or(default, |c| c.width as f32));
+            let default = || default_width(d, layout, (to, f));
+            widths.push(kept.map_or_else(default, |c| c.width as f32));
         }
     }
     (related, widths)
@@ -750,10 +756,9 @@ impl App {
         };
         let own = self.table_columns(t, layout).into_iter().map(|f| {
             let field = d.db.table(t).and_then(|x| x.field(f));
-            let num = field.is_some_and(|x| x.data_type == DataType::Number);
             let title = field.map(|x| x.name.clone()).unwrap_or_default();
             let to = (layout.table_occurrence & 0xFFF) as u32;
-            ((to, f, title), self.views.width(layout, f, num))
+            ((to, f, title), self.views.width(d, layout, f))
         });
         let (related, widths) = related_columns(d, t, layout);
         let theme = theme::of_layout(&d.db.themes, layout);
@@ -1045,9 +1050,8 @@ impl App {
         let hides = |to: u32, f: u32| concealed(d, layout, (to, f));
         let hidden: Vec<bool> = cols.iter().map(|f| hides(layout_to, *f)).collect();
         let rel_hidden: Vec<bool> = related.iter().map(|r| hides(r.0, r.1)).collect();
-        let num = |f: &u32| names.get(f).is_some_and(|n| n.2);
         let widths: Vec<f32> = (cols.iter())
-            .map(|f| self.views.width(layout, *f, num(f)))
+            .map(|f| self.views.width(d, layout, *f))
             .collect();
         let total_w = widths.iter().sum::<f32>() + rel_widths.iter().sum::<f32>();
         let (head, high) = heights(layout);

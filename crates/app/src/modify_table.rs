@@ -74,6 +74,14 @@ impl App {
         }
     }
 
+    /// The same for a new table, *Add Fields* open over it.
+    pub(crate) fn choose_columns(&mut self) {
+        self.modify_table();
+        if let Some(m) = &mut self.views.modify {
+            m.add = Some(None);
+        }
+    }
+
     /// *Modify Table View* and, over it, *Add Fields*.
     pub(crate) fn modify_table_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut m) = self.views.modify.take() else {
