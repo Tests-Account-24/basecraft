@@ -647,7 +647,8 @@ fn running_totals_in_bodies_and_sub_summaries() {
 }
 
 /// Two records on a layout whose body is 600 pt with option 64 and holds a
-/// 30-line text filling 73–527 (lines of 15 pt from 75, padding 2):
+/// 30-line text filling 72–527 (lines of 15 pt from 75, padding 3 above and
+/// 2 below):
 /// record 2 has 60 pt left on page 1 (720 − 40 − 600 − 20), so its cut
 /// falls after L3.
 fn cut_db() -> Database {
@@ -663,7 +664,7 @@ fn cut_db() -> Database {
         o.bounds.bottom += 580.0;
     }
     let text: Vec<String> = (1..=30).map(|k| format!("L{k}")).collect();
-    let mut t = obj(9, 73.0, 300.0, None, Some(&text.join("\r")));
+    let mut t = obj(9, 72.0, 300.0, None, Some(&text.join("\r")));
     t.bounds.bottom = 527.0;
     l.objects.push(t);
     db
@@ -696,8 +697,8 @@ fn cut_text_splits_between_lines() {
 fn line_across_the_cut_moves_whole() {
     let mut db = cut_db();
     let g: Vec<String> = (1..=12).map(|k| format!("G{k}")).collect();
-    let mut t = obj(10, 80.5, 450.0, None, Some(&g.join("\r")));
-    // 12 lines of 15 pt and 2 pt of padding: lines from 82.5.
+    let mut t = obj(10, 79.5, 450.0, None, Some(&g.join("\r")));
+    // 12 lines of 15 pt and the padding (3 pt above, 2 below): from 82.5.
     t.bounds.bottom = 264.5;
     db.layouts[0].objects.push(t);
     let paper = Paper::letter();
@@ -1978,10 +1979,22 @@ fn p09_bit_02_wraps_inside_the_object() {
     }
 }
 
-/// A text object of the lines `text`, `high` points high, with a border of
-/// `border` points and a padding of `pad` (`None`: none given), printed: each
-/// line's text, left edge, top and lower edge in the object.
+/// [`lines_printed`] of a text object.
 fn text_lines_printed(
+    text: &str,
+    high: f64,
+    border: f64,
+    pad: Option<f64>,
+) -> Vec<(String, f64, f64, f64)> {
+    lines_printed(70, text, high, border, pad)
+}
+
+/// A text object (style type 70) or an edit box (61) of the lines `text`,
+/// `high` points high, with a border of `border` points and a padding of
+/// `pad` (`None`: none given), printed: each line's text, left edge, top and
+/// lower edge in the object.
+fn lines_printed(
+    style_type: u32,
     text: &str,
     high: f64,
     border: f64,
@@ -1997,12 +2010,15 @@ fn text_lines_printed(
             unit: Unit::Pt,
         })
     };
-    let mut db = db(&[]);
+    let mut db = db(&[(text, "", "")]);
     db.themes = vec![Default::default()];
-    let mut o = obj(30, 0.0, 10.0, None, Some(text));
+    let mut o = match style_type {
+        70 => obj(30, 0.0, 10.0, None, Some(text)),
+        _ => obj(30, 0.0, 10.0, Some(NAME), None),
+    };
     o.bounds.bottom = high;
-    o.text_flags = Some(fmstore::layouts::TEXT_WRAP);
-    o.style_raw = with_object_type(&[], 70);
+    o.text_flags = o.text.is_some().then_some(fmstore::layouts::TEXT_WRAP);
+    o.style_raw = with_object_type(&[], style_type);
     let mut set = |element, p, v: Value| {
         o.style_raw = with_local_prop(&o.style_raw, element, NORMAL, p, Some(&v));
     };
@@ -2032,6 +2048,33 @@ fn text_lines_printed(
             (t, b.left - x, b.top - y, b.bottom - y)
         })
         .collect()
+}
+
+/// A field's text stands on paper where it does on the screen: inside the
+/// padding the Inspector shows, 3 points above, 2 below and 6 at each side
+/// where none is given, and inside the border or, without one, 1 point. The
+/// line across the text box's lower edge is cut there. Measured in Browse
+/// mode and in Preview of FileMaker Pro 26.0.1.
+#[test]
+fn a_fields_text_stands_as_on_the_screen() {
+    for (border, pad, left, below) in [
+        (0.0, None, 7.0, 3.0),
+        (1.0, None, 7.0, 3.0),
+        (3.0, None, 9.0, 5.0),
+        (0.0, Some(0.0), 1.0, 1.0),
+        (2.0, Some(4.0), 6.0, 6.0),
+    ] {
+        let shown = lines_printed(61, "one\rtwo", 30.0, border, pad);
+        let case = format!("border {border}, padding {pad:?}: {shown:?}");
+        assert_eq!(shown.len(), 2, "{case}");
+        assert!(
+            shown.iter().all(|l| (l.1, l.3) == (left, 30.0 - below)),
+            "{case}"
+        );
+        // (Its letters begin a little below the top of the first line.)
+        let above = pad.unwrap_or(3.0) + border.max(1.0);
+        assert!((above..above + 3.0).contains(&shown[0].2), "{case}");
+    }
 }
 
 /// A text object as high as FileMaker makes it for its lines (2 points and,
@@ -3373,12 +3416,12 @@ fn what_slides_up_is_as_tall_as_its_content() {
     };
     let height = |lines: &str, o: LayoutObject| height_slid(&mut filled(lines), vec![o]);
 
-    // A field: its lines, its padding (2 above and below), and a point.
+    // A field: its lines, its padding (3 above, 2 below), and a point.
     let box_ = || tall(Some(NAME), None);
     for (lines, high) in [
         ("", 0.0),
-        ("1", 21.0),
-        ("1\r2\r3", 51.0),
+        ("1", 22.0),
+        ("1\r2\r3", 52.0),
         ("1\r2\r3\r4\r5", 60.0),
     ] {
         assert_eq!(height(lines, box_()), high, "{lines:?}");
@@ -3533,23 +3576,23 @@ fn parts_with_objects_slid_up() {
         let bands = pages[0].bands.iter().map(|b| (b.y, b.height, b.column));
         bands.collect::<Vec<_>>()
     };
-    // 51 points for three lines, and 10 above and below.
+    // 52 points for three lines, and 10 above and below.
     let header = (0.0, 90.0, 0);
     let rows = [
-        (90.0, 71.0, 0),
-        (161.0, 41.0, 0),
-        (202.0, 20.0, 0),
-        (222.0, 56.0, 0),
+        (90.0, 72.0, 0),
+        (162.0, 42.0, 0),
+        (204.0, 20.0, 0),
+        (224.0, 57.0, 0),
     ];
     assert_eq!(bands(&db)[..], [&[header][..], &rows].concat());
     let l = &mut db.layouts[0];
     l.columns = 2;
     l.options |= fmstore::labels::F1_COLUMNS;
     let rows = [
-        (90.0, 71.0, 0),
-        (90.0, 41.0, 1),
-        (161.0, 20.0, 0),
-        (161.0, 56.0, 1),
+        (90.0, 72.0, 0),
+        (90.0, 42.0, 1),
+        (162.0, 20.0, 0),
+        (162.0, 57.0, 1),
     ];
     assert_eq!(bands(&db)[..], [&[header][..], &rows].concat());
 }
@@ -3873,7 +3916,7 @@ fn avery_5160_labels() {
     };
     let centre = Some(fmp12::theme::Value::Enum(1));
     o.style_raw = fmp12::theme::with_local_prop(
-        &o.style_raw,
+        &fmp12::theme::with_object_type(&[], 70),
         fmp12::theme::SELF,
         fmp12::theme::NORMAL,
         fmp12::theme::prop::VERTICAL_ALIGN,

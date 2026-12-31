@@ -218,7 +218,7 @@ fn color(c: fmp12::theme::Rgba) -> Color {
 pub fn resolve(theme: Option<&Theme>, style: &ObjectStyle) -> Look {
     let Some(th) = theme else {
         return Look {
-            padding: default_padding(style.object_type, PADDING),
+            padding: default_padding(style.object_type),
             least: least_inset(style.object_type),
             ..Look::default()
         };
@@ -247,7 +247,7 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
             .resolve(style, fmp12::theme::ICON, NORMAL)
             .color(prop::ICON_COLOR)
             .map(color),
-        padding: default_padding(style.object_type, PADDING),
+        padding: default_padding(style.object_type),
         least: least_inset(style.object_type),
         ..Look::default()
     };
@@ -327,25 +327,27 @@ pub fn default_valign(object_type: u32) -> u8 {
     }
 }
 
-/// 🔸 The padding of the objects whose style and theme give none, but
-/// texts ([`default_padding`]).
-const PADDING: [f32; 4] = [2.0; 4];
+/// The padding (top, right, bottom, left) of an object whose style and theme
+/// give none, on screen and on paper: what the Inspector shows for a field
+/// (LAY-08 §2.6). 🔸 Buttons and the like were not measured on paper.
+pub const PADDING: [f32; 4] = [3.0, 6.0, 2.0, 6.0];
 
-/// The padding (top, right, bottom, left) of an object whose style and
-/// theme give none: FileMaker Pro 26.0.1's Inspector shows 0 for a text
-/// object. The other kinds have `other`.
-pub fn default_padding(object_type: u32, other: [f32; 4]) -> [f32; 4] {
+/// The padding of an object whose style and theme give none: [`PADDING`],
+/// but 0 for a text object, as FileMaker's Inspector shows.
+pub fn default_padding(object_type: u32) -> [f32; 4] {
     match object_type {
         70 => [0.0; 4],
-        _ => other,
+        _ => PADDING,
     }
 }
 
 /// What stays free inside an object's edge when no border is wider: 1 point
-/// in a text object (FileMaker Pro 26.0.1, on screen and on paper).
+/// in a text object and in an edit box (FileMaker Pro 26.0.1, on screen and
+/// on paper). 🔸 A drop-down list and a drop-down calendar, which show
+/// their value as an edit box does, were not measured.
 pub fn least_inset(object_type: u32) -> f32 {
     match object_type {
-        70 => 1.0,
+        61 | 62 | 66 | 68 | 70 => 1.0,
         _ => 0.0,
     }
 }

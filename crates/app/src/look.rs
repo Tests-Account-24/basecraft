@@ -5,9 +5,6 @@ use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Stroke, StrokeKind, 
 use fmp12::layouts::CharStyle;
 use fmp12::theme::{INNER_BORDER, NORMAL, ObjectStyle, PropsExt, SELF, TEXT, Theme, Value, prop};
 
-/// LAY-08 §2.6: the default padding, top, right, bottom, left.
-pub const PADDING: [f32; 4] = [3.0, 6.0, 2.0, 6.0];
-
 /// The height of a single line, per point of size.
 const LEADING: f64 = 1.2;
 
@@ -78,7 +75,7 @@ impl Default for Look {
             align: 0,
             valign: 1,
             // LAY-08 §2.6: the inspector's default.
-            padding: PADDING,
+            padding: print::look::PADDING,
             least: 0.0,
             bold: false,
             italic: false,
@@ -150,7 +147,7 @@ pub fn portal_row(
 /// `.inner_border` nor `.text` of its own.
 fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: u32) -> Look {
     let own = Look {
-        padding: print::look::default_padding(style.object_type, PADDING),
+        padding: print::look::default_padding(style.object_type),
         least: print::look::least_inset(style.object_type),
         ..Look::default()
     };

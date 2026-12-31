@@ -232,9 +232,9 @@ fn field_height(
         if words.text.is_empty() {
             return Some(0.0);
         }
-        let inset = words.look.insets().map(f64::from);
         if !turn(o).is_multiple_of(1800) {
-            let point = |side: usize| inset[side].max(1.0) - inset[side];
+            let (inset, least) = (words.look.insets(), words.look.least);
+            let point = |side: usize| f64::from(inset[side].max(1.0) - inset[side].max(least));
             return Some(words_width(out, words) + point(1) + point(3));
         }
         let lines = out.lines_height(|out| paint_words(out, r, words, Wrap::Field));
