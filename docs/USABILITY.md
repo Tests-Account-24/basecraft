@@ -130,7 +130,7 @@ Bugs the journey found, fixed with it:
 | Insert date, time, user name | ✅ | Insert menu | Browse, Find and Layout mode (Layout: at the insertion point or in a new text object) |
 | Copy a whole record | ✅ | Edit › Copy with no field active; record context menu › Copy Record | the field objects' values, tab-separated, top to bottom (SCR-12 §2.8); Copy Request copies the request's criteria (🔸 content) |
 | Find Again, Replace & Find Again, Find Selected | ✅ | Edit › Find/Replace; Ctrl+G, Ctrl+Alt+G, Ctrl+Alt+H | from the selection, tab order then next records, wrapping; calculations searched, replacing in them refused with FileMaker's alert; a match in a calculation is not selected (APP-12) |
-| Spelling | 🟡 | Edit › Spelling | Check Selection / Record / All and Correct Word… (Ctrl+Shift+Y, the word at the insertion point) work in Browse mode; Check Layout… checks the layout's text objects (Replace does not change them, labels are not re-measured); no dictionary is shipped: a Mac's own spelling checker is used, elsewhere pick a word list in Select Dictionaries |
+| Spelling | 🟡 | Edit › Spelling | Check Selection / Record / All and Correct Word… (Ctrl+Shift+Y, the word at the insertion point) work in Browse mode; Check Layout… checks the layout's text objects (Replace does not change them, labels are not re-measured); no dictionary is shipped: a Mac's own spelling checker is used, elsewhere nothing is underlined until a word list is picked in Select Dictionaries (text or Hunspell `.dic`, base forms only); another user dictionary (`.upr`) can be chosen or created there; no beep |
 
 ### Find and sort
 
