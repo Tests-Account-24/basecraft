@@ -3,14 +3,14 @@
 //! `print::chart` (shared with the PDF output); this paints them with egui.
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
-use fmp12::layouts::{Layout, LayoutObject};
+use fmp12::layouts::{Layout, LayoutObject, Part};
 use fmstore::charts::Chart;
 use print::chart::Shape;
 
 use crate::Doc;
 
-/// Draws `o` if it is a chart: its values from `found` (the found set) or
-/// from `record`. Returns `false` for other objects.
+/// Draws `o`, of `part`, if it is a chart: its values from `found` (the
+/// found set) or from `record`. Returns `false` for other objects.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     _ctx: &egui::Context,
@@ -19,8 +19,9 @@ pub fn draw(
     layout: &Layout,
     o: &LayoutObject,
     r: Rect,
-    found: &[usize],
+    found: engine::FoundSet,
     record: Option<usize>,
+    part: Option<&Part>,
 ) -> bool {
     if o.kind != 13 {
         return false;
@@ -30,7 +31,8 @@ pub fn draw(
         return false;
     };
     let to = (layout.table_occurrence & 0xFFF) as u32;
-    let d = print::chart::data(&doc.db, c, to, found, record);
+    let place = print::chart::Place::of(&doc.db, part, found, record, None);
+    let d = print::chart::data(&doc.db, c, to, found, record, &place);
     paint_in(painter, c, &d, r);
     true
 }

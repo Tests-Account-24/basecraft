@@ -7,13 +7,14 @@
 //! a field placed twice listed twice), `create`, `update`, `delete`,
 //! `duplicate` (`fieldData`; `options.entrymode` "script" skips
 //! validation). `layouts` is required for every action (1708). `modId` is
-//! the record's modification count; an update adds one. Dates in
-//! `fieldData` are `MM/DD/YYYY`, numbers JSON numbers. FileMaker's own
-//! error messages are in French (101, 102, 105), the Data API's in English.
+//! the record's modification count; an update adds one, and one given in the
+//! request must be the current one (306). Dates in `fieldData` are
+//! `MM/DD/YYYY` unless `dateformats` says otherwise (SCR-D9 R35), numbers
+//! JSON numbers. FileMaker's own error messages are in the interface's
+//! language, the Data API's in English.
 //!
-//! Not done (SCR-25 🔸): `portalData` written to a portal of the layout
-//! (only a key naming no portal is checked: 102), a `modId` that does not
-//! match, `version` differences, `prohibitmode`.
+//! Not done (🔸): `portalData` written to a portal of the layout (only a
+//! key naming no portal is checked: 102), repetitions, `deleteRelated`.
 
 use serde_json::{Map, Value as Json};
 
@@ -22,6 +23,7 @@ use super::*;
 const TABLE_MISSING: u32 = 106;
 const BAD_VALUE: u32 = 1708;
 const BAD_JSON: u32 = 1710;
+const MOD_ID_DIFFERS: u32 = 306;
 
 /// The message FileMaker's Data API gives with a code (SCR-25 §2.1: the
 /// application's language for FileMaker's codes, English for the Data
@@ -31,12 +33,16 @@ pub fn message(code: u32) -> &'static str {
         101 if !crate::french() => "Record is missing",
         102 if !crate::french() => "Field is missing",
         105 if !crate::french() => "Layout is missing",
+        201 if !crate::french() => "Field cannot be modified",
+        306 if !crate::french() => "Record modification ID does not match",
         0 => "OK",
         3 => "Command is unavailable",
         101 => "Enregistrement manquant",
         102 => "Rubrique manquante",
         105 => "Modèle manquant",
         106 => "Table is missing",
+        201 => "La rubrique ne peut pas être modifiée",
+        306 => "L'ID de modification de l'enregistrement ne correspond pas",
         401 => "No records match the request",
         500..=511 => "Field value does not meet validation entry options",
         1708 => "Parameter value is invalid",
@@ -181,12 +187,14 @@ fn shape(db: &Database, l: &fmp12::layouts::Layout) -> Shape {
 
 /// What field `field` of occurrence `to` shows on `record` of occurrence
 /// `from` ([`Database::row_value`]) as the Data API gives it: numbers as
-/// JSON numbers, containers as their file name, the rest as text.
+/// JSON numbers, dates as `dates` says, containers as their file name, the
+/// rest as text.
 fn json_value(
     db: &Database,
     (from, record): (u32, usize),
     (to, field): (u32, u32),
     found: engine::FoundSet,
+    dates: Dates,
 ) -> Json {
     let v = db
         .row_value(from, record, to, field, found)
@@ -195,12 +203,27 @@ fn json_value(
         .table_of(to)
         .and_then(|t| t.field(field))
         .map(|f| f.data_type);
-    match (dt, &v) {
+    let day = |n: i64| {
+        let (y, m, d) = calc::value::civil(n);
+        match dates {
+            Dates::Us => format!("{m:02}/{d:02}/{y:04}"),
+            Dates::File => engine::stored_text(&Value::Date(n), &db.locale),
+            Dates::Iso => format!("{y:04}-{m:02}-{d:02}"),
+        }
+    };
+    // `hh:mm:ss`, which a request takes back whatever the file's format.
+    let time = |t| match calc::value::format_time(t) {
+        t if t.as_bytes().get(1) == Some(&b':') => format!("0{t}"),
+        t => t,
+    };
+    match (dt, v.plain_ref()) {
         (_, Value::Container(c)) => Json::String(c.name.clone()),
         // SCR-25 §2.1: `MM/DD/YYYY`, whatever the file's format.
-        (Some(fmp12::schema::DataType::Date), Value::Date(d)) => {
-            let (y, m, d) = calc::value::civil(*d);
-            Json::String(format!("{m:02}/{d:02}/{y:04}"))
+        (Some(fmp12::schema::DataType::Date), Value::Date(d)) => Json::String(day(*d)),
+        (Some(fmp12::schema::DataType::Time), Value::Time(t)) => Json::String(time(t)),
+        (Some(fmp12::schema::DataType::Timestamp), Value::Timestamp(t)) => {
+            use calc::value::{ts_date, ts_time};
+            Json::String(format!("{} {}", day(ts_date(t)), time(&ts_time(t))))
         }
         (Some(fmp12::schema::DataType::Number), _) => {
             // JSON wants the 0 FileMaker leaves out of `.5` and `-.5`.
@@ -231,9 +254,14 @@ fn mod_id(db: &Database, table: u32, r: usize) -> String {
         .map_or(String::new(), |x| x.modifications.to_string())
 }
 
-/// A number in the request: JSON number or numeric text.
+/// A number in the request: JSON number or numeric text. SCR-D9 R22: the
+/// case of `offset.<portal>` does not count (another key's is checked).
 fn number(j: &Json, key: &str, default: usize) -> Result<usize, u32> {
-    match j.get(key) {
+    let key = key.to_lowercase();
+    let j = j
+        .as_object()
+        .and_then(|m| m.iter().find(|(k, _)| k.to_lowercase() == key));
+    match j.map(|(_, v)| v) {
         None | Some(Json::Null) => Ok(default),
         Some(Json::Number(n)) => n.as_u64().map(|n| n as usize).ok_or(BAD_VALUE),
         Some(Json::String(s)) => s.trim().parse().map_err(|_| BAD_VALUE),
@@ -250,10 +278,77 @@ fn text(j: &Json) -> String {
     }
 }
 
-/// A request's date, time or number (SCR-25 §2.1: US formats) in the file's
-/// own, as records store it, or as criteria are typed (`find`); another
-/// text as sent, for the validation or the find to judge. 🔸 A number with
-/// a comma too: 1,5 is no 15.
+/// `dateformats` (SCR-D9 R35): how the request writes dates, and wants them.
+#[derive(Clone, Copy, PartialEq)]
+enum Dates {
+    /// 0, the default: `MM/DD/YYYY`.
+    Us,
+    /// 1: the file's.
+    File,
+    /// 2: `YYYY-MM-DD`.
+    Iso,
+}
+
+fn dates(req: &Json) -> Result<Dates, u32> {
+    let t = req.get("dateformats").map(text).unwrap_or_default();
+    let t = t.trim();
+    // R27: by its leading digits.
+    let digits = t.split(|c: char| !c.is_ascii_digit()).next().unwrap_or("");
+    match digits.parse::<u32>() {
+        Ok(0) => Ok(Dates::Us),
+        Ok(1) => Ok(Dates::File),
+        Ok(2) => Ok(Dates::Iso),
+        Err(_) if t.is_empty() => Ok(Dates::Us),
+        _ => Err(BAD_VALUE),
+    }
+}
+
+/// `YYYY-MM-DD[ time]`, any separator, as `M/D/Y[ time]`.
+fn iso_to_us(s: &str) -> Option<String> {
+    let (date, time) = s.trim().split_once(' ').unwrap_or((s.trim(), ""));
+    let sep = date.chars().find(|c| !c.is_ascii_digit())?;
+    match date.split(sep).collect::<Vec<_>>()[..] {
+        [y, m, d] => Some(format!("{m}/{d}/{y} {time}").trim_end().to_string()),
+        _ => None,
+    }
+}
+
+/// `fieldData`'s value `j` for `field` as records store it (SCR-D9 R33,
+/// R35): text or a number (1708 otherwise), a date, time or timestamp one
+/// that reads as such (500, 501).
+fn field_text(
+    db: &Database,
+    to: u32,
+    field: &engine::Field,
+    j: &Json,
+    dates: Dates,
+) -> Result<String, u32> {
+    use fmp12::schema::DataType as D;
+    let s = text(j);
+    let dt = field.data_type;
+    if s.is_empty() || !matches!(dt, D::Date | D::Time | D::Timestamp) {
+        return Ok(us_text(db, to, field.id, s, false));
+    }
+    let v = match dates {
+        Dates::File if dt != D::Time => engine::typed_in(&s, dt, &db.locale),
+        Dates::Iso if dt != D::Time => {
+            iso_to_us(&s).map_or(Value::text(&s), |s| engine::typed(&s, dt))
+        }
+        _ => engine::typed(&s, dt),
+    };
+    match v.plain_ref() {
+        Value::Date(_) | Value::Time(_) | Value::Timestamp(_) => {
+            Ok(engine::stored_text(&v, &db.locale))
+        }
+        _ if dt == D::Time => Err(501),
+        _ => Err(500),
+    }
+}
+
+/// A request's number (SCR-25 §2.1: US formats) in the file's own, as
+/// records store it, or its date, time or number as criteria are typed
+/// (`find`); another text as sent, for the validation or the find to judge.
+/// 🔸 A number with a comma too: 1,5 is no 15.
 fn us_text(db: &Database, to: u32, field: u32, s: String, find: bool) -> String {
     use fmp12::schema::DataType as D;
     let Some(f) = db.table_of(to).and_then(|t| t.field(field)) else {
@@ -273,8 +368,7 @@ fn us_text(db: &Database, to: u32, field: u32, s: String, find: bool) -> String 
         dt @ (D::Date | D::Time | D::Timestamp) => match engine::typed(&s, dt) {
             Value::Text(_) => s,
             v if s.is_empty() || v.is_empty() => s,
-            v if find => db.typed_text(&v),
-            v => engine::stored_text(&v, &db.locale),
+            v => db.typed_text(&v),
         },
         _ => s,
     }
@@ -299,6 +393,43 @@ fn field_ref(db: &Database, home: u32, name: &str) -> Result<(u32, u32), u32> {
         .and_then(|t| t.field_by_name(fname))
         .ok_or(error::FIELD_MISSING)?;
     Ok((to, f.id))
+}
+
+/// Every key of the request is one FileMaker knows (SCR-D9 R22): one that
+/// begins with `script` gives 3, another 1708.
+fn check_keys(req: &Map<String, Json>) -> Result<(), Fail> {
+    const KNOWN: [&str; 19] = [
+        "action",
+        "version",
+        "databases",
+        "layouts",
+        "tables",
+        "layout.response",
+        "query",
+        "recordId",
+        "sort",
+        "offset",
+        "limit",
+        "portal",
+        "fieldData",
+        "portalData",
+        "modId",
+        "options",
+        "dateformats",
+        "Authorization",
+        "Content-Type",
+    ];
+    for k in req.keys() {
+        let low = k.to_lowercase();
+        if k.starts_with("script") {
+            return Err(Fail(3, Some(format!("Unsupported key ({k})"))));
+        }
+        let of_portal = low.starts_with("offset.") || low.starts_with("limit.");
+        if !of_portal && !KNOWN.contains(&k.as_str()) {
+            return Err(bad_value(format!("Unknown key ({k})")));
+        }
+    }
+    Ok(())
 }
 
 /// A request's value: a JSON object, or text holding one (`query` and
@@ -331,9 +462,10 @@ fn run(
     request: &str,
 ) -> Result<String, Fail> {
     let req: Json = serde_json::from_str(request).map_err(|e| json_error(request, &e))?;
-    if !req.is_object() {
+    let Some(keys) = req.as_object() else {
         return Err(Fail(BAD_JSON, Some("Invalid value at offset 0".into())));
-    }
+    };
+    check_keys(keys)?;
     let action = match req.get("action") {
         None => "read".to_string(),
         Some(Json::String(a)) => a.clone(),
@@ -364,7 +496,7 @@ fn run(
         return Err(engine::RECORD_DENIED.into());
     }
     let by_id = |db: &Database| -> Result<usize, u32> {
-        let id = text(req.get("recordId").ok_or(error::RECORD_MISSING)?);
+        let id = text(req.get("recordId").ok_or(BAD_VALUE)?); // SCR-D9 R22
         let id: u32 = id.trim().parse().map_err(|_| BAD_VALUE)?;
         db.table(table)
             .and_then(|t| t.records.iter().position(|r| r.id == id))
@@ -374,35 +506,66 @@ fn run(
         "read" => Ok(read(db, file, &req, l, home, table)?),
         "metaData" => Ok(metadata(db, l, home)),
         "create" | "update" => {
+            // SCR-D9 R29: the record, the form of `fieldData`, `modId`, then
+            // the fields; nothing is made or changed before all are right.
+            let updated = match *action {
+                "update" => Some(by_id(db)?),
+                _ => None,
+            };
             let fields = match req.get("fieldData") {
                 Some(Json::Object(m)) => m.clone(),
                 None => Map::new(),
                 _ => return Err(BAD_VALUE.into()),
             };
-            // §2.1: `modId` from 1; 🔸 one that does not match.
-            if *action == "update"
-                && let Some(m) = req.get("modId")
-                && !text(m).trim().parse::<u64>().is_ok_and(|n| n >= 1)
-            {
-                return Err(bad_value(
-                    "Value must be an integer with a value of 1 through 72624976668147839",
-                ));
+            if fields.values().any(|v| !v.is_string() && !v.is_number()) {
+                return Err(BAD_VALUE.into());
             }
+            if let (Some(r), Some(m)) = (updated, req.get("modId")) {
+                // §2.1: `modId` from 1.
+                match text(m).trim().parse::<u64>() {
+                    Ok(n) if n >= 1 => {
+                        let rec = db.table(table).and_then(|t| t.records.get(r));
+                        if rec.is_none_or(|x| u64::from(x.modifications) != n) {
+                            return Err(MOD_ID_DIFFERS.into());
+                        }
+                    }
+                    _ => {
+                        return Err(bad_value(
+                            "Value must be an integer with a value of 1 through 72624976668147839",
+                        ));
+                    }
+                }
+            }
+            let option = |key: &str| {
+                let o = req.get("options").and_then(|o| o.get(key));
+                (o.and_then(Json::as_str)).is_some_and(|m| m.eq_ignore_ascii_case("script"))
+            };
+            let dates = dates(&req)?;
             let mut values = Vec::new();
             for (k, v) in &fields {
                 let (to, f) = field_ref(db, home, k)?;
                 if to != home {
                     return Err(error::FIELD_MISSING.into()); // ponytail: related fields not written
                 }
-                values.push((engine::rep_key(f, 1), us_text(db, home, f, text(v), false)));
+                let field =
+                    (db.table_of(home).and_then(|t| t.field(f))).ok_or(error::FIELD_MISSING)?;
+                // SCR-D9 R33, R34; 🔸 a summary field as a calculation.
+                if field.kind != fmp12::schema::FieldKind::Normal
+                    || db.entry_prohibited(table, f) && !option("prohibitmode")
+                {
+                    return Err(engine::FIELD_DENIED.into());
+                }
+                values.push((
+                    engine::rep_key(f, 1),
+                    field_text(db, home, field, v, dates)?,
+                ));
             }
-            let (r, created) = if *action == "create" {
-                match db.new_record(table) {
+            let (r, created) = match updated {
+                Some(r) => (r, false),
+                None => match db.new_record(table) {
                     Some(r) => (r, true),
                     None => return Err(refused(db, TABLE_MISSING).into()),
-                }
-            } else {
-                (by_id(db)?, false)
+                },
             };
             // §2.1: a `portalData` key naming no portal of the layout fails
             // the whole create; the record id it took is not reused.
@@ -424,11 +587,7 @@ fn run(
                 }
                 return Err(code.into());
             }
-            let script = req
-                .pointer("/options/entrymode")
-                .and_then(Json::as_str)
-                .is_some_and(|m| m.eq_ignore_ascii_case("script"));
-            if !script {
+            if !option("entrymode") {
                 let bad = db
                     .validate_commit(table, r, created, true)
                     .first()
@@ -558,6 +717,7 @@ fn read(
     home: u32,
     table: u32,
 ) -> Result<String, u32> {
+    let dates = dates(req)?;
     let total = db.table(table).map_or(0, |t| t.records.len());
     let mut found: Vec<usize> = if req.get("recordId").is_some() {
         if req.get("query").is_some() {
@@ -652,7 +812,7 @@ fn read(
     for &r in found.iter().skip(offset - 1).take(limit) {
         let mut fd = Vec::new();
         for (name, to, f) in &sh.fields {
-            let v = json_value(db, (home, r), (*to, *f), set);
+            let v = json_value(db, (home, r), (*to, *f), set, dates);
             fd.push((name.clone(), v.to_string()));
         }
         let mut pd = Vec::new();
@@ -679,7 +839,7 @@ fn read(
                     let mut row = vec![("recordId".to_string(), q(&record_id(db, pt, x)))];
                     drawn.set((home, Some(r)), (*to, Some(x)));
                     for (n, of, f) in fields {
-                        let v = json_value(db, (*to, x), (*of, *f), set);
+                        let v = json_value(db, (*to, x), (*of, *f), set, dates);
                         row.push((n.clone(), v.to_string()));
                     }
                     drawn.clear();

@@ -525,16 +525,18 @@ fn data_type(word: &str) -> Option<DataType> {
     }
 }
 
-fn op(name: &str) -> Op {
-    match name {
+/// `None`: an operator not in IO-07's list.
+fn op(name: &str) -> Option<Op> {
+    Some(match name {
+        "Equal" => Op::Eq,
         "NotEqual" => Op::Ne,
         "Less" => Op::Lt,
         "LessOrEqual" => Op::Le,
         "Greater" => Op::Gt,
         "GreaterOrEqual" => Op::Ge,
         "CartesianProduct" => Op::All,
-        _ => Op::Eq,
-    }
+        _ => return None,
+    })
 }
 
 /// Template ids → target ids.
@@ -597,15 +599,21 @@ impl Installer<'_> {
             .map(|e| e.name)
             .collect();
         // Plan every occurrence name before anything is created.
-        let planned: Vec<(u32, u32, String, String)> = occs
-            .iter()
-            .map(|o| {
-                let table = id_of(find(o, "BaseTableReference"));
-                let name = self.name(o, "name");
-                let new = unique(&name, &mut occ_taken);
-                (id_of(Some(o)), table, name, new)
-            })
-            .collect();
+        let mut planned: Vec<(u32, u32, String, String)> = vec![];
+        for o in occs {
+            let table = id_of(find(o, "BaseTableReference"));
+            let name = self.name(o, "name");
+            // IO-07: its table number is the other file's, not the
+            // number of a table of the package.
+            if o.attr("type") == Some("External") {
+                self.man
+                    .skipped
+                    .push(format!("occurrence {name}: table of another file"));
+                continue;
+            }
+            let new = unique(&name, &mut occ_taken);
+            planned.push((id_of(Some(o)), table, name, new));
+        }
         for t in kids(cat, "BaseTable") {
             let tid = id_of(Some(t));
             let readable = self.name(t, "name");
@@ -684,6 +692,17 @@ impl Installer<'_> {
         Ok(())
     }
 
+    /// The two occurrences of relationship `r`, by their names in the
+    /// package.
+    fn sides(&self, r: &Element) -> String {
+        ["LeftTable", "RightTable"]
+            .map(|side| {
+                let o = kid(r, side).and_then(|e| kid(e, "TableOccurrenceReference"));
+                o.map(|o| self.name(o, "name")).unwrap_or_default()
+            })
+            .join(" - ")
+    }
+
     fn relationships(&mut self, s: &Element) -> Result<(), AddonError> {
         let Some(cat) = kid(s, "RelationshipCatalog") else {
             return Ok(());
@@ -699,26 +718,37 @@ impl Installer<'_> {
                 Some((occ, table, on("cascadeCreate"), on("cascadeDelete")))
             };
             let (Some(l), Some(rt)) = (side("LeftTable"), side("RightTable")) else {
-                self.man
-                    .skipped
-                    .push("relationship: unknown occurrence".into());
+                self.man.skipped.push(format!(
+                    "relationship {}: unknown occurrence",
+                    self.sides(r)
+                ));
                 continue;
             };
-            let mut criteria = vec![];
+            // With fewer criteria it would relate, and delete, more records
+            // than the package's: all of them, or no relationship.
             let preds = kid(r, "JoinPredicateList");
-            for p in preds.into_iter().flat_map(|l| kids(l, "JoinPredicate")) {
-                let f = |tag: &str, table: u32| {
-                    let fr = kid(p, tag).and_then(|e| kid(e, "FieldReference"));
-                    self.map.fields.get(&(table, id_of(fr))).copied()
-                };
-                if let (Some(field1), Some(field2)) = (f("LeftField", l.1), f("RightField", rt.1)) {
-                    criteria.push(Criterion {
-                        op: op(p.attr("type").unwrap_or_default()),
-                        field1,
-                        field2,
-                    });
-                }
-            }
+            let criteria: Option<Vec<Criterion>> = preds
+                .into_iter()
+                .flat_map(|l| kids(l, "JoinPredicate"))
+                .map(|p| {
+                    let f = |tag: &str, table: u32| {
+                        let fr = kid(p, tag).and_then(|e| kid(e, "FieldReference"));
+                        self.map.fields.get(&(table, id_of(fr))).copied()
+                    };
+                    Some(Criterion {
+                        op: op(p.attr("type").unwrap_or_default())?,
+                        field1: f("LeftField", l.1)?,
+                        field2: f("RightField", rt.1)?,
+                    })
+                })
+                .collect();
+            let Some(criteria) = criteria.filter(|c| !c.is_empty()) else {
+                self.man.skipped.push(format!(
+                    "relationship {}: a criterion that cannot be installed",
+                    self.sides(r)
+                ));
+                continue;
+            };
             let mut def = RelDef::new(l.0, rt.0, criteria);
             for (on, bit) in [
                 (l.2, CREATE_1),
@@ -925,39 +955,63 @@ impl Installer<'_> {
 
     fn step(&mut self, st: &Element) -> Step {
         let code: u16 = num(st, "id").unwrap_or(0);
+        // Bytes 24 to 27.
+        let options: u32 =
+            (kid(st, "Options").and_then(|o| o.text().trim().parse().ok())).unwrap_or(0);
         let mut s = Step {
             code,
             enabled: st.attr("enable") != Some("False"),
-            flags: kid(st, "Options")
-                .and_then(|o| o.text().trim().parse().ok())
-                .unwrap_or(0),
+            param2: (options >> 16) as u16,
+            flags: options as u16,
             ..Step::default()
         };
+        // Formulas are not installed.
+        let mut formula = false;
         let params = kid(st, "ParameterValues");
         for p in params.into_iter().flat_map(|l| kids(l, "Parameter")) {
             match p.attr("type").unwrap_or_default() {
-                "FieldReference" => {
-                    s.reference = kid(p, "FieldReference")
-                        .and_then(|f| self.map.field(f))
-                        .map(ObjRef::Field);
-                    s.repetition = 1;
+                "FieldReference" | "Target" if kid(p, "FieldReference").is_some() => {
+                    let f = kid(p, "FieldReference");
+                    s.reference = f.and_then(|f| self.map.field(f)).map(ObjRef::Field);
+                    let rep = f.and_then(|f| find(find(f, "repetition")?, "Text"));
+                    let number = rep.map_or(Some(1), |t| t.text().trim().parse().ok());
+                    formula |= number.is_none();
+                    s.repetition = number.unwrap_or(1);
+                    if f.is_some() && s.reference.is_none() {
+                        let n = st.attr("name").unwrap_or_default();
+                        self.man.skipped.push(format!("step {n}: unknown field"));
+                    }
                 }
-                "ScriptReference" => {
-                    let t = id_of(kid(p, "ScriptReference"));
+                "ScriptReference" | "List" if find(p, "ScriptReference").is_some() => {
+                    let t = id_of(find(p, "ScriptReference"));
                     s.reference = self.map.scripts.get(&t).map(|&i| ObjRef::Object(i));
+                    formula |= find(p, "Calculation").is_some();
+                }
+                "List" | "Records" | "Portal" if code != crate::scripts::LOOP => {
+                    s.param = kid(p, "List").and_then(|l| num(l, "value")).unwrap_or(0);
+                    formula |= find(p, "Calculation").is_some();
+                }
+                kind @ ("Comment" | "Text") => {
+                    let text = kid(p, kind).and_then(|t| t.attr("value"));
+                    s.parts.entry(0).or_default().name = text.map(str::to_string);
                 }
                 "LayoutReferenceContainer" => {
                     let c = kid(p, "LayoutReferenceContainer");
                     s.param = c.and_then(|c| num(c, "value")).unwrap_or(0);
                     let t = id_of(c.and_then(|c| kid(c, "LayoutReference")));
                     s.reference = self.map.layouts.get(&t).map(|&i| ObjRef::Object(i));
+                    formula |= find(p, "Calculation").is_some();
                 }
-                _ if find(p, "Calculation").is_some() || p.attr("type") == Some("Variable") => {
-                    let n = st.attr("name").unwrap_or_default();
-                    self.man.skipped.push(format!("step {n}: calculation"));
+                _ => {
+                    let variable = p.attr("type") == Some("Variable");
+                    formula |= variable || find(p, "Calculation").is_some();
                 }
-                _ => {}
             }
+        }
+        // The flag alone: a formula the package does not have.
+        if formula || s.flags & crate::scripts::HAS_CALC != 0 {
+            let n = st.attr("name").unwrap_or_default();
+            self.man.skipped.push(format!("step {n}: calculation"));
         }
         s
     }

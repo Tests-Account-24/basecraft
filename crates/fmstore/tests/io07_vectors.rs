@@ -926,7 +926,7 @@ fn io07_vectors() {
         (
             "StepsForScripts/Script/ObjectList/Step/ParameterValues/Parameter/LayoutReferenceContainer",
             1,
-            &["External", "value"],
+            &["value"],
         ),
         (
             "StepsForScripts/Script/ObjectList/Step/ParameterValues/Parameter/Name",
@@ -1742,4 +1742,75 @@ impl fmstore::runtime::Calc for NoCalc {
     fn truth(&self, _v: &cal01::Value) -> bool {
         false
     }
+}
+
+/// XML-D1 R21 to R30: the parameters of the usual steps, and the steps
+/// listed because what they hold is not all written.
+#[test]
+fn step_parameters() {
+    use fmstore::scripts as st;
+    use fmstore::xmlcopy::save_as_xml_listing;
+    let X7 { file, fnd, .. } = x7();
+    let mut file = s2_full_access(&file, 0);
+    let lay = Layout::default();
+    let steps = vec![
+        st::comment("Hello"),
+        st::set_error_capture(true),
+        st::if_(calc("c")),
+        st::else_(),
+        st::end_if(),
+        st::go_to_portal_row(st::PortalRow::Next, true, false),
+        st::set_field(
+            FieldRef {
+                occurrence: fnd,
+                field: 1,
+            },
+            calc("v"),
+        ),
+        st::replace_field_contents(
+            FieldRef {
+                occurrence: fnd,
+                field: 1,
+            },
+            st::Replace::Calc(calc("r")),
+        ),
+        st::sort_records(Some(vec![st::SortEntry::new(fnd, 1, true)]), false),
+        st::perform_script(1, None),
+        st::new_record(),
+    ];
+    ok(create_script(
+        &mut file,
+        &ScriptDef {
+            name: "S3".into(),
+            in_menu: true,
+            full_access: false,
+            steps,
+        },
+        None,
+        WHO,
+        lay,
+    ));
+    let (xml, incomplete) = ok(save_as_xml_listing(&file, &Options::default()));
+    assert_eq!(incomplete, ["S3, 8: Replace Field Contents"]);
+    let steps = &xml[xml.rfind(r#"name="S3""#).unwrap_or(0)..];
+    let steps: String = steps.lines().map(str::trim).collect();
+    for part in [
+        r#"<Parameter type="Comment"><Comment value="Hello"></Comment>"#,
+        r#"<Parameter type="Boolean"><Boolean id="131072" value="True"></Boolean>"#,
+        r#"<Calculation datatype="7" position="0">"#,
+        r#"<Parameter type="Portal"><List name="Next" value="4"><Boolean type="Exit after last" position="187" value="True">"#,
+        r#"<Parameter type="Sort"#,
+        r#"<List name="From list" value="1">"#,
+        r#"<repetition><Calculation datatype="1" position="10">"#,
+    ] {
+        assert!(
+            steps.contains(part),
+            "{part}
+{steps}"
+        );
+    }
+    // The incomplete one has no parameter at all, rather than some.
+    let from = steps.find(r#"name="Replace Field Contents""#).unwrap_or(0);
+    let one = &steps[from..][..steps[from..].find("</Step>").unwrap_or(0)];
+    assert!(!one.contains("ParameterValues"), "{one}");
 }

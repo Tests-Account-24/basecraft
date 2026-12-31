@@ -24,13 +24,14 @@ fn field_text(
         print: &Default::default(),
         slid: None,
     };
-    let body = layout.parts[band.part].kind == part::BODY;
+    let kind = layout.parts[band.part].kind;
     let group = &found[band.group.clone()];
     ctx.field_text(
         (0x104000 | u64::from(T), f.into(), 1),
+        None,
         band.record,
         group,
-        body,
+        kind,
     )
 }
 const NAME: u32 = 1;
@@ -641,6 +642,10 @@ fn running_totals_in_bodies_and_sub_summaries() {
     // Oslo: Di 40; Paris: Bob 20; Rome: Ada 10, Cy 30, Ed (empty).
     assert_eq!(shown(part::BODY), ["40", "20", "10", "40", "40"]);
     assert_eq!(shown(part::LEADING_SUB_SUMMARY), ["40", "20", "40"]);
+    // PRT-D2 R20: the other parts have the final total, restarted nowhere.
+    for whole in [part::HEADER, part::TRAILING_GRAND_SUMMARY, part::FOOTER] {
+        assert_eq!(shown(whole), ["100"], "part {whole}");
+    }
     // Unsorted, it does not restart.
     let all = [3, 1, 0, 2, 4];
     let pages = paginate(&db, layout, &all, &[], &Paper::letter());
@@ -651,6 +656,58 @@ fn running_totals_in_bodies_and_sub_summaries() {
         .map(|b| field_text(&db, layout, &all, &[], b, TOTAL))
         .collect();
     assert_eq!(body, ["40", "60", "70", "100", "100"]);
+}
+
+/// PRT-D2 R9 (V23): the current record alone, with no sub-summary in a
+/// sorted found set, and in each part; its totals cover the found set.
+#[test]
+fn the_current_record_prints_alone_with_the_totals_of_all() {
+    let db = db(&PEOPLE);
+    let (found, sort) = (sorted(&db), [(CITY, Order::Ascending)]);
+    let layout = &db.layouts[0];
+    let print = PrintOptions {
+        only: Some(2),
+        ..Default::default()
+    };
+    let pages = paginate_as(&db, layout, &found, &sort, &Paper::letter(), &print);
+    assert_eq!(pages.len(), 1);
+    let bands: Vec<_> = (pages[0].bands.iter())
+        .map(|b| {
+            let total = field_text(&db, layout, &found, &sort, b, TOTAL);
+            (layout.parts[b.part].kind, b.record, total)
+        })
+        .collect();
+    let kinds = [
+        part::HEADER,
+        part::BODY,
+        part::TRAILING_GRAND_SUMMARY,
+        part::FOOTER,
+    ];
+    assert_eq!(bands, kinds.map(|k| (k, Some(2), "100".to_string())));
+    let paper = Paper::letter();
+    let (bytes, n) = pdf_from(&db, &Charts::new(), 1, &found, &sort, &paper, None, &print).unwrap();
+    assert_eq!(n, 1);
+    assert!(has(&bytes, "(Cy) Tj") && has(&bytes, "(100) Tj"));
+    assert!(!has(&bytes, "(Ada) Tj") && !has(&bytes, "City: "));
+}
+
+/// LAY-D4 R23, R24: what is merged in a text has the text's own formats,
+/// whatever placeholder it comes from.
+#[test]
+fn merged_values_have_the_texts_own_formats() {
+    let mut db = db(&PEOPLE);
+    let mut own = fmp12::formats::Format::new_default();
+    own.fmt.number.style = fmp12::formats::NumberStyle::Percent;
+    (db.windows.globals).insert(("$$rate".into(), 1), calc::Value::int(3));
+    let o = &mut db.layouts[0].objects[0];
+    o.text = Some("<<Total>> {{FoundCount}} <<$$rate>>".into());
+    let shown = |db: &Database| {
+        let (bytes, _) = pdf(db, &Charts::new(), 1, &[0, 1], &[], &Paper::letter(), None).unwrap();
+        ["(30 2 3) Tj", "(3000% 200% 300%) Tj"].map(|s| has(&bytes, s))
+    };
+    assert_eq!(shown(&db), [true, false]);
+    db.layouts[0].objects[0].format = Some(own);
+    assert_eq!(shown(&db), [false, true]);
 }
 
 /// Two records on a layout whose body is 600 pt with option 64 and holds a
@@ -1092,6 +1149,156 @@ fn charts_in_pdf() {
     }
 }
 
+/// The chart's values in the body, for the first record of `found`, unsorted.
+fn chart_data(
+    db: &Database,
+    c: &fmstore::charts::Chart,
+    to: u32,
+    records: &[usize],
+) -> chart::Data {
+    let set = engine::FoundSet {
+        table: db.table_of(to).unwrap().id,
+        records,
+        sort: &[],
+    };
+    chart::data(
+        db,
+        c,
+        to,
+        set,
+        records.first().copied(),
+        &Default::default(),
+    )
+}
+
+/// CHT-D1 R13 to R15a: the points of a chart over a sorted source, and what
+/// a summary field, a running one and a plain field are worth there, by the
+/// part the chart is in (V5, V19, V23 to V28, V65).
+#[test]
+fn chart_points_follow_the_sort_and_the_part() {
+    use fmstore::charts::{ChartTheme, Settings, Source, Y_DATA};
+    let mut db = db(&[
+        ("a", "A", "10"),
+        ("b", "A", "20"),
+        ("c", "B", "5"),
+        ("d", "B", "7"),
+    ]);
+    let mut running = field(RUNNING, "Running", 3, 2);
+    // As « Total », running, without a restart.
+    running.def.summary_raw = vec![1, 0x15, 2, 1, 0, 0, 0, 0, 2, 1, AMOUNT as u8, 0, 0, 0, 0, 0];
+    db.tables[0].fields.push(running);
+    let chart = |per_group: bool, y: &str| {
+        let s = Settings::default_block(&ChartTheme::basecraft_default());
+        let mut bytes = s.bytes;
+        bytes[116] = if per_group { 2 } else { 0 };
+        let mut s = Settings::new(bytes);
+        s.set_source(Source::FoundSet).unwrap();
+        let mut c = fmstore::charts::Chart::new(CHART, s).unwrap();
+        let k = fmp12::calc::compile(y, T, &People).unwrap();
+        let (source, exec) = (k.tokens, k.compiled);
+        c.set_calc(Y_DATA, Some(fmstore::scripts::Calc { source, exec }));
+        c
+    };
+    let at = |kind: u64, per_group: bool, y: &str, record: usize, sort: &[u32]| {
+        let mut p = part(kind, 0.0, 20.0);
+        if kind == part::TRAILING_SUB_SUMMARY {
+            p.break_field = Some((T, CITY));
+        }
+        let set = engine::FoundSet {
+            table: T,
+            records: &[0, 1, 2, 3],
+            sort,
+        };
+        let place = chart::Place::of(&db, Some(&p), set, Some(record), None);
+        let d = chart::data(&db, &chart(per_group, y), T, set, Some(record), &place);
+        d.series[0].1.clone()
+    };
+    let (body, footer, sub) = (part::BODY, part::FOOTER, part::TRAILING_SUB_SUMMARY);
+    let by = &[CITY][..];
+    assert_eq!(at(body, true, "People::Total", 0, by), [30.0, 12.0], "V23");
+    assert_eq!(at(body, false, "People::Total", 0, by), [42.0; 4], "V24");
+    assert_eq!(at(sub, false, "People::Total", 1, by), [30.0; 2], "V25, A");
+    assert_eq!(at(sub, false, "People::Total", 3, by), [12.0; 2], "V25, B");
+    assert_eq!(
+        at(body, true, "People::Running", 0, by),
+        [10.0, 35.0],
+        "V26"
+    );
+    assert_eq!(
+        at(footer, true, "People::Running", 0, by),
+        [30.0, 42.0],
+        "V26"
+    );
+    assert_eq!(at(body, true, "People::Amount", 0, by), [10.0, 5.0], "V27");
+    assert_eq!(
+        at(footer, true, "People::Amount", 0, by),
+        [20.0, 7.0],
+        "V27"
+    );
+    assert_eq!(at(sub, true, "People::Total", 1, &[]), [42.0; 4], "V65");
+    // V19: a point per value of the next sort field.
+    assert_eq!(
+        at(sub, true, "People::Amount", 1, &[CITY, NAME]),
+        [10.0, 20.0],
+        "V19"
+    );
+}
+
+/// CHT-D1 R14 (V28): related records in the chart's own sort: a group's
+/// point has its first record, whatever the part.
+#[test]
+fn chart_points_of_sorted_related_records() {
+    use fmstore::charts::{ChartTheme, Settings, Source, Y_DATA};
+    let mut db = db(&[
+        ("a", "B", "5"),
+        ("b", "A", "10"),
+        ("c", "B", "7"),
+        ("d", "A", "20"),
+    ]);
+    let mut other = db.occurrences[0].clone();
+    (other.id, other.name) = (T + 1, "Others".into());
+    db.occurrences.push(other);
+    db.relationships = vec![fmp12::graph::Relationship {
+        left: T,
+        right: T + 1,
+        predicates: vec![fmp12::graph::Predicate {
+            op: fmp12::graph::JoinOp::Cartesian,
+            left_field: NAME,
+            right_field: NAME,
+        }],
+        ..Default::default()
+    }];
+    let mut s = Settings::default_block(&ChartTheme::basecraft_default());
+    s.set_source(Source::Related).unwrap();
+    s.set_related_table(Some(0x104000 | (T + 1))).unwrap();
+    let own = fmstore::scripts::SortEntry::new(T + 1, CITY, false);
+    s.set_related_sort(&[own]).unwrap();
+    let k = fmp12::calc::compile("Others::Amount", T + 1, &People).unwrap();
+    let y = fmstore::scripts::Calc {
+        source: k.tokens,
+        exec: k.compiled,
+    };
+    let values = |options: u8| {
+        let mut bytes = s.bytes.clone();
+        bytes[116] = options;
+        let settings = Settings::new(bytes);
+        let mut c = fmstore::charts::Chart::new(CHART, settings).unwrap();
+        c.set_calc(Y_DATA, Some(y.clone()));
+        let footer = part(part::FOOTER, 0.0, 20.0);
+        let set = engine::FoundSet {
+            table: T,
+            records: &[0, 1],
+            sort: &[],
+        };
+        let place = chart::Place::of(&db, Some(&footer), set, Some(0), None);
+        let d = chart::data(&db, &c, T, set, Some(0), &place);
+        d.series[0].1.clone()
+    };
+    assert_eq!(values(3), [10.0, 5.0], "sorted, by group");
+    assert_eq!(values(1), [10.0, 20.0, 5.0, 7.0], "sorted");
+    assert_eq!(values(0), [5.0, 10.0, 7.0, 20.0], "as related");
+}
+
 /// CHT-01 v1.1 §2.4: a *Bulles* series takes its X data and radius from its
 /// own sub-nodes; without X data, from the chart's.
 #[test]
@@ -1109,7 +1316,7 @@ fn bubbles_use_their_own_data() {
     c.set_calc(bubble_radius(2, 1), c.calc(y_data(1)).cloned());
     c.set_calc(SUB_0004, c.calc(y_data(2)).cloned());
     let to = (l.table_occurrence & 0xFFF) as u32;
-    let d = chart::data(&db, &c, to, &[0, 1, 2], Some(0));
+    let d = chart_data(&db, &c, to, &[0, 1, 2]);
     let (a, b) = (&d.bubbles[0], &d.bubbles[1]);
     assert_eq!(a.radius, d.series[0].1);
     // Series 2 has no radius: the size BaseCraft wrote before v1.1.
@@ -1140,12 +1347,35 @@ fn chart_limits_are_evaluated() {
         let s = c.settings.as_mut().unwrap();
         s.set_y_minimum(flags).unwrap();
         s.set_y_maximum(flags).unwrap();
-        chart::data(&db, &c, to, &[0, 1, 2], Some(0)).y_limits
+        chart_data(&db, &c, to, &[0, 1, 2]).y_limits
     };
     assert_eq!(limits(2, true, ["10", "200"]), [Some(10.0), Some(200.0)]);
     assert_eq!(limits(2, true, ["", "none"]), [None, None]);
     assert_eq!(limits(2, false, ["10", "200"]), [None, None]);
     assert_eq!(limits(11, true, ["10", "200"]), [Some(10.0), Some(200.0)]);
+}
+
+const RUNNING: u32 = 9;
+const CHART: fmstore::layouts::Bounds = fmstore::layouts::Bounds {
+    top: 0.0,
+    left: 0.0,
+    bottom: 200.0,
+    right: 400.0,
+};
+
+/// The names of [`db`]'s fields, for a chart's calculations.
+struct People;
+impl fmp12::calc::Resolve for People {
+    fn occurrences(&self) -> Vec<(u32, String)> {
+        vec![(T, "People".into()), (T + 1, "Others".into())]
+    }
+    fn fields(&self, _: u32) -> Vec<(u32, String)> {
+        let f = [(NAME, "Name"), (CITY, "City"), (AMOUNT, "Amount")];
+        let f = f
+            .into_iter()
+            .chain([(TOTAL, "Total"), (RUNNING, "Running")]);
+        f.map(|(id, n)| (id, n.into())).collect()
+    }
 }
 
 /// CAL-02 §2.4 and CHT-02 §2.7: a chart draws its values, not the digits of
@@ -1157,16 +1387,6 @@ fn chart_values_are_not_their_digits() {
     use fmstore::charts::{
         ChartKind, ChartTheme, Settings, Source, X_DATA, Y_DATA, bubble_radius, bubble_x,
     };
-    struct People;
-    impl fmp12::calc::Resolve for People {
-        fn occurrences(&self) -> Vec<(u32, String)> {
-            vec![(T, "People".into())]
-        }
-        fn fields(&self, _: u32) -> Vec<(u32, String)> {
-            let f = [(NAME, "Name"), (CITY, "City"), (AMOUNT, "Amount")];
-            f.map(|(id, n)| (id, n.into())).to_vec()
-        }
-    }
     let mut db = db(&[
         ("0:59:00", "31/12/2026", "3,5"),
         ("1:00:00", "01/01/2027", "12,75"),
@@ -1184,19 +1404,13 @@ fn chart_values_are_not_their_digits() {
         s.set_source(source).unwrap();
         s.set_y_minimum(true).unwrap();
         s.set_y_maximum(true).unwrap();
-        let b = fmstore::layouts::Bounds {
-            top: 0.0,
-            left: 0.0,
-            bottom: 200.0,
-            right: 400.0,
-        };
-        let mut c = fmstore::charts::Chart::new(b, s).unwrap();
+        let mut c = fmstore::charts::Chart::new(CHART, s).unwrap();
         for (sub, v) in calcs {
             let k = fmp12::calc::compile(v, T, &People).unwrap();
             let (source, exec) = (k.tokens, k.compiled);
             c.set_calc(*sub, Some(fmstore::scripts::Calc { source, exec }));
         }
-        chart::data(&db, &c, T, &[0, 1], Some(0))
+        chart_data(&db, &c, T, &[0, 1])
     };
     let y = |source, calc| {
         let d = data(ChartKind::Column, source, &[(Y_DATA, calc)]);
@@ -1216,6 +1430,11 @@ fn chart_values_are_not_their_digits() {
         [3.5, 0.0, 0.25]
     );
     assert_eq!(y(Source::CurrentRecord, "People::Name"), [3540.0]);
+
+    // CHT-D1 R10: so does *Nuage de points* take a series' own X data.
+    let own = [(Y_DATA, "1"), (bubble_x(1, 1), "People::Amount")];
+    let d = data(ChartKind::Scatter, Source::FoundSet, &own);
+    assert_eq!(d.bubbles[0].x, [3.5, 12.75]);
 
     let d = data(
         ChartKind::Bubble,

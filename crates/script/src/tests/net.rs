@@ -1242,6 +1242,148 @@ fn data_api_scr25_vectors() {
     );
 }
 
+/// URL-D1 R11: a container variable is sent as its file, one stored by
+/// reference too; when that file is not there nothing is sent (a closed
+/// port would give 1631).
+#[test]
+fn a_file_by_reference_is_read_before_it_is_sent() {
+    let mut h = host("curl-ref");
+    let folder = h.disk.folder.clone().unwrap();
+    std::fs::write(folder.join("sent.txt"), b"by reference").unwrap();
+    let by_ref = |name: &str| calc::value::Container {
+        path: format!("file:{name}"),
+        ..Default::default()
+    };
+    let bytes = crate::io::container_bytes(&mut h, by_ref("sent.txt"));
+    assert_eq!(bytes, Ok(b"by reference".to_vec()));
+    let lost = calc::value::Container {
+        name: "kept outside.pdf".into(),
+        ..Default::default()
+    };
+    let mut e = Engine::new(Vec::new());
+    for (c, code) in [(by_ref("gone.pdf"), 100), (lost, 10)] {
+        let v = calc::Value::Container(c);
+        e.session.globals.insert(("$$file".into(), 1), v);
+        for o in ["-T $$file", "--data-binary @$$file", "--form f=@$$file"] {
+            let s = fetch("http://127.0.0.1:1/x", o, true);
+            assert_eq!(run(&mut e, &mut h, s), code, "{o}");
+        }
+    }
+}
+
+/// SCR-D9 R22, R29, R33 to R35: a request FileMaker refuses changes
+/// nothing, and gets its code.
+#[test]
+fn data_api_checks_the_request_before_it_writes() {
+    use fmp12::schema::{DataType, FieldKind};
+    let mut h = data_host("api-checks");
+    let mut e = Engine::new(Vec::new());
+    for (id, name, dt) in [
+        (20, "Day", DataType::Date),
+        (21, "Hour", DataType::Time),
+        (22, "Stamp", DataType::Timestamp),
+        (23, "Sum", DataType::Number),
+        (24, "Locked", DataType::Text),
+    ] {
+        let mut f = h.h.db.tables[0].fields[0].clone();
+        (f.id, f.name, f.data_type) = (id, name.into(), dt);
+        if id == 23 {
+            f.kind = FieldKind::Calculated;
+        }
+        if id == 24 {
+            f.def.options = [
+                &[1u8, 6][..],
+                &fmstore::options::Options::PLAIN
+                    .with_prohibit_modification(true)
+                    .bytes(),
+            ]
+            .concat();
+        }
+        h.h.db.tables[0].fields.push(f);
+    }
+    assert!(h.h.db.entry_prohibited(T, 24));
+    h.h.db.tables[0].records[0].modifications = 38;
+    let before = format!("{:?}", h.h.db.tables);
+    let update = r#""action":"update","layouts":"People","recordId":"1""#;
+    let create = r#""action":"create","layouts":"People""#;
+    let both = |rest: &str| [update, create].map(|a| format!("{{{a},{rest}}}"));
+    let mut refused = vec![
+        (
+            format!(r#"{{{update},"modId":"37","fieldData":{{"Name":"x"}}}}"#),
+            306,
+        ),
+        (
+            r#"{"action":"delete","layouts":"People","recordId":"1","script":"X"}"#.into(),
+            3,
+        ),
+        (
+            r#"{"action":"delete","layouts":"People","recordId":"1","Limit":1}"#.into(),
+            1708,
+        ),
+        (r#"{"action":"delete","layouts":"People"}"#.into(), 1708),
+        (
+            r#"{"layouts":"People","Query":[{"Name":"Ann"}]}"#.into(),
+            1708,
+        ),
+    ];
+    for (rest, code) in [
+        (r#""fieldData":{"Name":null}"#, 1708),
+        (r#""fieldData":{"Name":true}"#, 1708),
+        (r#""fieldData":{"Name":["a"]}"#, 1708),
+        (r#""fieldData":{"Name":{"a":1}}"#, 1708),
+        (r#""fieldData":{"Sum":1}"#, 201),
+        (r#""fieldData":{"Name":"x","Locked":"x"}"#, 201),
+        (r#""fieldData":{"Name":"x","Day":"2021-03-04"}"#, 500),
+        (r#""fieldData":{"Day":"13/04/2021"}"#, 500),
+        (r#""fieldData":{"Stamp":"03/04/2021 25:00:00"}"#, 500),
+        (r#""fieldData":{"Hour":"noon"}"#, 501),
+        (r#""dateformats":2,"fieldData":{"Day":"03/04/2021"}"#, 500),
+        (r#""dateformats":3,"fieldData":{"Name":"x"}"#, 1708),
+    ] {
+        refused.extend(both(rest).map(|r| (r, code)));
+    }
+    for (req, code) in refused {
+        let (c, j) = api(&mut e, &mut h, &req);
+        let said = j["messages"][0]["code"].as_str().unwrap().to_string();
+        assert_eq!((c, said), (code, code.to_string()), "{req}");
+        assert_eq!(j["response"], serde_json::json!({}), "{req}");
+        assert_eq!(format!("{:?}", h.h.db.tables), before, "{req}");
+    }
+    // The same fields, well written.
+    let data = r#""Day":"03/04/2021","Hour":"09:05:00","Stamp":"03/04/2021 14:30:00","Locked":"y""#;
+    let ok = format!(
+        r#"{{{update},"modId":38,"options":{{"prohibitmode":"script"}},"fieldData":{{{data}}}}}"#
+    );
+    assert_eq!(api(&mut e, &mut h, &ok).0, 0);
+    let day = calc::value::day_number(2021, 3, 4);
+    let stored = |h: &FileHost, f| h.h.db.value(T, 0, f).plain_ref().clone();
+    assert_eq!(stored(&h, 20), calc::Value::Date(day));
+    assert_eq!(h.h.db.tables[0].records[0].values[&24], "y");
+    // Each date format, read back as it is written (R35).
+    let objects = &mut h.h.db.layouts[0].objects;
+    for f in [20, 21, 22] {
+        let mut o = objects[0].clone();
+        (o.id, o.field) = (100 + f, Some((0x104000 | u64::from(T), f, 1)));
+        objects.push(o);
+    }
+    for (dates, want) in [(0, "03/04/2021"), (2, "2021-03-04")] {
+        let req = format!(r#"{{"layouts":"People","recordId":"1","dateformats":{dates}}}"#);
+        let (_, j) = api(&mut e, &mut h, &req);
+        let d = j["response"]["data"][0]["fieldData"].clone();
+        assert_eq!(d["Day"], want);
+        assert_eq!(d["Hour"], "09:05:00");
+        assert_eq!(d["Stamp"], format!("{want} 14:30:00"));
+        let back = serde_json::json!({"Day": d["Day"], "Hour": d["Hour"], "Stamp": d["Stamp"]});
+        let req = format!(r#"{{{update},"dateformats":{dates},"fieldData":{back}}}"#);
+        assert_eq!(api(&mut e, &mut h, &req).0, 0, "{req}");
+        assert_eq!(stored(&h, 20), calc::Value::Date(day));
+    }
+    // An empty text empties the field (A29).
+    let req = format!(r#"{{{update},"fieldData":{{"Day":""}}}}"#);
+    assert_eq!(api(&mut e, &mut h, &req).0, 0);
+    assert_eq!(h.h.db.tables[0].records[0].values[&20], "");
+}
+
 /// SEC-02 §2.4, §2.5 through the Data API step: each action refused gives
 /// 200 (201 for a field) and changes nothing; an unseen field reads empty.
 /// Delete Portal Row, with the same portal, is refused too.

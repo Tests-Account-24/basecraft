@@ -135,8 +135,8 @@ impl App {
     }
 
     /// This window's file as it would be saved, as `fmstore::xmlcopy`
-    /// writes it; the open file is not written.
-    fn xml_copy(&self, without: &[&str]) -> Result<String, String> {
+    /// writes it, with its incomplete steps; the open file is not written.
+    fn xml_copy(&self, without: &[&str]) -> Result<(String, Vec<String>), String> {
         let d = self.doc.as_ref().ok_or("")?;
         let scripts = match (&self.engine, self.workspace.dirty) {
             (_, true) => Some(&self.workspace.scripts),
@@ -146,7 +146,8 @@ impl App {
         let f = crate::saved_bytes(d, scripts.map(Vec::as_slice))
             .and_then(|b| d.file.replaced(b))
             .map_err(|e| e.to_string())?;
-        script::xmlcopy::save_as_xml(&f, &format!("{}.fmp12", d.name), false, false, without)
+        let name = format!("{}.fmp12", d.name);
+        script::xmlcopy::save_as_xml_listing(&f, &name, false, false, without)
     }
 
     pub(crate) fn xml_copy_ui(&mut self, ctx: &egui::Context) {
@@ -232,10 +233,14 @@ impl App {
     fn create_xml(&mut self, dlg: &Dialog) {
         let without = dlg.without();
         let mut out = Vec::new();
+        let mut incomplete = Vec::new();
         for a in self.checked_files(&dlg.files) {
             let Some(d) = a.doc.as_ref() else { continue };
             match a.xml_copy(&without) {
-                Ok(x) => out.push((d.name.clone(), d.path.clone(), x)),
+                Ok((x, steps)) => {
+                    out.push((d.name.clone(), d.path.clone(), x));
+                    incomplete.extend(steps);
+                }
                 Err(e) => {
                     self.error = Some(e);
                     return;
@@ -255,7 +260,10 @@ impl App {
             fmstore::session::write_atomic(p, s.as_bytes()).map_err(|e| e.to_string())
         };
         if let [(_, _, xml)] = out.as_slice() {
-            self.error = write(&to, xml).err();
+            match write(&to, xml) {
+                Ok(()) => self.error = incomplete_steps(&incomplete),
+                Err(e) => self.error = Some(e),
+            }
             return;
         }
         // A file never saved has no folder: the summary's.
@@ -276,7 +284,10 @@ impl App {
             .try_for_each(|((_, p), (_, _, xml))| write(p, xml))
             .and_then(|()| write(&to, &summary(&pairs, &date, &time)));
         match done {
-            Ok(()) => crate::script_ui::open_file(&to),
+            Ok(()) => {
+                self.error = incomplete_steps(&incomplete);
+                crate::script_ui::open_file(&to);
+            }
             Err(e) => self.error = Some(e),
         }
     }
@@ -287,18 +298,47 @@ impl App {
         let name = self.doc.as_ref().map_or("", |d| d.name.as_str());
         let name = format!("{name}.xml");
         match self.xml_copy(&dlg.without()) {
-            Ok(xml) => wasm_bindgen_futures::spawn_local(async move {
-                if let Some(h) = rfd::AsyncFileDialog::new()
-                    .set_file_name(&name)
-                    .save_file()
-                    .await
-                {
-                    let _ = h.write(xml.as_bytes()).await;
-                }
-            }),
+            Ok((xml, incomplete)) => {
+                self.error = incomplete_steps(&incomplete);
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Some(h) = rfd::AsyncFileDialog::new()
+                        .set_file_name(&name)
+                        .save_file()
+                        .await
+                    {
+                        let _ = h.write(xml.as_bytes()).await;
+                    }
+                });
+            }
             Err(e) => self.error = Some(e),
         }
     }
+}
+
+/// What the user is told of the steps the copy does not hold whole (XML-D1
+/// R30); `None` without any.
+fn incomplete_steps(steps: &[String]) -> Option<String> {
+    let title = l(
+        "Certaines options de ces étapes de script ne sont pas dans la copie XML :",
+        "Some options of these script steps are not in the XML copy:",
+    );
+    left_out(title, steps)
+}
+
+/// `title` with the first of `items` under it; `None` without any.
+pub(crate) fn left_out(title: &str, items: &[String]) -> Option<String> {
+    const SHOWN: usize = 8;
+    let mut lines = vec![title.to_string()];
+    lines.extend(items.iter().take(SHOWN).cloned());
+    if items.len() > SHOWN {
+        lines.push(format!("… (+{})", items.len() - SHOWN));
+    }
+    (!items.is_empty()).then(|| {
+        lines.join(
+            "
+",
+        )
+    })
 }
 
 /// A captioned list of checked lines.

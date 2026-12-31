@@ -23,7 +23,9 @@ use fmstore::layouts::{
 use fmstore::scripts::{
     Calc, FieldRef, ScriptDef, comment, create_script, read_scripts, set_variable,
 };
-use fmstore::tables::{Author, TABLES, create_table, id_value, key_number, read_catalog};
+use fmstore::tables::{
+    Author, OCCURRENCES, TABLES, create_table, id_value, key_number, read_catalog,
+};
 use fmstore::themes::{save_style_to_theme, set_local_bold};
 use fmstore::tree::{ItemKey, build_items, scan_items};
 use fmstore::update::Layout;
@@ -2178,4 +2180,56 @@ fn io02v15_save_as_excel_xml() {
     let (s, _) = paste_copy(&(head.to_string() + &four.concat()));
     assert_eq!(save_excel_of(&s), (false, x23(true)));
     assert_eq!((s.flags, s.param2), (16544, 512));
+}
+
+/// CLP-D1 V10, V31, V32: FileMaker's Go to Layout, which has no
+/// `<Options>`, goes to the layout of that name.
+#[test]
+fn go_to_layout_pasted_from_filemaker() {
+    let mut fx = fixture();
+    let step = |id: u32| {
+        format!(
+            r#"<Step enable="True" id="6" name="Go to Layout"><LayoutDestination value="SelectedLayout"/><Layout id="{id}" name="L"/></Step>"#
+        )
+    };
+    let (mut st, _) = step_round_trip(&fx, &step(9999));
+    st.number = 0;
+    assert_eq!(st, fmstore::scripts::go_to_layout(fx.layout));
+    let fnd = ok(read_catalog(&fx.file, &OCCURRENCES)).entries;
+    let occ = *fnd.keys().next().unwrap();
+    let second = ok(create_layout(
+        &mut fx.file,
+        "L",
+        occ,
+        NewKind::Form,
+        true,
+        None,
+        WHO,
+        Layout::default(),
+    ));
+    for (given, want) in [(second, second), (9999, fx.layout.min(second))] {
+        let (st, _) = step_round_trip(&fx, &step(given));
+        assert_eq!(st.reference, Some(fmstore::scripts::ObjRef::Object(want)));
+    }
+}
+
+/// SCR-D2 R14, CAL-33 M04: the repetition of a step is the `repetition` of
+/// its field, 1 without it, both ways.
+#[test]
+fn the_repetition_of_a_steps_field() {
+    let fx = fixture();
+    for (attr, want) in [
+        ("", 1),
+        (r#" repetition="2""#, 2),
+        (r#" repetition="0""#, 0),
+    ] {
+        let step = format!(
+            r#"<Step enable="True" id="76" name="Set Field"><Calculation><![CDATA["x"]]></Calculation><Field table="fnd" id="0" name="t"{attr}/></Step>"#
+        );
+        let (st, back) = step_round_trip(&fx, &step);
+        assert_eq!(st.repetition, want);
+        let f = find(&back, "Field").unwrap();
+        let written = (want != 1).then(|| want.to_string());
+        assert_eq!(f.attr("repetition"), written.as_deref());
+    }
 }

@@ -748,6 +748,25 @@ impl Settings {
         self.bytes.get(BYTE_SOURCE).map(|&c| Source::from_code(c))
     }
 
+    /// CHT-D1 R5: whether the related records are taken in the block's own
+    /// sort, when it has one.
+    pub fn sorts_related(&self) -> bool {
+        self.source_option(1)
+    }
+
+    /// CHT-D1 R5, R9: one point per group of a sorted source.
+    pub fn per_group(&self) -> bool {
+        let old = self.bytes.len() < SETTINGS_LEN;
+        let related = old && self.source() == Some(Source::Related) && self.sorts_related();
+        self.source_option(2) && !related
+    }
+
+    fn source_option(&self, bit: u8) -> bool {
+        self.bytes
+            .get(BYTE_SOURCE - 4)
+            .is_some_and(|b| b & bit != 0)
+    }
+
     /// Byte 11, and byte 448 = 1 for Scatter and Bubble, 0 when leaving
     /// them (between two other types the X format stays).
     pub fn set_kind(&mut self, k: ChartKind) -> Result<(), ChartError> {
@@ -1962,8 +1981,9 @@ impl Datum for String {
 pub struct YSeries<T = String> {
     pub name: Option<T>,
     pub values: Vec<T>,
-    /// *Bulles* (v1.1 §2.4): the series' own X data, radius and labels;
-    /// empty for the other types and without a calculation.
+    /// The series' own X data (*Bulles*, *Nuage de points*, CHT-D1 R10),
+    /// radius and labels (*Bulles*, v1.1 §2.4); empty for the other types
+    /// and without a calculation.
     pub x: Vec<T>,
     pub radius: Vec<T>,
     pub labels: Vec<T>,
@@ -2012,7 +2032,7 @@ pub fn series_related<R, T: Datum>(
     current: Option<usize>,
     mut related: impl FnMut(u32, &R) -> Option<Vec<R>>,
     mut cmp: impl FnMut(&SortEntry, &R, &R) -> Ordering,
-    mut eval: impl FnMut(&Calc, &R) -> T,
+    eval: impl FnMut(&Calc, &R) -> T,
 ) -> Result<Series<T>, ChartError> {
     let source = chart
         .settings
@@ -2020,10 +2040,6 @@ pub fn series_related<R, T: Datum>(
         .and_then(Settings::source)
         .ok_or(ChartError::ShortSettings)?;
     let cur = current.and_then(|i| records.get(i));
-    let mut ev = |c: Option<&Calc>, r: Option<&R>| match (c, r) {
-        (Some(c), Some(r)) => eval(c, r),
-        _ => T::default(),
-    };
     let rel: Vec<R>;
     let each: Option<Vec<&R>> = match source {
         Source::FoundSet => Some(records.iter().collect()),
@@ -2038,23 +2054,47 @@ pub fn series_related<R, T: Datum>(
             };
             let mut v: Vec<&R> = rel.iter().collect();
             v.sort_by(|a, b| {
-                sort.iter()
-                    .map(|e| match e.direction {
-                        DESCENDING => cmp(e, b, a),
-                        _ => cmp(e, a, b),
-                    })
-                    .find(|o| o.is_ne())
-                    .unwrap_or(Ordering::Equal)
+                in_order(
+                    &sort,
+                    |e, flip| if flip { cmp(e, b, a) } else { cmp(e, a, b) },
+                )
             });
             Some(v)
         }
         s => return Err(ChartError::UnsupportedSource(s)),
     };
+    Ok(series_over(chart, each, cur, eval))
+}
+
+/// How two records compare in a chart's own `sort`: `cmp(criterion, flip)`
+/// compares them ascending on its field, the other way round with `flip`.
+pub fn in_order(sort: &[SortEntry], mut cmp: impl FnMut(&SortEntry, bool) -> Ordering) -> Ordering {
+    sort.iter()
+        .map(|e| cmp(e, e.direction == DESCENDING))
+        .find(|o| o.is_ne())
+        .unwrap_or(Ordering::Equal)
+}
+
+/// The series of `chart` with a point for each of `each`, or without, for
+/// each line of what `cur` gives; the names are evaluated on `cur`.
+pub fn series_over<R, T: Datum>(
+    chart: &Chart,
+    each: Option<Vec<&R>>,
+    cur: Option<&R>,
+    mut eval: impl FnMut(&Calc, &R) -> T,
+) -> Series<T> {
+    let mut ev = |c: Option<&Calc>, r: Option<&R>| match (c, r) {
+        (Some(c), Some(r)) => eval(c, r),
+        _ => T::default(),
+    };
     let mut column = |c: Option<&Calc>| match &each {
         Some(rs) => rs.iter().map(|r| ev(c, Some(r))).collect(),
         None => ev(c, cur).lines(),
     };
-    let bubble = chart.settings.as_ref().and_then(Settings::kind) == Some(ChartKind::Bubble);
+    let kind = chart.settings.as_ref().and_then(Settings::kind);
+    let bubble = kind == Some(ChartKind::Bubble);
+    // CHT-D1 R10.
+    let own_x = bubble || kind == Some(ChartKind::Scatter);
     let categories = column(chart.calc(X_DATA));
     // Placed by the block's own list counts, which can differ (CHT-02 §2.8).
     let list = chart.series_list();
@@ -2062,23 +2102,23 @@ pub fn series_related<R, T: Datum>(
         .iter()
         .map(|s| {
             let values = column(s.data.as_ref());
-            let mut own = |c: &Option<Calc>| match c.as_ref().filter(|_| bubble) {
+            let mut own = |c: &Option<Calc>, on: bool| match c.as_ref().filter(|_| on) {
                 None => vec![],
                 c => column(c),
             };
             YSeries {
                 name: None,
                 values,
-                x: own(&s.x),
-                radius: own(&s.radius),
-                labels: own(&s.labels),
+                x: own(&s.x, own_x),
+                radius: own(&s.radius, bubble),
+                labels: own(&s.labels, bubble),
             }
         })
         .collect();
     for (y, s) in ys.iter_mut().zip(&list) {
         y.name = cur.zip(s.name.as_ref()).map(|(r, c)| ev(Some(c), Some(r)));
     }
-    Ok(Series { categories, ys })
+    Series { categories, ys }
 }
 
 #[cfg(test)]

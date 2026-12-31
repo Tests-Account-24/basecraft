@@ -303,7 +303,7 @@ fn field_size(
     lk: &Look,
     (part, record, group): Shown,
 ) -> Shrunk {
-    let body = ctx.layout.parts[part].kind == part::BODY;
+    let kind = ctx.layout.parts[part].kind;
     let b = &o.bounds;
     let quarter = !turn(o).is_multiple_of(1800);
     let width = if quarter {
@@ -327,7 +327,7 @@ fn field_size(
         };
         shrunk(size, lk, lines)
     };
-    with_words(out, ctx, o, lk, (record, group, body), size).unwrap_or_default()
+    with_words(out, ctx, o, lk, (record, group, kind), size).unwrap_or_default()
 }
 
 /// A text with merge fields, with its lines but those of empty merge fields.
@@ -345,9 +345,9 @@ fn text_size(
         return Shrunk::default();
     }
     let lk = &*conditioned(ctx, o, lk, None, record);
-    let body = ctx.layout.parts[part].kind == part::BODY;
+    let kind = ctx.layout.parts[part].kind;
     let rank = Cell::new(0);
-    let fill = |t: &str| ctx.merge(o, (t, &rank), record, group, body);
+    let fill = |t: &str| ctx.merge(o, (t, &rank), record, group, kind);
     let last = |lines: Vec<fmp12::layouts::FilledLine>| lines.last().map(|l| l.0);
     let mut lines = Lines::NONE;
     if let Some(kept) = last(filled_lines(text, &[], fill)) {

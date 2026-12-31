@@ -268,17 +268,17 @@ pub fn paginate(
     sort: &[(u32, Order)],
     paper: &Paper,
 ) -> Vec<Page> {
-    paginate_as(db, layout, found, sort, paper, false)
+    paginate_as(db, layout, found, sort, paper, &PrintOptions::default())
 }
 
-/// [`paginate`], with [`PrintOptions::blank`].
+/// [`paginate`], with [`PrintOptions::blank`] and [`PrintOptions::only`].
 fn paginate_as(
     db: &Database,
     layout: &Layout,
     found: &[usize],
     sort: &[(u32, Order)],
     paper: &Paper,
-    blank: bool,
+    &PrintOptions { blank, only, .. }: &PrintOptions,
 ) -> Vec<Page> {
     use fmstore::paginate::{PageSetup, PartKind, Placed, ReportPart};
     let table = db.table_of(layout_to(layout)).map_or(0, |t| t.id);
@@ -313,7 +313,11 @@ fn paginate_as(
             }
         })
         .collect();
-    let keys: Vec<String> = sort_fields.iter().map(u32::to_string).collect();
+    // The records placed, all in one group when it is one alone: `found` is
+    // what the summaries cover (PRT-D2 R9).
+    let placed = only.as_ref().map_or(found, std::slice::from_ref);
+    let keys = sort_fields.iter().map(u32::to_string);
+    let keys: Vec<String> = keys.filter(|_| only.is_none()).collect();
     // The printable area as the page: y from the top margin.
     let setup = PageSetup {
         width: paper.width - paper.margins[1] - paper.margins[3],
@@ -335,7 +339,7 @@ fn paginate_as(
                 return None;
             };
             let leading = matches!(p.kind, PartKind::LeadingSubSummary(_));
-            let level = sort_fields.iter().position(|s| s.to_string() == *f)?;
+            let level = keys.iter().position(|s| s == f)?;
             let by = engine::groups(db, table, found, &sort_fields[..=level])
                 .into_iter()
                 .map(|g| ((found[if leading { g.start } else { g.end - 1 }]) as u64, g))
@@ -343,8 +347,7 @@ fn paginate_as(
             Some((i, by))
         })
         .collect();
-    let first = |r: &Range<usize>| found.get(r.start).copied();
-    let last = |r: &Range<usize>| found.get(r.clone()).and_then(|f| f.last()).copied();
+    let (first, last) = (placed.first().copied(), placed.last().copied());
     let rec = |r: Option<&u64>| r.map(|r| *r as usize);
     // The layout part, record and summary group of a placed part; `recs`
     // the records of its page's bodies.
@@ -365,12 +368,10 @@ fn paginate_as(
                 let g = groups.iter().find(|(p, _)| *p == i)?.1.get(record)?.clone();
                 (i, Some(*record as usize), g)
             }
-            Placed::LeadingGrandSummary => (
-                index(&PartKind::LeadingGrandSummary)?,
-                first(&all),
-                all.clone(),
-            ),
-            Placed::GrandSummary => (index(&PartKind::GrandSummary)?, last(&all), all.clone()),
+            Placed::LeadingGrandSummary => {
+                (index(&PartKind::LeadingGrandSummary)?, first, all.clone())
+            }
+            Placed::GrandSummary => (index(&PartKind::GrandSummary)?, last, all.clone()),
             // Headers and footers show the page's first and last record.
             Placed::Header => (index(&PartKind::Header)?, rec(recs.first()), all.clone()),
             Placed::TitleHeader => (
@@ -425,7 +426,7 @@ fn paginate_as(
         Some(parts[part].height - shorter)
     };
     let measures: engine::Measures = (&lines, &heights);
-    let pages = engine::paginate(db, table, found, &keys, &parts, &setup, measures);
+    let pages = engine::paginate(db, table, placed, &keys, &parts, &setup, measures);
     pages
         .into_iter()
         .map(|page| {
@@ -666,17 +667,18 @@ impl Ctx<'_> {
         engine::stored_text(v, &self.db.locale)
     }
 
-    /// Text a merge field shows for `record`, summary fields over `group`: in
-    /// the active locale's form (LOC-01 §2.4).
+    /// Text a merge field shows for `record`, summary fields over `group`
+    /// ([`merged_text`]).
     fn field_text(
         &self,
         field: (u64, u64, u64),
+        format: Option<&fmp12::formats::Format>,
         record: Option<usize>,
         group: &[usize],
-        body: bool,
+        kind: u64,
     ) -> String {
-        match self.shown(field, record, group, body) {
-            Ok(v) => v.map(|v| self.db.plain_text(&v)).unwrap_or_default(),
+        match self.shown(field, record, group, kind) {
+            Ok(v) => v.map_or_else(String::new, |v| merged_text(self.db, format, &v)),
             Err(no) => no.into(),
         }
     }
@@ -689,7 +691,7 @@ impl Ctx<'_> {
         field: (u64, u64, u64),
         record: Option<usize>,
         group: &[usize],
-        body: bool,
+        kind: u64,
     ) -> Result<Option<calc::Value>, &'static str> {
         if self.print.blank {
             return Ok(None);
@@ -726,7 +728,7 @@ impl Ctx<'_> {
         if no_access(self.db, from, field, record) {
             return Err((self.print.tr)(engine::NO_ACCESS_TEXT));
         }
-        Ok(self.field_value(field, record, group, body))
+        Ok(self.field_value(field, record, group, kind))
     }
 
     /// [`Self::shown`] of field object `o`, `None` for another; `Err` too
@@ -736,14 +738,14 @@ impl Ctx<'_> {
         o: &LayoutObject,
         record: Option<usize>,
         group: &[usize],
-        body: bool,
+        kind: u64,
     ) -> Option<Result<Option<calc::Value>, &'static str>> {
         let field = o.field?;
         Some(
             if !self.print.blank && self.db.file_missing((field.0 & 0xFFF) as u32) {
                 Err((self.print.tr)("<File Missing>"))
             } else {
-                self.shown(field, record, group, body)
+                self.shown(field, record, group, kind)
             },
         )
     }
@@ -756,13 +758,15 @@ impl Ctx<'_> {
         rep.clamp(1, reps.into()) as u32
     }
 
-    /// Value a field object shows for `record`, summary fields over `group`.
+    /// Value a field object shows for `record`, summary fields over `group`
+    /// or, by the `kind` of part it is in, up to the record or over the
+    /// whole found set (PRT-D2 R19, R20).
     fn field_value(
         &self,
         field: (u64, u64, u64),
         record: Option<usize>,
         group: &[usize],
-        body: bool,
+        kind: u64,
     ) -> Option<calc::Value> {
         let (to, fid) = ((field.0 & 0xFFF) as u32, field.1 as u32);
         let t = self.db.table_of(to)?;
@@ -771,8 +775,14 @@ impl Ctx<'_> {
         if f.kind == FieldKind::Summary {
             return Some(match record {
                 // Running summaries and fractions show the record's own value.
-                Some(r) if to == from && body => {
+                Some(r) if to == from && kind == part::BODY => {
                     self.sums.at(self.db, (t.id, fid), r, self.found, self.sort)
+                }
+                _ if to == from
+                    && kind != part::LEADING_SUB_SUMMARY
+                    && kind != part::TRAILING_SUB_SUMMARY =>
+                {
+                    self.sums.total(self.db, (t.id, fid), self.found)
                 }
                 _ if to == from => {
                     self.sums
@@ -834,7 +844,7 @@ impl Ctx<'_> {
         text: (&str, &Cell<usize>),
         record: Option<usize>,
         group: &[usize],
-        body: bool,
+        kind: u64,
     ) -> String {
         let to = self.to();
         let found = self.row.is_none().then(|| engine::FoundSet {
@@ -849,13 +859,21 @@ impl Ctx<'_> {
                 let w = &self.db.windows;
                 let key = fmstore::runtime::callstack::key(name, 1);
                 let v = w.set.get(name, 1).or_else(|| w.globals.get(&key).cloned());
-                return Some(v.map(|v| v.to_text()).unwrap_or_default());
+                return Some(
+                    v.map_or_else(String::new, |v| merged_text(self.db, o.format.as_ref(), &v)),
+                );
             }
             let (to, f) = match fmp12::layouts::merge_ref(name) {
                 None if o.merges_names() => self.db.merge_field(name, to)?,
                 r => r?,
             };
-            Some(self.field_text((to.into(), f.into(), 1), record, group, body))
+            Some(self.field_text(
+                (to.into(), f.into(), 1),
+                o.format.as_ref(),
+                record,
+                group,
+                kind,
+            ))
         })
     }
 }
@@ -930,7 +948,8 @@ pub fn symbols(
     found: Option<engine::FoundSet>,
 ) -> String {
     fmstore::merge::scan(text, |open, name| {
-        (open == '{').then(|| symbol(db, name, true, to, record, found))?
+        let v = (open == '{').then(|| symbol(db, name, true, to, record, found))??;
+        Some(engine::stored_text(&v, &db.locale))
     })
 }
 
@@ -944,7 +963,7 @@ fn symbol(
     to: u32,
     record: Option<usize>,
     found: Option<engine::FoundSet>,
-) -> Option<String> {
+) -> Option<calc::Value> {
     // LAY-09 §2.3: FileMaker stores the symbols it inserts as numbers.
     let number = name.parse().ok().and_then(fmp12::layouts::symbol_get);
     let name = number.or(by_name.then_some(name))?;
@@ -956,8 +975,23 @@ fn symbol(
         found,
         self_value: None,
     };
-    let v = db.eval_source_in(&format!("Get ( {name} )"), table, to, record, &scope);
-    Some(engine::stored_text(&v.ok()?, &db.locale))
+    db.eval_source_in(&format!("Get ( {name} )"), table, to, record, &scope)
+        .ok()
+}
+
+/// The text a value merged in a text object shows, whatever placeholder it
+/// comes from: in the object's own data formats `format` (LAY-D4 R23, R24),
+/// else in the active locale's form (LOC-01 §2.4).
+// ponytail: the negative colour is left out (LAY-D4 R25, to observe).
+pub fn merged_text(
+    db: &Database,
+    format: Option<&fmp12::formats::Format>,
+    v: &calc::Value,
+) -> String {
+    let own = |f| format::apply_stored(f, v, DataType::Text, None, &db.locale);
+    format
+        .and_then(own)
+        .map_or_else(|| db.plain_text(v), |x| x.0)
 }
 
 /// The text `text` of live text object `o` with its placeholders replaced
@@ -985,7 +1019,8 @@ pub fn live_text(
     let by_name = o.merges_names();
     fmstore::merge::scan(text, |open, inner| {
         if open == '{' {
-            return symbol(db, inner, by_name, to, record, found);
+            let v = symbol(db, inner, by_name, to, record, found)?;
+            return Some(merged_text(db, o.format.as_ref(), &v));
         }
         let calc = o.text_calcs.get(rank.get());
         let Some(t) = calc.filter(|_| inner.starts_with('ƒ')) else {
@@ -995,7 +1030,7 @@ pub fn live_text(
         let v = db
             .eval_tokens_scoped(t, table, to, record, &scope, None)
             .unwrap_or_else(|_| calc::Value::text("?"));
-        Some(engine::stored_text(&v, &db.locale))
+        Some(merged_text(db, o.format.as_ref(), &v))
     })
 }
 
@@ -2250,6 +2285,10 @@ pub struct PrintOptions<'a> {
     /// A blank record (PRN-02 §2.1a): every field is empty, a global field
     /// or a calculation too.
     pub blank: bool,
+    /// « Enregistrement courant »: this record of the found set is placed
+    /// alone, with no sub-summary; the totals still cover the found set
+    /// (PRT-D2 R9).
+    pub only: Option<usize>,
     /// PRN-02 v1.5 §2.1b: only the pages *From* to *To* (1-based
     /// positions in the output); `None`: all.
     pub pages: Option<(usize, usize)>,
@@ -2269,6 +2308,7 @@ impl Default for PrintOptions<'_> {
             first_page: 1,
             appearance: Appearance::AsFormatted,
             blank: false,
+            only: None,
             pages: None,
             references: None,
             tr: |s| s,
@@ -2321,7 +2361,7 @@ fn drawn(
     } else {
         db
     };
-    let mut pages = paginate_as(db, layout, found, sort, paper, print.blank);
+    let mut pages = paginate_as(db, layout, found, sort, paper, print);
     for (i, p) in pages.iter_mut().enumerate() {
         if p.number != i + 1 {
             break;
@@ -2523,13 +2563,21 @@ fn draw_band(
             // PRN-01 v1.7 (PR16): at its place and scale, cut by the
             // band's clip like a box.
             if charts.is_some() {
-                let d = chart::data(db, c, layout_to(layout), found, band.record);
+                let to = layout_to(layout);
+                let set = engine::FoundSet {
+                    table: db.table_of(to).map_or(0, |t| t.id),
+                    records: found,
+                    sort: ctx.sort,
+                };
+                let at = Some(band.group.clone());
+                let place = chart::Place::of(db, Some(p), set, band.record, at);
+                let d = chart::data(db, c, to, set, band.record, &place);
                 out.chart(&chart::shapes(c, &d, r));
             }
             continue;
         }
         turned(out, o, r, |out, r| {
-            draw(out, ctx, o, lk, r, band.record, group, body);
+            draw(out, ctx, o, lk, r, band.record, group, p.kind);
             if o.kind == 9 {
                 out.portals.push((ox + r.0, oy + r.1, r.2, r.3));
                 portal(out, ctx, o, looks, r, band.record);
@@ -2652,7 +2700,7 @@ fn draw(
     r: Rect,
     record: Option<usize>,
     group: &[usize],
-    body: bool,
+    kind: u64,
 ) {
     let wrap = if ctx.print.table.is_some() {
         Wrap::No
@@ -2662,7 +2710,7 @@ fn draw(
     // The box around all the repetitions, in the look the first one gives.
     let reps = ctx.repetitions(o);
     let o = reps.first().unwrap_or(o);
-    let value = match ctx.object(o, record, group, body) {
+    let value = match ctx.object(o, record, group, kind) {
         Some(Err(no)) => {
             paint_box(out, lk, r);
             return out.text_wrapped(lk, r, no, wrap);
@@ -2699,7 +2747,7 @@ fn draw(
             wrap,
             record,
             group,
-            body,
+            kind,
         );
     }
     let slid = ctx.slid.and_then(|s| s.repetitions.get(&o.id));
@@ -2708,8 +2756,8 @@ fn draw(
         let h = slid.map_or(r.3 / reps.len() as f64, |s| s[i]);
         let r = (r.0, top, r.2, h);
         top += h;
-        if let Some(Ok(v)) = ctx.object(o, record, group, body) {
-            content(out, ctx, o, lk, r, v.as_ref(), wrap, record, group, body);
+        if let Some(Ok(v)) = ctx.object(o, record, group, kind) {
+            content(out, ctx, o, lk, r, v.as_ref(), wrap, record, group, kind);
         }
     }
 }
@@ -2726,7 +2774,7 @@ fn content(
     wrap: Wrap,
     record: Option<usize>,
     group: &[usize],
-    body: bool,
+    kind: u64,
 ) {
     let oc = ctx.at(record);
     let (t, to) = (oc.table, oc.to);
@@ -2796,7 +2844,7 @@ fn content(
         }
         let rank = Cell::new(0);
         return paint_styled(out, lk, r, o, |t| {
-            ctx.merge(o, (t, &rank), record, group, body)
+            ctx.merge(o, (t, &rank), record, group, kind)
         });
     } else {
         return;
@@ -2913,13 +2961,13 @@ fn with_words<T>(
     ctx: &Ctx,
     o: &LayoutObject,
     lk: &Look,
-    (record, group, body): (Option<usize>, &[usize], bool),
+    (record, group, kind): (Option<usize>, &[usize], u64),
     f: impl FnOnce(&mut Out, &Words) -> T,
 ) -> Option<T> {
     if matches!(o.display, 3 | 4) && o.value_list.is_some() || ctx.holds_files(o) {
         return None;
     }
-    let value = ctx.object(o, record, group, body)?;
+    let value = ctx.object(o, record, group, kind)?;
     let look;
     let words = match &value {
         Ok(Some(calc::Value::Container(_))) => return None,
@@ -3076,7 +3124,7 @@ fn portal(
         };
         let (x, y, w, h) = cell.rect;
         turned(out, c, (r.0 + x, r.1 + y, w, h), |out, r| {
-            draw(out, &ctx, c, lk, r, at.1, &[], false);
+            draw(out, &ctx, c, lk, r, at.1, &[], part::BODY);
         });
     }
     ctx.db.windows.drawn.clear();

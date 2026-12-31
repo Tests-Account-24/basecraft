@@ -96,7 +96,7 @@ are working on now is in the [open issues](https://github.com/ripleyXLR8/basecra
 | M5 Script engine | 12 | 88 % | 162 full + 15 partial of 222 steps (45 more give FileMaker's own desktop error); 135 + 3 of 138 `Get` flags; 22 of 26 triggers (the 4 others are FileMaker Go events) |
 | M6 Layout mode | 10 | 88 % | 15 + 4 of 19 object types, 5 + 2 of 7 control styles; groups, guides, format painter, tab order, themes |
 | M7 Write `.fmp12` | 10 | 85 % | FileMaker Pro opens the files written; saves write the open file in place, page by page, as FileMaker does (STO-05 v1.1, the default; `in_place_saves=false` in the settings file or CLI `--whole-file` writes a whole new file instead) |
-| M8 Import/export, print, security… | 12 | 78 % | printing uses the Mac's own print dialog; on Windows and Linux it hands a PDF to the system's viewer; 99 of 300 error codes raised |
+| M8 Import/export, print, security… | 12 | 78 % | printing uses the Mac's own print dialog; on Windows and Linux it hands a PDF to the system's viewer; 100 of 300 error codes raised |
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from written specifications. The table below has 129

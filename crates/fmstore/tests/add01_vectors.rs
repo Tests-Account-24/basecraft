@@ -1053,3 +1053,58 @@ fn t07_install_into_target_without_the_names() {
         "T07 7.1 = 0 / 2 literal"
     );
 }
+
+/// A relationship is installed with every criterion of the package, or not
+/// at all and listed; an occurrence on another file's table is not made one
+/// of the package's table of the same number.
+#[test]
+fn what_cannot_be_installed_whole_is_left_out_and_listed() {
+    let lay = Layout::default();
+    let src = source();
+    let files = ok(fmstore::addons::build_package(&src, "AddSrc1", ""));
+    let whole = text(&files, "template.xml");
+    let relationships = |edited: String| {
+        assert_ne!(edited, whole);
+        let mut files = files.clone();
+        files.insert("template.xml".into(), edited.into_bytes());
+        let mut tgt = target();
+        let m = ok(install(&mut tgt, &files, "en", WHO, lay));
+        let made = ok(fmstore::relations::read_relationships(&tgt)).rels.len();
+        (made, m)
+    };
+    let from = whole.find("<JoinPredicate ").unwrap();
+    let to = whole.find("</JoinPredicateList>").unwrap();
+    let one = &whole[from..to];
+    // A second criterion, whole.
+    let (n, m) = relationships(whole.replacen(one, &[one, one].concat(), 1));
+    assert_eq!(
+        (n, m.skipped.iter().any(|s| s.contains("criterion"))),
+        (1, false)
+    );
+    // A second criterion with an unknown operator; the only criterion on a
+    // calculation field, which is not installed.
+    let other = one.replacen("type=\"Equal\"", "type=\"Other\"", 1);
+    for edited in [
+        whole.replacen(one, &[one, &other].concat(), 1),
+        whole.replace("fieldtype=\"Normal\"", "fieldtype=\"Calculated\""),
+    ] {
+        let (n, m) = relationships(edited);
+        let said = m.skipped.iter().filter(|s| s.contains("criterion")).count();
+        assert_eq!((n, said), (0, 1), "{:?}", m.skipped);
+    }
+    // Occurrence C on table 129 of another file.
+    let from = whole.find("<TableOccurrenceCatalog").unwrap();
+    let at = from + whole[from..].find("type=\"Local\"").unwrap();
+    let mut external = whole.clone();
+    external.replace_range(at..at + 12, "type=\"External\"");
+    let (n, m) = relationships(external);
+    assert_eq!(n, 0);
+    let made: Vec<&str> = m.occurrences.iter().map(|o| o.1.as_str()).collect();
+    assert_eq!(made, ["fnd 2"]);
+    for what in [
+        "occurrence C: table of another file",
+        "relationship C - fnd: unknown occurrence",
+    ] {
+        assert!(m.skipped.iter().any(|s| s == what), "{:?}", m.skipped);
+    }
+}

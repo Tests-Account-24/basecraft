@@ -11,14 +11,17 @@
 //! not give their exact geometry: 🔸 marks BaseCraft's plainest reading
 //! (docs/GAPS.md, B13).
 
+use std::ops::Range;
+
 use calc::Value;
 use calc::value::LocaleScope;
-use engine::Database;
+use engine::{Database, FoundSet};
+use fmp12::layouts::{Part, part};
 use fmstore::charts::{
     Background, Chart, ChartKind as Kind, Datum, Gradient, LegendFrame, LegendPosition, SUB_0004,
-    Settings, Source, TITLE, TextRole, X_TITLE, Y_TITLE, series_name, series_related,
+    Settings, Source, TITLE, TextRole, X_TITLE, Y_TITLE, in_order, series_name, series_over,
 };
-use fmstore::scripts::{Calc, SortEntry};
+use fmstore::scripts::Calc;
 
 use crate::chart_themes::THEMES;
 use crate::look::Color;
@@ -63,14 +66,15 @@ pub struct Data {
     pub x: Vec<f64>,
     /// (name, values) per Y series.
     pub series: Vec<(String, Vec<f64>)>,
-    /// *Bulles*: each series' own data.
+    /// *Bulles* and *Nuage de points*: each series' own data.
     pub bubbles: Vec<Bubbles>,
     /// The Y axis' minimum and maximum (CHT-02 v1.5 §2.8), where set and
     /// numbers.
     pub y_limits: [Option<f64>; 2],
 }
 
-/// One *Bulles* series' own data (CHT-01 v1.1 §2.4).
+/// One *Bulles* series' own data (CHT-01 v1.1 §2.4); *Nuage de points* has
+/// the X values.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Bubbles {
     /// Its X values; empty: the chart's X data (🔸).
@@ -129,20 +133,96 @@ fn stacked(k: Kind) -> bool {
     matches!(k, Kind::StackedColumn | Kind::StackedBar)
 }
 
-/// A record for [`fmstore::charts::series_related`]: (table, occurrence,
-/// row).
-type Row = (u32, u32, usize);
+/// The part of the layout a chart is in, for what a found set gives it
+/// (CHT-D1 R14, R15).
+#[derive(Debug, Clone, Default)]
+pub struct Place {
+    /// A group's point takes its last record, not the first.
+    last: bool,
+    /// In a sub-summary part.
+    sub: bool,
+    /// The part's group in the found set, and the sort field that makes it.
+    group: Option<(usize, Range<usize>)>,
+}
 
-/// The chart's values from `fmstore::charts::series` /
-/// [`fmstore::charts::series_related`]: per record of `found` (found
-/// set), per return-separated value of `record` (current record), or per
-/// related record of `record`. `to` is the layout's occurrence. Bubbles
-/// without radius data take sub-node `0004`, where BaseCraft wrote their
-/// size before CHT-01 v1.1.
-pub fn data(db: &Database, c: &Chart, to: u32, found: &[usize], record: Option<usize>) -> Data {
-    let table = db.table_of(to).map_or(0, |t| t.id);
+impl Place {
+    /// In `part` (`None`: a popover, as the body), drawn for `record`;
+    /// `group`: the part's records in `found`, when the caller knows them.
+    pub fn of(
+        db: &Database,
+        part: Option<&Part>,
+        found: FoundSet,
+        record: Option<usize>,
+        group: Option<Range<usize>>,
+    ) -> Self {
+        use part::*;
+        let Some(p) = part else {
+            return Self::default();
+        };
+        let sub = [LEADING_SUB_SUMMARY, TRAILING_SUB_SUMMARY].contains(&p.kind);
+        let first = [HEADER, LEADING_GRAND_SUMMARY, LEADING_SUB_SUMMARY, BODY];
+        let level = p.break_field.filter(|_| sub);
+        let level = level.and_then(|b| found.sort.iter().position(|f| *f == b.1));
+        let around = |level: usize| {
+            let at = found.records.iter().position(|r| Some(*r) == record)?;
+            let by = &found.sort[..=level];
+            let all = engine::groups(db, found.table, found.records, by);
+            all.into_iter().find(|g| g.contains(&at))
+        };
+        Self {
+            last: !first.contains(&p.kind),
+            sub,
+            group: level.and_then(|l| Some((l, group.or_else(|| around(l))?))),
+        }
+    }
+}
+
+/// A point's record, and the records of the source a summary field has its
+/// value for there (CHT-D1 R15a).
+type Sampled = (usize, Range<usize>);
+
+/// The points of `found`'s records in `range`: one per group of the sort
+/// field at `level`, else one per record, whose summaries are the range's.
+fn points(
+    db: &Database,
+    found: FoundSet,
+    range: Range<usize>,
+    level: Option<usize>,
+    last: bool,
+) -> Vec<Sampled> {
+    let records = &found.records[range.clone()];
+    let Some(by) = level.and_then(|l| found.sort.get(..=l)) else {
+        return records.iter().map(|&r| (r, range.clone())).collect();
+    };
+    engine::groups(db, found.table, records, by)
+        .into_iter()
+        .map(|g| {
+            let r = records[if last { g.end - 1 } else { g.start }];
+            (r, range.start + g.start..range.start + g.end)
+        })
+        .collect()
+}
+
+/// The chart's values from `fmstore::charts::series_over`: per record or
+/// group of `found` in its sort (CHT-D1 R13 to R15), per return-separated
+/// value of `record` (current record), or per related record or group of
+/// `record`. `to` is the layout's occurrence. Bubbles without radius data
+/// take sub-node `0004`, where BaseCraft wrote their size before CHT-01
+/// v1.1.
+pub fn data(
+    db: &Database,
+    c: &Chart,
+    to: u32,
+    found: FoundSet,
+    record: Option<usize>,
+    place: &Place,
+) -> Data {
     let loc = engine::format::elements(&db.locale);
-    let value = |k: &Calc| db.eval_tokens(&k.source, table, to, record);
+    let here = (place.group.as_ref()).map_or(0..found.records.len(), |g| g.1.clone());
+    let value = |k: &Calc| {
+        let group = &found.records[here.clone()];
+        db.eval_tokens_grouped(&k.source, to, record, found, group)
+    };
     let one = |sub: u16| c.calc(sub).map(|k| value(k).to_text()).unwrap_or_default();
     let mut d = Data {
         title: one(TITLE),
@@ -151,49 +231,84 @@ pub fn data(db: &Database, c: &Chart, to: u32, found: &[usize], record: Option<u
         y_limits: c.y_limits().map(|k| numeric(&value(k?), loc)),
         ..Data::default()
     };
-    let source = c.settings.as_ref().and_then(Settings::source);
-    let (rows, current): (Vec<Row>, Option<usize>) = match source {
-        Some(Source::FoundSet) => (
-            found.iter().map(|&r| (table, to, r)).collect(),
-            record.and_then(|r| found.iter().position(|&x| x == r)),
-        ),
-        _ => (
-            record.map(|r| (table, to, r)).into_iter().collect(),
-            Some(0),
-        ),
-    };
-    let eval = |k: &Calc, r: &Row| Cell(db.eval_tokens(&k.source, r.0, r.1, Some(r.2)));
-    // The block stores an occurrence reference (`0x104000 | id`).
-    let related = |occ: u32, r: &Row| {
-        let occ = occ & 0xFFF;
-        let t = db.table_of(occ).map_or(0, |t| t.id);
-        Some(
-            db.related(r.1, r.2, occ)
-                .into_iter()
-                .map(|x| (t, occ, x))
-                .collect(),
-        )
-    };
-    let cmp = |e: &SortEntry, a: &Row, b: &Row| {
-        calc::eval::compare(&db.value(a.0, a.2, e.field), &db.value(b.0, b.2, e.field))
-    };
-    let Ok(s) = series_related(c, &rows, current, related, cmp, eval) else {
+    let Some(settings) = &c.settings else {
         return d;
+    };
+    let source = settings.source();
+    let related: Vec<usize>;
+    let sort: Vec<u32>;
+    // The points, or none for the lines of the current record's values.
+    let (occ, set, rows) = match source {
+        Some(Source::FoundSet) => {
+            let level = match &place.group {
+                Some((level, _)) => Some(level + 1),
+                None => (!place.sub).then_some(0),
+            };
+            let level = level.filter(|_| settings.per_group());
+            (
+                to,
+                found,
+                Some(points(db, found, here.clone(), level, place.last)),
+            )
+        }
+        Some(Source::CurrentRecord) => (to, found, None),
+        Some(Source::Related) => {
+            // The block stores an occurrence reference (`0x104000 | id`).
+            let occ = settings.related_table().unwrap_or(0) & 0xFFF;
+            let table = db.table_of(occ).map_or(0, |t| t.id);
+            let own = settings.related_sort().unwrap_or_default();
+            let own = if settings.sorts_related() {
+                own
+            } else {
+                vec![]
+            };
+            let mut r = record.map_or_else(Vec::new, |r| db.related(to, r, occ));
+            if !own.is_empty() {
+                r.sort_by(|a, b| {
+                    in_order(&own, |e, flip| {
+                        let (a, b) = if flip { (b, a) } else { (a, b) };
+                        let v = |r: &usize| db.value(table, *r, e.field);
+                        calc::eval::compare(&v(a), &v(b))
+                    })
+                });
+            }
+            related = r;
+            sort = own.iter().map(|e| e.field).collect();
+            let set = FoundSet {
+                table,
+                records: &related,
+                sort: &sort,
+            };
+            let level = settings.per_group().then_some(0);
+            // R14: always a group's first record.
+            (
+                occ,
+                set,
+                Some(points(db, set, 0..related.len(), level, false)),
+            )
+        }
+        _ => return d,
+    };
+    let eval = |k: &Calc, (r, g): &Sampled| {
+        Cell(db.eval_tokens_grouped(&k.source, occ, Some(*r), set, &set.records[g.clone()]))
+    };
+    let current = record.map(|r| (r, here.clone()));
+    let s = match &rows {
+        Some(rows) => series_over(c, Some(rows.iter().collect()), None, eval),
+        None => series_over(c, None, current.as_ref(), eval),
     };
     let numbers = |v: &[Cell]| -> Vec<f64> {
         let n = v.iter().map(|v| numeric(&v.0, loc).unwrap_or(0.0));
         n.collect()
     };
     let texts = |v: &[Cell]| -> Vec<String> { v.iter().map(|v| v.0.to_text()).collect() };
-    if kind(c) == Kind::Bubble {
-        let old: Vec<f64> = match (c.calc(SUB_0004), source) {
-            (Some(k), Some(Source::FoundSet)) => {
+    if matches!(kind(c), Kind::Bubble | Kind::Scatter) {
+        let old: Vec<f64> = match (c.calc(SUB_0004), &rows) {
+            _ if kind(c) == Kind::Scatter => vec![],
+            (Some(k), Some(rows)) if source == Some(Source::FoundSet) => {
                 numbers(&rows.iter().map(|r| eval(k, r)).collect::<Vec<_>>())
             }
-            (Some(k), _) => rows
-                .first()
-                .map(|r| numbers(&eval(k, r).lines()))
-                .unwrap_or_default(),
+            (Some(k), _) if record.is_some() => numbers(&Cell(value(k)).lines()),
             _ => vec![],
         };
         let own = |y: &fmstore::charts::YSeries<Cell>| Bubbles {
@@ -211,13 +326,13 @@ pub fn data(db: &Database, c: &Chart, to: u32, found: &[usize], record: Option<u
     d.x = numbers(&s.categories);
     d.categories
         .resize(n.max(d.categories.len()), String::new());
-    d.series =
-        s.ys.into_iter()
-            .map(|y| {
-                let name = y.name.unwrap_or_default();
-                (name.0.to_text(), numbers(&y.values))
-            })
-            .collect();
+    d.series = (s.ys.iter().zip(c.series_list()))
+        .map(|(y, own)| {
+            let name = own.name.filter(|_| record.is_some());
+            let name = name.map(|k| value(&k).to_text()).unwrap_or_default();
+            (name, numbers(&y.values))
+        })
+        .collect();
     d
 }
 
@@ -226,9 +341,14 @@ pub fn data(db: &Database, c: &Chart, to: u32, found: &[usize], record: Option<u
 /// evaluate without a record. 🔸 The axis' own limits, meant for other
 /// values, are left out.
 pub fn sample(db: &Database, c: &Chart, to: u32) -> Data {
-    let mut d = data(db, c, to, &[], None);
-    d.y_limits = [None; 2];
     let table = db.table_of(to).map_or(0, |t| t.id);
+    let none = FoundSet {
+        table,
+        records: &[],
+        sort: &[],
+    };
+    let mut d = data(db, c, to, none, None, &Place::default());
+    d.y_limits = [None; 2];
     let names = match kind(c) {
         Kind::Scatter => ["1", "2", "3", "4", "5"],
         _ => ["A", "B", "C", "D", "E"],
@@ -904,7 +1024,7 @@ pub fn shapes(c: &Chart, d: &Data, (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Sh
         d.bubbles
             .get(si)
             .map(|b| &b.x)
-            .filter(|v| k == Kind::Bubble && !v.is_empty())
+            .filter(|v| !v.is_empty())
             .unwrap_or(&d.x)
     };
     let xl = Text::of(st, TextRole::XLabels, LABEL_SIZE);

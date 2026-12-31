@@ -403,9 +403,16 @@ impl App {
         self.confirm_uninstall(ctx);
         if let Some(i) = install {
             close = true;
-            if let Err(e) = self.install_addon(&list[i].1) {
-                self.error = Some(e);
-            }
+            self.error = match self.install_addon(&list[i].1) {
+                Ok(m) => {
+                    let title = l(
+                        "Ces éléments de l'extension n'ont pas été installés entièrement :",
+                        "These parts of the add-on were not fully installed:",
+                    );
+                    crate::xml_ui::left_out(title, &self.addons.installed[m].skipped)
+                }
+                Err(e) => Some(e),
+            };
         }
         self.addons.open = (!close && !shut).then_some(st);
     }

@@ -77,9 +77,9 @@
 //! - attribute values the spec does not explain are empty (`Usage`,
 //!   `Base`);
 //! - multi-line texts (custom values, path lists) use LF;
-//! - step parameters: a field, layout or script reference, Set Variable's
-//!   name / value / repetition, every other calculation part as a
-//!   `Calculation` parameter and every other part name as a `Name`;
+//! - step parameters: XML-D1 R21 to R29's forms, for the steps of
+//!   `Ctx::params`; what a step holds in no form known here is left out
+//!   and the step listed by [`save_as_xml_listing`] (R30);
 //! - a portal's rows are the in-portal objects whose id is at or after
 //!   its first object and before the next portal's;
 //! - scripts and layouts are listed in display order, folders and
@@ -630,6 +630,8 @@ struct Ctx<'a> {
     fonts: BTreeMap<u16, crate::themes::Font>,
     /// The clipboard's grammar (IO-08, [`layout_objects`]), else IO-07's.
     clipboard: bool,
+    /// The steps written without all they hold, as `script, line: step`.
+    incomplete: std::cell::RefCell<Vec<String>>,
     /// The clipboard `Object`s written, each once: a damaged file's popover
     /// holding its own button would go on for ever.
     written: std::cell::RefCell<std::collections::BTreeSet<u32>>,
@@ -1167,11 +1169,6 @@ impl Ctx<'_> {
                     "None"
                 };
                 let lang = o.index_lang();
-                let lang_name = match lang {
-                    IndexLang::Known(_) if lang.code() == 2 => "Unicode".to_string(),
-                    IndexLang::Known(l) => l.name().to_string(),
-                    IndexLang::Other(_) => String::new(),
-                };
                 // §2.5.3: each attribute only when it applies.
                 let mut st: Vec<(&str, String)> = vec![];
                 if !o.global() {
@@ -1192,7 +1189,7 @@ impl Ctx<'_> {
                     |x| {
                         x.empty(
                             "LanguageReference",
-                            at!["name" => lang_name, "id" => lang.code()],
+                            at!["name" => lang_name(lang), "id" => lang.code()],
                         )
                     },
                 );
@@ -2074,7 +2071,7 @@ impl Ctx<'_> {
                     );
                     x.el("ObjectList", at!["membercount" => s.steps.len()], |x| {
                         for (i, st) in s.steps.iter().enumerate() {
-                            self.step(x, i, st);
+                            self.step(x, &s.name, i, st);
                         }
                     });
                 });
@@ -2082,8 +2079,13 @@ impl Ctx<'_> {
         });
     }
 
-    fn step(&self, x: &mut X, index: usize, s: &Step) {
+    fn step(&self, x: &mut X, script: &str, index: usize, s: &Step) {
         let name = step_name(s.code).map_or_else(|| s.code.to_string(), str::to_string);
+        let (params, complete) = self.params(s);
+        if !complete {
+            let line = format!("{script}, {}: {name}", index + 1);
+            self.incomplete.borrow_mut().push(line);
+        }
         x.hashed("Step", |x| {
             x.el(
                 "Step",
@@ -2096,8 +2098,7 @@ impl Ctx<'_> {
                 |x| {
                     x.text("UUID", &[], &uuid_text(s.uid.as_deref()));
                     x.empty("OwnerID", &[]);
-                    x.text("Options", &[], &s.flags.to_string());
-                    let params = self.params(s);
+                    x.text("Options", &[], &options_of(s).to_string());
                     if !params.is_empty() {
                         x.el("ParameterValues", at!["membercount" => params.len()], |x| {
                             for p in params {
@@ -2110,159 +2111,653 @@ impl Ctx<'_> {
         });
     }
 
-    fn params<'s>(&self, s: &'s Step) -> Vec<Param<'s>> {
+    /// The parameters of a step (XML-D1 R21, R23), and whether they hold
+    /// all it stores: `false` for a step, or a content, without a form
+    /// here (R30).
+    fn params<'s>(&self, s: &'s Step) -> (Vec<Param<'s>>, bool) {
         use crate::textio::{Transfer, transfer_of};
-        use scripts::{
-            CLOSE_WINDOW, EXPORT_RECORDS, GO_TO_FIELD, IMPORT_RECORDS, LOOP, NEWLINE_OR_FOLDERS,
-            NO_DIALOG, PERFORM_FIND, RESTORE, SAVE_RECORDS_AS_EXCEL,
-        };
-        let dialog = Param::Bool("With dialog", NO_DIALOG, s.flags & NO_DIALOG == 0);
-        let folders = Param::Bool(
-            "Create folders",
-            NEWLINE_OR_FOLDERS,
-            s.flags & NEWLINE_OR_FOLDERS != 0,
-        );
-        let file_type = s
-            .raw
-            .get(&0x86)
-            .and_then(|v| v.get(..4))
-            .map(|c| String::from_utf8_lossy(c).into_owned());
-        // §2.5.4: the forms of the steps they were seen on.
-        match (s.code, transfer_of(s)) {
-            (EXPORT_RECORDS, Some(Transfer::Export(o))) => {
-                let ft = file_type.unwrap_or_default();
-                return vec![
-                    dialog,
-                    Param::Paths(Some(ft.clone())),
-                    Param::DataSource(ft, o.format),
-                    Param::Export(o),
-                    folders,
-                ];
-            }
-            (IMPORT_RECORDS, Some(Transfer::Import(o))) => {
-                return vec![dialog, Param::Import(o)];
-            }
-            (SAVE_RECORDS_AS_EXCEL, _) => {
-                return vec![
-                    Param::Restore(s.flags & RESTORE != 0),
-                    dialog,
-                    Param::Paths(None),
-                    Param::Excel,
-                    folders,
-                ];
-            }
-            _ => {}
-        }
-        let mut out = vec![];
-        if DIALOG_STEPS.contains(&s.code) {
-            out.push(dialog);
-        }
-        match s.code {
-            GO_TO_FIELD => out.push(Param::Bool(
-                "Select/perform",
-                scripts::SELECT_ALL,
-                s.flags & scripts::SELECT_ALL != 0,
-            )),
-            // SCR-10: `0100` = *Toujours*; 🔸 the other refresh options.
-            LOOP if s.flags & 0x0100 != 0 => out.push(Param::List("Always", 1)),
-            CLOSE_WINDOW if scripts::target_of(s).name.is_none() => out.push(Param::Window),
-            PERFORM_FIND => {
-                if let Some(r) = &s.requests {
-                    out.push(Param::Find(r));
+        use Param::{Bool, Calc as C, Field, List, Target};
+        let mut complete = true;
+        let dialog = Bool("With dialog", 0x80);
+        let select = Bool("Select", 0x1000);
+        let collapsed = Bool("Collapsed", 0x0200_0000);
+        let folders = Bool("Create folders", 0x200);
+        let pause = Bool("Pause", 0x0100_0000);
+        let find = Param::Find(s.requests.as_deref().unwrap_or_default());
+        let mut out = match s.code {
+            1 => vec![Param::PerformScript, Param::ScriptParameter],
+            6 => vec![Param::Layout, Param::Animation],
+            9 | 10 | 51 | 104 => vec![dialog],
+            11 | 12 | 18 | 46 | 47 | 49 => vec![select, Field],
+            13 | 14 | 60 => vec![select, Target],
+            16 => vec![Param::Records],
+            17 => vec![Bool("Select/perform", 0x1000), Field],
+            22 => vec![pause, find],
+            26 | 65 => vec![dialog, C("Calculation", 0, 1)],
+            28 | 127 => vec![find],
+            30 => vec![List(&[
+                "View as Form",
+                "View as List",
+                "View as Table",
+                "Cycle",
+            ])],
+            31 => vec![List(&[
+                "Resize to Fit",
+                "Maximize",
+                "Minimize",
+                "Restore",
+                "Hide",
+            ])],
+            33 => vec![Bool("Open hidden", 0x100), Param::File("<unknown>")],
+            34 => vec![Param::File("Current File")],
+            35 => {
+                // R30: the form of the source is not known.
+                complete = false;
+                match transfer_of(s) {
+                    Some(Transfer::Import(o)) => vec![dialog, Param::Import(o)],
+                    _ => vec![dialog],
                 }
             }
-            _ => {}
-        }
-        match s.reference {
-            Some(ObjRef::Field(f)) => out.push(Param::Field(f)),
-            Some(ObjRef::Object(id))
-                if matches!(s.code, scripts::PERFORM_SCRIPT | scripts::INSTALL_ONTIMER) =>
-            {
-                out.push(Param::Script(id))
+            36 => match transfer_of(s) {
+                Some(Transfer::Export(o)) => {
+                    let ft = (s.raw.get(&0x86).and_then(|v| v.get(..4)))
+                        .map(|c| String::from_utf8_lossy(c).into_owned())
+                        .unwrap_or_default();
+                    vec![
+                        dialog,
+                        folders,
+                        Param::Paths(Some(ft.clone())),
+                        Param::DataSource(ft, o.format),
+                        Param::Export(o),
+                    ]
+                }
+                _ => {
+                    complete = false;
+                    vec![dialog, folders]
+                }
+            },
+            39 => vec![dialog, Param::Restore, Param::Sort],
+            40 => vec![dialog, Field],
+            41 | 55 => vec![pause],
+            48 => vec![select, Bool("No style", 0x200), Field],
+            61 => vec![select, Target, Param::Text("Text")],
+            62 => vec![Param::Pause],
+            68 | 125 => vec![collapsed, C("Calculation", 0, 7)],
+            69 => vec![Bool("Collapsed", 0x0200_0000), collapsed],
+            // SCR-10: `0100` = *Always*; 🔸 the other refresh options.
+            71 if s.flags & 0x0100 != 0 => vec![collapsed, Param::Item("Always", 1)],
+            71 => {
+                complete = false;
+                vec![collapsed]
             }
-            Some(ObjRef::Object(id)) => out.push(Param::Layout(id)),
-            _ => {}
-        }
-        if s.code == scripts::SET_VARIABLE {
-            out.push(Param::Variable);
-            return out;
-        }
-        for (n, p) in &s.parts {
-            if let Some(name) = &p.name {
-                out.push(Param::Name(name));
+            72 => vec![C("Calculation", 0, 7)],
+            74 => vec![Param::Related],
+            75 => vec![
+                Bool("Skip data entry validation", 0x100),
+                dialog,
+                Bool("Force Commit", 0x200),
+            ],
+            76 | 116 => vec![Field, C("Calculation", 0, 1)],
+            77 => vec![select, Target, C("Calculation", 0, 1)],
+            80 => vec![
+                Bool("Flush cached join results", 0x100),
+                Bool("Flush cached external data", 0x200),
+            ],
+            81 => vec![List(&[
+                "Home",
+                "End",
+                "Page Up",
+                "Page Down",
+                "To Selection",
+            ])],
+            85 | 86 | 94 | 115 | 168 | 223 => vec![Bool("", 0x0002_0000)],
+            87 => vec![
+                C("Title", 0, 1),
+                C("Message", 1, 1),
+                C("height", 8, 1),
+                C("width", 9, 1),
+                C("top", 11, 1),
+                C("left", 12, 1),
+                Param::Button(0),
+                Param::Button(1),
+                Param::Button(2),
+                Param::Input(0),
+                Param::Input(1),
+                Param::Input(2),
+            ],
+            89 => vec![Param::Text("Comment")],
+            92 => vec![List(SHOW_HIDE)],
+            97 => vec![
+                Bool("Lock", 0x0008_0000),
+                List(&[
+                    "25%",
+                    "50%",
+                    "75%",
+                    "100%",
+                    "150%",
+                    "200%",
+                    "300%",
+                    "400%",
+                    "Zoom In",
+                    "Zoom Out",
+                    "Custom...",
+                ]),
+            ],
+            99 => vec![select, Param::Records],
+            103 | 150 | 208 => vec![C("Calculation", 0, 1)],
+            111 => vec![Bool("In external browser", 0x100), dialog, Param::Url],
+            119 | 121 | 123 | 124 => vec![Param::Window],
+            120 => vec![List(&[
+                "Tile Horizontally",
+                "Tile Vertically",
+                "Cascade Window",
+                "Bring All To Front",
+            ])],
+            122 => vec![Param::NewWindow],
+            126 => vec![find, Bool("Find without indexes", 0x100)],
+            141 => vec![Param::Variable],
+            142 => vec![Param::MenuSet],
+            143 => vec![
+                Param::Restore,
+                dialog,
+                Param::Paths(None),
+                Param::Excel,
+                folders,
+            ],
+            145 | 167 | 180 => vec![Param::Object],
+            147 => vec![
+                Bool("Specify target field", 0x0800_0000),
+                C("Calculation", 1, 1),
+                C("Calculation", 0, 1),
+            ],
+            148 => vec![Param::Script, C("Calculation", 1, 2)],
+            157 => vec![Field],
+            160 => vec![
+                Bool("Verify SSL Certificates", 0x1000_0000),
+                select,
+                dialog,
+                Target,
+                Param::Url,
+                C("Calculation", 1, 1),
+            ],
+            164 => vec![
+                Param::PerformScript,
+                Param::ScriptParameter,
+                Bool("Wait for completion", 0x100),
+            ],
+            166 => vec![List(SHOW_HIDE), Bool("Lock", 0x0008_0000)],
+            195 => vec![C("id", 0, 2), C("position", 1, 2)],
+            196 => vec![C("id", 0, 2)],
+            200 => vec![Bool("enabled", 0x100), C("CustomDebugInfo", 0, 1)],
+            205 => vec![
+                collapsed,
+                Bool("Skip auto-enter options", 0x1000),
+                Bool("Skip data entry validation", 0x100),
+                Bool("Override ESS locking conflicts", 0x200),
+            ],
+            207 => vec![
+                Bool("Condition", 0x100),
+                C("Condition", 0, 7),
+                Bool("Error Code", 0x200),
+                C("ErrorCode", 1, 2),
+                C("ErrorMessage", 2, 1),
+            ],
+            code => {
+                complete = NO_PARAMETERS.contains(&code)
+                    || step_name(code).is_none()
+                    || *s
+                        == Step {
+                            number: s.number,
+                            code,
+                            enabled: s.enabled,
+                            breakpoint: s.breakpoint,
+                            leftovers: s.leftovers,
+                            uid: s.uid.clone(),
+                            ..Step::default()
+                        };
+                vec![]
             }
-            if let Some(c) = &p.calc {
-                out.push(Param::Calc(*n, c));
-            }
+        };
+        // R21: how many steps a collapsed one stands for is not known here.
+        let o = options_of(s);
+        if o & 0x0080_0000 != 0 || s.code == scripts::COMMENT && o & 0x0200_0000 != 0 {
+            complete = false;
         }
-        out
+        out.retain(|p| {
+            // R21: a parameter with nothing to say is left out; R30: one
+            // that cannot be written too, its step listed.
+            let (written, lost) = match p {
+                // Another file's script or layout: its name is not in this one.
+                Param::PerformScript | Param::Script
+                    if s.reference.is_some() && s.source.is_some_and(|f| f != 0) =>
+                {
+                    (false, true)
+                }
+                Param::Related if s.flags & scripts::EXTERNAL_LAYOUTS != 0 => (false, true),
+                Param::Script => (matches!(s.reference, Some(ObjRef::Object(_))), false),
+                C(_, n, _) => (part_calc(s, *n).is_some(), false),
+                Param::Url => (part_calc(s, 0).is_some(), false),
+                Field | Target => match s.reference {
+                    Some(ObjRef::Field(_)) => (true, false),
+                    Some(ObjRef::Variable) if matches!(p, Target) => (true, false),
+                    r => (false, r.is_some()),
+                },
+                Param::Find(r) => (!r.is_empty(), false),
+                Param::Sort => {
+                    let keys = s.sort.as_deref().unwrap_or_default();
+                    let on = s.flags & scripts::RESTORE != 0;
+                    (on && !keys.is_empty(), false)
+                }
+                Param::Input(n) => {
+                    let d = scripts::custom_dialog_of(s);
+                    (d.inputs[usize::from(*n)].is_some(), false)
+                }
+                List(names) => {
+                    let known = (1..=names.len()).contains(&usize::from(s.param));
+                    (known, !known && s.param != 0)
+                }
+                Param::MenuSet => {
+                    let known = matches!(s.reference, Some(ObjRef::Object(id)) if self.sets.contains_key(&id));
+                    (known, !known)
+                }
+                _ => (true, false),
+            };
+            complete &= !lost;
+            written
+        });
+        (out, complete)
     }
 
-    fn calc_param(&self, x: &mut X, tag: &str, position: u16, c: Option<&Calc>) {
-        x.el(tag, at!["datatype" => 1, "position" => position], |x| {
-            self.calculation(x, c.map(|c| c.source.as_slice()).unwrap_or_default())
+    fn calc_param(&self, x: &mut X, position: u16, datatype: u8, c: Option<&Calc>) {
+        if let Some(c) = c {
+            let a = at!["datatype" => datatype, "position" => position];
+            x.el("Calculation", a, |x| self.calculation(x, &c.source));
+        }
+    }
+
+    /// The element `tag` holding calculation `n` of `s`: it stays, empty,
+    /// without one (XML-D1 R22).
+    fn calc_in(&self, x: &mut X, tag: &str, s: &Step, n: u16) {
+        x.el(tag, &[], |x| self.calc_param(x, n, 1, part_calc(s, n)));
+    }
+
+    /// The field or variable `r` of a step with its repetition: the formula
+    /// of part `at`, which names the variable too, else `rep` (R22, R24).
+    fn target(&self, x: &mut X, s: &Step, r: Option<ObjRef>, at: u16, rep: u16) {
+        let repetition = |x: &mut X, rep: u16| {
+            x.el("repetition", &[], |x| {
+                if let c @ Some(_) = part_calc(s, at) {
+                    return self.calc_param(x, at, 1, c);
+                }
+                x.el("Calculation", at!["datatype" => 1, "position" => at], |x| {
+                    x.el("Calculation", &[], |x| {
+                        x.cdata("Text", &[], &rep.to_string())
+                    })
+                });
+            })
+        };
+        match r {
+            Some(ObjRef::Field(f)) => {
+                let (name, uuid) = self.field(f.occurrence, f.field);
+                let a = at!["id" => f.field, "name" => name, "UUID" => uuid];
+                x.el("FieldReference", a, |x| {
+                    repetition(x, rep);
+                    self.tor(x, f.occurrence);
+                });
+            }
+            Some(ObjRef::Variable) => {
+                let name = s.parts.get(&at).and_then(|p| p.name.as_deref());
+                let a = at!["value" => name.unwrap_or_default()];
+                x.el("Variable", a, |x| repetition(x, rep.max(1)));
+            }
+            _ => {}
+        }
+    }
+
+    fn script_ref(&self, x: &mut X, id: u32, f: impl FnOnce(&mut X)) {
+        let (name, uuid) = self.script(id);
+        let a = at!["id" => id, "name" => name, "UUID" => uuid];
+        x.el("ScriptReference", a, f);
+    }
+
+    /// `LayoutReferenceContainer` (R22).
+    fn layout_container(&self, x: &mut X, s: &Step) {
+        let go = s.code == scripts::GO_TO_LAYOUT;
+        // BaseCraft kept Go to Layout's calculation in part 0 before
+        // 2026-12, and a new step's original layout as 0.
+        let calc = part_calc(s, 5).or_else(|| part_calc(s, 0).filter(|_| go));
+        let value = match s.param {
+            0 if go && s.flags & 0xA != 0xA => 1,
+            v => v,
+        };
+        x.el(
+            "LayoutReferenceContainer",
+            at!["value" => value],
+            |x| match (value, s.reference) {
+                (1, _) => x.text("Label", &[], "original layout"),
+                (3 | 4, _) => self.calc_param(x, 5, 1, calc),
+                (5, Some(ObjRef::Object(id))) => {
+                    let (name, uuid) = self.layout_named(id);
+                    let a = at!["id" => id, "name" => name, "UUID" => uuid];
+                    x.empty("LayoutReference", a);
+                }
+                _ => {}
+            },
+        );
+    }
+
+    fn animation(&self, x: &mut X, s: &Step) {
+        let v = s
+            .raw
+            .get(&0x86)
+            .map_or(0, |v| v.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)));
+        let name = match v {
+            0 => "None",
+            1 => "Slide in from Left",
+            2 => "Slide in from Right",
+            4 => "Slide in from Bottom",
+            5 => "Slide out to Left",
+            6 => "Slide out to Right",
+            8 => "Slide out to Bottom",
+            13 => "Flip from Left",
+            14 => "Flip from Right",
+            17 => "Zoom In",
+            18 => "Zoom Out",
+            19 => "Cross Dissolve",
+            _ => "",
+        };
+        x.empty("Animation", at!["name" => name, "value" => v]);
+    }
+
+    fn bounds(&self, x: &mut X, s: &Step) {
+        x.el("Bounds", &[], |x| {
+            for (n, tag) in (1..).zip(["height", "width", "top", "left"]) {
+                self.calc_in(x, tag, s, n);
+            }
+        });
+    }
+
+    /// The `WindowReference` of a step that opens a window (R22).
+    fn new_window(&self, x: &mut X, s: &Step) {
+        use crate::windows::bits;
+        let stored = s.parts.get(&0).and_then(|p| p.k03.as_deref());
+        let v = stored.and_then(|b| <[u8; 4]>::try_from(b).ok());
+        let v = v.map_or(crate::windows::UNSET, u32::from_be_bytes);
+        let style = [
+            (bits::DOCUMENT, "Document"),
+            (bits::FLOATING, "Floating Document"),
+            (bits::DIALOG, "Dialog"),
+            (bits::CARD, "Card"),
+        ];
+        let style = style.iter().find(|(bit, _)| v & bit != 0);
+        let style = style.map_or("Document", |(_, name)| name);
+        x.el("WindowReference", &[], |x| {
+            x.empty("Style", at!["name" => style, "value" => v]);
+            self.calc_in(x, "Name", s, 0);
+            self.layout_container(x, s);
+            self.bounds(x, s);
+            x.el("Options", at!["value" => v], |x| {
+                for (tag, bit) in [
+                    ("Close", bits::CLOSE),
+                    ("Minimize", bits::MINIMIZE),
+                    ("Maximize", bits::MAXIMIZE),
+                    ("Resize", bits::RESIZE),
+                    ("MenuBar", bits::MENU_BAR),
+                    ("Toolbar", bits::TOOLBARS),
+                    ("DimParentWindow", bits::DIM),
+                ] {
+                    x.text(tag, &[], tf(v & bit != 0));
+                }
+            });
         });
     }
 
     fn param(&self, x: &mut X, s: &Step, p: Param<'_>) {
+        let object = match s.reference {
+            Some(ObjRef::Object(id)) => id,
+            _ => 0,
+        };
         match p {
-            Param::Field(f) => x.el("Parameter", at!["type" => "FieldReference"], |x| {
-                self.field_ref(x, f.occurrence, f.field, None)
+            Param::Field => x.el("Parameter", at!["type" => "FieldReference"], |x| {
+                self.target(x, s, s.reference, 10, s.repetition)
             }),
-            Param::Script(id) => x.el("Parameter", at!["type" => "ScriptReference"], |x| {
-                let (name, uuid) = self.script(id);
-                x.empty(
-                    "ScriptReference",
-                    at!["id" => id, "name" => name, "UUID" => uuid],
-                );
+            Param::Target => x.el("Parameter", at!["type" => "Target"], |x| {
+                self.target(x, s, s.reference, scripts::TARGET_PART, s.repetition)
             }),
-            Param::Layout(id) => x.el(
+            Param::Script => x.el("Parameter", at!["type" => "ScriptReference"], |x| {
+                self.script_ref(x, object, |x| self.calc_in(x, "repetition", s, 0))
+            }),
+            Param::PerformScript => x.el("Parameter", at!["type" => "List"], |x| {
+                if let name @ Some(_) = part_calc(s, 2) {
+                    x.el("List", at!["name" => "By name", "value" => 2], |x| {
+                        self.calc_param(x, 2, 1, name)
+                    });
+                } else {
+                    x.el("List", at!["name" => "From list", "value" => 1], |x| {
+                        if object != 0 {
+                            self.script_ref(x, object, |_| {});
+                        }
+                    });
+                }
+            }),
+            Param::ScriptParameter => x.el("Parameter", at!["type" => "Parameter"], |x| {
+                self.calc_in(x, "Parameter", s, 0)
+            }),
+            Param::Layout => x.el(
                 "Parameter",
                 at!["type" => "LayoutReferenceContainer"],
-                |x| {
-                    x.el(
-                        "LayoutReferenceContainer",
-                        at!["External" => tf(false), "value" => s.param],
-                        |x| {
-                            let (name, uuid) = self.layout_named(id);
-                            x.empty(
-                                "LayoutReference",
-                                at!["id" => id, "name" => name, "UUID" => uuid],
-                            );
-                        },
-                    );
-                },
+                |x| self.layout_container(x, s),
             ),
+            Param::Animation => x.el("Parameter", at!["type" => "Animation"], |x| {
+                self.animation(x, s)
+            }),
+            Param::Records => {
+                let portal = s.code == scripts::GO_TO_PORTAL_ROW;
+                let kind = if portal { "Portal" } else { "Records" };
+                x.el("Parameter", at!["type" => kind], |x| {
+                    let (name, v) = match s.param {
+                        1 => ("First", 1),
+                        2 => ("Last", 2),
+                        3 => ("Previous", 3),
+                        5 => ("By Calculation…", 5),
+                        _ => ("Next", 4),
+                    };
+                    let on = |bit: u16| s.flags & bit != 0;
+                    let option = |x: &mut X, label: &str, position: u16, on: bool| {
+                        x.empty(
+                            "Boolean",
+                            at!["type" => label, "position" => position, "value" => tf(on)],
+                        )
+                    };
+                    x.el("List", at!["name" => name, "value" => v], |x| match v {
+                        5 => {
+                            option(x, "With dialog", 159, !on(scripts::NO_DIALOG));
+                            self.calc_param(x, 0, 1, part_calc(s, 0));
+                        }
+                        3 | 4 => {
+                            option(x, "Exit after last", 187, on(scripts::EXIT_AFTER_LAST));
+                        }
+                        _ => {}
+                    });
+                });
+            }
+            Param::Related => x.el("Parameter", at!["type" => "Related"], |x| {
+                let r = scripts::related_of(s);
+                if r.table != 0 {
+                    self.tor(x, r.table);
+                }
+                self.layout_container(x, s);
+                if r.new_window {
+                    self.new_window(x, s);
+                } else {
+                    self.animation(x, s);
+                }
+                let mut a: Vec<(&str, String)> = vec![];
+                if r.show_only {
+                    a.push(("ShowRelated", tf(true).into()));
+                    if r.match_all {
+                        a.push(("matchFoundSet", tf(true).into()));
+                    }
+                }
+                x.empty("Options", &a);
+            }),
             Param::Variable => x.el("Parameter", at!["type" => "Variable"], |x| {
-                let part = |n: u16| s.parts.get(&n);
-                let name = part(0).and_then(|p| p.name.as_deref()).unwrap_or_default();
-                x.empty("Name", at!["value" => name]);
-                x.el("repetition", &[], |x| {
-                    self.calc_param(x, "Calculation", 2, part(2).and_then(|p| p.calc.as_ref()))
-                });
-                x.el("value", &[], |x| {
-                    self.calc_param(x, "Calculation", 1, part(1).and_then(|p| p.calc.as_ref()))
-                });
+                let name = s.parts.get(&0).and_then(|p| p.name.as_deref());
+                self.calc_in(x, "value", s, 1);
+                x.empty("Name", at!["value" => name.unwrap_or_default()]);
+                self.calc_in(x, "repetition", s, 2);
             }),
-            Param::Name(n) => x.el("Parameter", at!["type" => "Name"], |x| {
-                x.empty("Name", at!["value" => n])
+            Param::Text(tag) => x.el("Parameter", at!["type" => tag], |x| {
+                let text = s.parts.get(&0).and_then(|p| p.name.clone());
+                match text.filter(|t| !t.is_empty()) {
+                    Some(t) => x.empty(tag, at!["value" => t]),
+                    None => x.empty(tag, &[]),
+                }
             }),
-            Param::Calc(n, c) => x.el("Parameter", at!["type" => "Calculation"], |x| {
-                self.calc_param(x, "Calculation", n, Some(c))
+            Param::Calc(kind, n, datatype) => x.el("Parameter", at!["type" => kind], |x| {
+                self.calc_param(x, n, datatype, part_calc(s, n))
             }),
-            Param::Bool(label, bit, on) => x.el("Parameter", at!["type" => "Boolean"], |x| {
-                x.empty(
-                    "Boolean",
-                    at!["type" => label, "id" => bit, "value" => tf(on)],
-                )
+            Param::Bool(label, bit) => x.el("Parameter", at!["type" => "Boolean"], |x| {
+                // R22: these two say the reverse of their flag.
+                let not = bit == 0x80 || bit == 0x100 && s.code == 164;
+                let on = (options_of(s) & bit != 0) != not;
+                let mut a = vec![("id", bit.to_string()), ("value", tf(on).to_string())];
+                if !label.is_empty() {
+                    a.insert(0, ("type", label.to_string()));
+                }
+                x.empty("Boolean", &a);
             }),
-            Param::List(name, value) => x.el("Parameter", at!["type" => "List"], |x| {
+            Param::List(names) => {
+                let name = names[usize::from(s.param) - 1];
+                self.param(x, s, Param::Item(name, s.param));
+            }
+            Param::Item(name, value) => x.el("Parameter", at!["type" => "List"], |x| {
                 x.empty("List", at!["name" => name, "value" => value])
+            }),
+            Param::Pause => x.el("Parameter", at!["type" => "Options"], |x| {
+                if s.param == 1 {
+                    x.el("Options", at!["type" => "Duration (seconds): "], |x| {
+                        self.calc_param(x, 0, 1, part_calc(s, 0))
+                    });
+                } else {
+                    x.empty("Options", at!["type" => "Indefinitely"]);
+                }
+            }),
+            Param::Url => x.el("Parameter", at!["type" => "URL"], |x| {
+                let auto = tf(s.flags & 0x100 == 0);
+                x.el("URL", at!["autoEncode" => auto], |x| {
+                    self.calc_param(x, 0, 1, part_calc(s, 0))
+                });
+            }),
+            Param::Object => x.el("Parameter", at!["type" => "Object"], |x| {
+                self.calc_in(x, "Name", s, 0);
+                if s.code != 180 {
+                    self.calc_in(x, "repetition", s, 1);
+                }
+            }),
+            Param::File(none) => x.el("Parameter", at!["type" => "DataSourceReference"], |x| {
+                let id = s.source.unwrap_or(0);
+                if let Some(d) = self.sources.entries.get(&id) {
+                    let uuid = uuid_text(d.uid.as_deref());
+                    let a = at!["id" => id, "name" => d.name, "UUID" => uuid];
+                    x.empty("DataSourceReference", a);
+                } else {
+                    let name = if id == 0 { none } else { "<unknown>" };
+                    x.empty("DataSourceReference", at!["id" => id, "name" => name]);
+                }
+            }),
+            Param::MenuSet => x.el("Parameter", at!["type" => "CustomMenuSet"], |x| {
+                let uid = self.sets.get(&object).and_then(|m| m.uid.as_deref());
+                let name = self.set_name(object);
+                let a = at!["id" => object, "name" => name, "UUID" => uuid_text(uid)];
+                x.el("CustomMenuSetReference", a, |x| {
+                    let bit = scripts::USE_AS_FILE_DEFAULT;
+                    let on = tf(s.flags & bit != 0);
+                    x.empty(
+                        "Boolean",
+                        at!["type" => "Use as file default", "id" => bit, "value" => on],
+                    );
+                });
+            }),
+            Param::Button(n) => {
+                let b = scripts::custom_dialog_of(s).buttons[usize::from(n)].take();
+                let b = b.unwrap_or_default();
+                let mut a = vec![("type", format!("Button{}", n + 1))];
+                if b.label.is_none() {
+                    a.push(("value", b.text));
+                }
+                x.el("Parameter", &a, |x| {
+                    self.calc_param(x, n + 5, 1, b.label.as_ref());
+                    x.empty("Boolean", at!["type" => "Commit", "value" => tf(b.commit)]);
+                });
+            }
+            Param::Input(n) => {
+                let Some(i) = scripts::custom_dialog_of(s).inputs[usize::from(n)].take() else {
+                    return;
+                };
+                let r = match i.target {
+                    scripts::InputTarget::Field(f) => ObjRef::Field(f),
+                    scripts::InputTarget::Variable(_) => ObjRef::Variable,
+                };
+                // Inputs 2 and 3: the reference, 2 bytes, the repetition.
+                let k10 = s.parts.get(&n).and_then(|p| p.k10.as_deref());
+                let rep = match k10.and_then(|b| b.get(12..14)) {
+                    _ if n == 0 => s.repetition,
+                    Some(b) => u16::from_be_bytes([b[0], b[1]]),
+                    None => 1,
+                };
+                x.el("Parameter", at!["type" => format!("Field{}", n + 1)], |x| {
+                    x.el("Parameter", at!["type" => "Target"], |x| {
+                        self.target(x, s, Some(r), scripts::TARGET_PART + n, rep)
+                    });
+                    let hidden = tf(i.password);
+                    x.empty("Boolean", at!["type" => "Password", "value" => hidden]);
+                    if i.label.is_some() {
+                        x.el("Parameter", at!["type" => "Label"], |x| {
+                            self.calc_param(x, n + 2, 1, i.label.as_ref())
+                        });
+                    }
+                });
+            }
+            Param::Sort => x.el("Parameter", at!["type" => "SortSpecification"], |x| {
+                let keys = s.sort.as_deref().unwrap_or_default();
+                x.el(
+                    "SortSpecification",
+                    at![
+                        "value" => tf(true),
+                        "blanksLast" => tf(s.sort_options & 2 != 0),
+                        "maintain" => tf(s.sort_options & 1 == 0),
+                    ],
+                    |x| {
+                        x.el("SortList", at!["membercount" => keys.len()], |x| {
+                            for k in keys {
+                                self.sort_key(x, k);
+                            }
+                        })
+                    },
+                );
             }),
             Param::Window => x.el("Parameter", at!["type" => "WindowReference"], |x| {
                 x.el("WindowReference", &[], |x| {
-                    x.empty("Select", at!["kind" => 0, "type" => "current"])
+                    if s.param == 1 {
+                        let mine = tf(s.param2 & scripts::THIS_FILE != 0);
+                        x.el("Select", at!["kind" => 1, "type" => "Calculated"], |x| {
+                            x.el("Name", at!["current" => mine], |x| {
+                                self.calc_param(x, 0, 1, part_calc(s, 0))
+                            })
+                        });
+                    } else {
+                        x.empty("Select", at!["kind" => 0, "type" => "current"]);
+                    }
+                    match s.code {
+                        119 => self.bounds(x, s),
+                        124 => self.calc_in(x, "Rename", s, 1),
+                        _ => {}
+                    }
                 })
+            }),
+            Param::NewWindow => x.el("Parameter", at!["type" => "WindowReference"], |x| {
+                self.new_window(x, s)
             }),
             Param::Paths(file_type) => x.el("Parameter", at!["type" => "UniversalPathList"], |x| {
                 let paths = s
@@ -2404,7 +2899,8 @@ impl Ctx<'_> {
                     },
                 )
             }),
-            Param::Restore(on) => x.el("Parameter", at!["type" => "Restore"], |x| {
+            Param::Restore => x.el("Parameter", at!["type" => "Restore"], |x| {
+                let on = s.flags & scripts::RESTORE != 0;
                 x.empty("Restore", at!["value" => tf(on)])
             }),
             Param::Excel => x.el("Parameter", at!["type" => "Options"], |x| {
@@ -2425,12 +2921,39 @@ impl Ctx<'_> {
                     // 🔸 Title, subject, author: their types were not seen.
                     if let Some(c) = &o.sheet {
                         x.el("Parameter", at!["type" => "Worksheet"], |x| {
-                            self.calc_param(x, "Calculation", 0, Some(c))
+                            self.calc_param(x, 0, 1, Some(c))
                         });
                     }
                 });
             }),
         }
+    }
+
+    /// One `Sort` of a stored sort order (R22).
+    fn sort_key(&self, x: &mut X, k: &scripts::SortEntry) {
+        let kind = sort_name(k.direction);
+        x.el("Sort", at!["type" => kind], |x| {
+            x.el("PrimaryField", &[], |x| {
+                self.field_ref(x, k.occ, k.field, None)
+            });
+            if let Some((occ, field)) = k.summary {
+                x.el("SummaryField", &[], |x| self.field_ref(x, occ, field, None));
+            }
+            if kind == "Custom" {
+                let id = k.value_list.unwrap_or(0);
+                let (id, name, uuid) = match self.vls.get(&id) {
+                    Some(l) => (i64::from(id), &*l.name, uuid_text(l.uid.as_deref())),
+                    None => (-1, "", String::new()),
+                };
+                let a = at!["id" => id, "name" => name, "UUID" => uuid];
+                x.empty("ValueListReference", a);
+            }
+            if k.language != 0 {
+                let lang = u16::try_from(k.language).map(IndexLang::from_code);
+                let name = lang.map(lang_name).unwrap_or_default();
+                x.empty("LanguageReference", at!["name" => name, "id" => k.language]);
+            }
+        });
     }
 
     // ---------------------------------------------------------- Metadata
@@ -2453,42 +2976,78 @@ impl Ctx<'_> {
     }
 }
 
+/// A parameter of a step (XML-D1 R22 to R27); its content is the step's.
 enum Param<'s> {
-    Field(scripts::FieldRef),
-    Script(u32),
-    Layout(u32),
+    Field,
+    Target,
+    Script,
+    /// The script of Perform Script, by list or by name.
+    PerformScript,
+    ScriptParameter,
+    Layout,
+    Animation,
+    /// Go to Record's and Go to Portal Row's.
+    Records,
+    Related,
     Variable,
-    Name(&'s str),
-    Calc(u16, &'s Calc),
-    /// English label, flag bit, value.
-    Bool(&'static str, u16, bool),
-    List(&'static str, u16),
-    /// The current window.
+    /// The text of part `0000`, by the element's name.
+    Text(&'static str),
+    /// Type, part, datatype.
+    Calc(&'static str, u16, u8),
+    /// English label (empty: none), flag bit.
+    Bool(&'static str, u32),
+    /// The names of [`Step::param`]'s values, from 1.
+    List(&'static [&'static str]),
+    Item(&'static str, u16),
+    Pause,
+    Url,
+    Object,
+    /// Open File's or Close File's; the name it has without a file.
+    File(&'static str),
+    MenuSet,
+    /// Show Custom Dialog's, from 0.
+    Button(u16),
+    Input(u16),
+    Sort,
     Window,
+    NewWindow,
     /// The paths of part `0000`, with a `fileType` or none (step 143).
     Paths(Option<String>),
     DataSource(String, crate::textio::Format),
     Export(crate::textio::ExportOptions),
     Import(crate::textio::ImportOptions),
     Find(&'s [scripts::StoredRequest]),
-    Restore(bool),
+    Restore,
     /// Save Records as Excel's `Options`.
     Excel,
 }
 
-/// Steps with *With dialog* (the SCR-01 `0080` bit, module notes).
-const DIALOG_STEPS: [u16; 10] = [
-    scripts::DELETE_RECORD,
-    scripts::GO_TO_RECORD,
-    scripts::OMIT_MULTIPLE,
-    scripts::SORT_RECORDS,
-    scripts::RELOOKUP,
-    scripts::REVERT_RECORD,
-    scripts::COMMIT_RECORDS,
-    scripts::REPLACE_FIELD_CONTENTS,
-    scripts::GO_TO_PORTAL_ROW,
-    128,
+const SHOW_HIDE: &[&str] = &["Show", "Hide", "Toggle"];
+
+/// R23: the steps without any parameter.
+const NO_PARAMETERS: [u16; 51] = [
+    4, 5, 7, 8, 19, 20, 21, 23, 24, 25, 27, 32, 38, 44, 50, 59, 70, 73, 78, 79, 82, 88, 90, 93, 98,
+    101, 102, 105, 106, 107, 108, 109, 112, 113, 114, 118, 129, 133, 140, 149, 151, 156, 165, 169,
+    172, 176, 183, 184, 206, 237, 247,
 ];
+
+/// A step's options, bytes 24 to 27: the sum of its flags.
+fn options_of(s: &Step) -> u32 {
+    u32::from(s.param2) << 16 | u32::from(s.flags)
+}
+
+fn part_calc(s: &Step, n: u16) -> Option<&Calc> {
+    let c = s.parts.get(&n)?.calc.as_ref();
+    c.filter(|c| !c.source.is_empty())
+}
+
+fn lang_name(lang: IndexLang) -> String {
+    match lang {
+        IndexLang::Known(_) if lang.code() == 2 => "Unicode".to_string(),
+        IndexLang::Known(l) => l.name().to_string(),
+        IndexLang::Other(_) => String::new(),
+    }
+}
 
 fn auto_value_name(v: crate::options::AutoValue) -> &'static str {
     use crate::options::AutoValue::*;
@@ -2910,6 +3469,15 @@ fn paste_list(x: &mut X, ids: &[u32]) {
 
 /// IO-07: the XML structure of `file`.
 pub fn save_as_xml(file: &[u8], o: &Options<'_>) -> Result<String, ScriptError> {
+    save_as_xml_listing(file, o).map(|r| r.0)
+}
+
+/// [`save_as_xml`], with the steps whose parameters are not all in it
+/// (XML-D1 R30), as `script, line: step`.
+pub fn save_as_xml_listing(
+    file: &[u8],
+    o: &Options<'_>,
+) -> Result<(String, Vec<String>), ScriptError> {
     let m = tables::items(file)?;
     let tables_cat = tables::read_cat(&m, &tables::base(&tables::TABLES));
     let fields = tables_cat
@@ -2947,6 +3515,7 @@ pub fn save_as_xml(file: &[u8], o: &Options<'_>) -> Result<String, ScriptError> 
         default_set: crate::menus::read_default_set(file)?,
         fonts: crate::themes::read_fonts(file)?,
         clipboard: false,
+        incomplete: Default::default(),
         written: Default::default(),
         opened: Default::default(),
         m,
@@ -2979,7 +3548,7 @@ pub fn save_as_xml(file: &[u8], o: &Options<'_>) -> Result<String, ScriptError> 
             }
         },
     );
-    Ok(x.s)
+    Ok((x.s, ctx.incomplete.take()))
 }
 
 // ---------------------------------------------------------------- ADD-01
@@ -3068,6 +3637,7 @@ fn addon_ctx<'a>(
         default_set: crate::menus::read_default_set(file)?,
         fonts: crate::themes::read_fonts(file)?,
         clipboard: false,
+        incomplete: Default::default(),
         written: Default::default(),
         opened: Default::default(),
         m,
@@ -3210,7 +3780,7 @@ impl Ctx<'_> {
                     x.tags();
                     x.el("ObjectList", at!["membercount" => s.steps.len()], |x| {
                         for (i, st) in s.steps.iter().enumerate() {
-                            self.step(x, i, st);
+                            self.step(x, &s.name, i, st);
                         }
                     });
                 });

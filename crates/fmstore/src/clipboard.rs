@@ -554,6 +554,16 @@ impl Src<'_> {
                     // A script of another file: naming this file's one with
                     // that number would paste a step that runs it.
                     _ if s.code == scripts::PERFORM_SCRIPT && s.source.is_some_and(|s| s != 0) => {}
+                    // SCR-D2 R14: FileMaker reads no attribute as 1.
+                    Some(ObjRef::Field(f)) if s.repetition != 1 => w.empty(
+                        "Field",
+                        at![
+                            "table" => self.occ_name(f.occurrence),
+                            "id" => f.field,
+                            "name" => self.field_name(f.occurrence, f.field),
+                            "repetition" => s.repetition,
+                        ],
+                    ),
                     Some(ObjRef::Field(f)) => self.field_ref(w, f.occurrence, f.field),
                     Some(ObjRef::Object(id))
                         if matches!(s.code, scripts::PERFORM_SCRIPT | scripts::INSTALL_ONTIMER) =>
@@ -1675,10 +1685,15 @@ impl Paster<'_> {
             match self.field_ref(f)? {
                 Some(r) => {
                     s.reference = Some(ObjRef::Field(r));
-                    s.repetition = 1;
+                    // SCR-D2 R14: 1 when not given, 0 with a formula.
+                    s.repetition = num(f, "repetition").unwrap_or(1);
                 }
                 None => self.out.skipped.push(format!("{what}: unknown field")),
             }
+        }
+        // 🔸 Where FileMaker writes a repetition's formula was not observed.
+        if kid(e, "Repetition").is_some_and(|r| kid(r, "Calculation").is_some()) {
+            (self.out.skipped).push(format!("{what}: the formula of the repetition"));
         }
         if let Some(sc) = kid(e, "Script") {
             let n = sc.attr("name").unwrap_or_default();
@@ -1689,13 +1704,24 @@ impl Paster<'_> {
         }
         if let Some(l) = kid(e, "Layout") {
             let n = l.attr("name").unwrap_or_default();
-            let id = layouts::read_layouts(self.file)
+            // CLP-D1 R14: by name; of several, the one with this number,
+            // else the oldest.
+            let mut named: Vec<u32> = layouts::read_layouts(self.file)
                 .map_err(file_err)?
                 .into_values()
-                .find(|l| l.name == n)
-                .map(|l| l.id);
-            match id {
-                Some(id) => s.reference = Some(ObjRef::Object(id)),
+                .filter(|l| l.name == n)
+                .map(|l| l.id)
+                .collect();
+            named.sort_unstable();
+            let given = named.iter().find(|&&id| num(l, "id") == Some(id));
+            match given.or(named.first()) {
+                // SCR-11 §2.1: a chosen layout, as FileMaker's own form,
+                // without `Options`, means.
+                Some(&id) if code == scripts::GO_TO_LAYOUT && opts.is_none() => {
+                    let made = scripts::go_to_layout(id);
+                    (s.reference, s.param, s.flags) = (made.reference, made.param, made.flags);
+                }
+                Some(&id) => s.reference = Some(ObjRef::Object(id)),
                 None => self.out.skipped.push(format!("{what}: unknown layout {n}")),
             }
         }
@@ -1752,7 +1778,7 @@ impl Paster<'_> {
                 s.param2 = num(o, "param2").unwrap_or(0);
                 s.repetition = num(o, "repetition").unwrap_or(s.repetition);
             }
-            None if has_calc => s.flags = scripts::HAS_CALC,
+            None if has_calc => s.flags |= scripts::HAS_CALC,
             None => {}
         }
         if code == scripts::GO_TO_RELATED_RECORD

@@ -17,6 +17,18 @@ pub fn save_as_xml(
     binary: bool,
     without: &[&str],
 ) -> Result<String, String> {
+    save_as_xml_listing(file, file_name, details, binary, without).map(|r| r.0)
+}
+
+/// [`save_as_xml`], with the script steps whose options are not all in it
+/// (`fmstore::xmlcopy::save_as_xml_listing`).
+pub fn save_as_xml_listing(
+    file: &fmp12::File,
+    file_name: &str,
+    details: bool,
+    binary: bool,
+    without: &[&str],
+) -> Result<(String, Vec<String>), String> {
     let names = FileNames::load(file).map_err(|e| e.to_string())?;
     let text = |src: &[u8]| calc_text(src, &names);
     let o = fmstore::xmlcopy::Options {
@@ -27,7 +39,7 @@ pub fn save_as_xml(
         calc_text: Some(&text),
         ..Default::default()
     };
-    fmstore::xmlcopy::save_as_xml(file.bytes(), &o).map_err(|e| e.to_string())
+    fmstore::xmlcopy::save_as_xml_listing(file.bytes(), &o).map_err(|e| e.to_string())
 }
 
 /// A source form as text, line breaks as LF like the document's other

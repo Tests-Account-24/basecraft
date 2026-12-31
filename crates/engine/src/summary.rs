@@ -630,6 +630,24 @@ pub(crate) fn kept_total(db: &Database, at: (u32, u32), found: &[usize], sort: &
         .unwrap_or_else(|| summarize(db, at.0, at.1, found, found))
 }
 
+/// The value for `group`, a part of `found`; a running one's at `record`.
+pub(crate) fn kept_part(
+    db: &Database,
+    at: (u32, u32),
+    record: usize,
+    group: &[usize],
+    found: &[usize],
+    sort: &[u32],
+) -> Value {
+    let fields = read(db, at, sort, true);
+    let part = |s: &Summaries| match def(db, at.0, at.1) {
+        Some((f, _)) if running(&f) => s.at(db, at, record, found, sort),
+        _ => s.over(db, at, group, found, sort),
+    };
+    db.with_sums(at.0, &fields, found, sort, part)
+        .unwrap_or_else(|| part(&Summaries::default()))
+}
+
 /// GetSummary on `record` by the sort's field at `level`, each group worked
 /// out once.
 pub(crate) fn kept_group(

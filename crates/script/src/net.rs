@@ -246,8 +246,16 @@ mod native {
             // `$var` values of the options (`--data @$var`, `-T $var`…).
             let globals = &self.session.globals;
             let locale = host.db().locale.clone();
+            // URL-D1 R11: a container is read as its file, wherever it is;
+            // one that cannot be read stops the step, nothing sent.
+            let unread = std::cell::Cell::new(None);
+            let files = std::cell::RefCell::new(&mut *host);
             let read = |name: &str| match variable(globals, frame, name) {
-                Value::Container(c) => c.data,
+                Value::Container(c) => crate::io::container_bytes(&mut **files.borrow_mut(), c)
+                    .unwrap_or_else(|e| {
+                        unread.set(Some(e));
+                        Vec::new()
+                    }),
                 v => engine::stored_text(&v, &locale).into_bytes(),
             };
             let named = |name: &str| match variable(globals, frame, name) {
@@ -279,6 +287,9 @@ mod native {
                 Source::Http(r) => {
                     let verify = s.options & uf::VERIFY_SSL != 0;
                     let req = curl::request(r, &o, &x, verify, &read);
+                    if let (None, Some(e)) = (&sent, unread.get()) {
+                        return Err(e);
+                    }
                     let outcome = match sent {
                         Some(h) => h.join().unwrap_or_else(|_| curl::Outcome {
                             response: None,

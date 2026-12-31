@@ -4525,8 +4525,14 @@ impl App {
                             queue.push_front(j);
                         }
                     }
-                    13 if prow.is_none()
-                        && chart::draw(ui.ctx(), &painter, doc, &layout, o, r, &found, rec) => {}
+                    13 if prow.is_none() && {
+                        let under =
+                            |p: &&fmp12::layouts::Part| home >= p.top && home < p.top + p.height;
+                        let part = (objects::popover_of(&layout, o).is_none())
+                            .then(|| layout.parts.iter().find(under))
+                            .flatten();
+                        chart::draw(ui.ctx(), &painter, doc, &layout, o, r, found_set, rec, part)
+                    } => {}
                     _ => {
                         let text = o
                             .label
@@ -4993,14 +4999,7 @@ fn merge_fields(
     rec: Option<usize>,
     (found_set, sort, over): Summed,
 ) -> String {
-    // ponytail: the negative colour is left out (LAY-D4 R25, to observe).
-    let shown = |v: &calc::Value| {
-        let loc = &doc.db.locale;
-        let own = |f| print::format::apply_stored(f, v, fmp12::schema::DataType::Text, None, loc);
-        format
-            .and_then(own)
-            .map_or_else(|| doc.db.plain_text(v), |x| x.0)
-    };
+    let shown = |v: &calc::Value| print::merged_text(&doc.db, format, v);
     let mut out = String::new();
     let mut rest = text;
     while let Some(a) = rest.find("<<") {

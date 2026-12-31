@@ -119,7 +119,12 @@ impl Made {
             let (source, exec) = (k.tokens, k.compiled);
             c.set_calc(sub, Some(fmstore::scripts::Calc { source, exec }));
         }
-        let d = data(&self.db, &c, self.to, &[0], record);
+        let set = engine::FoundSet {
+            table: self.db.table_of(self.to).unwrap().id,
+            records: &[0],
+            sort: &[],
+        };
+        let d = data(&self.db, &c, self.to, set, record, &Default::default());
         let drawn = shapes(&c, &d, (0.0, 0.0, 400.0, 300.0));
         let slice = |s: &&Shape| matches!(s, Shape::Polygon { .. });
         let slices = drawn.iter().filter(slice).count();

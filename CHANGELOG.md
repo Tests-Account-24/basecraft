@@ -24,6 +24,14 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Execute FileMaker Data API checks the whole request before it writes: a record changed since it was read is no longer overwritten, and invalid values or dates are refused.
+- Insert from URL keeps the backslashes in cURL options, and sends files that a container stores by reference.
+- Add-ons: a relationship is installed with all its criteria or not at all, and BaseCraft lists what was left out.
+- Script steps copied and pasted as XML keep the field's repetition, and Go to Layout pasted from FileMaker goes to the right layout.
+- Save a Copy as XML writes the options of most script steps in FileMaker's form, and names the steps that are incomplete.
+- Charts follow the found set, its sort and its groups. Scatter charts use their own X values.
+- Printed headers, footers and grand summaries show the final total. Printing the current record prints it alone, with the totals of all the records.
+- Merged fields, variables and symbols print in the text's own number, date and time formats.
 - A tab control, slide control or group with "Hide when printing" prints nothing of what it holds, and groups in a portal's rows print. Thank you to [@rhaksw](https://github.com/rhaksw) (#127, #128).
 - Pop-up menus, checkbox sets and radio button sets print what their lists show, and drop-down lists print the value itself. Thank you to [@rhaksw](https://github.com/rhaksw) (#129, #130).
 - An object that names no font shows and prints in the first font of the file's list, where it is installed. Thank you to [@rhaksw](https://github.com/rhaksw) (#131).

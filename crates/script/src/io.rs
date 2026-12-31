@@ -364,6 +364,24 @@ pub(crate) fn read_reference(host: &mut dyn Host, reference: &str) -> Result<Vec
         .ok_or(crate::files::FILE_MISSING)
 }
 
+/// The file container `c` holds, by reference too; an error when it is not
+/// there to read.
+pub(crate) fn container_bytes(
+    host: &mut dyn Host,
+    c: calc::value::Container,
+) -> Result<Vec<u8>, u32> {
+    if !c.data.is_empty() {
+        Ok(c.data)
+    } else if !c.path.is_empty() {
+        read_reference(host, &c.path)
+    } else if !c.name.is_empty() {
+        // Kept outside the database, and its file was not read there.
+        Err(error::DATA_MISSING)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
 /// The file type stored in root key 134 (key `86`, IO-01 v1.1 §2.6):
 /// `TABS` tab, `COMS` CSV, `MRGE` merge, `XLXE` Excel (IO-02 §2.1), `XMLE`
 /// XML of either grammar (IO-03 §2.1); `None` for any other (the path's
@@ -980,17 +998,10 @@ impl Engine {
         let v = db.shown_value(t, r, f.field, rep, None);
         let text = db.field_text(t, r, f.field, rep);
         let data = match v.unwrap_or_else(Value::empty) {
-            Value::Container(c) if c.data.is_empty() && !c.path.is_empty() => {
-                match read_reference(host, &c.path) {
-                    Ok(d) => d,
-                    Err(e) => return Some(Err(e)),
-                }
-            }
-            // Kept outside the database, and its file was not read there.
-            Value::Container(c) if c.data.is_empty() && !c.name.is_empty() => {
-                return Some(Err(error::DATA_MISSING));
-            }
-            Value::Container(c) => c.data,
+            Value::Container(c) => match container_bytes(host, c) {
+                Ok(d) => d,
+                Err(e) => return Some(Err(e)),
+            },
             _ => utf16_text(&text),
         };
         let folders = s.options & CREATE_FOLDERS != 0;

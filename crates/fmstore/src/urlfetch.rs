@@ -224,14 +224,14 @@ pub enum Data {
     UrlEncode(String),
 }
 
-/// Splits the options as a shell would: blanks separate, `"…"` and `'…'`
-/// group, `\` escapes the next character.
+/// Splits the options: blanks separate, `"…"` and `'…'` group, `\"` and
+/// `\\` inside `"…"` are `"` and `\`; any other `\` is itself.
 pub fn words(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut any = false;
     let mut quote: Option<char> = None;
-    let mut it = s.chars();
+    let mut it = s.chars().peekable();
     while let Some(c) = it.next() {
         match (quote, c) {
             (None, c) if c.is_whitespace() => {
@@ -246,8 +246,12 @@ pub fn words(s: &str) -> Vec<String> {
             }
             (Some(q), c) if c == q => quote = None,
             (Some('\''), c) => cur.push(c),
-            (_, '\\') => {
-                cur.extend(it.next());
+            // URL-D1 R9: only `\"` and `\\` inside `"…"` are special. Outside,
+            // a `"` after a `\` opens nothing.
+            (Some(_), '\\') => cur.push(it.next_if(|n| matches!(n, '"' | '\\')).unwrap_or(c)),
+            (None, '\\') => {
+                cur.push(c);
+                cur.extend(it.next_if_eq(&'"'));
                 any = true;
             }
             (_, c) => {
@@ -896,7 +900,12 @@ mod tests {
         assert!(o.follow && o.fail && o.show_error);
         assert_eq!(o.max_time, Some(2.0));
         assert_eq!(o.rest, ["--foobar"]);
-        assert_eq!(words(r#"a "b c" 'd\e' f\ g"#), ["a", "b c", "d\\e", "f g"]);
+        assert_eq!(words(r#"a "b c" 'd\e'"#), ["a", "b c", "d\\e"]);
+        // URL-D1 R9: the JSON of `--data` keeps its own escapes.
+        assert_eq!(
+            words(r#"-d "{\"n\":\"a\nbé \\ c\"}" {\"k\":1} f\g"#),
+            ["-d", r#"{"n":"a\nbé \ c"}"#, r#"{\"k\":1}"#, r"f\g"]
+        );
     }
 
     /// §2.5, §2.3 (N03–N07, N08–N12).

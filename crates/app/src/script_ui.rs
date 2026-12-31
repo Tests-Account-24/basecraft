@@ -772,9 +772,19 @@ impl App {
     ) -> Option<Vec<u8>> {
         let (o, t) = (self.occ()?, self.table()?);
         let mut found = match c.records {
-            PrintRecords::Found => self.found(o).clone(),
-            PrintRecords::Current => self.current_record().into_iter().collect(),
+            PrintRecords::Found | PrintRecords::Current => self.found(o).clone(),
             PrintRecords::Blank => Vec::new(),
+        };
+        // Without a current record there is none to print.
+        let only = match c.records {
+            PrintRecords::Current => {
+                let r = self.current_record();
+                if r.is_none() {
+                    found.clear();
+                }
+                r
+            }
+            _ => None,
         };
         let appearance = match c.records {
             PrintRecords::Blank => match c.blank_style {
@@ -793,6 +803,7 @@ impl App {
             first_page: c.first_page.trim().parse().unwrap_or(1),
             appearance,
             blank: c.records == PrintRecords::Blank,
+            only,
             pages: c.pages,
             references: Some(&references),
             tr,
@@ -809,19 +820,12 @@ impl App {
         } else {
             &d.db
         };
-        // PRT-D2 R9: the current record prints with no sub-summary.
-        // ponytail: its summary fields still cover it alone; `print` has to
-        // take the found set apart from the records it places.
-        let sort = match c.records {
-            PrintRecords::Current if table.is_none() => &[],
-            _ => self.current_sort(),
-        };
         match print::pdf_from(
             db,
             &print::Charts::new(),
             l.id,
             &found,
-            sort,
+            self.current_sort(),
             &crate::preview::pdf_paper(c.setup.unwrap_or(d.page_setup), l),
             existing,
             &opts,

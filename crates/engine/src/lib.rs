@@ -3340,6 +3340,30 @@ impl Database {
         calc::evaluate(src, &mut ctx)
     }
 
+    /// [`Database::eval_tokens`] for a point of a chart: a summary field
+    /// has its value for `group`, records of `found`, but a running one its
+    /// value at `record` (CHT-D1 R15a).
+    pub fn eval_tokens_grouped(
+        &self,
+        tokens: &[u8],
+        to: u32,
+        record: Option<usize>,
+        found: FoundSet,
+        group: &[usize],
+    ) -> Value {
+        let scope = Scope {
+            found: Some(found),
+            ..Scope::default()
+        };
+        let v = self.calc_source(tokens, to).and_then(|src| {
+            let mut ctx = RecordContext::new(self, found.table, to, record, &scope, None);
+            ctx.of_layout = true;
+            ctx.group = Some(group);
+            calc::evaluate(&src, &mut ctx)
+        });
+        v.unwrap_or_else(|_| Value::text("?"))
+    }
+
     /// The source of a calculation stored as a token stream, in context
     /// occurrence `to`.
     pub fn calc_source(&self, tokens: &[u8], to: u32) -> Result<String, calc::EvalError> {
@@ -5673,6 +5697,8 @@ struct RecordContext<'a, 'e> {
     vars: callstack::Vars<Value>,
     env: Option<&'e mut dyn Env>,
     found: Option<FoundSet<'a>>,
+    /// The records of `found` its own summary fields are read over.
+    group: Option<&'a [usize]>,
     self_value: Option<Value>,
     /// Calculations of this record still to evaluate, in a recalculation or
     /// a circle: they read as empty (CAL-03 §2.5).
@@ -5707,6 +5733,7 @@ impl<'a, 'e> RecordContext<'a, 'e> {
             vars: callstack::Vars::new(),
             env,
             found: scope.found.filter(|f| f.table == table),
+            group: None,
             self_value: scope.self_value.clone(),
             pending: Vec::new(),
             known: Vec::new(),
@@ -5915,6 +5942,12 @@ impl RecordContext<'_, '_> {
             if let Some(s) = self.db.styled_rep(t, *r, f.id, rep) {
                 return Ok(self.db.styled_value(&s));
             }
+        }
+        if let (Some(group), Some(set), true) = (self.group, found, own && rep == 1)
+            && f.kind == FieldKind::Summary
+        {
+            let (at, all) = ((t, f.id), set.records);
+            return Ok(summary::kept_part(self.db, at, *r, group, all, set.sort));
         }
         Ok(self.db.text_kept(t, *r, f, rep, found))
     }
