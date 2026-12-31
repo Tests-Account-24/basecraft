@@ -1135,6 +1135,40 @@ fn table_view_has_the_files_sizes() {
     assert_eq!(steps(&h), [-120.0, 22.0]);
 }
 
+/// Where the file keeps no table, the columns are the fields of the form's
+/// body, from top to bottom, then from left to right, as in FileMaker Pro
+/// 26. A field in the header has none.
+#[test]
+fn columns_in_the_forms_order() {
+    let shown = |header: f64| {
+        let (mut app, i) = big(1, 0);
+        let places = [
+            (i.name, 0.0, 60.0),
+            (i.total, 220.0, 32.0),
+            (i.amount, 110.0, 32.0),
+        ];
+        for (f, x, top) in places {
+            let b = &mut place(&mut app, (i.big.1, f), x).bounds;
+            (b.top, b.bottom) = (top, top + 20.0);
+        }
+        let part = |kind, top, height| Part {
+            kind,
+            top,
+            height,
+            ..Default::default()
+        };
+        app.doc.as_mut().unwrap().layouts[app.layout].parts = vec![
+            part(part::HEADER, 0.0, header),
+            part(part::BODY, header, 90.0),
+        ];
+        let mut h = shown_as(app, View::Table);
+        h.run_steps(2);
+        columns(&h).into_iter().map(|c| c.0).collect::<Vec<_>>()
+    };
+    assert_eq!(shown(30.0), ["Amount", "Sum", "Name"]);
+    assert_eq!(shown(55.0), ["Name"]);
+}
+
 /// `bytes` with `value` at `key` in the table kept for layout `l`.
 fn in_table(mut bytes: Vec<u8>, l: u32, key: &[u8], value: Vec<u8>) -> Vec<u8> {
     let node = [vec![4], vec![5], fmstore::tables::key_number(l).unwrap()];
