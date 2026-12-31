@@ -129,7 +129,7 @@ fn report(text: &str, d: &Dicts) -> SpellReport {
 }
 
 /// The words of `text` none of the dictionaries know.
-fn questionable(text: &str) -> Vec<Range<usize>> {
+pub(crate) fn questionable(text: &str) -> Vec<Range<usize>> {
     with(|d| {
         report(text, d)
             .questionable
