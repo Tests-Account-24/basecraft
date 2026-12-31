@@ -49,7 +49,6 @@ All notable changes to BaseCraft are listed here. The format follows
 - Merged fields and variables follow the formats of their text on screen; dates in variables are no longer shown month first.
 - Tab no longer stays stuck in a repeating field.
 - OnWindowTransaction receives its whole parameter, however many records changed.
-- Printing the current record no longer prints sub-summaries.
 - On a Mac, lines of text are as far apart as in FileMaker, on the screen and on paper. Thank you to [@rhaksw](https://github.com/rhaksw) (#120).
 - Relationships: values that are not valid numbers or dates are no longer related to each other, ≠ works with several lines, and text is compared in the field's index language.
 - Finds: Japanese, Chinese and mixed texts are cut into words as FileMaker does, emoji can be found, and a comparison sign without a value is refused instead of finding almost every record.
