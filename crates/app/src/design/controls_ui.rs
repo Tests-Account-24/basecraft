@@ -2627,6 +2627,7 @@ mod tests {
     fn text_object_becomes_grouped_button() {
         let mut h = layout_mode();
         draw(&mut h, Tool::Text);
+        ds(&mut h).text_edit.as_mut().unwrap().1 = "Neuf".into();
         ds(&mut h).end_text_edit();
         h.run_steps(2);
         let id = *ds_ref(&h).sel.iter().next().unwrap();
