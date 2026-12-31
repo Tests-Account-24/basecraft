@@ -1391,7 +1391,7 @@ agree). `fmp12::layouts::setup`.
 
   | Bit | Meaning |
   |----:|---------|
-  | `0x1` | "Delineate fields on current row only" |
+  | `0x1` | "Delineate fields on current row only". Preview and paper in FileMaker Pro 26.0.1 then show no field's own fill or border, in any part; a condition's fill stays, inside the border's place |
   | `0x2`, `0x4`, `0x8` | Form, List, Table view **not** available |
   | `0x10` | "Save record changes automatically" **off** |
   | `0x20` | "Show field frames when record is active" |

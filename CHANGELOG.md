@@ -163,6 +163,8 @@ All notable changes to BaseCraft are listed here. The format follows
 - Save as New Style works with FileMaker's themes, keeps the whole look (hover and pressed too), and waits for Save Changes to Theme.
 - Change Theme lists the file's own themes first. Rename Theme is greyed for a theme supplied with the application.
 - Objects with « Sliding up » move up in Preview, printing and PDF, and « Also resize enclosing part » makes the record shorter. Thank you to [@rhaksw](https://github.com/rhaksw) (#91).
+- Fields print without their own fill and border when « Delineate fields on current row only » is on, the usual setting, as in FileMaker. To print them, turn the option off in Layout Setup. Thank you to [@rhaksw](https://github.com/rhaksw) (#92).
+- A field's text prints at the same place as on the screen. Thank you to [@rhaksw](https://github.com/rhaksw) (#93).
 - Undo, inserting and typing in a global field no longer open or stamp the current record, in Table View too.
 - Omit Multiple that empties a sorted found set leaves it unsorted.
 - The Paste script step reads the system clipboard on Windows.

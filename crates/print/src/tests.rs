@@ -2376,6 +2376,7 @@ fn pdf_leaves_unseen_values_out() {
 /// a portal's rows, the second in the alternate fill.
 #[test]
 fn style_effects_in_pdf() {
+    use fmp12::layouts::setup;
     use fmp12::theme::{
         self as th, Length, NORMAL, ROW, ROW_ALT, Rgba, SELF, TEXT, Unit, Value, prop,
     };
@@ -2392,6 +2393,7 @@ fn style_effects_in_pdf() {
     let red = Rgba { r: 1.0, ..black };
     let set = |s: &[u8], e, id, v: Value| th::with_local_prop(s, e, NORMAL, id, Some(&v));
     let mut db = db(&PEOPLE[..1]);
+    db.layouts[0].options = setup::USUAL & !setup::DELINEATE;
     let r = db.tables[0].id;
     let mut theme = th::Theme::default();
     theme.number = db.layouts[0].theme;
@@ -2996,6 +2998,130 @@ fn portal_rows_print_as_other_objects() {
         })
         .collect();
     assert_eq!(reds, [86.0, 206.0], "Bob's row alone");
+}
+
+/// "Delineate fields on current row only", which is on where a layout stores
+/// no options, keeps a field's own fill and border off the page in every
+/// part. Its text stays where it stands in the box, a text object with merge
+/// fields keeps its box, and a condition's fill prints inside the border's
+/// place (all measured in Preview of FileMaker Pro 26.0.1).
+#[test]
+fn a_layouts_option_keeps_fields_boxes_off_the_page() {
+    use fmp12::layouts::{Condition, op, setup};
+    use fmp12::theme::{Length, NORMAL, Rgba, SELF, Unit, Value, prop, with_local_prop};
+    let color = |r, g| {
+        Value::Color(Rgba {
+            r,
+            g,
+            b: 0.0,
+            a: 1.0,
+        })
+    };
+    let with = |s: &[u8], p, v: &Value| with_local_prop(s, SELF, NORMAL, p, Some(v));
+    let two = Value::Length(Length {
+        value: 2.0,
+        unit: Unit::Pt,
+    });
+    let mut style = with(&[], prop::BACKGROUND_COLOR, &color(1.0, 1.0));
+    for side in 0..4 {
+        style = with(&style, prop::BORDER_WIDTH + side, &two);
+        style = with(&style, prop::BORDER_STYLE + side, &Value::Enum(5));
+        style = with(&style, prop::BORDER_COLOR + side, &color(0.0, 0.0));
+    }
+    let mut db = db(&PEOPLE[..1]);
+    db.themes = vec![Default::default()];
+    let mut portal = obj(5, 60.0, 0.0, None, None);
+    portal.kind = 9;
+    portal.portal = Some((T as u64, 1, 1));
+    let mut objects = vec![
+        obj(1, 5.0, 0.0, Some(NAME), None),
+        obj(2, 35.0, 0.0, Some(CITY), None),
+        obj(3, 35.0, 130.0, None, Some("<<Name>>")),
+        obj(4, 35.0, 260.0, Some(NAME), None),
+        portal,
+        obj(6, 0.0, 0.0, Some(NAME), None),
+        obj(7, 95.0, 0.0, Some(TOTAL), None),
+    ];
+    for o in objects.iter_mut().filter(|o| o.kind != 9) {
+        o.style_raw.clone_from(&style);
+    }
+    objects[5].parent = Some(5);
+    let always = fmp12::calc::compile("1", 0, &NoNames).unwrap().tokens;
+    let k = Condition {
+        op: op::FORMULA,
+        calc: Some(always),
+        ..Default::default()
+    };
+    let red = with(&[], prop::BACKGROUND_COLOR, &color(1.0, 0.0));
+    objects[3].conditions = vec![Condition {
+        format: k.with_style(&red, 5),
+        ..k
+    }];
+    let l = &mut db.layouts[0];
+    l.parts = vec![
+        part(part::HEADER, 0.0, 30.0),
+        part(part::BODY, 30.0, 60.0),
+        part(part::TRAILING_GRAND_SUMMARY, 90.0, 30.0),
+    ];
+    l.objects = objects;
+    // Every box on the page: its place, size, fill (its green) and border.
+    let page = |db: &Database, o: &PrintOptions| {
+        let (out, _, _) = drawn(db, &Charts::new(), 1, &[0], &[], &Paper::letter(), o).unwrap();
+        let shapes = out.pages[0].groups.iter().flat_map(|g| &g.shapes);
+        let mut boxes: Vec<_> = shapes
+            .filter_map(|s| match s {
+                Shape::Path {
+                    bounds: b,
+                    fill,
+                    stroke,
+                    ..
+                } => Some((
+                    (b.top - 36.0, b.left - 36.0),
+                    (b.right - b.left, b.bottom - b.top),
+                    fill.map(|c| c[1]),
+                    stroke.as_ref().map(|k| k.width),
+                )),
+                _ => None,
+            })
+            .collect();
+        boxes.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        (boxes, format!("{:?}", blocks(&out)))
+    };
+    let whole = |at, green| (at, (120.0, 18.0), Some(green), Some(2.0));
+    let all = [
+        whole((5.0, 0.0), 1.0),
+        whole((35.0, 0.0), 1.0),
+        whole((35.0, 130.0), 1.0),
+        whole((35.0, 260.0), 0.0),
+        whole((60.0, 0.0), 1.0),
+        whole((95.0, 0.0), 1.0),
+    ];
+    let usual = PrintOptions::default();
+    db.layouts[0].options = setup::USUAL & !setup::DELINEATE;
+    let (boxes, text) = page(&db, &usual);
+    assert_eq!(boxes, all);
+    for options in [0, setup::USUAL, setup::DELINEATE] {
+        db.layouts[0].options = options;
+        let (boxes, same) = page(&db, &usual);
+        let fill = ((37.0, 262.0), (116.0, 14.0), Some(0.0), None);
+        assert_eq!(boxes, [whole((35.0, 130.0), 1.0), fill], "{options:x}");
+        assert_eq!(same, text, "{options:x}");
+        // 🔸 A blank record shows its fields' boxes whatever the option says.
+        let blank = PrintOptions {
+            blank: true,
+            ..usual
+        };
+        assert_eq!(page(&db, &blank).0, all, "{options:x}");
+        // Table view's cells have a look of their own.
+        let mut cells = db.layouts[0].clone();
+        cells.parts = vec![part(part::BODY, 0.0, 20.0)];
+        cells.objects.truncate(1);
+        let table = PrintOptions {
+            table: Some(&cells),
+            ..usual
+        };
+        assert_eq!(page(&db, &table).0, [all[0]], "{options:x}");
+    }
 }
 
 /// A part's borders print.

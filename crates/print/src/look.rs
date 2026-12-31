@@ -153,6 +153,9 @@ pub struct Look {
     /// LAY-14 §2.2: corner radii, properties 32–35: top-right,
     /// bottom-right, bottom-left, top-left (the app's `look.rs` rule).
     pub radii: [f32; 4],
+    /// The border keeps its place but is not drawn, and only a condition's
+    /// fill is: a field where "Delineate fields on current row only" is on.
+    pub unboxed: bool,
 }
 
 impl Default for Look {
@@ -176,6 +179,7 @@ impl Default for Look {
             least: 0.0,
             icon_color: None,
             radii: [0.0; 4],
+            unboxed: false,
         }
     }
 }
