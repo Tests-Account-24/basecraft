@@ -634,9 +634,10 @@ fn keystroke(e: &egui::Event, mods: egui::Modifiers) -> Option<(String, egui::Mo
                 PageDown => 12,
                 Enter => 13,
                 Escape => 27,
+                // In the order of FileMaker's help on `Code`.
                 ArrowLeft => 28,
-                ArrowRight => 29,
-                ArrowUp => 30,
+                ArrowUp => 29,
+                ArrowRight => 30,
                 ArrowDown => 31,
                 Delete => 127,
                 _ => return None,
