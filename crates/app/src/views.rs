@@ -1516,11 +1516,13 @@ impl App {
                     && let Some(lk) = look(Some(f))
                 {
                     let open = set || controls::pop_open(ui.ctx(), edit_id);
-                    let items = if open || d.db.shows_second_only(vl) {
-                        d.list_items(vl, Some((layout_to, rec)))
+                    let seen_from = Some((layout_to, rec));
+                    let items = if open {
+                        d.list_items(vl, seen_from)
                     } else {
                         Default::default()
                     };
+                    let texts = d.list_texts(vl, seen_from);
                     let was = d.db.field_text(t, rec, f, 1);
                     let (entered, pick) = if set {
                         let other = o.field_flags & field_flags::OTHER != 0;
@@ -1528,13 +1530,14 @@ impl App {
                         // (Of its own, not to push the next row.)
                         let own = egui::UiBuilder::new().id_salt(edit_id).max_rect(cell);
                         let own = &mut ui.new_child(own);
-                        let v =
-                            controls::value_set(own, lk, cell, o.display, &items.0, &was, other);
+                        let set = (&items.0[..], &texts);
+                        let v = controls::value_set(own, lk, cell, o.display, set, &was, other);
                         (v.is_some(), v.map(controls::Pick::Value))
                     } else {
                         let arrow = arrows && o.field_flags & field_flags::ARROW != 0;
                         let at = (edit_id, cell, arrow, open);
-                        let (r, pick) = controls::pop_up(ui, lk, at, (&items, &was), &more.0);
+                        let list = (&items, &texts, &was[..]);
+                        let (r, pick) = controls::pop_up(ui, lk, at, list, &more.0);
                         (r.gained_focus(), pick)
                     };
                     if entered {
@@ -1594,10 +1597,6 @@ impl App {
                     .then_some(sys_loc.as_ref())
                     .flatten()
                     .map(|(ty, loc)| crate::system_form(s, *ty, loc));
-                // Showing only its second field, a list names the value there.
-                if let Some((list, _)) = drop.as_ref().filter(|_| !focused) {
-                    form = list.1.get(&*s).cloned().or(form);
-                }
                 let copy = form.clone().unwrap_or_else(|| s.clone());
                 let mut ro = copy.as_str();
                 let buf: &mut dyn egui::TextBuffer = match &mut form {

@@ -24,6 +24,10 @@ type RelatedSets = BTreeMap<(u32, usize, u32), Vec<usize>>;
 /// only, and the longest text shown.
 pub(crate) type Items = Rc<(Vec<String>, BTreeMap<String, String>, String)>;
 
+/// What a pop-up menu, checkboxes and radio buttons show for a value list's
+/// values ([`Database::value_list_texts`]); a value not in it, as it is.
+pub(crate) type Texts = Rc<BTreeMap<String, String>>;
+
 /// [`Database::value_list_record`].
 type Start = Option<(u32, usize)>;
 
@@ -53,6 +57,7 @@ struct Kept {
     /// By value list and, for one of related values only, the record it
     /// starts from.
     items: BTreeMap<(u32, Start), Items>,
+    texts: BTreeMap<(u32, Start), Texts>,
     completions: Option<((u32, u32, String), Vec<String>)>,
     /// By portal object, from, record, to.
     portals: HashMap<(u64, u32, usize, u32), Portal>,
@@ -149,6 +154,7 @@ impl Memo {
             if k.lists.0 != db.value_lists || k.lists.1 != db.external_lists {
                 k.lists = (db.value_lists.clone(), db.external_lists.clone());
                 k.items.clear();
+                k.texts.clear();
                 k.shown = None;
             }
         });
@@ -186,10 +192,22 @@ impl Doc {
         v
     }
 
+    /// What fields with value list `id` show for its values, on record `at`
+    /// ([`Doc::list_items`]).
+    pub(crate) fn list_texts(&self, id: u32, at: Option<(u32, usize)>) -> Texts {
+        let memo = &self.related_cache;
+        let at = self.db.value_list_record(id, at);
+        if let Some(v) = memo.now(&self.db, |k| k.texts.get(&(id, at)).cloned()) {
+            return v;
+        }
+        let v = Rc::new(self.db.value_list_texts(id, at).unwrap_or_default());
+        memo.now(&self.db, |k| k.texts.insert((id, at), v.clone()));
+        v
+    }
+
     /// The items of the drop-down list `id` under editor `edit`, on record
     /// `at` ([`Doc::list_items`]): read when it opens and kept while it is
     /// `open` (the text being typed is in the record, not in its list).
-    /// Closed, only what names its value.
     pub(crate) fn drop_items(
         &self,
         edit: eframe::egui::Id,
@@ -212,11 +230,7 @@ impl Doc {
                 if mine.is_some() {
                     *kept = None;
                 }
-                if self.db.shows_second_only(id) {
-                    self.list_items(id, at)
-                } else {
-                    Items::default()
-                }
+                Items::default()
             }
         }
     }

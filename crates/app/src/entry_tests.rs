@@ -3993,8 +3993,79 @@ fn a_drop_down_list_not_modifiable() {
     assert_eq!(values(&h, "Bills", "Lock")[0], "abc");
 }
 
-/// A list showing only its second field: the field shows that one's value
-/// until it is entered, and gets the first one's.
+/// What a field shows follows its control and its list, on screen as on
+/// paper (FileMaker Pro 26): an edit box and a drop-down list show the value
+/// they hold, a pop-up menu and a set the list's second field, alone or after
+/// the value. Fields nobody can enter show the same.
+#[test]
+fn fields_show_what_their_lists_show() {
+    // Every text below the toolbar, once.
+    let texts = |h: &Harness<'_, App>| {
+        let shapes = h.output().shapes.iter();
+        let texts = shapes.filter_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.pos.y > 100.0 => Some(t.galley.text().to_string()),
+            _ => None,
+        });
+        texts.collect::<BTreeSet<_>>()
+    };
+    for (display, second_only, shown) in [
+        (0, true, &["1"][..]),
+        (1, true, &["1"]),
+        (1, false, &["1"]),
+        (2, true, &["B1"]),
+        (2, false, &["1 B1"]),
+        (3, true, &["B1", "B2"]),
+        (3, false, &["1 B1", "2 B2"]),
+        (4, true, &["B1", "B2"]),
+        (4, false, &["1 B1", "2 B2"]),
+    ] {
+        let case = format!("display {display}, second only: {second_only}");
+        let shown: BTreeSet<_> = shown.iter().map(ToString::to_string).collect();
+        for entry in [true, false] {
+            let mut app = drop_downs(0);
+            let li = app.layout;
+            let d = app.doc.as_mut().unwrap();
+            let list = d.db.value_lists.iter_mut().find(|v| v.name == "Bills");
+            match &mut list.unwrap().source {
+                fmp12::valuelists::Source::Field { second_only: s, .. } => *s = second_only,
+                _ => unreachable!(),
+            }
+            let l = &mut d.layouts[li];
+            l.objects.retain(|o| o.id == 102);
+            let o = &mut l.objects[0];
+            (o.display, o.bounds.bottom) = (display, o.bounds.top + 60.0);
+            if !entry {
+                let view = fmstore::layouts::FieldEntry::ViewOnly;
+                o.field_flags = view.store(o.field_flags, false);
+            }
+            let id = o.field.unwrap().1 as u32;
+            let mut h = run(app);
+            assert_eq!(texts(&h), shown, "{case}, entry: {entry}");
+            if !entry {
+                continue;
+            }
+            h.state_mut().set_view(View::Table);
+            h.run_steps(4);
+            assert!(texts(&h).is_superset(&shown), "{case}, in a table");
+            h.state_mut().set_view(View::Form);
+            h.run_steps(4);
+            // (A drop-down list opens in the first field of a request.)
+            ctrl(&mut h, Key::F);
+            h.state_mut().request.insert(id, "1".into());
+            h.run_steps(4);
+            assert!(texts(&h).is_superset(&shown), "{case}, in Find mode");
+            if display > 2 {
+                ctrl(&mut h, Key::B);
+                ctrl(&mut h, Key::L);
+                h.run_steps(4);
+                assert!(texts(&h).is_superset(&shown), "{case}, in Layout mode");
+            }
+        }
+    }
+}
+
+/// A list showing only its second field: the field shows the value it holds,
+/// the list the second one's, and a pick stores the first one's.
 #[test]
 fn a_drop_down_list_of_second_values() {
     let mut h = run(drop_downs(0));
@@ -4051,7 +4122,8 @@ fn as_table(app: App) -> Harness<'static, App> {
 fn click_cell(h: &mut Harness<'_, App>, role: Role, v: &str) {
     let all = h.query_all_by_role(role);
     let all = all.filter(|n| n.accesskit_node().value().as_deref() == Some(v));
-    let at = all.map(|n| n.rect().center());
+    // (The toolbar has the record's number.)
+    let at = all.map(|n| n.rect().center()).filter(|p| p.y > 100.0);
     let at = at.min_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
     press(h, at.unwrap_or_else(|| panic!("no cell {v}")));
     h.run_steps(4);
@@ -4307,9 +4379,8 @@ fn a_tables_find_requests() {
     assert_eq!(rows(&h).len(), 2);
 }
 
-/// In Table view too, a list showing only its second field names the value
-/// in a cell not entered; a pick stores the first one's. On paper the cell
-/// has the value itself, as FileMaker Pro 26 prints a drop-down list.
+/// In Table view too, a drop-down list showing only its second field stores
+/// the first one's value; the cell has that value on screen and on paper.
 #[test]
 fn a_list_of_second_values_in_table_view() {
     let mut app = drop_downs(0);
@@ -4320,7 +4391,7 @@ fn a_list_of_second_values_in_table_view() {
     let pdf = h.state_mut().pdf_bytes_as(None, &Default::default());
     let text = fmstore::pdf::text::text(&pdf.unwrap());
     assert_eq!(text, "Ville Id\rRed 1\rV1 2");
-    click_cell(&mut h, Role::TextInput, "B1");
+    click_cell(&mut h, Role::TextInput, "1");
     assert_eq!(editor(&h).as_deref(), Some("1"));
     typed(&mut h, "b2");
     key(&mut h, Key::Enter);
@@ -4617,9 +4688,9 @@ fn a_table_views_list_not_modifiable() {
     }
 }
 
-/// A field that shows a formatted value (Qty), or its list's second one
-/// (Id), is left as another: its triggers run each time, and Tab goes on
-/// from it when it is entered again.
+/// A field that shows a formatted value (Qty), or has a list of second
+/// values (Id), is left as another: its triggers run each time, and Tab goes
+/// on from it when it is entered again.
 #[test]
 fn a_formatted_field_is_left_each_time() {
     use crate::trigger_tests::{on_object, script, trigger};
