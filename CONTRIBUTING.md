@@ -115,6 +115,9 @@ and the two share no code.
 * Texts shown in the app exist in English and in French. If you do not speak one
   of them, say so and we will complete it.
 * Discuss new dependencies in an issue first. `unsafe` code is not accepted.
+* New versions of packages wait 7 days before Cargo takes them, from Rust 1.100
+  on (`.cargo/config.toml`). An urgent fix can come in at once:
+  `cargo update <package> --config "resolver.incompatible-publish-age='allow'"`.
 * If you change how files are written, open the result in FileMaker Pro if you
   have it. `basecraft-cli check` helps, but it does not find every problem.
 
