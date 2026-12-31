@@ -3792,7 +3792,7 @@ impl App {
             }
             // Of the application, whichever window it is picked in.
             Act::Exit => {
-                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+                crate::windows::ask_quit(ctx);
             }
             Act::Undo => self.undo_redo(ctx, false),
             Act::Redo => self.undo_redo(ctx, true),

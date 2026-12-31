@@ -7445,7 +7445,7 @@ impl eframe::App for App {
             self.open_path(&p);
         }
         let window = ctx.input(|i| i.viewport().clone());
-        if !window.close_requested() || self.quit() {
+        if !window.close_requested() || !self.close_first(ctx) && self.quit() {
             return;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -7464,7 +7464,7 @@ impl eframe::App for App {
         // Quitting, an alert came first: what is left is asked about.
         let answered = |a: &mut App| std::mem::take(&mut a.leaving.quit);
         if answered(self) | self.others.iter_mut().any(answered) {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            windows::ask_quit(ui.ctx());
         }
         #[cfg(target_arch = "wasm32")]
         web_unsaved_warning(std::iter::once(&*self).chain(&self.others).any(|a| a.dirty));

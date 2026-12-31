@@ -487,6 +487,18 @@ fn list_window(ctx: &egui::Context, l: Listed) {
 }
 
 /// Our wording.
+/// Set while the application's window is asked to close to quit.
+fn quit_id() -> egui::Id {
+    egui::Id::NULL.with("bc_quit")
+}
+
+/// Asks the application to quit ([`App::quit`]), whatever is open: unlike
+/// the close box of its first window ([`App::close_first`]).
+pub(crate) fn ask_quit(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(quit_id(), true));
+    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+}
+
 const LAYOUT_ELSEWHERE: &str = "This layout cannot be modified in this window because it has unsaved changes in a different window. Save or revert them there first.";
 
 impl App {
@@ -1633,11 +1645,37 @@ impl App {
         let quit = self.quit_after;
         self.close_now();
         if quit {
-            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+            ask_quit(ctx);
         }
     }
 
-    /// The app is closing (Ctrl+Q, the main window's close box): every open
+    /// The close box of the first OS window: with another window or file
+    /// open, only the window it shows closes (FileMaker Pro 26.0.1), and
+    /// the next one takes its place. False when the application quits:
+    /// [`ask_quit`], or nothing else is open.
+    pub(crate) fn close_first(&mut self, ctx: &egui::Context) -> bool {
+        if ctx.data_mut(|d| d.remove_temp::<bool>(quit_id())).is_some() {
+            return false;
+        }
+        let root = self.wins.root.unwrap_or(self.win.id);
+        let mut ids = self.window_ids();
+        ids.retain(|id| *id != root && self.by_id(*id).is_some_and(|w| !w.hidden));
+        if self.doc.is_none() || ids.is_empty() && self.others.is_empty() {
+            return false;
+        }
+        // Its Dialog or Card window keeps it disabled.
+        if self.modal_child(root).is_some() {
+            return true;
+        }
+        if ids.is_empty() {
+            self.close_all();
+        } else {
+            self.close_id(root);
+        }
+        true
+    }
+
+    /// The app is closing (Ctrl+Q, the last window's close box): every open
     /// file commits its record and writes its changes. True when nothing
     /// is left to ask. Else the questions show (a modified layout, a
     /// record with automatic saving off, a file that cannot be written);
