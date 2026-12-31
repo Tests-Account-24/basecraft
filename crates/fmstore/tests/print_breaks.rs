@@ -4,7 +4,10 @@
 
 use fmfind::sort::{FoundSet, Order, SortKey, SortSpec, SortState};
 use fmfind::{FieldType, Language, MemTable};
-use fmstore::layouts::{PART_PAGE_BREAK_AFTER as AFTER, PART_PAGE_BREAK_BEFORE as BEFORE};
+use fmstore::layouts::{
+    PART_PAGE_BREAK_AFTER as AFTER, PART_PAGE_BREAK_BEFORE as BEFORE,
+    PART_RESTART_PAGE_NUMBERS as RESTART,
+};
 use fmstore::paginate::{Page, PageSetup, PartKind, Placed, PlacedPart, ReportPart, paginate};
 
 const PLANTS: [(&str, &str, &str); 12] = [
@@ -200,4 +203,31 @@ fn breaks_after() {
             "-Reed -all"
         ]
     );
+}
+
+/// "Restart page numbers after each occurrence": the page after the part is
+/// page 1, and so is the page that the part starts by its own break. When an
+/// earlier part's break started the page, its number goes on.
+#[test]
+fn page_numbers_restart() {
+    let numbers = |parts: &[ReportPart]| pages(parts).iter().map(|p| p.printed).collect::<Vec<_>>();
+    // Three records a page.
+    let body = part(PartKind::Body, 200.0, 0, 0);
+    let first = above("Kind", 40.0, BEFORE | RESTART, 0);
+    assert_eq!(numbers(&[first.clone(), body.clone()]), [1, 1, 1, 1, 1]);
+    let last = |options, every| below("Kind", 40.0, options, every);
+    assert_eq!(
+        numbers(&[body.clone(), last(BEFORE | RESTART, 0)]),
+        [1, 2, 1, 1, 1, 1]
+    );
+    assert_eq!(
+        numbers(&[body.clone(), last(AFTER | RESTART, 1)]),
+        [1, 2, 1, 1, 2]
+    );
+    assert_eq!(
+        numbers(&[first, body.clone(), last(AFTER, 1)]),
+        [1, 1, 2, 1, 2, 1]
+    );
+    let total = part(PartKind::GrandSummary, 40.0, BEFORE | RESTART, 0);
+    assert_eq!(numbers(&[body, total]), [1, 2, 3, 4, 1]);
 }

@@ -26,7 +26,8 @@
 //!   on the last page. A part with both options breaks before only;
 //! - « N° de page initial après chaque occurrence »: the page after a page
 //!   holding an occurrence of the part is printed as page 1
-//!   ([`Page::printed`]);
+//!   ([`Page::printed`]), and so is the page that the part starts with its
+//!   own « Saut de page avant »;
 //! - « Autoriser le chevauchement sur deux pages » (64, v1.4 §2.7): a
 //!   part that does not fit is cut at the limit and continues at the top
 //!   of the next page, after its header ([`PlacedPart::from`]); with
@@ -342,7 +343,7 @@ struct Pages<'a> {
     full: bool,
     /// Pages started inside a part ([`MAX_ALL_CUTS`]).
     cuts: usize,
-    /// Pages holding a part that restarts the numbering.
+    /// Pages after which the numbering restarts.
     restart: Vec<bool>,
     /// `None`: no body in columns since the last part across the page.
     cells: Option<Cells>,
@@ -510,11 +511,23 @@ impl Pages<'_> {
     }
 
     /// Whether part `i` is to start a new page: it breaks before each of its
-    /// occurrences, a part broke after its own, or the page is full.
+    /// occurrences, a part broke after its own, or the page is full. A page
+    /// that the part starts itself is page 1 if the part restarts the numbers.
     fn breaks(&mut self, i: usize) -> bool {
         let after = std::mem::take(&mut self.pending);
         let full = std::mem::take(&mut self.full);
-        after || full || self.parts[i].page_break_before()
+        if after || full {
+            return true;
+        }
+        let p = &self.parts[i];
+        if p.page_break_before()
+            && p.restarts_page_numbers()
+            && !self.alone()
+            && let Some(r) = self.restart.last_mut()
+        {
+            *r = true;
+        }
+        p.page_break_before()
     }
 
     /// Places an occurrence of part `i`, on a new page if it is to start one
