@@ -1532,6 +1532,9 @@ impl App {
                         let own = egui::UiBuilder::new().id_salt(edit_id).max_rect(cell);
                         let own = &mut ui.new_child(own);
                         let set = (&items.0[..], &texts);
+                        // (A cell doesn't follow the theme's places.)
+                        let item = None;
+                        let lk = &Look { item, ..lk.clone() };
                         let v = controls::value_set(own, lk, cell, o.display, set, &was, other);
                         (v.is_some(), v.map(controls::Pick::Value))
                     } else {
