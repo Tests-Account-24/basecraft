@@ -1063,7 +1063,8 @@ pub(crate) fn fresh_uuid(seed: u64) -> Vec<u8> {
         h.write_u64(half);
         out.extend_from_slice(&h.finish().to_be_bytes());
     }
-    out[6] = (out[6] & 0x0F) | 0x40;
+    // Bytes 6-7 are little-endian (REC-01 §2.8): the version is in byte 7.
+    out[7] = (out[7] & 0x0F) | 0x40;
     out[8] = (out[8] & 0x3F) | 0x80;
     out
 }

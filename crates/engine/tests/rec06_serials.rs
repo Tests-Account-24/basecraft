@@ -427,3 +427,34 @@ fn rec06_v_empty_next_value() {
         "V02"
     );
 }
+
+/// SCH-03 S01: a serial field whose next value the file does not have
+/// counts from 1; its options confirmed, which writes one, do not take the
+/// numbers given since back.
+#[test]
+fn confirmed_options_give_no_number_twice() {
+    use fmstore::tree::ItemKey;
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("T").unwrap()).unwrap();
+    let mut db = engine::Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let mut s = fmp12::schema_edit::FieldSpec::new("n", fmp12::schema::DataType::Number);
+    s.auto_enter.serial = Some("1".into());
+    let f = db.add_field(&mut file, t, &s).unwrap();
+    let mut b = file.bytes().to_vec();
+    let key = [t, 3, 5, f, 12].map(|n| fmstore::tables::key_number(n).unwrap());
+    let gone = [(ItemKey::value(key.to_vec()), None)].into();
+    fmstore::update::commit(&mut b, &gone, Default::default()).unwrap();
+    file = fmp12::File::from_bytes(b).unwrap();
+    db = engine::Database::load(&file).unwrap();
+    let mut numbers = Vec::new();
+    for i in 0..3 {
+        if i == 2 {
+            let mut s = db.editor(&file).unwrap().field_spec(t, f).unwrap();
+            s.validation.not_empty = true;
+            db.set_field(&mut file, t, f, &s).unwrap();
+        }
+        let r = db.new_record(t).unwrap();
+        numbers.push(db.table(t).unwrap().raw(r, f).unwrap().clone());
+    }
+    assert_eq!(numbers, ["1", "2", "3"]);
+}

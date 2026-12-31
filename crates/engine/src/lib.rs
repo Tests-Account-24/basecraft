@@ -1268,12 +1268,21 @@ impl Database {
         self.edit_file(file, edit)
     }
 
+    /// The schema editor of `file`, its changes signed as FileMaker does
+    /// (SCH-01 §2.4): the user name and the session's account.
+    pub fn editor(&self, file: &fmp12::File) -> Result<Editor, fmp12::Error> {
+        let mut ed = Editor::open(file)?;
+        let account = self.session().map_or("Admin", |s| s.account_name());
+        ed.sign(&calc::functions::user_name(), account);
+        Ok(ed)
+    }
+
     fn edit_file<T>(
         &mut self,
         file: &mut fmp12::File,
         edit: impl FnOnce(&mut Editor) -> Result<T, EditError>,
     ) -> Result<T, EditError> {
-        let mut ed = Editor::open(file)?;
+        let mut ed = self.editor(file)?;
         let out = edit(&mut ed)?;
         self.reload(file, ed.finish()?)?;
         Ok(out)
@@ -1348,7 +1357,18 @@ impl Database {
                 .map(|f| f.id)
                 .collect();
             defined.push((t.id, changed));
-            let ids: BTreeSet<u32> = t.fields.iter().map(|f| f.id).collect();
+            // The results of a calculation made unstored go (GLB-D1 R12).
+            let ids: BTreeSet<u32> = (t.fields.iter())
+                .filter(|f| {
+                    let stored = |f: &Field| f.def.stored() || f.def.global();
+                    f.kind != FieldKind::Calculated
+                        || stored(f)
+                        || old
+                            .field(f.id)
+                            .is_none_or(|o| o.kind != f.kind || !stored(o))
+                })
+                .map(|f| f.id)
+                .collect();
             t.records = std::mem::take(&mut old.records);
             for r in t.records.iter_mut() {
                 r.values.retain(|f, _| ids.contains(&split_rep_key(*f).0));
@@ -1411,7 +1431,8 @@ impl Database {
                     .fields
                     .get(&f.id)
                     .and_then(|x| x.side.next_serial.clone());
-                if before.as_deref() == Some(f.def.serial_next.as_str()) {
+                // (A missing one counts as 1, SCH-03 S01, and an edit writes it.)
+                if before.as_deref().unwrap_or("1") == f.def.serial_next {
                     f.def.serial_next = o.def.serial_next.clone();
                 }
             }
@@ -2115,9 +2136,8 @@ impl Database {
                     .and_then(|x| x.side.next_serial.clone());
                 // An emptied next value (Set Next Serial Value `""`) is
                 // written: `0C` present, empty (REC-06 v1.2 V03).
-                if next.as_deref() != Some(f.def.serial_next.as_str())
-                    && (next.is_some() || !f.def.serial_next.is_empty())
-                {
+                // A missing one counts as 1 (SCH-03 S01).
+                if next.as_deref().unwrap_or("1") != f.def.serial_next {
                     moves.push((t.id, f.id, f.def.serial_next.clone()));
                 }
             }

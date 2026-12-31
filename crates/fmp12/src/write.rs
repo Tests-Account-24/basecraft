@@ -193,7 +193,7 @@ fn encode_item(item: &Item, out: &mut Vec<u8>) {
 
 /// Key bytes an item sorts by, as written (no opcode); empty for a node
 /// marker or an empty node.
-fn item_key(b: &[u8]) -> &[u8] {
+pub(crate) fn item_key(b: &[u8]) -> &[u8] {
     let range = match b.first() {
         Some(0x1B) if b.get(1) == Some(&0) => 2..3,
         Some(0x00..=0x07) => 1..2,

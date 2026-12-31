@@ -5968,9 +5968,12 @@ fn list_more(
     if let Some(text) = controls::dialog(ctx, id, Ask::EditValues, &v.name) {
         let (vl, name) = (v.id, v.name.clone());
         let source = Source::Custom(text);
-        if (doc.db.set_value_list(&mut doc.file, vl, &name, &source)).is_ok() {
-            *dirty = true;
-            doc.related_cache.refresh(&doc.db);
+        match doc.db.set_value_list(&mut doc.file, vl, &name, &source) {
+            Ok(()) => {
+                *dirty = true;
+                doc.related_cache.refresh(&doc.db);
+            }
+            Err(e) => editing::tell(ctx, e.to_string()),
         }
     }
     more

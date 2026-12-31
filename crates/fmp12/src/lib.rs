@@ -664,6 +664,8 @@ mod tests {
         let t = ed.table_id("T").unwrap();
         let mut spec = FieldSpec::new("K", DataType::Text);
         spec.storage.indexing = Indexing::All;
+        // OK writes `0C` (SCH-03 §2.2): there from the start here.
+        spec.auto_enter.serial = Some("1".into());
         let k = ed.add_field(t, &spec).unwrap();
         let a = File::from_bytes(ed.finish().unwrap()).unwrap();
         schema::tables(&a).unwrap();

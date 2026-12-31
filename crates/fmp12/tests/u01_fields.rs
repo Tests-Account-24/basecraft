@@ -317,3 +317,33 @@ fn direct_lists_are_in_their_place() {
     ed.set_field(t, f, &calc).unwrap();
     ok(&entries(ed.finish().unwrap()));
 }
+
+/// CAL-03 §2.2: a field made global makes a calculation that uses it
+/// unstored, also where BaseCraft 0.1.4 misplaced that calculation's list.
+#[test]
+fn a_misplaced_list_still_ties_a_calculation_to_its_field() {
+    let mut s = shop();
+    let (t, id) = (s.invoices, s.client_id);
+    let calc = FieldSpec::calculated("Twice", DataType::Number, "ClientId * 2");
+    let f = s.ed.add_field(t, &calc).unwrap();
+    let mut to = list(t, 0xF0, f);
+    to[4] = vec![0xC0, 0x3F, 0xF0];
+    let file = edited(s.ed, |es| {
+        let at = list(t, 0xF0, f);
+        for e in es.iter_mut().filter(|e| e.path == at) {
+            e.path = to.clone();
+        }
+        es.push(Entry {
+            path: to[..5].to_vec(),
+            item: vec![0x80],
+        });
+    });
+    let mut ed = Editor::open(&file).unwrap();
+    let mut spec = ed.field_spec(t, id).unwrap();
+    spec.storage.global = true;
+    ed.set_field(t, id, &spec).unwrap();
+    let FieldType::Calculated { stored, .. } = ed.field_spec(t, f).unwrap().field_type else {
+        panic!("no calculation")
+    };
+    assert!(!stored);
+}

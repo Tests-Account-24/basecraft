@@ -167,6 +167,23 @@ const TEXTS: &[(&str, &str)] = &[
     ("Coller le style de l'objet", "Paste Object Style"),
     ("Restaurer modif. dans Style", "Revert Changes to Style"),
     ("Dupliquer", "Duplicate"),
+    // The schema editor.
+    (
+        "La valeur doit être comprise entre 1 et 32767 inclus.",
+        "The value must be between 1 and 32767.",
+    ),
+    (
+        "Le nombre maximal de caractères ne peut pas dépasser 65535.",
+        "The maximum number of characters cannot exceed 65535.",
+    ),
+    (
+        "Les options de la rubrique « {} » ne peuvent pas être modifiées : BaseCraft ne sait pas lire l'un de ses calculs ({}).",
+        "The options of the field “{}” cannot be changed: BaseCraft cannot read one of its calculations ({}).",
+    ),
+    (
+        "Il ne peut y avoir plus d'un chemin d'accès relationnel entre deux tables du graphique. Une autre occurrence de l'une des tables doit être ajoutée au graphique.",
+        "There cannot be more than one relational path between two tables in the graph. Another occurrence of one of the tables must be added to the graph.",
+    ),
     // A formula that is not one (CAL-01 §2.5).
     (
         "La table indiquée est introuvable.",

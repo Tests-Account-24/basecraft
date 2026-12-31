@@ -1017,7 +1017,13 @@ pub(crate) fn set_next_serial(
         &base(table),
         &[&[ENTRIES], &key_number(id).ok_or(EncodeError::KeyOverflow)?],
     );
-    set_text(m, &join(&e, &[&[NEXT_SERIAL]]), next)
+    let at = join(&e, &[&[NEXT_SERIAL]]);
+    set_text(m, &at, next)?;
+    if next.is_empty() {
+        // Present with 0 bytes (REC-06 V03): a missing key counts as 1.
+        m.insert(ItemKey::value(at), vec![]);
+    }
+    Ok(())
 }
 
 fn field(fc: &FieldCatalog, id: u32) -> Result<(&Field, Definition), FieldError> {
@@ -1028,13 +1034,10 @@ fn field(fc: &FieldCatalog, id: u32) -> Result<(&Field, Definition), FieldError>
     Ok((f, def))
 }
 
-/// Replaces the index entry `old` → `id` of index `ix` with `new`.
-fn rekey(m: &mut Items, ix: &[Key], old: Key, new: Key, id: u32) -> Result<(), FieldError> {
+/// Replaces the entry of `id` in index `ix`, whatever its key, with `new`.
+fn rekey(m: &mut Items, ix: &[Key], new: Key, id: u32) -> Result<(), FieldError> {
     let idv = id_value(id).ok_or(TableError::NoId)?;
-    let o = join(ix, &[&old]);
-    if get(m, o.clone()) == Some(&idv) {
-        remove_under(m, &o);
-    }
+    tables::unindex(m, ix, &idv);
     m.insert(ItemKey::value(join(ix, &[&new])), idv);
     Ok(())
 }
@@ -1067,14 +1070,12 @@ pub fn rename_field(
     rekey(
         &mut m,
         &join(&h, &[&[NAME_INDEX]]),
-        collation_key(&f.name).0,
         collation_key(&new.name).0,
         id,
     )?;
     rekey(
         &mut m,
         &join(&h, &[&[TYPE_INDEX]]),
-        type_key(def.0[0], def.0[1], &f.name),
         type_key(def.0[0], def.0[1], &new.name),
         id,
     )?;
@@ -1122,7 +1123,6 @@ pub fn set_type(
     rekey(
         &mut m,
         &join(&b, &[&[HEADER], &[TYPE_INDEX]]),
-        type_key(def.0[0], def.0[1], &f.name),
         type_key(new.0[0], new.0[1], &f.name),
         id,
     )?;

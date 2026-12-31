@@ -538,12 +538,13 @@ impl PropsExt for Props {
     }
 }
 
-/// Themes of the file: `[6].[5].[n]` key 10 = name, 16 = id, 22 (or long
-/// value `[22]`) = compiled styles, 23 (or `[23]`) = the styles' names.
+/// Themes of the file: `[6].[5].[n]` key 10 = name, 16 = id, 22 = compiled
+/// styles, 23 = the styles' names; each a value, or a node of its pieces
+/// (STO-04 §2.4).
 pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
-    // Per theme, the parts of keys 22 and 23, by (key, part).
+    // Per theme, the parts of those keys, by (key, part).
     type Parts = BTreeMap<(u32, u32), Vec<u8>>;
-    let mut raw: BTreeMap<u32, (Theme, Parts)> = BTreeMap::new();
+    let mut raw: BTreeMap<u32, Parts> = BTreeMap::new();
     let mut fonts = BTreeMap::new();
     file.walk_where(
         |a, _| a == 25 || a == 6,
@@ -552,32 +553,24 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
                 return;
             };
             match p.as_slice() {
-                [25, 5, id] if *key == 16 => {
-                    fonts.insert(*id, text(data));
-                }
                 [6, 5, n] => {
-                    let (t, parts) = raw.entry(*n).or_default();
-                    match key {
-                        10 => t.name = text(data),
-                        16 => t.id = text(data),
-                        22 | 23 => {
-                            parts.insert((*key, 1), data.to_vec());
-                        }
-                        _ => {}
+                    let parts = raw.entry(*n).or_default();
+                    if let 10 | 16 | 22 | 23 = key {
+                        parts.insert((*key, 1), data.to_vec());
                     }
                 }
-                [6, 5, n, k @ (22 | 23)] if *key >= 1 => {
-                    let parts = &mut raw.entry(*n).or_default().1;
+                [6, 5, n, k @ (10 | 16 | 22 | 23)] if *key >= 1 => {
+                    let parts = raw.entry(*n).or_default();
                     parts.insert((*k, *key), data.to_vec());
                 }
-                _ => {}
+                p => font_name(&mut fonts, p, *key, data),
             }
         },
     )?;
-    let fonts = std::sync::Arc::new(fonts);
+    let fonts = std::sync::Arc::new(font_texts(fonts));
     Ok(raw
         .into_iter()
-        .map(|(number, (t, parts))| {
+        .map(|(number, parts)| {
             let blob = |k: u32| -> Vec<u8> {
                 let own = parts.iter().filter(|p| p.0.0 == k);
                 own.flat_map(|p| p.1.iter().copied()).collect()
@@ -601,7 +594,8 @@ pub fn themes(file: &File) -> Result<Vec<Theme>, Error> {
                 names,
                 fonts: fonts.clone(),
                 field_spacing: fmstore::themes::field_spacing(&blob(23)).unwrap_or(0.0),
-                ..t
+                name: text(&blob(10)),
+                id: text(&blob(16)),
             }
         })
         .collect())
@@ -650,19 +644,30 @@ fn store_styles(styles: &[fmstore::themes::Style]) -> BTreeMap<(u32, String), Ru
         .collect()
 }
 
+/// Adds to `fonts` a font's name, or the next piece of it (they come in
+/// order), when `key` of path `p` holds one.
+fn font_name(fonts: &mut BTreeMap<u32, Vec<u8>>, p: &[u32], key: u32, data: &[u8]) {
+    if let ([25, 5, id], 16) | ([25, 5, id, 16], 1..) = (p, key) {
+        fonts.entry(*id).or_default().extend_from_slice(data);
+    }
+}
+
+fn font_texts(fonts: BTreeMap<u32, Vec<u8>>) -> BTreeMap<u32, String> {
+    fonts.into_iter().map(|(id, b)| (id, text(&b))).collect()
+}
+
 /// Font catalog `[25].[5].[id]` key 16 = family name (ids start at 128).
 pub fn fonts(file: &File) -> Result<BTreeMap<u32, String>, Error> {
     let mut out = BTreeMap::new();
     file.walk_where(
         |a, _| a == 25,
         |path, c| {
-            if let (Some([25, 5, id]), Chunk::Kv { key: 16, data }) = (int_path(path).as_deref(), c)
-            {
-                out.insert(*id, text(data));
+            if let (Some(p), Chunk::Kv { key, data }) = (int_path(path), c) {
+                font_name(&mut out, &p, *key, data);
             }
         },
     )?;
-    Ok(out)
+    Ok(font_texts(out))
 }
 
 fn unit_code(u: Unit) -> u64 {

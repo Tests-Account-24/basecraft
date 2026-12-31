@@ -146,7 +146,10 @@ fn apply_reference(
     };
     match a {
         "--increment" => {
-            spec.auto_enter.serial_increment = val()?.parse().map_err(|_| "bad --increment")?
+            // REC-06 §2.2: `1,5` is 1, 0 and 32768 are refused.
+            let typed = val()?.replace(',', ".");
+            let n = typed.parse().map_err(|_| "bad --increment")?;
+            spec.auto_enter.serial_increment = fmstore::options::serial_increment_input(n)?.into();
         }
         "--lookup" => {
             let (from, field) = names.to_field(&val()?)?;
@@ -204,7 +207,8 @@ fn apply_reference(
         "--in-list" => spec.validation.value_list = Some(names.value_list(&val()?)?),
         "--no-in-list" => spec.validation.value_list = None,
         "--max-chars" => {
-            spec.validation.max_chars = Some(val()?.parse().map_err(|_| "bad --max-chars")?)
+            let n: u16 = val()?.parse().map_err(|_| "bad --max-chars")?;
+            spec.validation.max_chars = Some(n.into())
         }
         "--no-max-chars" => spec.validation.max_chars = None,
         "--message" => spec.validation.message = Some(literal(&val()?)),
@@ -537,7 +541,13 @@ pub fn value_list_json(db: &engine::Database, v: &fmp12::valuelists::ValueList) 
             "related_from": related_from.and_then(|r| db.occurrences.iter().find(|o| o.id == r)).map(|o| o.name.clone()),
             "resort": resort,
         }),
-        Source::External { source, list } => json!({ "data_source": source, "list": list }),
+        // The other file is not opened here: no values does not mean an
+        // empty list.
+        Source::External { source, list } => json!({
+            "data_source": source,
+            "list": list,
+            "values_read": db.external_lists.contains_key(&(*source, *list)),
+        }),
         Source::Unknown(n) => json!(format!("unknown {n}")),
     };
     json!({ "name": v.name, "source": source, "values": db.value_list_values(v.id) })
@@ -889,6 +899,26 @@ mod tests {
         }
     }
 
+    /// The values of a list of another file are not read here: the output
+    /// says so, and not that the list is empty.
+    #[test]
+    fn an_external_value_list_says_it_was_not_read() {
+        let f = fmp12::File::from_bytes(fmp12::schema_edit::new_file("T").unwrap()).unwrap();
+        let mut db = engine::Database::load(&f).unwrap();
+        let v = fmp12::valuelists::ValueList {
+            id: 1,
+            name: "Ext".into(),
+            source: Source::External { source: 1, list: 2 },
+            raw: Vec::new(),
+        };
+        db.value_lists.push(v.clone());
+        assert_eq!(value_list_json(&db, &v)["source"]["values_read"], false);
+        db.external_lists.insert((1, 2), vec!["a".into()]);
+        let j = value_list_json(&db, &v);
+        assert_eq!(j["source"]["values_read"], true);
+        assert_eq!(j["values"], json!(["a"]));
+    }
+
     #[test]
     fn parses_field_options() {
         let mut spec = FieldSpec::new("X", DataType::Text);
@@ -943,6 +973,14 @@ mod tests {
             }
         );
         assert!(apply_options(&mut spec, &s(&["--bogus"]), &Fake).is_err());
+        // REC-06 §2.2, SCH-03 §2.1: what the file holds, not a part of it.
+        for a in ["0", "-1", "32768", "70000", "x"] {
+            assert!(apply_options(&mut spec, &s(&["--increment", a]), &Fake).is_err());
+        }
+        assert!(apply_options(&mut spec, &s(&["--max-chars", "65536"]), &Fake).is_err());
+        assert_eq!(spec.auto_enter.serial_increment, 5);
+        apply_options(&mut spec, &s(&["--increment", "1,5"]), &Fake).unwrap();
+        assert_eq!(spec.auto_enter.serial_increment, 1);
         assert!(apply_options(&mut spec, &s(&["--unstored"]), &Fake).is_err());
         // Lookups.
         let mut spec = FieldSpec::new("L", DataType::Text);

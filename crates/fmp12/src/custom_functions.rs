@@ -100,56 +100,67 @@ pub fn read(file: &File) -> Result<Vec<CustomFunction>, Error> {
 }
 
 /// The custom functions in the chunks of catalog `[16]`, with their paths
-/// (the schema editor's entries).
+/// (the schema editor's entries). A name, parameters or a calculation
+/// stored as a node (STO-04 §2.4) are read from its pieces.
 pub(crate) fn collect<'a>(
     items: impl IntoIterator<Item = (Vec<u32>, Chunk<'a>)>,
 ) -> Vec<CustomFunction> {
-    let mut by_id: BTreeMap<u32, CustomFunction> = BTreeMap::new();
     let mut order: BTreeMap<Vec<u8>, u32> = BTreeMap::new();
+    let mut values: BTreeMap<(Vec<u32>, u32), Vec<u8>> = BTreeMap::new();
+    let mut long: BTreeMap<Vec<u32>, BTreeMap<u32, Vec<u8>>> = BTreeMap::new();
     for (p, c) in items {
         match (p.as_slice(), c) {
             ([16, 1, 3], Chunk::KvLong { key, data }) => {
-                if let Some(id) = crate::save::read_len_int(data) {
-                    order.insert(key.to_vec(), id as u32);
+                if let Some(id) = crate::save::read_id_ref(data) {
+                    order.insert(key.to_vec(), id);
                 }
             }
-            ([16, 1, 7, id], Chunk::Kv { key: 240, data }) => {
-                let f = by_id.entry(*id).or_default();
-                f.kind = match data.last() {
-                    Some(1) => Kind::Folder,
-                    Some(2) => Kind::FolderEnd,
-                    _ => Kind::Function,
-                };
+            (
+                [16, 5, _, 16 | 33] | [16, 1, 7, _, 16] | [16, 5, _, 35, 5],
+                Chunk::Kv { key: n @ 1.., data },
+            ) => {
+                long.entry(p).or_default().insert(n, data.to_vec());
             }
-            ([16, 5, id], Chunk::Kv { key, data }) => {
-                let f = by_id.entry(*id).or_default();
-                match key {
-                    16 => f.name = crate::text(data),
-                    33 => {
-                        f.params = crate::text(data)
-                            .split(';')
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string)
-                            .collect()
-                    }
-                    36 => f.full_access_only = data.first() == Some(&0),
-                    _ => {}
-                }
-            }
-            ([16, 1, 7, id], Chunk::Kv { key: 16, data }) => {
-                let f = by_id.entry(*id).or_default();
-                if f.name.is_empty() {
-                    f.name = crate::text(data);
-                }
-            }
-            ([16, 5, id, 35], Chunk::Kv { key: 5, data }) => {
-                by_id.entry(*id).or_default().tokens = data.to_vec();
+            (_, Chunk::Kv { key, data }) => {
+                values.insert((p, key), data.to_vec());
             }
             _ => {}
         }
     }
-    for (id, f) in by_id.iter_mut() {
-        f.id = *id;
+    for (mut p, parts) in long {
+        if let Some(key) = p.pop() {
+            let whole = parts.into_values().flatten().collect();
+            values.entry((p, key)).or_insert(whole);
+        }
+    }
+    let mut by_id: BTreeMap<u32, CustomFunction> = BTreeMap::new();
+    // In key order: the entry's own name comes after its member's.
+    for ((p, key), data) in &values {
+        let ([16, 1, 7, id] | [16, 5, id] | [16, 5, id, 35]) = p[..] else {
+            continue;
+        };
+        let f = by_id.entry(id).or_default();
+        f.id = id;
+        match (p.as_slice(), key) {
+            ([16, 1, 7, _] | [16, 5, _], 16) => f.name = crate::text(data),
+            ([16, 1, 7, _], 240) => {
+                f.kind = match data.last() {
+                    Some(1) => Kind::Folder,
+                    Some(2) => Kind::FolderEnd,
+                    _ => Kind::Function,
+                }
+            }
+            ([16, 5, _, 35], 5) => f.tokens.clone_from(data),
+            ([16, 5, _], 33) => {
+                f.params = crate::text(data)
+                    .split(';')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            }
+            ([16, 5, _], 36) => f.full_access_only = data.first() == Some(&0),
+            _ => {}
+        }
     }
     let mut out: Vec<CustomFunction> = order.values().filter_map(|id| by_id.remove(id)).collect();
     // Entries missing from the display order go last.

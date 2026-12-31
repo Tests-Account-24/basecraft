@@ -130,6 +130,25 @@ All notable changes to BaseCraft are listed here. The format follows
   is indexed as empty.
 - Repeating number, date, time and timestamp fields keep their index entry when another field changes.
 - On a busy Windows computer, a new file could get other date and number formats than the computer's.
+- Long names, comments, values and messages, or in other scripts than Latin, are saved correctly in Manage
+  Database, value lists and custom functions. Changing them leaves no old copy.
+- Files with 128 relationships or more can be edited.
+- OK in a field's options without a change keeps its index, its summary settings and its next serial number.
+- Turning on a field's index in a table with records builds it. It did nothing.
+- A calculation that uses a related, summary, global or unstored field is saved as unstored, and BaseCraft
+  says so.
+- A field whose calculation BaseCraft cannot read can be renamed, and keeps its calculation.
+- Serial numbers start at 1 when the file holds no next value.
+- New layouts have the default parts and copy nothing from other layouts. Duplicate Layout keeps the
+  layout's settings.
+- Two value lists can swap their names.
+- Font and theme names in any script are read.
+- Changes to tables, fields and layouts are signed with your user name and account.
+- Command line: value lists of another file say whether their values were read.
+- In Table View, "+" makes a field and a double-click on a heading renames one, and the file keeps new
+  columns. Thank you to [@rhaksw](https://github.com/rhaksw) (#85).
+- A field that leaves or enters a layout's body leaves or enters its Table View too, in the file as well.
+  Thank you to [@rhaksw](https://github.com/rhaksw) (#86).
 - Undo, inserting and typing in a global field no longer open or stamp the current record, in Table View too.
 - Omit Multiple that empties a sorted found set leaves it unsorted.
 - The Paste script step reads the system clipboard on Windows.

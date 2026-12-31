@@ -476,3 +476,95 @@ fn perf_first_save_of_a_session() {
         }
     }
 }
+
+/// Fields given and losing an index, other types, names, repetitions and
+/// formulas, with record edits saved or not: a stored index is the one its
+/// records give in the file's own formats.
+#[test]
+fn schema_edits_leave_the_index_of_the_records() {
+    use fmp12::schema_edit::{Editor, FieldType};
+    let mut rng = Rng(0x2026_1230);
+    let kinds = [
+        DataType::Number,
+        DataType::Date,
+        DataType::Time,
+        DataType::Timestamp,
+        DataType::Text,
+    ];
+    for (who, el) in formats().into_iter().step_by(2) {
+        let (mut db, mut file, t, ids) = blank(el);
+        let mut calc = FieldSpec::calculated("c", DataType::Number, "Number");
+        calc.storage.indexing = Indexing::All;
+        let c = db.add_field(&mut file, t, &calc).unwrap();
+        for step in 0..12 {
+            for _ in 0..rng.below(4) {
+                let n = db.table(t).unwrap().records.len();
+                let r = if n == 0 || rng.below(2) == 0 {
+                    db.new_record(t).unwrap()
+                } else {
+                    rng.below(n)
+                };
+                for (i, f) in ids.iter().enumerate() {
+                    let v = text(&mut rng, &db, i);
+                    db.set_values(t, r, &[(rep_key(*f, 1 + rng.below(3) as u32), v)]);
+                }
+            }
+            if rng.below(2) == 0 {
+                let bytes = db.save(&file).unwrap();
+                file = File::from_bytes(bytes).unwrap();
+            }
+            let f = [ids[0], ids[1], ids[2], ids[3], c][rng.below(5)];
+            let mut s = Editor::open(&file).unwrap().field_spec(t, f).unwrap();
+            match rng.below(5) {
+                0 => s.storage.indexing = Indexing::None,
+                1 => s.storage.indexing = Indexing::All,
+                2 => s.storage.repetitions = 1 + rng.below(4) as u16,
+                3 => s.name = format!("n{step}"),
+                _ => {}
+            }
+            match &mut s.field_type {
+                FieldType::Calculated { formula, .. } if rng.below(2) == 0 => {
+                    let n = db.table(t).unwrap().field(ids[0]).unwrap().name.clone();
+                    *formula = [n.clone(), format!("{n} & \"\""), format!("Length ( {n} )")]
+                        [rng.below(3)]
+                    .clone();
+                }
+                FieldType::Normal if rng.below(3) == 0 => s.data_type = kinds[rng.below(5)],
+                _ => {}
+            }
+            db.set_field(&mut file, t, f, &s).unwrap();
+            let edited = file.bytes().to_vec();
+            let saved = db.save(&file).unwrap();
+            for (bytes, when) in [(edited, "edit"), (saved.clone(), "save")] {
+                let g = File::from_bytes(bytes).unwrap();
+                let tables = fmp12::schema::tables(&g).unwrap();
+                for (id, x) in &tables.iter().find(|x| x.id == t).unwrap().fields {
+                    if x.indexing() == Indexing::None {
+                        assert!(index(g.bytes(), t, *id).is_empty());
+                        continue;
+                    }
+                    let lang = x.store_options().index_lang().lang();
+                    let d = fmstore::index::verify_index(
+                        g.bytes(),
+                        t,
+                        *id as u16,
+                        lang.unwrap_or(Lang::Unicode),
+                    )
+                    .unwrap();
+                    // A build takes every repetition, a save the one written
+                    // last (REC-04 §2.5): no record is left without a key.
+                    let has: BTreeSet<u32> =
+                        index(g.bytes(), t, *id).into_values().flatten().collect();
+                    assert!(
+                        d.extra.is_empty() && d.missing.values().all(|r| r.is_subset(&has)),
+                        "{who}, step {step}, {when}, {}: {d:?}",
+                        x.name
+                    );
+                }
+                let x = &tables.iter().find(|x| x.id == t).unwrap().fields[&f];
+                assert_eq!(x.indexing(), s.storage.indexing, "{who} {step} {when}");
+            }
+            file = File::from_bytes(saved).unwrap();
+        }
+    }
+}

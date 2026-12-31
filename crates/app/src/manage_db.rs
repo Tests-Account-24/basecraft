@@ -581,7 +581,10 @@ fn lost(before: &Database, after: &Database, deleted: &[Gone]) -> Option<String>
 fn unique<'a>(base: &str, used: impl Iterator<Item = &'a str> + Clone) -> String {
     std::iter::once(base.to_string())
         .chain((2..).map(|n| format!("{base} {n}")))
-        .find(|n| !used.clone().any(|u| u.eq_ignore_ascii_case(n)))
+        .find(|n| {
+            let n = n.to_lowercase();
+            !used.clone().any(|u| u.to_lowercase() == n)
+        })
         .unwrap_or_default()
 }
 
@@ -670,6 +673,18 @@ fn content_message(container: bool) -> &'static str {
     }
 }
 
+/// FND-03 §2.6: what is said when a calculation asked stored cannot be.
+fn unstored_message(name: &str) -> String {
+    lf(
+        format!(
+            "Le calcul \"{name}\" ne peut pas être indexé ni stocké car il fait référence à une rubrique liée, une rubrique de type Statistique, une rubrique de type Calcul non stockée ou une rubrique utilisant le stockage global."
+        ),
+        format!(
+            "The calculation “{name}” cannot be indexed or stored because it refers to a related field, a summary field, an unstored calculation field or a field with global storage."
+        ),
+    )
+}
+
 fn cancel_all_message() -> &'static str {
     l(
         "Souhaitez-vous supprimer TOUTES les modifications apportées dans cette boîte de dialogue aux tables, aux rubriques et aux liens ?",
@@ -728,6 +743,8 @@ fn unquote(formula: &str) -> Option<String> {
 pub(crate) fn standard_fields() -> Vec<FieldSpec> {
     let mut key = FieldSpec::new(l("Clé primaire", "PrimaryKey"), DataType::Text);
     key.auto_enter.calculation = Some("Get ( UUID )".into());
+    // LOC-02 G06: Unicode, whatever the file's language.
+    key.index_language = Some(2);
     key.auto_enter.prohibit_modification = true;
     key.validation.not_empty = true;
     key.validation.unique = true;
@@ -795,7 +812,7 @@ impl Dialog {
     ) -> Option<T> {
         let table = self.tab == Tab::Tables;
         let r = (|| {
-            let mut ed = Editor::open(&self.file)?;
+            let mut ed = self.db.editor(&self.file)?;
             let v = edit(&mut ed)?;
             let bytes = ed.finish()?;
             if !self.unread.is_empty() {
@@ -1545,10 +1562,10 @@ impl Dialog {
                 crate::fmclip::paste(&mut bytes, &xml, target, &db).map_err(EditError::Invalid)?;
             let mut file = fmp12::File::from_bytes(bytes)?;
             file.set_external_tables(external);
-            Ok((Editor::open(&file)?, out))
+            Ok((db.editor(&file)?, out))
         };
         let r = (|| {
-            let (ed, out) = paste(Editor::open(&self.file)?)?;
+            let (ed, out) = paste(self.db.editor(&self.file)?)?;
             let bytes = ed.finish()?;
             if !self.unread.is_empty() {
                 let new = self.file.replaced(bytes.clone())?;
@@ -1650,14 +1667,25 @@ impl Dialog {
         let Some(f) = self.field_sel else {
             return false;
         };
-        let Some(mut spec) = self.spec(f) else {
+        let Some((was, old)) = self.field(f).map(|x| (x.name.clone(), Some(Ty::of(x)))) else {
             return false;
         };
         let name = self.name.trim().to_string();
-        if name != spec.name && !self.check_name(&name, Target::ModifyField, warned) {
+        if name != was && !self.check_name(&name, Target::ModifyField, warned) {
             return false;
         }
-        let old = self.field(f).map(Ty::of);
+        let t = self.table;
+        if old == Some(self.ty) {
+            // Nothing else is written, and the definition need not be one
+            // BaseCraft can show (a plug-in's function).
+            let comment = self.comment.clone();
+            return self
+                .edit(move |ed| ed.label_field(t, f, &name, Some(&comment)))
+                .is_some();
+        }
+        let Some(mut spec) = self.spec(f) else {
+            return false;
+        };
         let content = match (old, self.ty) {
             (Some(Ty::Calc | Ty::Summary) | None, _) | (Some(Ty::Container), Ty::Container) => None,
             (_, Ty::Calc | Ty::Summary) => Some(false),
@@ -1674,7 +1702,6 @@ impl Dialog {
         }
         spec.name = name;
         spec.comment = self.comment.clone();
-        let t = self.table;
         match (self.ty, &spec.field_type) {
             (Ty::Calc, FieldType::Calculated { .. }) | (Ty::Summary, FieldType::Summary { .. }) => {
             }
@@ -1685,7 +1712,8 @@ impl Dialog {
                     context: None,
                     skip_empty: true,
                 };
-                spec.data_type = DataType::Text;
+                // SCH-02 §2.9.
+                spec.data_type = DataType::Number;
                 self.open_options(Some(f), spec);
                 return false;
             }
@@ -3083,7 +3111,7 @@ impl Dialog {
             self.db
                 .occurrences
                 .iter()
-                .any(|o| o.id != to && o.name.eq_ignore_ascii_case(n))
+                .any(|o| o.id != to && o.name.to_lowercase() == n.to_lowercase())
         };
         std::iter::once(base.to_string())
             .chain((2..).map(|i| format!("{base} {i}")))
@@ -3329,6 +3357,8 @@ impl Dialog {
                     m => delocalize(m, loc),
                 }
                 let t = self.table;
+                let asked = matches!(spec.field_type, FieldType::Calculated { stored: true, .. })
+                    .then(|| spec.name.clone());
                 let written = match o.field {
                     None => self.edit(move |ed| ed.add_field(t, &spec)),
                     Some(f) => self.edit(move |ed| ed.set_field(t, f, &spec)).map(|_| f),
@@ -3349,7 +3379,11 @@ impl Dialog {
                 }
                 self.calc_err = None;
                 match written {
-                    Some(f) => self.select_field(f),
+                    Some(f) => {
+                        let stored = self.field(f).is_none_or(|x| x.def.stored());
+                        self.alert = asked.filter(|_| !stored).map(|n| unstored_message(&n));
+                        self.select_field(f)
+                    }
                     None => self.options = Some(o),
                 }
             }
@@ -4100,8 +4134,9 @@ fn summary_page(ui: &mut egui::Ui, o_: egui::Pos2, o: &mut Options, db: &Databas
     ];
     for (i, (x, w)) in ops.into_iter().enumerate() {
         let y = [102.0, 125.0, 148.0, 170.0, 193.0, 216.0, 239.0, 262.0][i];
-        if wpf::radio_in(ui, at(o_, [17.0, y, w, 14.0]), op_label(x), *op == x, true) {
-            *op = x;
+        if wpf::radio_in(ui, at(o_, [17.0, y, w, 14.0]), op_label(x), *op == x, true) && *op != x {
+            // What the other operation had checked is not this one's.
+            (*op, *running, *by) = (x, false, None);
         }
     }
     // The fields: rows 20 px from y 106, names at x 200.
@@ -4138,7 +4173,10 @@ fn summary_page(ui: &mut egui::Ui, o_: egui::Pos2, o: &mut Options, db: &Databas
         list(ui, 410.0, b, "md_sum_by");
     }
     let r = at(o_, [188.0, 287.0, 180.0, 15.0]);
-    wpf::check_in(ui, r, l("Progressif", "Running total"), true, running, true);
+    let label = l("Progressif", "Running total");
+    if wpf::check_in(ui, r, label, true, running, true).clicked() && !*running {
+        *by = None;
+    }
     let mut restart = by.is_some();
     let r = at(o_, [188.0, 305.0, 307.0, 15.0]);
     let label = l(
@@ -4155,10 +4193,19 @@ fn summary_page(ui: &mut egui::Ui, o_: egui::Pos2, o: &mut Options, db: &Databas
         335.0,
         l("Récapituler les répétitions :", "Summarize repetitions:"),
     );
-    // ponytail: repetitions are summarised all together only (`summary.rs`).
-    let all = l("Toutes ensemble", "All together");
+    // ponytail: repetitions are summarised all together only (`summary.rs`):
+    // the other choice is listed for a field that has it.
+    let one = o.spec.repetitions_individually;
+    let names = [
+        l("Toutes ensemble", "All together"),
+        l("Individuellement", "Individually"),
+    ];
+    let items = [(false, names[0], !one), (true, names[1], one)];
     let r = at(o_, [188.0, 332.0, 133.0, 21.0]);
-    wpf::combo(ui, r, "md_sum_reps", all, true, &[(0u8, all, true)]);
+    let items = &items[..1 + usize::from(one)];
+    if let Some(x) = wpf::combo(ui, r, "md_sum_reps", names[usize::from(one)], true, items) {
+        o.spec.repetitions_individually = x;
+    }
 }
 
 /// A white search box named `name` over `r`, its magnifier at `glass`.
@@ -5109,7 +5156,7 @@ fn validation_page(
         v.max_chars.is_some(),
     );
     if let (Some(m), Ok(x)) = (v.max_chars.as_mut(), n.trim().parse::<u32>()) {
-        *m = x.max(1);
+        *m = x.clamp(1, 65535);
     }
     chrome::line(ui, at(o, [35.0, 367.0, 386.0, 1.0]), sep);
     // The message goes with a requirement.
@@ -5626,7 +5673,7 @@ impl App {
         }
         // The same edits on the whole file (records and indexes included).
         let base = dlg.base.as_ref().unwrap_or(&d.file);
-        let edited = Editor::open(base).map_err(EditError::from).and_then(|ed| {
+        let edited = d.db.editor(base).map_err(EditError::from).and_then(|ed| {
             let ed = dlg.log.iter().try_fold(ed, |ed, e| e(ed))?;
             Ok(ed.finish()?)
         });
@@ -8169,5 +8216,96 @@ mod tests {
             assert_eq!(d.table, if delete { first } else { b });
             d.options = None;
         }
+    }
+
+    /// CAL-42b shape E: a field whose calculation BaseCraft cannot show (a
+    /// plug-in's function) is renamed and commented like another; its
+    /// options say why they do not open, and the calculation stays.
+    #[test]
+    fn a_field_with_an_unreadable_calculation_is_renamed() {
+        use fmstore::tree::ItemKey;
+        let mut h = harness();
+        let t = dlg(&mut h).table;
+        let mut s = FieldSpec::new("plug", DataType::Text);
+        s.auto_enter.calculation = Some("Get ( UUID )".into());
+        let f = dlg(&mut h).edit(move |ed| ed.add_field(t, &s)).unwrap();
+        let tokens = [t, 3, 5, f, 5, 5].map(|n| fmstore::tables::key_number(n).unwrap());
+        let tokens = ItemKey::value(tokens.to_vec());
+        let plug = vec![0x1D, 0, 0, 0x15, 0x12, 0x34, 0x56, 0x78, 0, 1];
+        let d = dlg(&mut h);
+        let mut b = d.file.bytes().to_vec();
+        let change = [(tokens.clone(), Some(plug.clone()))].into();
+        fmstore::update::commit(&mut b, &change, Default::default()).unwrap();
+        d.db.reload_schema(&mut d.file, b).unwrap();
+        d.select_field(f);
+        d.name = "renamed".into();
+        d.comment = "note".into();
+        assert!(d.modify_field(false, false), "{:?}", d.alert);
+        let x = d.field(f).unwrap();
+        assert_eq!((x.name.as_str(), &*x.def.comment), ("renamed", "note"));
+        let items = fmstore::tree::scan_items(d.file.bytes()).unwrap();
+        assert!(items.contains(&(tokens, plug)));
+        assert!(d.spec(f).is_none());
+        assert!(alert(&mut h).unwrap().contains("renamed"));
+    }
+
+    /// FND-03 §2.6: a calculation asked stored that cannot be is made
+    /// unstored, and FileMaker's alert says so.
+    #[test]
+    fn a_calculation_made_unstored_is_announced() {
+        let mut h = harness();
+        let t = dlg(&mut h).table;
+        let g = FieldSpec::new("n", DataType::Number);
+        let n = dlg(&mut h).edit(move |ed| ed.add_field(t, &g)).unwrap();
+        let g = FieldSpec::summary("total", SummaryOp::Total, n);
+        dlg(&mut h).edit(move |ed| ed.add_field(t, &g)).unwrap();
+        for (name, formula, stored) in [("a", "n * 2", true), ("b", "total * 2", false)] {
+            create(&mut h, name, Ty::Calc);
+            *calc_of(&mut h).0 = formula.into();
+            h.run_steps(1);
+            click(&mut h, "OK");
+            assert!(dlg(&mut h).options.is_none());
+            let f = dlg(&mut h).field_by(name);
+            assert_eq!(dlg(&mut h).field(f).unwrap().def.stored(), stored);
+            let said = (!stored).then(|| unstored_message(name));
+            assert_eq!(alert(&mut h), said);
+            dlg(&mut h).alert = None;
+            h.run_steps(1);
+        }
+    }
+
+    /// FND-06 §2.2: a summary FileMaker restarts for each group is shown so;
+    /// « Progressif » unchecked, or another operation, takes the restart
+    /// away instead of refusing OK.
+    #[test]
+    fn a_restarting_summary_becomes_a_plain_one() {
+        let mut h = harness();
+        let t = dlg(&mut h).table;
+        let g = FieldSpec::new("n", DataType::Number);
+        let n = dlg(&mut h).edit(move |ed| ed.add_field(t, &g)).unwrap();
+        let mut s = FieldSpec::summary("total", SummaryOp::Total, n);
+        s.field_type = FieldType::Summary {
+            op: SummaryOp::Total,
+            field: n,
+            running: true,
+            by: Some(n),
+        };
+        let f = dlg(&mut h).edit(move |ed| ed.add_field(t, &s)).unwrap();
+        dlg(&mut h).select_field(f);
+        h.run_steps(2);
+        click(&mut h, l("Options...", "Options…"));
+        click(&mut h, l("Progressif", "Running total"));
+        click(&mut h, "OK");
+        assert_eq!(alert(&mut h), None);
+        assert!(dlg(&mut h).options.is_none());
+        let spec = dlg(&mut h).spec(f).unwrap();
+        assert!(matches!(
+            spec.field_type,
+            FieldType::Summary {
+                running: false,
+                by: None,
+                ..
+            }
+        ));
     }
 }
