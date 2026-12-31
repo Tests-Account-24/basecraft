@@ -24,6 +24,7 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- On a Mac, lines of text are as far apart as in FileMaker, on the screen and on paper. Thank you to [@rhaksw](https://github.com/rhaksw) (#120).
 - Relationships: values that are not valid numbers or dates are no longer related to each other, ≠ works with several lines, and text is compared in the field's index language.
 - Finds: Japanese, Chinese and mixed texts are cut into words as FileMaker does, emoji can be found, and a comparison sign without a value is refused instead of finding almost every record.
 - Finds: `==` and quotes find texts that contain `..` or `>`.
