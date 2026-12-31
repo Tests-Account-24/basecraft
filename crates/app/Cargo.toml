@@ -54,13 +54,13 @@ windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 # IO-08: FileMaker's registered clipboard formats (`Mac-XM??`), as raw bytes.
 clipboard-win = "5.4.3"
 
-# Quitting on a Mac, files from its Finder and its spelling checker (`mac.rs`),
-# already in the build through eframe.
+# Quitting on a Mac, files from its Finder, its spelling checker and its print
+# dialog (`mac.rs`), already in the build through eframe.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSCell", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSSpellChecker", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["block2", "NSArray", "NSNotification", "NSObject", "NSOperation", "NSRange", "NSString", "NSURL"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSCell", "NSEvent", "NSMenu", "NSMenuItem", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSSpellChecker", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["block2", "NSArray", "NSData", "NSGeometry", "NSNotification", "NSObject", "NSOperation", "NSRange", "NSString", "NSURL"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19.0"

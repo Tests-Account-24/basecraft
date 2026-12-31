@@ -2776,6 +2776,59 @@ fn print_and_dialog_steps() {
     }
 }
 
+/// On a Mac, Print with dialog shows the Mac's own dialog: no file goes to a
+/// viewer, and the step gives error 1 after Cancel, as every canceled dialog.
+/// Where there is no such dialog, the PDF opens in the viewer.
+#[cfg(target_os = "macos")]
+#[test]
+fn print_shows_the_macs_own_dialog() {
+    use crate::mac::answer_print;
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    clients(&mut h);
+    let app = h.state_mut();
+    let names = script::text::Names {
+        db: &app.doc.as_ref().unwrap().db,
+        scripts: &[],
+    };
+    let mut err = Step::new(id::SET_VARIABLE);
+    err.params = StepParams::SetVariable {
+        name: "$$err".into(),
+        value: Some(names.compile("Get ( LastError )").unwrap()),
+        repetition: None,
+    };
+    let engine = app.engine.as_mut().unwrap();
+    engine.scripts.push(fmp12::scripts::Script {
+        id: 903,
+        name: "Print".into(),
+        options: 0,
+        steps: vec![Step::new(43), err],
+    });
+    for (answer, code, viewer) in [
+        (Some(true), "0", false),
+        (Some(false), "1", false),
+        (None, "0", true),
+    ] {
+        answer_print(answer);
+        h.state_mut().pending_script = Some(903);
+        h.run_steps(4);
+        assert_eq!(global(&h, "$$err").as_deref(), Some(code), "{answer:?}");
+        let file = h.state_mut().steps_ui.printed.take();
+        assert_eq!(file.is_some(), viewer, "{answer:?}");
+        if let Some((path, _)) = file {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    // After BaseCraft's own dialog, with its choice.
+    answer_print(Some(true));
+    menu5(&mut h, "File", tr("Print…"));
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(h.state().steps_ui.print_next.is_none());
+    assert_eq!(answer_print(None), None, "the Mac's dialog was shown");
+    assert!(h.state().steps_ui.printed.is_none());
+}
+
 /// PRN-01 v1.9 §2.8, File › Print…: « Imprimer : » the found set (two
 /// clients, a page each on the form layout), the current record, or one
 /// blank record (the file's records untouched); Annuler prints nothing;

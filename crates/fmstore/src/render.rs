@@ -18,13 +18,11 @@
 //!   inspector's default is left 6, top 3, right 6, bottom 2). Text wraps
 //!   between words to its width; a word longer than the line is cut
 //!   between two letters, no hyphen ([`pdf::wrap_runs_split`]). One
-//!   [`Shape::Block`] per shown line, `wrap` off, clipped across to the
-//!   text box (a box narrower than a glyph shows a slice of it) and down
-//!   to the inside of the border. A line is shown when its line box ends
-//!   inside the border (the first line always): a one-line field shows
-//!   its first wrapped line, with no ellipsis. A text object shows every
-//!   line that begins in its text box, cut at the text box's bottom
-//!   (FileMaker Pro 26.0.1).
+//!   [`Shape::Block`] per shown line, `wrap` off, clipped to the text box
+//!   across (a box narrower than a glyph shows a slice of it) and at its
+//!   bottom. Every line that begins in the text box is shown (FileMaker
+//!   Pro 26.0.1): a one-line field shows its first wrapped line, with no
+//!   ellipsis.
 //! - **Vertical alignment** ([`VAlign`]): the lines' block (`n × p`)
 //!   starts at the text box's top, is centred in it, or ends at its
 //!   bottom. 🔸 When it does not fit, every alignment starts at the top.
@@ -482,33 +480,22 @@ fn draw_object(
         }
         _ => top + (pitch - (asc - desc)) / 2.0 + asc,
     };
-    // Glyphs are clipped to the text box across, to the border down; a
-    // one-line text runs out of the box across (P09).
+    // Glyphs are clipped to the text box; a one-line text runs out of the
+    // box across (P09).
     let out_of_box = if st.one_line {
         b.right - b.left + 1e4
     } else {
         0.0
     };
-    let text_object = o.kind == crate::layouts::OBJ_TEXT;
-    let bottom = if text_object {
-        area.bottom
-    } else {
-        b.bottom - bw
-    };
     let clip = Bounds {
         top: b.top + bw,
-        bottom,
+        bottom: area.bottom,
         left: area.left - out_of_box,
         right: area.right + out_of_box,
     };
     for (i, line) in lines.iter().enumerate() {
         let fi = i as f64;
-        let shown = if text_object {
-            top + fi * pitch < bottom
-        } else {
-            top + (fi + 1.0) * pitch <= bottom + 1e-9
-        };
-        if i > 0 && !shown {
+        if i > 0 && top + fi * pitch >= area.bottom {
             break;
         }
         let base = first + fi * pitch;
