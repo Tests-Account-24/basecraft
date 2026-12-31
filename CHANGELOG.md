@@ -24,6 +24,10 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- When a title page leaves no room, the first record prints on page 2, not over the title page. Thank you to [@rhaksw](https://github.com/rhaksw) (#122).
+- Page breaks before and after a part work for every kind of part, and a page that a part starts itself is page 1 when the part restarts the numbers. Thank you to [@rhaksw](https://github.com/rhaksw) (#123, #124).
+- In a layout printed in columns down first, summaries stay in the columns with their records. Thank you to [@rhaksw](https://github.com/rhaksw) (#125).
+- A group's heading prints on the same page as its first record. Thank you to [@rhaksw](https://github.com/rhaksw) (#126).
 - While a script is paused, buttons, scripts from the menu and triggers now run, and the paused script then waits again as before.
 - Commands that must wait for the end of a paused script are greyed in the menus, the toolbar and the shortcuts.
 - A script now waits while the window of a spelling step is open, and corrections always go to the record that was checked.
