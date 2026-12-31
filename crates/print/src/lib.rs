@@ -2838,9 +2838,9 @@ fn field_words<'a>(
         return words(own, objects::bullets(&ctx.text(v)).into());
     }
     let stored = ctx.field_stored(o.field, record);
-    // SCH-06 §2.3.1: a pop-up menu or drop-down list showing only its
-    // second field names the value there, as Browse mode.
-    if let (1 | 2, Some(list), Some(v)) = (o.display, o.value_list, value) {
+    // SCH-06 §2.3.1: a pop-up menu showing only its second field names the
+    // value there. A drop-down list prints the value itself.
+    if let (2, Some(list), Some(v)) = (o.display, o.value_list, value) {
         let label = match stored {
             Some(s) => out.label(ctx, list, record, s),
             None => out.label(ctx, list, record, &ctx.text(v)),

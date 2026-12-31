@@ -2389,8 +2389,8 @@ fn pdf_checkbox_set_of_related_values() {
 }
 
 /// SCH-06 §2.3.1 in print: a pop-up menu whose value list shows only its
-/// second field's values prints that value, as Browse mode shows it, not
-/// the stored one.
+/// second field's values prints that value, not the stored one. A drop-down
+/// list prints the stored one.
 #[test]
 fn pdf_pop_up_menu_prints_the_second_field() {
     let mut db = db(&PEOPLE);
@@ -2421,14 +2421,13 @@ fn pdf_pop_up_menu_prints_the_second_field() {
     let found = sorted(&db);
     let sort = [(CITY, Order::Ascending)];
     let paper = Paper::letter();
-    // A drop-down list as well.
-    for display in [2, 1] {
+    for (display, second) in [(2, true), (1, false)] {
         as_list(&mut db, display);
         let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &sort, &paper, None).unwrap();
         assert_eq!(
             (has(&bytes, "(Oslo) Tj"), has(&bytes, "(Di) Tj")),
-            (true, false),
-            "the PDF has the shown value, the stored value"
+            (second, !second),
+            "the PDF has the second field's value, the stored value"
         );
     }
 }
