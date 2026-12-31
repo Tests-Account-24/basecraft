@@ -216,9 +216,6 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
         };
         l.borders[i as usize] = side(&p);
         l.inner_borders[i as usize] = side(&inner);
-        if let Some(x) = inner.length(prop::PADDING + i) {
-            l.padding[i as usize] = x.pt(font_size, 0.0) as f32;
-        }
     }
     // Corner radii are (horizontal, vertical) pairs.
     // A corner without its own takes the first's (as before LAY-14).
@@ -231,6 +228,7 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
     // Text colour may live on the `.text` element or on `.self`; the
     // object's own (local) colour wins over the theme's.
     let text = part(TEXT);
+    l.padding = print::look::text_room(style.object_type, &inner, &text, font_size);
     l.fx = print::look::Effects::of(&p, &inner, font_size);
     let local = |e| {
         let get = |s| style.local.get(&(e, s)).and_then(|p| p.color(prop::COLOR));

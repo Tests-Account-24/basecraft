@@ -277,7 +277,6 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
             .resolve(style, fmp12::theme::ICON, NORMAL)
             .color(prop::ICON_COLOR)
             .map(color),
-        padding: default_padding(style.object_type),
         least: least_inset(style.object_type),
         ..Look::default()
     };
@@ -304,10 +303,8 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
         };
         l.borders[i as usize] = side(&p);
         l.inner_borders[i as usize] = side(&inner);
-        if let Some(x) = inner.length(prop::PADDING + i) {
-            l.padding[i as usize] = x.pt(font_size, 0.0) as f32;
-        }
     }
+    l.padding = text_room(style.object_type, &inner, &text, font_size);
     l.fx = Effects::of(&p, &inner, font_size);
     // A corner without its own takes the first's.
     let corner = |i| match p.get(&(prop::BORDER_RADIUS + i)) {
@@ -353,25 +350,27 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
 
 /// The vertical alignment of an object whose style and theme give none:
 /// at the top for an edit box (LAY-08 §2.3, §2.6; PRN-02 F31, F35: fields
-/// of 40 and 60 points in two themes) and a text object (LAY-09 v1.9 §2.5,
-/// P14). 🔸 The other kinds were not measured: centred.
+/// of 40 and 60 points in two themes), a drop-down list, a pop-up menu and a
+/// drop-down calendar (FileMaker Pro 26.0.1 on a Mac) and a text object
+/// (LAY-09 v1.9 §2.5, P14). 🔸 The other kinds were not measured: centred.
 pub fn default_valign(object_type: u32) -> u8 {
     match object_type {
-        61 | 70 => 0,
+        61..=63 | 66 | 70 => 0,
         _ => 1,
     }
 }
 
-/// The padding (top, right, bottom, left) of an object whose style and theme
-/// give none, on screen and on paper: what the Inspector shows for a field
-/// (LAY-08 §2.6). 🔸 Buttons and the like were not measured on paper.
+/// The padding (top, right, bottom, left) that BaseCraft gives by itself, in
+/// a layout without a theme, as FileMaker's own themes do in a field of 12 pt
+/// text (its Inspector; LAY-08 §2.6).
 pub const PADDING: [f32; 4] = [3.0, 6.0, 2.0, 6.0];
 
-/// The padding of an object whose style and theme give none: [`PADDING`],
-/// but 0 for a text object, as FileMaker's Inspector shows.
+/// The padding of an object on a layout without a theme: [`PADDING`], but 0
+/// for a text object, and room for the icon of a list, a menu or a calendar.
 pub fn default_padding(object_type: u32) -> [f32; 4] {
     match object_type {
         70 => [0.0; 4],
+        62 | 63 | 66 => [PADDING[0], 17.0, PADDING[2], PADDING[3]],
         _ => PADDING,
     }
 }
@@ -390,13 +389,55 @@ pub fn item(th: &Theme, style: &ObjectStyle, font_size: f64) -> Option<(f32, f32
     Some((left, pt(&text, prop::LEFT)? + margin - left))
 }
 
+/// How far a field's text stands from each side when the theme's `.text` has
+/// a place of its own, as in all of FileMaker's own themes: that place and
+/// its margins, each top, right, bottom, left, in points.
+fn placed(object_type: u32, text: &Props, font_size: f64) -> Option<([f64; 4], [f64; 4])> {
+    const ABSOLUTE: i64 = 3;
+    let own = matches!(object_type, 61..=63 | 66 | 68)
+        && text.enum_value(prop::POSITION) == Some(ABSOLUTE);
+    let four = |first: u32| {
+        [0, 1, 2, 3].map(|i| text.length(first + i).map_or(0.0, |x| x.pt(font_size, 0.0)))
+    };
+    own.then(|| (four(prop::TOP), four(prop::MARGIN)))
+}
+
+/// Where `style`'s text has a place of its own: that place and its margins
+/// ([`text_room`] adds them up), each top, right, bottom, left, in points.
+pub fn text_margins(th: &Theme, style: &ObjectStyle) -> Option<([f64; 4], [f64; 4])> {
+    let size = th.resolve(style, SELF, NORMAL).length(prop::FONT_SIZE);
+    let size = size.map_or(12.0, |x| x.pt(12.0, 12.0));
+    placed(style.object_type, &th.resolve(style, TEXT, NORMAL), size)
+}
+
+/// The room a theme leaves for an object's text inside its border: top,
+/// right, bottom, left. A field's text at a place of its own keeps that place
+/// and its margins, and a padding around it moves nothing; else the padding
+/// and the margins add up, and a theme that says neither leaves none
+/// (FileMaker Pro 26.0.1 on a Mac, in five of its own themes; 🔸 a padding
+/// and margins together).
+pub fn text_room(object_type: u32, inner: &Props, text: &Props, font_size: f64) -> [f32; 4] {
+    if let Some((place, margins)) = placed(object_type, text, font_size) {
+        return [0, 1, 2, 3].map(|i| (place[i] + margins[i]) as f32);
+    }
+    let pt = |p: &Props, id| p.length(id).map(|x| x.pt(font_size, 0.0) as f32);
+    let margins = matches!(object_type, 61..=63 | 66 | 68);
+    [0, 1, 2, 3].map(|i| {
+        let padding = pt(inner, prop::PADDING + i).unwrap_or_else(|| match object_type {
+            60..=69 | 78..=80 => 0.0,
+            _ => default_padding(object_type)[i as usize],
+        });
+        let margin = margins.then(|| pt(text, prop::MARGIN + i)).flatten();
+        padding + margin.unwrap_or(0.0)
+    })
+}
+
 /// What stays free inside an object's edge when no border is wider: 1 point
-/// in a text object and in an edit box (FileMaker Pro 26.0.1, on screen and
-/// on paper). 🔸 A drop-down list and a drop-down calendar, which show
-/// their value as an edit box does, were not measured.
+/// in a text object, an edit box, a list, a menu and a calendar (FileMaker
+/// Pro 26.0.1 on a Mac, on screen and on paper).
 pub fn least_inset(object_type: u32) -> f32 {
     match object_type {
-        61 | 62 | 66 | 68 | 70 => 1.0,
+        61..=63 | 66 | 68 | 70 => 1.0,
         _ => 0.0,
     }
 }
@@ -622,6 +663,52 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(resolve(Some(&Theme::default()), &style).item, None);
+    }
+
+    /// A field's text stands where the theme's `.text` has it, as in
+    /// FileMaker's own themes, or where a padding has it; a theme that says
+    /// neither leaves no room (FileMaker Pro 26.0.1 on a Mac).
+    #[test]
+    fn a_fields_text_stands_where_the_theme_has_it() {
+        use fmp12::theme::{Length, Unit};
+        type Rule = (u32, u32, Value);
+        let room = |object_type, rules: &[Rule]| {
+            let mut style = ObjectStyle {
+                object_type,
+                ..Default::default()
+            };
+            for (element, id, value) in rules {
+                let own = style.local.entry((*element, NORMAL)).or_default();
+                own.insert(*id, value.clone());
+            }
+            resolve(Some(&Theme::default()), &style).padding
+        };
+        let len = |value, unit| Value::Length(Length { value, unit });
+        let mut rules: Vec<Rule> = (0..4)
+            .map(|i| {
+                let margin = 0.25 * f64::from(i + 1);
+                (TEXT, prop::MARGIN + i, len(margin, Unit::Em))
+            })
+            .collect();
+        assert_eq!(room(61, &rules), [3.0, 6.0, 9.0, 12.0]);
+        rules.push((INNER_BORDER, prop::PADDING, len(5.0, Unit::Pt)));
+        assert_eq!(room(61, &rules), [8.0, 6.0, 9.0, 12.0]);
+        // A text at a place of its own, here left of an icon: the padding
+        // moves nothing.
+        rules.push((TEXT, prop::POSITION, Value::Enum(3)));
+        rules.push((TEXT, prop::TOP + 1, len(20.0, Unit::Pt)));
+        assert_eq!(room(62, &rules), [3.0, 26.0, 9.0, 12.0]);
+        // Margins grow with the text.
+        rules.push((SELF, prop::FONT_SIZE, len(24.0, Unit::Pt)));
+        assert_eq!(room(66, &rules), [6.0, 32.0, 18.0, 24.0]);
+        for object_type in [61, 62, 63, 64, 65, 66, 67, 68, 79, 80] {
+            assert_eq!(room(object_type, &[]), [0.0; 4]);
+        }
+        let style = ObjectStyle {
+            object_type: 61,
+            ..Default::default()
+        };
+        assert_eq!(resolve(None, &style).padding, PADDING);
     }
 
     /// font-family 64 = catalog id − 128, font-style 67 = 2 italic.

@@ -2346,7 +2346,7 @@ fn lines_printed(
         })
     };
     let mut db = db(&[(text, "", "")]);
-    db.themes = vec![Default::default()];
+    db.themes = vec![roomy()];
     let mut o = match style_type {
         70 => obj(30, 0.0, 10.0, None, Some(text)),
         _ => obj(30, 0.0, 10.0, Some(NAME), None),
@@ -2387,7 +2387,7 @@ fn lines_printed(
 
 /// A field's text stands on paper where it does on the screen: inside the
 /// padding the Inspector shows, 3 points above, 2 below and 6 at each side
-/// where none is given, and inside the border or, without one, 1 point. The
+/// where the theme has them, and inside the border or, without one, 1 point. The
 /// line across the text box's lower edge is cut there. Measured in Browse
 /// mode and in Preview of FileMaker Pro 26.0.1.
 #[test]
@@ -4082,11 +4082,26 @@ fn slider(id: u64, top: f64, f: Option<u32>, text: Option<&str>) -> LayoutObject
     o
 }
 
-/// [`db`] with a theme that says nothing.
+/// [`db`] with a theme whose edit boxes have some room.
 fn themed(rows: &[(&str, &str, &str)]) -> Database {
     let mut db = db(rows);
-    db.themes = vec![Default::default()];
+    db.themes = vec![roomy()];
     db
+}
+
+/// A theme that leaves an edit box the room that BaseCraft gives by itself,
+/// as the theme of a new file does.
+fn roomy() -> fmp12::theme::Theme {
+    use fmp12::theme::{INNER_BORDER, Length, NORMAL, Theme, Unit, Value, prop};
+    let padding = (0..4).zip(look::PADDING).map(|(i, room)| {
+        let (value, unit) = (f64::from(room), Unit::Pt);
+        (prop::PADDING + i, Value::Length(Length { value, unit }))
+    });
+    let rules = [((INNER_BORDER, NORMAL), padding.collect())].into();
+    Theme {
+        styles: [((61, String::new()), rules)].into(),
+        ..Default::default()
+    }
 }
 
 /// « Sliding up » with « also resize enclosing part » (Inspector): records

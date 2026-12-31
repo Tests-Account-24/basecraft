@@ -1108,3 +1108,31 @@ fn shadows_of_the_other_kind_and_states() {
     let look = th.resolve(&ObjectStyle::parse(&kept), SELF, HOVER);
     assert_eq!(look.get(&122), Some(&theme::Value::None));
 }
+
+/// A padding typed in the Inspector moves a field's text under any theme: as
+/// margins of `.text` where the theme gives it a place of its own, as
+/// FileMaker's Inspector stores it (FileMaker Pro 26.0.1 on a Mac).
+#[test]
+fn a_typed_padding_moves_a_fields_text() {
+    use fmp12::theme::{INNER_BORDER, NORMAL, ObjectStyle, TEXT, Theme, Value, prop};
+    let list = fmp12::theme::with_object_type(&[], 62);
+    let mut th = Theme::default();
+    let room = |th: &Theme, raw: &[u8]| {
+        let style = ObjectStyle::parse(raw);
+        let parts: Vec<u32> = style.local.keys().map(|k| k.0).collect();
+        (print::look::resolve(Some(th), &style).padding, parts)
+    };
+    let raw = super::with_padding(Some(&th), &list, 3, 9.0);
+    assert_eq!(room(&th, &raw), ([0.0, 0.0, 0.0, 9.0], vec![INNER_BORDER]));
+    let rules = [
+        (prop::POSITION, Value::Enum(3)),
+        (prop::TOP + 1, super::pt(17.0)),
+        (prop::MARGIN + 3, super::pt(6.0)),
+    ];
+    let own = [((TEXT, NORMAL), rules.into())].into();
+    th.styles = [((62, String::new()), own)].into();
+    assert_eq!(room(&th, &list), ([0.0, 17.0, 0.0, 6.0], vec![]));
+    let raw = super::with_padding(Some(&th), &list, 3, 9.0);
+    let raw = super::with_padding(Some(&th), &raw, 1, 20.5);
+    assert_eq!(room(&th, &raw), ([0.0, 20.5, 0.0, 9.0], vec![TEXT]));
+}

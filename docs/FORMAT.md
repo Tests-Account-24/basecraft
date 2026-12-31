@@ -1730,6 +1730,13 @@ applies first, then the requested state. For a field (types 61 to 68), the
 theme's default for all fields (type 60) comes before all of these 🔸. The
 Classic theme sets their padding there, to 0.
 
+In FileMaker's own themes the `.text` of an edit box, a list, a menu and a
+calendar (61–63, 66, 68) is `position: absolute`: its place (117–120) and its
+margins (105–108) together say where the text stands, and a padding of
+`.inner_border` moves nothing. The Inspector's *Padding* stores the four
+margins of `.text` in the object's style, in points (seen in an edit box).
+Both in FileMaker Pro 26.0.1 on a Mac.
+
 BaseCraft 0.1.0 to 0.1.4 wrote its own themes in another form (top: field
 2 = `BaseCraft styles 1`, repeated 1 = `{1: type, 2: FM- id, 3: properties,
 4: name, 5: rules}`); FileMaker Pro 26.0.1 shows a layout with such a theme

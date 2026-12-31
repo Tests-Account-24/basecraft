@@ -284,6 +284,10 @@ fn private_themes_look_the_same_and_are_saved_in_filemakers_form() {
         l.icon_color = None;
         // Only FileMaker's form says where a checkbox and its text stand.
         l.item = None;
+        // Only FileMaker's form leaves room for a list's icon.
+        if matches!(s.object_type, 62 | 63 | 66) {
+            l.padding[1] = 0.0;
+        }
         format!("{l:?}")
     };
     for object_type in [0, 20, 32, 34, 38, 40].into_iter().chain(50..=92) {
@@ -320,7 +324,8 @@ fn private_themes_look_the_same_and_are_saved_in_filemakers_form() {
 /// Issue 62: FileMaker draws no tabs, lines or dots whose theme gives them
 /// no look, and begins a field's text at its border. So both of BaseCraft's
 /// own themes (a new file's, and the one for a file without any) name what
-/// BaseCraft draws by itself, and nothing looks different here.
+/// BaseCraft draws by itself, and nothing looks different here. The room
+/// around a field's text is that of a layout without a theme.
 #[test]
 fn own_themes_name_what_basecraft_draws_by_itself() {
     use fmp12::theme::{DOT, INNER_BORDER, NORMAL, ObjectStyle, SELF, TEXT, Theme, prop};
@@ -387,11 +392,13 @@ fn own_themes_name_what_basecraft_draws_by_itself() {
         // (The names of tabs have greys of their own here.)
         for class in (51..=92).filter(|c| *c != 81) {
             for state in 1..=20 {
-                let look = |t: &Theme| {
-                    let l = crate::look::resolve_in(Some(t), &style(class), state);
-                    format!("{l:?}")
-                };
-                assert_eq!(look(t), look(&bare), "{class} in state {state}");
+                let look = |t: &Theme| crate::look::resolve_in(Some(t), &style(class), state);
+                let (own, mut plain) = (look(t), look(&bare));
+                if matches!(class, 61..=66 | 79 | 80) {
+                    plain.padding = print::look::default_padding(class);
+                }
+                let [own, plain] = [own, plain].map(|l| format!("{l:?}"));
+                assert_eq!(own, plain, "{class} in state {state}");
             }
         }
         let drawn = |t: &Theme| {
