@@ -981,7 +981,8 @@ fn drop_file_at(zoom: u32) {
     h.hover_at(r.right_bottom() + egui::vec2(50.0, 50.0));
     h.run_steps(1);
     let ctx = h.ctx.clone();
-    assert_eq!(h.state_mut().drop_on_container(&ctx, vec![file()]).len(), 1);
+    let left = h.state_mut().drop_on_container(&ctx, vec![file()], || None);
+    assert_eq!(left.len(), 1);
     assert!(value(&h).is_empty());
     // On the container: inserted, through the frame's dropped files.
     h.hover_at(r.center());
@@ -997,6 +998,29 @@ fn drop_file_at(zoom: u32) {
     }
     assert!(h.state().dirty);
     assert!(h.state().others.is_empty());
+}
+
+/// While another app drags, the window gets no moves: a file goes where the
+/// system says the pointer is, at once.
+#[test]
+fn a_drop_goes_where_the_system_says_the_pointer_is() {
+    let (app, t, c) = docs_app();
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let r = crate::container::shown(&h.ctx)[0].0;
+    let ctx = h.ctx.clone();
+    let beside = r.right_bottom() + egui::vec2(50.0, 50.0);
+    for (at, left) in [(beside, 1), (r.center(), 0)] {
+        let file = std::sync::Arc::new(Dropped("note.txt".into(), b"hello".to_vec()));
+        let app = h.state_mut();
+        let files = app.drop_on_container(&ctx, vec![file], || Some(at));
+        assert_eq!(files.len(), left);
+    }
+    let v = h.state().doc.as_ref().unwrap().db.value_rep(t, 0, c, 1);
+    assert!(
+        matches!(&v, calc::Value::Container(x) if x.name == "note.txt"),
+        "{v:?}"
+    );
 }
 
 /// A container stored by reference (REC-08 §2.2) shows the picture of the

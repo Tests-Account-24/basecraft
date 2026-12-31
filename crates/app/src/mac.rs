@@ -9,7 +9,8 @@
 //! its first window.
 //!
 //! And the menus, in the Mac's menu bar ([`menus`]), its spelling checker
-//! ([`Spelling`]) and its print dialog ([`print`]).
+//! ([`Spelling`]) and its print dialog ([`print`]), and where the pointer is
+//! while another app drags a file here ([`pointer`]).
 
 use crate::menus::{Act, Menu, Node};
 
@@ -22,7 +23,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationTerminateReply as Reply,
     NSApplicationWillFinishLaunchingNotification, NSControlStateValueOn, NSEvent,
-    NSEventModifierFlags as Held, NSMenu, NSMenuDelegate, NSMenuItem, NSSpellChecker,
+    NSEventModifierFlags as Held, NSMenu, NSMenuDelegate, NSMenuItem, NSScreen, NSSpellChecker,
 };
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSRange, NSString, NSURL};
 use std::cell::RefCell;
@@ -124,6 +125,17 @@ pub(crate) fn print(pdf: &[u8], title: &str) -> Option<bool> {
 #[cfg(test)]
 pub(crate) fn answer_print(answer: Option<bool>) -> Option<bool> {
     KNOWN.with_borrow_mut(|k| std::mem::replace(&mut k.printed, answer))
+}
+
+/// Where the pointer is in the window being drawn, whichever app has it.
+pub(crate) fn pointer(ctx: &egui::Context) -> Option<egui::Pos2> {
+    let window = ctx.input(|i| i.viewport().inner_rect)?;
+    let main = NSScreen::screens(MainThreadMarker::new()?).firstObject()?;
+    let at = NSEvent::mouseLocation();
+    // Counted from the main screen's bottom; the window's place, from its top.
+    let y = main.frame().size.height - at.y;
+    let at = egui::pos2(at.x as f32, y as f32) / ctx.zoom_factor();
+    Some(at - window.min.to_vec2())
 }
 
 /// The files macOS asked to open since the last call.
