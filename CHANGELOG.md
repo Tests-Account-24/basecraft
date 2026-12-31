@@ -25,6 +25,15 @@ All notable changes to BaseCraft are listed here. The format follows
 - The debugger's lists scroll and follow the current step.
 - Objects with « Sliding left » move in Preview, printing and PDF as in FileMaker: after an empty field, the space before it closes too. Thank you to [@rhaksw](https://github.com/rhaksw) (#96).
 - A field shows its last line, cut at the end of the text box, when it fits only partly. Thank you to [@rhaksw](https://github.com/rhaksw) (#97).
+- On a Mac, a window that comes back from the Dock works again. Thank you to [@rhaksw](https://github.com/rhaksw) (#100).
+- On a Mac, a dialog no longer hides behind the window that waits for it. Thank you to [@rhaksw](https://github.com/rhaksw) (#101).
+- In the Script Workspace, Backspace removes a step or a script, as Delete does. Thank you to [@rhaksw](https://github.com/rhaksw) (#102).
+- On a Mac, Control-click opens the shortcut menu. Thank you to [@rhaksw](https://github.com/rhaksw) (#103).
+- On a Mac, ⌘+ and ⌘- zoom the layout, not the menus and dialogs, and ⌘, ⌘M and ⌥⌘M work. Thank you to [@rhaksw](https://github.com/rhaksw) (#104).
+- On a Mac, a file dragged from the Finder goes into the container it is dropped on. Thank you to [@rhaksw](https://github.com/rhaksw) (#105).
+- On a Mac, scripts can save to the Documents folder: a full path may start with the disk's name. Thank you to [@rhaksw](https://github.com/rhaksw) (#106).
+- On a Mac, Insert > Picture in Layout mode starts in the folder used last. Thank you to [@rhaksw](https://github.com/rhaksw) (#107).
+- On a Mac, menus and dialogs use Helvetica Neue, easier to read. Thank you to [@rhaksw](https://github.com/rhaksw) (#108).
 
 ## [0.1.5] - 2026-12-31
 
