@@ -94,6 +94,8 @@ mod objects;
 #[cfg(test)]
 mod perf_tests;
 mod phone;
+#[cfg(not(target_arch = "wasm32"))]
+mod place;
 mod prefs;
 mod preview;
 #[cfg(test)]
@@ -7503,6 +7505,8 @@ impl eframe::App for App {
         for p in mac::files() {
             self.open_path(&p);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        place::note(ctx);
         // egui is not told that a Mac's window is back from the Dock, and
         // would not draw it again. One that is in the Dock has no place.
         for (id, w) in ctx.input(|i| i.raw.viewports.clone()) {
@@ -7520,6 +7524,11 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn on_exit(&mut self) {
+        place::ended();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -8235,6 +8244,8 @@ fn creator(app: App) -> eframe::AppCreator<'static> {
             .add_plugin(menus::context::ControlClick::default());
         #[cfg(target_os = "macos")]
         mac::started(&cc.egui_ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        place::restore(cc);
         Ok(Box::new(app))
     })
 }
@@ -8261,9 +8272,7 @@ fn main() -> eframe::Result {
         // APP-03 §2.2: « Ouvrir fichier au démarrage ».
         app.open_path(std::path::Path::new(start.value("start_file")));
     }
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1060.0, 980.0])
-        .with_app_id("basecraft");
+    let mut viewport = place::opened().with_app_id("basecraft");
     if let Some(icon) = icon() {
         viewport = viewport.with_icon(icon);
     }

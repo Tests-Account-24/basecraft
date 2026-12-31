@@ -287,7 +287,8 @@ What a user now meets, from the analyst's sweep answers:
   a validation error 503 shows nothing. `Get ( ScriptResult )` keeps its value after a
   sub-script without Exit Script.
 * **Kept across restarts** (preferences): Layout mode's Page Breaks, Rulers and Grid,
-  Browse mode's Ruler, a Clear Recent Finds (by file path). Find/Replace keeps its texts
+  Browse mode's Ruler, a Clear Recent Finds (by file path), the main window's size and
+  place (in the middle of the main screen when its own has gone). Find/Replace keeps its texts
   for the session only, and Match Case / Whole Word are off at each opening.
 * **Layout mode**: New Layout/Report uses the file's default theme; a selected part goes
   with the Delete key (a part holding objects asks « Souhaitez-vous supprimer cet élément
