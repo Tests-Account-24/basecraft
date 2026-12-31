@@ -59,7 +59,9 @@
 //! Navigation parts map to [`PartKind::Other`] and are skipped.
 //!
 //! [`print_objects`] is the object pass for one placed part: « Masquer à
-//! l'impression » and « Glisser vers la gauche » (§2.5).
+//! l'impression » and « Glisser vers la gauche » (§2.5). [`slide_up`] says
+//! where its objects print when they slide up, and [`paginate_slid`] takes
+//! the parts' heights that this leaves (docs/SLIDING.md).
 
 use std::ops::Range;
 
@@ -68,8 +70,9 @@ use fmfind::summary::{groups, sort_keys};
 use fmfind::{RecordId, Table};
 
 use crate::layouts::{
-    Bounds, Object, PART_ALLOW_BREAK, PART_BODY, PART_DISCARD_REMAINDER, PART_FOOTER, PART_HEADER,
-    PART_LEADING_SUMMARY, PART_PAGE_BREAK_AFTER, PART_PAGE_BREAK_BEFORE, PART_RESTART_PAGE_NUMBERS,
+    Bounds, OBJ_RESIZE_PART, OBJ_SLIDE_DIRECTLY_ABOVE, OBJ_SLIDE_UP, Object, PART_ALLOW_BREAK,
+    PART_BODY, PART_DISCARD_REMAINDER, PART_FOOTER, PART_HEADER, PART_LEADING_SUMMARY,
+    PART_PAGE_BREAK_AFTER, PART_PAGE_BREAK_BEFORE, PART_RESTART_PAGE_NUMBERS,
     PART_SUB_SUMMARY_ABOVE, PART_SUB_SUMMARY_BELOW, PART_TITLE_FOOTER, PART_TITLE_HEADER,
     PART_TRAILING_SUMMARY, Part,
 };
@@ -339,11 +342,18 @@ struct Pages<'a> {
     cells: Option<Cells>,
     /// The text lines of a placed part ([`paginate_lines`]).
     lines: &'a dyn Fn(&Placed) -> Vec<(f64, f64)>,
+    /// The height of a placed part that got shorter ([`paginate_slid`]).
+    heights: &'a dyn Fn(&Placed) -> Option<f64>,
 }
 
 impl Pages<'_> {
     fn part(&self, k: &PartKind) -> Option<usize> {
         self.parts.iter().position(|p| &p.kind == k)
+    }
+
+    /// How tall part `i` prints for `placed`.
+    fn height(&self, placed: &Placed, i: usize) -> f64 {
+        (self.heights)(placed).unwrap_or(self.parts[i].height)
     }
 
     /// The header of page `n`: page 1 has the title header when there is one.
@@ -411,7 +421,7 @@ impl Pages<'_> {
 
     /// Places a body, part `i`, in the next cell of the columns.
     fn place_in_columns(&mut self, placed: Placed, i: usize) {
-        let h = self.parts[i].height;
+        let h = self.height(&placed, i);
         if std::mem::take(&mut self.pending) && !self.alone() {
             self.new_page();
         }
@@ -459,7 +469,7 @@ impl Pages<'_> {
         } else {
             next.column += 1;
             if next.column >= self.setup.columns {
-                (next.column, next.y) = (0, cells.y + h);
+                (next.column, next.y) = (0, next.bottom);
             }
         }
         self.cells = Some(next);
@@ -487,6 +497,7 @@ impl Pages<'_> {
     /// (v1.4 §2.7), raised to the top of a line crossing it (v1.7).
     fn place(&mut self, placed: Placed, i: usize, brk: bool) {
         let p = &self.parts[i];
+        let tall = self.height(&placed, i);
         let mut brk = brk || std::mem::take(&mut self.pending);
         let mut from = 0.0;
         let mut lines = None;
@@ -499,7 +510,7 @@ impl Pages<'_> {
                 self.new_page();
                 continue;
             }
-            let rest = p.height - from;
+            let rest = tall - from;
             let y = self.next_y();
             let room = self.limit(page.number) - y;
             // v1.8 PR18: a part that does not fit on a page holding only
@@ -535,7 +546,7 @@ impl Pages<'_> {
             });
             self.cells = None;
             from += height;
-            if from >= p.height || endless {
+            if from >= tall || endless {
                 break;
             }
             if p.discards_remainder() {
@@ -603,6 +614,20 @@ pub fn paginate_lines<T: Table + ?Sized>(
     setup: &PageSetup,
     lines: &dyn Fn(&Placed) -> Vec<(f64, f64)>,
 ) -> Vec<Page> {
+    paginate_slid(parts, table, found, setup, lines, &|_| None)
+}
+
+/// [`paginate_lines`], `heights` giving the height of a placed part that
+/// its objects made shorter as they slid up ([`slide_up`]). Headers and
+/// footers keep theirs, as in FileMaker.
+pub fn paginate_slid<T: Table + ?Sized>(
+    parts: &[ReportPart],
+    table: &T,
+    found: &FoundSet,
+    setup: &PageSetup,
+    lines: &dyn Fn(&Placed) -> Vec<(f64, f64)>,
+    heights: &dyn Fn(&Placed) -> Option<f64>,
+) -> Vec<Page> {
     let records = &found.records;
     // Sub-summaries with their groups; none when the found set is not
     // sorted by their field. In sort order (v1.3 §2.6).
@@ -637,6 +662,7 @@ pub fn paginate_lines<T: Table + ?Sized>(
         restart: Vec::new(),
         cells: None,
         lines,
+        heights,
     };
     pages.new_page();
     if let Some(i) = pages.part(&PartKind::LeadingGrandSummary) {
@@ -751,4 +777,195 @@ pub fn print_objects<'a>(
         .filter(|(o, _)| !o.0.hidden_when_printing())
         .map(|(o, bounds)| Drawn { id: o.0.id, bounds })
         .collect()
+}
+
+/// How close two objects come and still slide as if they did not touch, and
+/// how much of the page's width they share before one is above the other.
+const CLOSE: f64 = 4.0;
+
+/// An object of a part whose objects slide up ([`slide_up`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sliding {
+    pub bounds: Bounds,
+    /// How tall it prints: its bounds', or its content's when it shrinks.
+    pub height: f64,
+    pub options: u64,
+}
+
+/// How far each of a part's `objects` moves up on paper, and how much
+/// shorter the part gets, whose lower edge is at `bottom`:
+/// - an object that slides up keeps its gap to the lowest object above it,
+///   whatever that one's options; with “Only objects directly above”, to
+///   the lowest of those that share some of its width. With nothing above
+///   it, it stays;
+/// - an object that does not slide stays, and holds those below it;
+/// - the part's edge keeps its gap to the lowest object, when that one
+///   slides and has “Also resize enclosing part” (each of them, when
+///   several end there).
+///
+/// As FileMaker Pro 26.0.1 prints: an object is above another that begins
+/// up to 4 points higher than it ends (not 4.25), and they share width from
+/// 4 points on (not 3.5).
+pub fn slide_up(bottom: f64, objects: &[Sliding]) -> (Vec<f64>, f64) {
+    let on = |o: &Sliding, option| o.options & option != 0;
+    let mut order: Vec<usize> = (0..objects.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (a, b) = (objects[a].bounds, objects[b].bounds);
+        (a.top.total_cmp(&b.top)).then(a.bottom.total_cmp(&b.bottom))
+    });
+    let mut moved = vec![0.0; objects.len()];
+    let mut ends: Vec<f64> = objects.iter().map(|o| o.bounds.bottom).collect();
+    // ponytail: O(n²) scan; a part holds a few objects.
+    for (k, &i) in order.iter().enumerate() {
+        let o = &objects[i];
+        if !on(o, OBJ_SLIDE_UP) {
+            continue;
+        }
+        let above = |j: &&usize| {
+            let (a, b) = (objects[**j].bounds, o.bounds);
+            let shared = a.right.min(b.right) - a.left.max(b.left);
+            a.bottom <= b.top + CLOSE && (!on(o, OBJ_SLIDE_DIRECTLY_ABOVE) || shared >= CLOSE)
+        };
+        let above = order[..k].iter().filter(above);
+        let lowest = above.fold(None, |low: Option<(f64, f64)>, &j| {
+            let (was, now) = low.unwrap_or((f64::MIN, f64::MIN));
+            Some((was.max(objects[j].bounds.bottom), now.max(ends[j])))
+        });
+        moved[i] = lowest.map_or(0.0, |(was, now)| was - now);
+        ends[i] = o.bounds.top - moved[i] + o.height.min(o.bounds.bottom - o.bounds.top);
+    }
+    let low = objects
+        .iter()
+        .map(|o| o.bounds.bottom)
+        .fold(f64::MIN, f64::max);
+    let mut lowest = objects.iter().filter(|o| o.bounds.bottom > low - 1e-6);
+    let shorter = if lowest.all(|o| on(o, OBJ_SLIDE_UP) && on(o, OBJ_RESIZE_PART)) {
+        // (An object that sticks out of its part is not cut any shorter.)
+        low.min(bottom) - ends.iter().copied().fold(f64::MIN, f64::max)
+    } else {
+        0.0
+    };
+    (moved, shorter.max(0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UP: u64 = OBJ_SLIDE_UP | OBJ_RESIZE_PART;
+    const NEAR: u64 = UP | OBJ_SLIDE_DIRECTLY_ABOVE;
+    /// Across the page: a field on the left, and another beside it.
+    const LEFT: [f64; 2] = [10.0, 130.0];
+    const RIGHT: [f64; 2] = [150.0, 300.0];
+
+    /// An object from `top` down, `high` in the layout and `height` on paper.
+    fn at(top: f64, high: f64, across: [f64; 2], height: f64, options: u64) -> Sliding {
+        let bounds = Bounds {
+            top,
+            left: across[0],
+            bottom: top + high,
+            right: across[1],
+        };
+        Sliding {
+            bounds,
+            height,
+            options,
+        }
+    }
+
+    /// What Preview of FileMaker Pro 26.0.1 showed (docs/SLIDING.md): a field
+    /// 22 points high with one line prints 16 high, an empty one 0.
+    #[test]
+    fn slide_up_as_filemaker() {
+        let seen = |name: &str, part: f64, objects: &[Sliding], tops: &[f64], height: f64| {
+            let (moved, shorter) = slide_up(part, objects);
+            let new = objects.iter().zip(moved).map(|(o, by)| o.bounds.top - by);
+            assert_eq!(new.collect::<Vec<_>>(), tops, "{name}: tops");
+            assert_eq!(part - shorter, height, "{name}: the part");
+        };
+        let one = 16.0;
+        // Fields one below the other, under two objects that stay.
+        for (a, b, tops, height) in [
+            (one, one, [34.0, 58.0, 82.0], 108.0),
+            (0.0, one, [34.0, 42.0, 66.0], 92.0),
+            (one, 0.0, [34.0, 58.0, 66.0], 92.0),
+            (22.0, one, [34.0, 64.0, 88.0], 114.0),
+            (0.0, 0.0, [34.0, 42.0, 50.0], 76.0),
+        ] {
+            let objects = [
+                at(4.0, 22.0, LEFT, 22.0, 0),
+                at(4.0, 22.0, RIGHT, 22.0, 0),
+                at(34.0, 22.0, RIGHT, a, UP),
+                at(64.0, 22.0, RIGHT, b, UP),
+                at(94.0, 16.0, RIGHT, one, UP),
+            ];
+            let tops = [4.0, 4.0, tops[0], tops[1], tops[2]];
+            seen("a list", 120.0, &objects, &tops, height);
+        }
+        // Beside a taller field: only what begins below its end follows it.
+        let objects = [
+            at(4.0, 22.0, LEFT, one, UP),
+            at(4.0, 60.0, [320.0, 470.0], one, UP),
+            at(40.0, 16.0, [150.0, 230.0], one, UP),
+            at(74.0, 16.0, [150.0, 230.0], one, UP),
+        ];
+        seen("taller", 100.0, &objects, &[4.0, 4.0, 34.0, 60.0], 86.0);
+        // Directly above: each step of a staircase follows the one before.
+        for (a, b, c, tops, height) in [
+            (one, one, one, [28.0, 52.0, 76.0], 112.0),
+            (0.0, one, one, [12.0, 36.0, 60.0], 96.0),
+            (one, 0.0, one, [28.0, 36.0, 60.0], 96.0),
+            (22.0, one, one, [34.0, 58.0, 82.0], 118.0),
+            (0.0, 0.0, 0.0, [12.0, 20.0, 28.0], 64.0),
+        ] {
+            let objects = [
+                at(4.0, 22.0, LEFT, one, NEAR),
+                at(4.0, 22.0, [150.0, 250.0], a, NEAR),
+                at(34.0, 22.0, [200.0, 350.0], b, NEAR),
+                at(64.0, 22.0, [300.0, 450.0], c, NEAR),
+                at(94.0, 16.0, [400.0, 480.0], one, NEAR),
+            ];
+            let tops = [4.0, 4.0, tops[0], tops[1], tops[2]];
+            seen("a staircase", 130.0, &objects, &tops, height);
+        }
+        // An object that stays holds what is below it.
+        for (a, c, height) in [(one, one, 84.0), (0.0, one, 84.0), (0.0, 0.0, 68.0)] {
+            let objects = [
+                at(4.0, 22.0, LEFT, one, UP),
+                at(4.0, 22.0, RIGHT, a, UP),
+                at(34.0, 16.0, RIGHT, one, 0),
+                at(58.0, 22.0, RIGHT, c, UP),
+            ];
+            let tops = [4.0, 4.0, 34.0, 58.0];
+            seen("one that stays", 90.0, &objects, &tops, height);
+        }
+        // The part's edge follows the lowest object, by that one's option.
+        for (short, tall, lines, height) in [
+            (UP, OBJ_SLIDE_UP, one, 80.0),
+            (OBJ_SLIDE_UP, UP, one, 36.0),
+            (OBJ_SLIDE_UP, UP, 44.0, 64.0),
+        ] {
+            let objects = [
+                at(4.0, 22.0, LEFT, one, OBJ_SLIDE_UP),
+                at(4.0, 22.0, [150.0, 240.0], one, short),
+                at(4.0, 60.0, [250.0, 400.0], lines, tall),
+            ];
+            seen("the edge", 80.0, &objects, &[4.0, 4.0, 4.0], height);
+        }
+        // How far an object may begin before the end of the one above it, and
+        // how much of the width they share.
+        for (into, width, follows) in [
+            (4.0, 50.0, true),
+            (4.25, 50.0, false),
+            (0.0, 4.0, true),
+            (0.0, 3.5, false),
+        ] {
+            let objects = [
+                at(4.0, 22.0, [150.0, 200.0], one, NEAR),
+                at(26.0 - into, 16.0, [200.0 - width, 250.0], one, NEAR),
+            ];
+            let by = if follows { 6.0 } else { 0.0 };
+            assert_eq!(slide_up(60.0, &objects).0, [0.0, by], "{into} {width}");
+        }
+    }
 }

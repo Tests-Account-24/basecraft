@@ -15,6 +15,7 @@ pub mod look;
 pub mod objects;
 pub mod picture;
 pub mod raster;
+mod slide;
 pub mod svg;
 
 use std::borrow::Cow;
@@ -267,6 +268,18 @@ pub fn paginate(
     sort: &[(u32, Order)],
     paper: &Paper,
 ) -> Vec<Page> {
+    paginate_as(db, layout, found, sort, paper, false)
+}
+
+/// [`paginate`], with [`PrintOptions::blank`].
+fn paginate_as(
+    db: &Database,
+    layout: &Layout,
+    found: &[usize],
+    sort: &[(u32, Order)],
+    paper: &Paper,
+    blank: bool,
+) -> Vec<Page> {
     use fmstore::paginate::{PageSetup, PartKind, Placed, ReportPart};
     let table = db.table_of(layout_to(layout)).map_or(0, |t| t.id);
     let sort_fields: Vec<u32> = sort.iter().map(|(f, _)| *f).collect();
@@ -373,25 +386,44 @@ pub fn paginate(
             ),
         })
     };
+    let sums = engine::Summaries::default();
+    let theme = fmp12::theme::of_layout(&db.themes, layout);
+    let print = PrintOptions {
+        blank,
+        ..PrintOptions::default()
+    };
+    let ctx = Ctx {
+        db,
+        layout,
+        theme: theme.as_deref(),
+        found,
+        sort: &sort_fields,
+        sums: &sums,
+        row: None,
+        print: &print,
+        slid: None,
+    };
+    let looks = std::cell::LazyCell::new(|| ctx.looks());
+    let out = std::cell::RefCell::new(Out::default());
     // PRN-01 v1.7 (PR14): the text lines of a part being cut, as drawn
     // (`text_lines`); looked up only when a cut is made.
-    let sums = engine::Summaries::default();
-    let out = std::cell::RefCell::new(Out::default());
     let lines = |placed: &Placed| {
         locate(placed, &[]).map_or_else(Vec::new, |(part, record, group)| {
-            text_lines(
-                &mut out.borrow_mut(),
-                db,
-                layout,
-                (found, &sort_fields, &sums),
-                paper,
-                part,
-                record,
-                group,
-            )
+            let shown = (part, record, group);
+            text_lines(&mut out.borrow_mut(), &ctx, &looks, paper, shown)
         })
     };
-    let pages = engine::paginate(db, table, found, &keys, &parts, &setup, &lines);
+    // The objects of each part that slide up make it shorter.
+    let sliding: Vec<Vec<usize>> = (0..parts.len()).map(|i| slide::objects(&ctx, i)).collect();
+    let heights = |placed: &Placed| {
+        let (part, record, group) = locate(placed, &[])?;
+        let here = sliding.get(part).filter(|s| !s.is_empty())?;
+        let shown = (part, record, &found[group]);
+        let shorter = slide::shorter(&mut out.borrow_mut(), &ctx, &looks, here, shown);
+        Some(parts[part].height - shorter)
+    };
+    let measures: engine::Measures = (&lines, &heights);
+    let pages = engine::paginate(db, table, found, &keys, &parts, &setup, measures);
     pages
         .into_iter()
         .map(|page| {
@@ -531,6 +563,8 @@ struct Ctx<'a> {
     /// In a portal row: its occurrence and record.
     row: Option<(u32, usize)>,
     print: &'a PrintOptions<'a>,
+    /// What slid up in the part being drawn, whose `layout` is then its.
+    slid: Option<&'a slide::Slid>,
 }
 
 impl Ctx<'_> {
@@ -1075,6 +1109,9 @@ pub struct Out {
     /// What the value lists that depend on no record show for the values
     /// stored ([`Database::value_list_labels`]).
     labels: std::collections::HashMap<u32, Option<BTreeMap<String, String>>>,
+    /// While [`Out::lines_height`] asks: how tall the lines are together,
+    /// which are then not drawn.
+    tall: Option<f64>,
 }
 
 /// Where text is broken into lines besides `\r` / `\n`.
@@ -1339,6 +1376,10 @@ impl Out {
         let pitch = fp::LEADING * f64::from(lk.spacing);
         let heights: Vec<f64> = lines.iter().map(|l| l.2 * pitch).collect();
         let block: f64 = heights.iter().sum();
+        if let Some(tall) = &mut self.tall {
+            *tall = block;
+            return;
+        }
         // PRN-02 v1.8 §2.1a (F31–F34): every alignment places one line in
         // a line box of the font's ascent and descent, each rounded up
         // (19 = 15 + 4 for Arial 16 pt), its baseline at the rounded
@@ -1395,6 +1436,13 @@ impl Out {
             }
             top += lh;
         }
+    }
+
+    /// How tall the lines of the one text that `draw` draws are together.
+    fn lines_height(&mut self, draw: impl FnOnce(&mut Self)) -> f64 {
+        self.tall = Some(0.0);
+        draw(self);
+        self.tall.take().unwrap_or_default()
     }
 
     /// The ascent and descent (points) of a line of runs: the largest of
@@ -2206,7 +2254,7 @@ fn drawn(
     } else {
         db
     };
-    let mut pages = paginate(db, layout, found, sort, paper);
+    let mut pages = paginate_as(db, layout, found, sort, paper, print.blank);
     for (i, p) in pages.iter_mut().enumerate() {
         if p.number != i + 1 {
             break;
@@ -2238,6 +2286,7 @@ fn drawn(
         sums: &sums,
         row: None,
         print,
+        slid: None,
     };
     let looks = ctx.looks();
     let mut out = Out::default();
@@ -2294,6 +2343,7 @@ pub fn preview(
         sums,
         row: None,
         print,
+        slid: None,
     };
     draw_page(out, &ctx, &ctx.looks(), &Charts::new(), page, None, paper);
     fn prune(shapes: &mut Vec<Shape>, lines: &Range<f64>) {
@@ -2338,10 +2388,17 @@ fn draw_band(
     band: &Band,
     paper: &Paper,
 ) {
-    let (db, layout, found) = (ctx.db, ctx.layout, ctx.found);
+    let (db, whole, found) = (ctx.db, ctx.layout, ctx.found);
     let [mt, _, _, ml] = paper.margins;
-    let p = &layout.parts[band.part];
     let group = &found[band.group.clone()];
+    let slid = slide::slid(out, ctx, looks, (band.part, band.record, group));
+    let layout = slid.as_ref().map_or(whole, |s| &s.layout);
+    let ctx = &Ctx {
+        layout,
+        slid: slid.as_ref(),
+        ..*ctx
+    };
+    let p = &layout.parts[band.part];
     let body = p.kind == part::BODY;
     // PRN-01 v1.6 §2.7 (PR13): a cut band draws the whole part
     // moved up by `from`, in a group clipped to the piece (its
@@ -2378,7 +2435,9 @@ fn draw_band(
         .filter(|(o, _)| o.options & fmp12::layouts::SLIDE_LEFT != 0 && here(o))
         .filter_map(|(o, lk)| Some((o.id, slid_width(out, ctx, o, lk, band.record, group, body)?)))
         .collect();
-    let at = printed(layout, layout.objects.iter().filter(|o| here(o)), |o| {
+    // (Beside each other: as in the layout, before any slid up.)
+    let beside = (whole.objects.iter().zip(&layout.objects)).filter(|(_, o)| here(o));
+    let at = printed(whole, beside.map(|(o, _)| o), |o| {
         widths.get(&o.id).copied()
     });
     // Objects are stored front to back: paint them in reverse.
@@ -2387,14 +2446,17 @@ fn draw_band(
             continue;
         };
         // With its chart or rows.
-        if objects::hidden_within(db, &layout.objects, o, ctx.at(band.record)) {
+        if objects::hidden_within(db, &layout.objects, o, ctx.at(band.record))
+            || ctx.slid.is_some_and(|s| s.gone.contains(&o.id))
+        {
             continue;
         }
+        let own = layout.absolute(o);
         let r = (
             ml + ab.left,
-            ab.top + dy,
+            own.top + dy,
             ab.right - ab.left,
-            ab.bottom - ab.top,
+            own.bottom - own.top,
         );
         let ours = charts.and_then(|m| m.get(&(layout.id, o.id)));
         if let Some(c) = ours.or(o.chart.as_deref()) {
@@ -2437,32 +2499,16 @@ fn turned(out: &mut Out, o: &LayoutObject, r: Rect, draw: impl FnOnce(&mut Out, 
 /// of layout part `part` showing `record`, laid out as [`pdf`] draws them
 /// (`LEADING` × size tall), without those a field's text box hides;
 /// charts left out. `out` keeps fonts and pictures from call to call.
-#[allow(clippy::too_many_arguments)]
 fn text_lines(
     out: &mut Out,
-    db: &Database,
-    layout: &Layout,
-    (found, sort, sums): (&[usize], &[u32], &engine::Summaries),
+    ctx: &Ctx,
+    looks: &[Look],
     paper: &Paper,
-    part: usize,
-    record: Option<usize>,
-    group: Range<usize>,
+    (part, record, group): (usize, Option<usize>, Range<usize>),
 ) -> Vec<(f64, f64)> {
-    let Some(p) = layout.parts.get(part) else {
+    let Some(p) = ctx.layout.parts.get(part) else {
         return Vec::new();
     };
-    let theme = fmp12::theme::of_layout(&db.themes, layout);
-    let ctx = Ctx {
-        db,
-        layout,
-        theme: theme.as_deref(),
-        found,
-        sort,
-        sums,
-        row: None,
-        print: &PrintOptions::default(),
-    };
-    let looks = ctx.looks();
     let band = Band {
         part,
         y: 0.0,
@@ -2482,7 +2528,7 @@ fn text_lines(
     out.pages.clear();
     out.page(&flat);
     out.boxes = true;
-    draw_band(out, &ctx, &looks, None, &band, &flat);
+    draw_band(out, ctx, looks, None, &band, &flat);
     out.boxes = false;
     out.pages
         .iter()
@@ -2598,9 +2644,12 @@ fn draw(
             body,
         );
     }
-    let h = r.3 / reps.len() as f64;
+    let slid = ctx.slid.and_then(|s| s.repetitions.get(&o.id));
+    let mut top = r.1;
     for (i, o) in reps.iter().enumerate() {
-        let r = (r.0, r.1 + i as f64 * h, r.2, h);
+        let h = slid.map_or(r.3 / reps.len() as f64, |s| s[i]);
+        let r = (r.0, top, r.2, h);
+        top += h;
         if let Some(Ok(v)) = ctx.object(o, record, group, body) {
             content(out, ctx, o, lk, r, v.as_ref(), wrap, record, group, body);
         }
@@ -2792,28 +2841,19 @@ fn paint_words(out: &mut Out, r: Rect, w: &Words, wrap: Wrap) {
     paint_runs(out, &w.look, r, &w.text, runs, wrap, str::to_string);
 }
 
-/// PRN-01 §2.5: how wide field object `o` is once slid left: its value on
-/// one line as [`draw`] prints it, in the fonts embedded, and the padding
-/// and borders beside it; nothing for an empty one. `None`: as wide as it
-/// is (not a field, a container, 🔸 a checkbox or radio button set).
-fn slid_width(
+/// What `f` says of the words that field object `o` shows as [`draw`]
+/// prints it; `None` when it shows none (not a field, a container, 🔸 a
+/// checkbox or radio button set).
+fn with_words<T>(
     out: &mut Out,
     ctx: &Ctx,
     o: &LayoutObject,
     lk: &Look,
-    record: Option<usize>,
-    group: &[usize],
-    body: bool,
-) -> Option<f64> {
+    (record, group, body): (Option<usize>, &[usize], bool),
+    f: impl FnOnce(&mut Out, &Words) -> T,
+) -> Option<T> {
     if matches!(o.display, 3 | 4) && o.value_list.is_some() {
         return None;
-    }
-    let reps = ctx.repetitions(o);
-    if !reps.is_empty() {
-        let widths = reps
-            .iter()
-            .map(|o| slid_width(out, ctx, o, lk, record, group, body));
-        return widths.flatten().reduce(f64::max);
     }
     let value = ctx.object(o, record, group, body)?;
     let look;
@@ -2829,14 +2869,42 @@ fn slid_width(
             styled: None,
         },
     };
-    if words.text.is_empty() {
-        return Some(0.0);
+    Some(f(out, &words))
+}
+
+/// PRN-01 §2.5: how wide field object `o` is once slid left: its value on
+/// one line as [`draw`] prints it, in the fonts embedded, and the padding
+/// and borders beside it; nothing for an empty one. `None`: as wide as it
+/// is ([`with_words`]).
+fn slid_width(
+    out: &mut Out,
+    ctx: &Ctx,
+    o: &LayoutObject,
+    lk: &Look,
+    record: Option<usize>,
+    group: &[usize],
+    body: bool,
+) -> Option<f64> {
+    let reps = ctx.repetitions(o);
+    if !reps.is_empty() {
+        let widths = reps
+            .iter()
+            .map(|o| slid_width(out, ctx, o, lk, record, group, body));
+        return widths.flatten().reduce(f64::max);
     }
-    // Its lines, drawn nowhere.
-    let from = out.shape_count();
-    paint_words(out, (0.0, 0.0, 0.0, 0.0), &words, Wrap::No);
-    let group = out.pages.last_mut().and_then(|p| p.groups.last_mut())?;
-    let shapes = group.shapes.split_off(from.min(group.shapes.len()));
+    with_words(out, ctx, o, lk, (record, group, body), words_width)
+}
+
+fn words_width(out: &mut Out, words: &Words) -> f64 {
+    if words.text.is_empty() {
+        return 0.0;
+    }
+    // Its lines, on a page that is thrown away.
+    let pages = std::mem::take(&mut out.pages);
+    out.page(&Paper::letter());
+    paint_words(out, (0.0, 0.0, 0.0, 0.0), words, Wrap::No);
+    let drawn = std::mem::replace(&mut out.pages, pages);
+    let shapes = drawn.iter().flat_map(|p| &p.groups).flat_map(|g| &g.shapes);
     let run = |r: &Run| {
         let tt = fp::TrueType::parse(&out.fonts.get(r.font)?.data)?;
         let chars = r.text.chars().filter(|c| !c.is_control());
@@ -2848,7 +2916,7 @@ fn slid_width(
     };
     let (pad, inset) = (words.look.padding, words.look.insets());
     let beside = f64::from(pad[1] + inset[1] + pad[3] + inset[3]);
-    Some(shapes.iter().map(line).fold(0.0, f64::max) + beside)
+    shapes.map(line).fold(0.0, f64::max) + beside
 }
 
 /// An object of a portal row as it prints.
@@ -2917,9 +2985,24 @@ fn portal_cells(
     cells
 }
 
-/// Portal rows: the related records of `record`, one row each, by the
-/// portal's filter and sort as in Browse mode (PRN-01 §2.9), their objects
-/// drawn as any other ([`draw`]).
+/// The related records of `record` that portal `o` lists, by its filter and
+/// sort as in Browse mode (PRN-01 §2.9).
+fn portal_records(ctx: &Ctx, o: &LayoutObject, record: usize) -> Vec<usize> {
+    let (from, to) = (
+        layout_to(ctx.layout),
+        o.portal.map_or(0, |p| (p.0 & 0xFFF) as u32),
+    );
+    let mut related = if to == from {
+        ctx.found.to_vec()
+    } else {
+        ctx.db.related(from, record, to)
+    };
+    (ctx.db).filter_portal(o, to, (from, Some(record)), &mut related);
+    related
+}
+
+/// Portal rows: [`portal_records`], one row each, their objects drawn as any
+/// other ([`draw`]).
 fn portal(
     out: &mut Out,
     ctx: &Ctx,
@@ -2928,7 +3011,7 @@ fn portal(
     r: Rect,
     record: Option<usize>,
 ) {
-    let (Some((pto, rows, first)), Some(rec)) = (o.portal, record) else {
+    let (Some((_, rows, first)), Some(rec)) = (o.portal, record) else {
         return;
     };
     // LAY-08 §2.5: equal rows inside the border, each drawn, with a
@@ -2945,14 +3028,8 @@ fn portal(
             paint_box(out, &lk, (r.0 + bl, y, r.2 - bl - br, row_h));
         }
     }
-    let (from, pto) = (layout_to(ctx.layout), (pto & 0xFFF) as u32);
-    let mut related = if pto == from {
-        ctx.found.to_vec()
-    } else {
-        ctx.db.related(from, rec, pto)
-    };
-    ctx.db
-        .filter_portal(o, pto, (from, Some(rec)), &mut related);
+    let from = layout_to(ctx.layout);
+    let related = portal_records(ctx, o, rec);
     for cell in portal_cells(ctx.db, ctx.layout, o, inset, rec, &related) {
         let at = (cell.to, Some(cell.record));
         ctx.db.windows.drawn.set((from, Some(rec)), at);

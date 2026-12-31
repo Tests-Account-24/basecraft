@@ -1002,9 +1002,13 @@ Layout data is **Protocol Buffers** (schema-less reader in `pb.rs`):
 
 * `[4].[5].[L]` key 2 = header (2 TO in XML form, 3 menu set, 5 style, 7 local CSS, 8 width, 11 print columns, 12 margins; see "Layout Setup" below), key 11 = theme (`01 n`), keys 240/241 = flags and options, key 33 (or, when longer, the long value `[L].[33]`: key 0 the length, keys 1… the parts) = the style changes the layout holds until its theme is saved (the XML's `<LayoutCustomStyle>`) in the theme's compiled form (§12): repeated field 1 = `{1 object type, 2 rules}` (a change of the type's default style), repeated field 2 = `{1 name, 2 rules, 3 object type}` (a named style; an object names one in its style field 2 like a theme style), repeated field 3 = `{1 name, 3 object type}` (a deleted style); key 23 (likewise `[L].[23]`) = the style names it holds so: `{1: {1: "namedstyles", 2: {1 name, 2 displayed name}}}`; both are emptied (length 0) by Save Changes to Theme and Revert Theme Changes;
 * `[4].[5].[L].[3]` key 0 = number of parts (length-prefixed); `[4].[5].[L].[3].[P]`
-  (P = 1…n, top to bottom) key 2 = part (1 kind, 2 = 0, 3 = 0, 4 top,
-  5 height, 6 break field, 10 style, 11 alternate-row style), key 7 =
-  the part's objects (below);
+  (P = 1…n, top to bottom) key 2 = part (1 kind, 2 options, 3 = the
+  number of occurrences between page breaks, 4 top, 5 height, 6 break
+  field, 10 style, 11 alternate-row style), key 7 = the part's objects
+  (below). The options: 1 page break before, 2 after, 4 restart page
+  numbers, 64 allow part to break across pages, 256 discard the rest,
+  `0x80` the part holds an object with "Also resize enclosing part"
+  (without it, FileMaker Pro 26 does not shorten the part when it prints);
 * key 7 (or long value `[7]`) = object list: repeated field 2 = object (in no z-order; field 1, below, stacks them)
   (1 kind, 2 id, 3 options, 4 bounds {1 top, 2 left, 3 bottom, 4 right},
   5 style {1 local rules, 2 style name, 3 theme object type, 4 display name} (§12),
@@ -1089,7 +1093,7 @@ such a file (`<<TO::Field>>` there) and FileMaker's display.
   objects above); `0x20` slide left; `0x200` hide when printing;
   `0x8000` slide up based on the objects directly above only, `0x40` also
   resize the enclosing part (each set in FileMaker's Inspector, Sliding &
-  visibility); `0x4` the object has a "Hide object when" calculation,
+  visibility; [SLIDING.md](SLIDING.md) says what they do on paper); `0x4` the object has a "Hide object when" calculation,
   `0x100` the hide condition applies in Find mode (Inspector › Data ›
   Behavior). `0x1` = the object has conditional formats (`.[138]`) and
   `0x4000` = it has a tooltip (`.[3]`): both hold on every template object
