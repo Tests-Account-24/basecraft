@@ -34,6 +34,7 @@ pub use quick::quick_find;
 use cal02::Number;
 use cal15::{Ctx, cal, text as dt};
 pub use fmcollate::Language;
+use fmcollate::words;
 use fmlocale::{DateOrder, LocaleElements};
 
 /// A record id. [`Table::records`] gives the creation order.
@@ -520,11 +521,30 @@ fn split_op(s: &str) -> Option<(Op, &str)> {
     .find_map(|(p, op)| s.strip_prefix(p).map(|r| (op, r.trim())))
 }
 
-/// `a...b`, `a..b`, and the open forms `..b`, `a...`.
-fn split_range(s: &str) -> Option<(&str, &str)> {
-    s.split_once("...")
-        .or_else(|| s.split_once(".."))
-        .map(|(a, b)| (a.trim(), b.trim()))
+/// `a...b`, `a..b`, and the open forms `..b`, `a...`. In a text field, a
+/// range sign between quotes or after `\` is text (FND-D1 R4, R7a).
+fn split_range(s: &str, text: bool) -> Option<(&str, &str)> {
+    let mut quoted = false;
+    let mut from = 0;
+    while let Some(c) = s[from..].chars().next() {
+        let rest = &s[from..];
+        match c {
+            '"' if text => quoted = !quoted,
+            '\\' if text => {
+                let after = &rest[1..];
+                let dots = after.len() - after.trim_start_matches('.').len();
+                from += 1 + dots.max(after.chars().next().map_or(0, char::len_utf8));
+                continue;
+            }
+            '.' if !quoted && rest.starts_with("..") => {
+                let sign = if rest.starts_with("...") { 3 } else { 2 };
+                return Some((s[..from].trim(), rest[sign..].trim()));
+            }
+            _ => {}
+        }
+        from += c.len_utf8();
+    }
+    None
 }
 
 /// The elements of a criterion, `\` escaping the next character.
@@ -559,8 +579,11 @@ fn literal(p: &[Elem]) -> Option<String> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Class {
-    Letter,
-    Digit,
+    Word(words::Class),
+    /// Goes with what is before it.
+    Mark,
+    /// The wildcards `*` and `@`: a letter of any script.
+    Wild,
     Space,
     Punct(char),
 }
@@ -568,20 +591,18 @@ enum Class {
 fn class_of(c: char) -> Class {
     if c.is_whitespace() {
         Class::Space
-    } else if c.is_numeric() {
-        Class::Digit
-    } else if c.is_alphanumeric() || ('\u{0300}'..='\u{036F}').contains(&c) {
-        Class::Letter
+    } else if words::is_mark(c) {
+        Class::Mark
     } else {
-        Class::Punct(c)
+        words::class(c).map_or(Class::Punct(c), Class::Word)
     }
 }
 
 fn elem_class(e: &Elem) -> Class {
     match e {
         Elem::Ch(c) => class_of(*c),
-        Elem::Digit => Class::Digit,
-        Elem::Star | Elem::One => Class::Letter,
+        Elem::Digit => Class::Word(words::Class::Digit),
+        Elem::Star | Elem::One => Class::Wild,
     }
 }
 
@@ -590,36 +611,42 @@ fn elem_class(e: &Elem) -> Class {
 /// (`cal01::words`), as FileMaker 26's indexes and finds show:
 /// letters and digits, `,` `:` `/` `-` between digits, `.` between letters,
 /// and, but in French, `.` between digits and an apostrophe between
-/// letters; every other character separates.
+/// letters; every other character separates, and so does a change of
+/// script (`日本語の` is two words).
 fn word_ranges(classes: &[Class], lang: Language) -> Vec<std::ops::Range<usize>> {
-    let word = |i: usize| match classes[i] {
-        Class::Letter | Class::Digit => true,
-        Class::Space => false,
-        Class::Punct(_) if !lang.weighted() => true,
-        Class::Punct(c) => {
-            use Class::{Digit, Letter};
-            let prev = i.checked_sub(1).map(|j| classes[j]);
-            let next = classes.get(i + 1).copied();
-            match (c, prev, next) {
-                (',' | ':' | '/' | '-', Some(Digit), Some(Digit)) => true,
-                ('.', Some(Letter), Some(Letter)) => true,
-                ('.', Some(Digit), Some(Digit))
-                | ('\'' | '\u{2019}', Some(Letter), Some(Letter)) => lang != Language::French,
-                _ => false,
-            }
-        }
+    let letter = |c: Class| match c {
+        Class::Word(c) => Some(c),
+        Class::Mark | Class::Wild => Some(words::Class::Letter),
+        Class::Space | Class::Punct(_) => None,
     };
-    let mut out = Vec::new();
-    let mut start = None;
-    for i in 0..=classes.len() {
-        match (i < classes.len() && word(i), start) {
-            (true, None) => start = Some(i),
-            (false, Some(s)) => {
-                out.push(s..i);
-                start = None;
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    // The class of the last character of the current word.
+    let mut last = None;
+    for (i, &c) in classes.iter().enumerate() {
+        let now = match c {
+            Class::Space => None,
+            Class::Punct(_) if !lang.weighted() => Some(Class::Wild),
+            Class::Punct(p) => last.filter(|&a| {
+                let next = classes.get(i + 1).copied().and_then(letter);
+                let around = letter(a).zip(next);
+                around.is_some_and(|(a, b)| words::joiner(a, p, b, lang == Language::French))
+            }),
+            Class::Mark => last.or(Some(c)),
+            c => Some(c),
+        };
+        if now.is_some() {
+            let cut = match (last, now) {
+                (Some(Class::Word(a)), Some(Class::Word(b))) => {
+                    lang.weighted() && words::script(a) != words::script(b)
+                }
+                (last, _) => last.is_none(),
+            };
+            match out.last_mut() {
+                Some(w) if !cut => w.end = i + 1,
+                _ => out.push(i..i + 1),
             }
-            _ => {}
         }
+        last = now;
     }
     out
 }
@@ -872,8 +899,16 @@ fn parse_text(r: &str, mode: Mode, lang: Language) -> TextCrit {
         let space = |e: &Elem| elem_class(e) == Class::Space;
         for piece in run.split(space).filter(|p| !p.is_empty()) {
             let mut p = elem_phrase(piece, lang);
+            // (`日*の` can cover several words of the field.)
+            let mut scripts = piece.iter().filter_map(|e| match elem_class(e) {
+                Class::Word(c) => Some(words::script(c)),
+                _ => None,
+            });
+            let one = scripts
+                .next()
+                .is_none_or(|a| scripts.all(|b| a == b) || !lang.weighted());
             terms.push(match p.words.len() {
-                1 if p.gaps.iter().all(Vec::is_empty) => Term::Word(p.words.remove(0)),
+                1 if one && p.gaps.iter().all(Vec::is_empty) => Term::Word(p.words.remove(0)),
                 _ => Term::Phrase(p, false),
             });
         }
@@ -1292,8 +1327,20 @@ impl Env {
                 Crit::Cond(c)
             }
         };
+        let text = |r: &str| {
+            let tc = parse_text(r, mode, lang);
+            // (`=="..."` has no word, but a text to compare.)
+            let whole = |t: &String| !key(lang, t).is_empty();
+            if tc.terms.is_empty() && !tc.literal.as_ref().is_some_and(whole) {
+                Crit::Nothing
+            } else {
+                Crit::Text(tc)
+            }
+        };
         match r {
             "" => return Ok(Crit::Empty),
+            // FND-D1 R2: after `==` everything is one text.
+            _ if ty == FieldType::Text && mode == Mode::Field && r != "*" => return Ok(text(r)),
             "!" => return Ok(Crit::Ids(self.duplicates(table, field, ty, lang))),
             "*" => return Ok(Crit::NonEmpty),
             "?" if ty == FieldType::Text => return Ok(Crit::Nothing),
@@ -1314,6 +1361,12 @@ impl Env {
             _ => {}
         }
         if let Some((op, operand)) = split_op(r) {
+            // FND-D1 R9: refused, else `>` finds every record with a word.
+            if operand.is_empty() {
+                return Err(FindError::NonConforming {
+                    field: field.to_string(),
+                });
+            }
             let Some((lo, hi)) = self.period(ty, lang, operand, field)? else {
                 return Ok(Crit::Nothing);
             };
@@ -1324,7 +1377,7 @@ impl Env {
                 Op::Ge => Cond::In(Some(lo), None),
             }));
         }
-        if let Some((a, b)) = split_range(r) {
+        if let Some((a, b)) = split_range(r, ty == FieldType::Text) {
             let side = |x: &str| -> Result<Option<Option<(Scalar, Scalar)>>, FindError> {
                 if x.is_empty() {
                     Ok(None)
@@ -1341,14 +1394,6 @@ impl Env {
                 b.flatten().map(|p| p.1),
             )));
         }
-        let text = |r: &str| {
-            let tc = parse_text(r, mode, lang);
-            if tc.terms.is_empty() {
-                Crit::Nothing
-            } else {
-                Crit::Text(tc)
-            }
-        };
         if ty == FieldType::Text {
             return Ok(text(r));
         }

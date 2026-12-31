@@ -95,6 +95,8 @@ pub enum Storage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct External {
     pub storage: Storage,
+    /// Identifier of its base folder (CNT-D1 R6).
+    pub base: u32,
     /// Folder under the base directory (open storage), `Table/Field/`.
     pub dir: String,
     /// File name (open storage), or `_<table>` (secure storage).
@@ -182,7 +184,8 @@ impl Stored {
     /// kept outside, by stream key (CNT-D2 R4, 🔸 never observed).
     pub fn outside_previews(&self) -> Vec<([u8; 4], External)> {
         let content = self.tag();
-        let Some(dir) = self.streams.get(&REMO).and_then(|r| rec08::parse_remo(r)) else {
+        let remo = self.streams.get(&REMO);
+        let Some((base, dir)) = remo.and_then(|r| rec08::parse_remo(r)) else {
             return Vec::new();
         };
         if self.is_secure() {
@@ -197,6 +200,7 @@ impl Stored {
                 let (size, md5, file) = rec08::parse_remote(v)?;
                 let x = External {
                     storage: Storage::Open,
+                    base,
                     dir: dir.clone(),
                     file,
                     size,
@@ -282,7 +286,8 @@ impl Stored {
         let tag = self.tag()?;
         self.streams.remove(&tag);
         self.streams.remove(&rec08::ENCR);
-        let embedded = match self.streams.remove(&REMO) {
+        let remo = self.streams.remove(&REMO);
+        let embedded = match remo {
             Some(_) => rec08::swap_case(tag),
             None => tag,
         };
@@ -293,6 +298,10 @@ impl Stored {
             flags,
             &rec08::secure_suffix(table),
         )?;
+        // It stays in its base folder.
+        if let (Some(old), Some(new)) = (remo, self.streams.get_mut(&REMO)) {
+            new[4..8].copy_from_slice(&rec08::remo_base(&old).to_le_bytes());
+        }
         self.uid = None;
         Some(self)
     }
@@ -330,11 +339,12 @@ impl Stored {
             let fewer_folders = flags & rec08::FEWER_FOLDERS != 0;
             (Storage::Secure { fewer_folders }, String::new())
         } else {
-            (Storage::Open, rec08::parse_remo(remo)?)
+            (Storage::Open, rec08::parse_remo(remo)?.1)
         };
         let (size, md5, file) = rec08::parse_remote(self.streams.get(&self.tag()?)?)?;
         Some(External {
             storage,
+            base: rec08::remo_base(remo),
             dir,
             file,
             size,

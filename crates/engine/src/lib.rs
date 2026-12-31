@@ -50,7 +50,7 @@ pub use fmfind;
 pub use fmp12::containers::Stored;
 pub use fmp12::schema::{rep_key, split_rep_key};
 pub use joins::JoinIndexes;
-use joins::{joins, key_lines};
+use joins::{Line, Target, in_order, joins};
 pub use stored::{FROM_FILE, Recalc};
 pub use summary::{Measures, Summaries, groups, paginate, summarize, summarize_sorted, summary_at};
 pub use tracked::{Tracked, work};
@@ -506,9 +506,7 @@ pub struct Database {
     /// Folders outside the database's own where the user agreed to keep
     /// container files ([`Database::outside_container_folders`]).
     pub container_folders: Vec<std::path::PathBuf>,
-    /// The folder each (table, field) with open storage keeps its files in,
-    /// under the base folder (REC-08 §2.1), when it is a text constant.
-    pub open_folders: BTreeMap<(u32, u32), String>,
+    pub open_folders: OpenFolders,
     /// The file is protected with encryption at rest (FORMAT.md §17): new
     /// secure-storage containers then take AES-256 keys (`REMO` flag 2).
     pub encrypted_at_rest: bool,
@@ -845,7 +843,18 @@ fn record_print(values: &BTreeMap<u32, String>, styles: &BTreeMap<u32, Styled>) 
     }
 }
 
-/// [`Database::open_folders`] of `file`.
+/// Where the files of external storage lie, beside [`Database::base_folder`].
+#[derive(Debug, Clone, Default)]
+pub struct OpenFolders {
+    /// The folder each (table, field) with open storage keeps its files in,
+    /// under the base folder (REC-08 §2.1), when it is a text constant.
+    pub fields: BTreeMap<(u32, u32), String>,
+    /// The base folders but the first, by identifier (CNT-D1 R6): each
+    /// stored file names its own.
+    pub other_bases: BTreeMap<u32, String>,
+}
+
+/// [`OpenFolders::fields`] of `file`.
 fn open_folders(
     file: &fmp12::File,
     tables: &[fmp12::schema::Table],
@@ -971,11 +980,12 @@ struct EvalNames<'a> {
 /// Calculation token streams: (table, field) -> (key 4, key 5).
 type Streams = BTreeMap<(u32, u32), (Vec<u8>, Vec<u8>)>;
 
-/// The token streams of the fields' calculations (sub-node 5), and of
-/// their validation calculations (sub-node 25). (Range bounds, keys 33 and
-/// 34, come with the schema: SCH-03.)
-fn calc_streams(file: &fmp12::File) -> Result<[Streams; 2], fmp12::Error> {
-    let [mut streams, mut checks] = [Streams::new(), Streams::new()];
+/// The token streams of the fields' calculations (sub-node 5), of their
+/// validation calculations (sub-node 25) and of their custom messages
+/// (sub-node 32). (Range bounds, keys 33 and 34, come with the schema:
+/// SCH-03.)
+fn calc_streams(file: &fmp12::File) -> Result<[Streams; 3], fmp12::Error> {
+    let [mut streams, mut checks, mut messages] = [const { Streams::new() }; 3];
     file.walk_where(
         |_, b| b == Some(3),
         |path, c| {
@@ -985,6 +995,7 @@ fn calc_streams(file: &fmp12::File) -> Result<[Streams; 2], fmp12::Error> {
             let e = match p.as_slice() {
                 [t, 3, 5, f, 5] => streams.entry((*t, *f)).or_default(),
                 [t, 3, 5, f, 25] => checks.entry((*t, *f)).or_default(),
+                [t, 3, 5, f, 32] => messages.entry((*t, *f)).or_default(),
                 _ => return,
             };
             match key {
@@ -994,7 +1005,7 @@ fn calc_streams(file: &fmp12::File) -> Result<[Streams; 2], fmp12::Error> {
             }
         },
     )?;
-    Ok([streams, checks])
+    Ok([streams, checks, messages])
 }
 
 /// The formulas of `file`'s calculated fields spelled with the names of
@@ -1013,7 +1024,7 @@ fn formulas_named_in(
             .collect(),
         closed: &[],
     };
-    let [streams, _] = calc_streams(file)?;
+    let [streams, ..] = calc_streams(file)?;
     let text = |(at, (k4, k5)): ((u32, u32), (Vec<u8>, Vec<u8>))| {
         let to = fmp12::calc::context(&k4).unwrap_or(0);
         Some((at, fmp12::calc::decompile(&k5, to, &names).ok()?))
@@ -1075,7 +1086,7 @@ impl Database {
     ) -> Result<Self, fmp12::Error> {
         let schema = fmp12::schema::tables(file)?;
         let occurrences = fmp12::graph::table_occurrences(file)?;
-        let [streams, checks] = calc_streams(file)?;
+        let [streams, checks, messages] = calc_streams(file)?;
         let named = [&schema, file.external_tables()].concat();
         let names = EvalNames {
             tables: &named,
@@ -1106,12 +1117,15 @@ impl Database {
                         (None, source.filter(|_| f.auto_calculation()))
                     };
                     let v = f.validation();
+                    let check_contexts = [&checks, &messages].map(|s| {
+                        let k4 = s.get(&(t.id, *id)).map(|(k4, _)| k4);
+                        k4.and_then(|k| fmp12::calc::context(k)).unwrap_or(context)
+                    });
                     let validation_calc = checks
                         .get(&(t.id, *id))
                         .filter(|_| v.calculation)
-                        .and_then(|(k4, k5)| {
-                            let to = fmp12::calc::context(k4).unwrap_or(context);
-                            fmp12::calc::decompile(k5, to, &names).ok()
+                        .and_then(|(_, k5)| {
+                            fmp12::calc::decompile(k5, check_contexts[0], &names).ok()
                         });
                     Field {
                         id: *id,
@@ -1123,7 +1137,10 @@ impl Database {
                         validation_calc,
                         range: v.range.then(|| f.range.clone()),
                         context,
-                        def: f.clone(),
+                        def: fmp12::schema::Field {
+                            check_contexts,
+                            ..f.clone()
+                        },
                     }
                 })
                 .collect();
@@ -1220,7 +1237,12 @@ impl Database {
             base_folder: fmstore::containers::base_folder(file.bytes()).unwrap_or_default(),
             container_dir: None,
             container_folders: Vec::new(),
-            open_folders: open_folders(file, &schema)?,
+            open_folders: OpenFolders {
+                fields: open_folders(file, &schema)?,
+                other_bases: fmstore::containers::base_folders(file.bytes())
+                    .unwrap_or_default()
+                    .split_off(&1),
+            },
             encrypted_at_rest: file.is_encrypted(),
             pictures: fmp12::containers::layout_pictures(file)?,
             access: Access {
@@ -1535,7 +1557,7 @@ impl Database {
         use fmstore::containers::md5;
         let places = self.container_places(dir);
         self.container_dir = Some(dir.to_path_buf());
-        let read = |p: String| std::fs::read(places.at(&p).ok()?).ok();
+        let read = |base, p: String| std::fs::read(places.at(base, &p).ok()?).ok();
         for t in self.tables.iter_mut() {
             for s in t.containers.values_mut() {
                 let Some(x) = s.external() else { continue };
@@ -1545,7 +1567,8 @@ impl Database {
                 }
                 if x.path().is_some() {
                     let whole = |x: fmp12::containers::External| {
-                        read(x.path()?).filter(|b| b.len() as u64 == x.size && md5(b) == x.md5)
+                        read(x.base, x.path()?)
+                            .filter(|b| b.len() as u64 == x.size && md5(b) == x.md5)
                     };
                     let previews = s.outside_previews().into_iter();
                     s.external_previews =
@@ -1555,7 +1578,7 @@ impl Database {
                 }
                 s.external_data = s
                     .secure_path()
-                    .and_then(read)
+                    .and_then(|p| read(x.base, p))
                     .and_then(|b| s.decrypt_secure(&b));
             }
         }
@@ -1569,11 +1592,14 @@ impl Database {
         let fields = self.tables.iter().flat_map(|t| &t.fields);
         let new = fields
             .filter(|f| f.def.external_storage().is_some())
-            .filter_map(|_| places.at("").err());
+            .filter_map(|_| places.at(0, "").err());
         let stored = self.tables.iter().flat_map(|t| t.containers.values());
         stored
-            .filter_map(|s| s.external()?.path().or_else(|| s.secure_path()))
-            .filter_map(|p| places.at(&p).err())
+            .filter_map(|s| {
+                let x = s.external()?;
+                let path = x.path().or_else(|| s.secure_path())?;
+                places.at(x.base, &path).err()
+            })
             .chain(new)
             // In a folder already allowed: a name that is no file name.
             .filter(|f| !places.allowed().any(|a| f.starts_with(a)))
@@ -1586,7 +1612,8 @@ impl Database {
     }
 
     fn container_places(&self, dir: &std::path::Path) -> ContainerPlaces {
-        ContainerPlaces::new(dir, &self.base_folder, &self.container_folders)
+        let bases = (self.base_folder.as_str(), &self.open_folders.other_bases);
+        ContainerPlaces::new(dir, bases, &self.container_folders)
     }
 
     /// The containers whose files a copy of the database to `dir`, not the
@@ -1642,7 +1669,7 @@ impl Database {
                 continue;
             };
             let place = x.path().or_else(|| s.secure_path());
-            let Some(path) = place.and_then(|p| places.at(&p).ok()) else {
+            let Some(path) = place.and_then(|p| places.at(x.base, &p).ok()) else {
                 continue;
             };
             if !path.exists() {
@@ -1659,7 +1686,7 @@ impl Database {
         }
         for s in self.tables.iter().flat_map(|t| t.containers.values()) {
             for (k, x) in s.outside_previews() {
-                let path = x.path().and_then(|p| places.at(&p).ok());
+                let path = x.path().and_then(|p| places.at(x.base, &p).ok());
                 let path = path.filter(|p| p.exists());
                 if let (Some(path), Some(data)) = (path, s.external_previews.get(&k))
                     && std::fs::read(&path)? != *data
@@ -1702,9 +1729,9 @@ impl Database {
         let mut taken = None;
         for t in &self.tables {
             for s in t.containers.values() {
-                let (Some(p), Some(data)) = (
+                let (Some((base, p)), Some(data)) = (
                     s.external()
-                        .and_then(|x| x.path().or_else(|| s.secure_path())),
+                        .and_then(|x| Some((x.base, x.path().or_else(|| s.secure_path())?))),
                     s.external_data
                         .as_ref()
                         .and_then(|d| match s.streams.get(b"ENCR") {
@@ -1714,7 +1741,7 @@ impl Database {
                 ) else {
                     continue;
                 };
-                let path = match places.at(&p) {
+                let path = match places.at(base, &p) {
                     Ok(path) => path,
                     Err(folder) => {
                         let e = std::io::ErrorKind::PermissionDenied;
@@ -1760,7 +1787,7 @@ impl Database {
             // refused above when theirs is.
             for s in t.containers.values() {
                 for (k, x) in s.outside_previews() {
-                    let Some(path) = x.path().and_then(|p| places.at(&p).ok()) else {
+                    let Some(path) = x.path().and_then(|p| places.at(x.base, &p).ok()) else {
                         continue;
                     };
                     let Some(data) = s.external_previews.get(&k).filter(|_| !path.exists()) else {
@@ -2441,12 +2468,18 @@ impl Database {
                 ctx.rep = rep;
                 ctx.of_field = true;
                 ctx.pending = self.later(table, field);
-                if f.def.store_options().skip_if_refs_empty()
-                    && ctx.all_empty(&self.skip_refs(table, field))
-                {
-                    return Value::empty();
+                let mut skip = false;
+                if f.def.store_options().skip_if_refs_empty() {
+                    let (refs, elsewhere) = self.skip_refs(table, field);
+                    skip = ctx.all_empty(&refs);
+                    if skip && !elsewhere {
+                        return Value::empty();
+                    }
                 }
                 let v = calc::evaluate(src, &mut ctx).unwrap_or_else(|_| Value::text("?"));
+                if skip && !ctx.read {
+                    return Value::empty();
+                }
                 match calc_result(v, f.data_type, &self.locale) {
                     v if f.data_type == DataType::Number => match v.plain_ref() {
                         Value::Number(_) | Value::Container(_) => v,
@@ -2547,11 +2580,11 @@ impl Database {
                 // in the current one; its first save checks again.
                 let places = ContainerPlaces::new(
                     known.unwrap_or(std::path::Path::new("")),
-                    &self.base_folder,
+                    (&self.base_folder, &self.open_folders.other_bases),
                     &self.container_folders,
                 );
                 let storage = (t.field(field).and_then(|f| f.def.external_storage()))
-                    .filter(|_| places.at("").is_ok());
+                    .filter(|_| places.at(0, "").is_ok());
                 let s = if let Some(Storage::Secure { fewer_folders }) = storage {
                     Stored::new_secure(
                         &c.name,
@@ -2565,7 +2598,7 @@ impl Database {
                     // ponytail: the field's own folder when it is a text
                     // constant (REC-08 §2.1); another calculation is not
                     // evaluated: FileMaker's default one ("Table/Field/").
-                    let dir = match self.open_folders.get(&(table, field)) {
+                    let dir = match self.open_folders.fields.get(&(table, field)) {
                         Some(dir) => dir.clone(),
                         None => {
                             let name = t.field(field).map(|f| f.name.clone());
@@ -2574,7 +2607,7 @@ impl Database {
                     };
                     let on_disk = known.map(|_| &places);
                     let file = external_name(t, on_disk, &dir, &c.name, &c.data);
-                    match places.at(&format!("{dir}{file}")) {
+                    match places.at(0, &format!("{dir}{file}")) {
                         Ok(_) => Stored::new_open(&c.name, &file, &dir, c.data.clone()),
                         Err(_) => Stored::new(&c.name, c.data.clone()),
                     }
@@ -2614,8 +2647,8 @@ impl Database {
                 let lost = |o: &Stored| {
                     o.external_data.is_none()
                         && o.uid.is_some_and(|u| u == s.hash())
-                        && (o.external().and_then(|x| x.path()))
-                            .is_some_and(|p| places.at(&p).is_ok_and(|p| !p.exists()))
+                        && (o.external().and_then(|x| Some((x.base, x.path()?))))
+                            .is_some_and(|(b, p)| places.at(b, &p).is_ok_and(|p| !p.exists()))
                 };
                 let found = t.containers.iter().find(|(_, o)| same(o));
                 let found = found.or_else(|| {
@@ -3697,7 +3730,7 @@ impl Database {
                     }
                 };
             if calc {
-                let v = self.auto_calc_value(table, record, &f, &a.refs);
+                let v = self.auto_calc_value(table, record, &f, a);
                 let empties = || {
                     how != Enter::New
                         && f.def.auto_overwrite()
@@ -3882,7 +3915,8 @@ impl Database {
             (held, k) = (Some(kept), k + 1);
         }
         let (fa, fb) = fields(rel.predicates.get(k).filter(keyed)?);
-        let key = self.value(ta, record, fa);
+        let (ours, theirs) = self.targets((ta, tb.id), (fa, fb));
+        let key = ours.read(&self.value(ta, record, fa))?;
         // A few records are read faster than the order of the whole table.
         if held.as_ref().is_none_or(|h| h.len() > 1000)
             && let Some(kept) = self.nearest_kept(tb, fb, &key, lower, held.as_deref())
@@ -3890,30 +3924,24 @@ impl Database {
             return kept;
         }
         let among = held.unwrap_or_else(|| (0..tb.records.len()).collect());
-        let mut best: Option<(Value, usize)> = None;
+        let mut best: Option<(Line, usize)> = None;
         for j in among {
             if self.hides(tb.id, j, fb) {
                 continue;
             }
-            let v = self.value(tb.id, j, fb);
-            let side = calc::eval::compare(&v, &key);
-            let ok = if lower {
-                side == std::cmp::Ordering::Less
-            } else {
-                side == std::cmp::Ordering::Greater
-            };
-            if v.is_empty() || !ok {
+            let Some(v) = theirs.line(&self.value(tb.id, j, fb)) else {
                 continue;
-            }
-            let better = best.as_ref().is_none_or(|(b, _)| {
-                let c = calc::eval::compare(&v, b);
-                if lower {
-                    c == std::cmp::Ordering::Greater
-                } else {
-                    c == std::cmp::Ordering::Less
-                }
-            });
-            if better {
+            };
+            let (below, above) = (
+                Some(std::cmp::Ordering::Less),
+                Some(std::cmp::Ordering::Greater),
+            );
+            let (side, closer) = if lower {
+                (below, above)
+            } else {
+                (above, below)
+            };
+            if v.order(&key) == side && best.as_ref().is_none_or(|b| v.order(&b.0) == closer) {
                 best = Some((v, j));
             }
         }
@@ -4215,29 +4243,32 @@ impl Database {
     }
 
     /// The auto-enter calculation of `f` for `record`; `Self` is the
-    /// field's current value. `None` while every field it reads (`refs`)
-    /// is empty, unless it is always evaluated (FORMAT.md, byte 11 bit 5).
+    /// field's current value. `None` while every field it reads is empty,
+    /// unless it is always evaluated (FORMAT.md, byte 11 bit 5).
     fn auto_calc_value(
         &self,
         table: u32,
         record: usize,
         f: &Field,
-        refs: &[cal01::recalc::Ref],
+        auto: &stored::Auto,
     ) -> Option<Value> {
         let src = f.auto_calc.as_ref()?;
         let _file = access::ForFile::enter();
-        if !f.def.auto_always_evaluate()
-            && !refs.is_empty()
-            && self.all_empty(table, record, f.context, 1, refs)
-        {
+        // (Not those of the scope below, which has `Self`.)
+        let none = Scope::default();
+        let skip = !f.def.auto_always_evaluate()
+            && RecordContext::new(self, table, f.context, Some(record), &none, None)
+                .all_empty(&auto.refs);
+        if skip && !auto.elsewhere {
             return None;
         }
         let scope = Scope {
             found: None,
             self_value: Some(self.text_kept(table, record, f, 1, None)),
         };
-        let v = self.eval_source_in(src, table, f.context, Some(record), &scope);
-        Some(v.unwrap_or_else(|_| Value::text("?")))
+        let mut ctx = RecordContext::new(self, table, f.context, Some(record), &scope, None);
+        let v = calc::evaluate(src, &mut ctx);
+        (!skip || ctx.read).then(|| v.unwrap_or_else(|_| Value::text("?")))
     }
 
     /// Checks a record against its fields' validation options, as FileMaker
@@ -4490,7 +4521,7 @@ impl Database {
                     self_value: Some(with_text(typed.clone(), text, &self.locale)),
                 };
                 !self
-                    .eval_source_in(src, t.id, f.context, Some(record), &scope)
+                    .eval_source_in(src, t.id, f.def.check_contexts[0], Some(record), &scope)
                     .is_ok_and(|r| r.truth())
             }),
             Rule::MaxChars => f
@@ -4526,7 +4557,7 @@ impl Database {
             return None;
         }
         Some(
-            self.eval_source(&f.def.message, table, f.context, Some(record))
+            self.eval_source(&f.def.message, table, f.def.check_contexts[1], Some(record))
                 .to_text(),
         )
     }
@@ -4915,6 +4946,13 @@ impl Database {
         Some(hops)
     }
 
+    /// How this side's match values and the other's are read: by the other
+    /// side's field, each in its own file's formats.
+    fn targets(&self, (ta, tb): (u32, u32), (fa, fb): (u32, u32)) -> (Target, Target) {
+        let theirs = self.target(tb, fb);
+        (theirs.written_as(&self.target(ta, fa)), theirs)
+    }
+
     fn hop(
         &self,
         a: u32,
@@ -4950,15 +4988,23 @@ impl Database {
                 .map_or_else(Value::empty, |x| typed_in(v, x.data_type, &self.locale)),
             None => self.value(ta.id, r, f),
         };
-        let sources: Vec<Vec<Value>> = records
+        let targets: Vec<_> = (rel.predicates.iter())
+            .map(|p| self.targets((ta.id, tb.id), fields(p)))
+            .collect();
+        let sources: Vec<Vec<Vec<Line>>> = records
             .iter()
-            .map(|&r| rel.predicates.iter().map(|p| key(r, fields(p).0)).collect())
-            .filter(|vals: &Vec<Value>| {
-                // An empty key matches nothing (except through ×).
-                rel.predicates
-                    .iter()
-                    .zip(vals)
-                    .all(|(p, v)| always(p) || !v.to_text().is_empty())
+            .filter_map(|&r| {
+                let ours = rel.predicates.iter().zip(&targets).map(|(p, t)| {
+                    if always(p) {
+                        return Some(Vec::new());
+                    }
+                    let mut lines = t.0.lines(&key(r, fields(p).0));
+                    lines.retain(|l| *l != Line::Unread);
+                    // An empty or unread key matches nothing (except
+                    // through ×), « ≠ » included.
+                    (!lines.is_empty()).then_some(lines)
+                });
+                ours.collect()
             })
             .collect();
         if sources.is_empty() {
@@ -4970,14 +5016,14 @@ impl Database {
         let k = rel.predicates.iter().position(equal);
         let index = k.filter(|_| sources.len() > 1).and_then(|k| {
             let keys = sources.iter().enumerate();
-            let mut keys: Vec<(Value, usize)> = keys
-                .flat_map(|(i, vals)| key_lines(&vals[k]).into_iter().map(move |l| (l, i)))
+            let mut keys: Vec<(&Line, usize)> = keys
+                .flat_map(|(i, vals)| vals[k].iter().map(move |l| (l, i)))
                 .collect();
-            let text = keys.iter().all(|(v, _)| textual(v));
-            if !text && !keys.iter().all(|(v, _)| numeric(v)) {
+            let text = keys.iter().all(|(v, _)| v.textual());
+            if !text && !keys.iter().all(|(v, _)| v.numeric()) {
                 return None;
             }
-            keys.sort_by(|a, b| calc::eval::compare(&a.0, &b.0));
+            keys.sort_by(|a, b| in_order(a.0, b.0));
             Some((k, text, keys))
         });
         // A first `=` match field picks the candidates through its index;
@@ -4998,32 +5044,33 @@ impl Database {
         };
         // The match fields can be viewed ([`Self::follows`]); records that
         // cannot are taken out at the end.
-        let value = |j: usize, f: u32| self.open_value(tb.id, j, f, 1, None);
+        let lines = |j: usize, k: usize| {
+            let f = fields(&rel.predicates[k]).1;
+            targets[k].1.lines(&self.open_value(tb.id, j, f, 1, None))
+        };
         let fits = |j: usize| {
             // The other side's values once per candidate.
-            let mut theirs: Vec<Option<Value>> = vec![None; rel.predicates.len()];
+            let mut theirs: Vec<Option<Vec<Line>>> = vec![None; rel.predicates.len()];
             let mut some: Option<Vec<usize>> = None;
             if let Some((k, text, keys)) = &index {
-                let v = value(j, fields(&rel.predicates[*k]).1);
-                let mut ls = key_lines(&v);
-                ls.retain(|l| !l.is_empty());
-                if *text || ls.iter().all(numeric) {
-                    let of = |l: &Value| {
-                        let at = keys.partition_point(|s| calc::eval::compare(&s.0, l).is_lt());
-                        let n =
-                            keys[at..].partition_point(|s| calc::eval::compare(&s.0, l).is_eq());
+                let mut v = lines(j, *k);
+                v.retain(|l| *l != Line::Unread);
+                if *text || v.iter().all(Line::numeric) {
+                    let of = |l: &Line| {
+                        let at = keys.partition_point(|s| in_order(s.0, l).is_lt());
+                        let n = keys[at..].partition_point(|s| in_order(s.0, l).is_eq());
                         &keys[at..at + n]
                     };
-                    some = Some(ls.iter().flat_map(of).map(|s| s.1).collect());
+                    some = Some(v.iter().flat_map(of).map(|s| s.1).collect());
                 }
                 theirs[*k] = Some(v);
             }
-            let mut holds = |vals: &Vec<Value>| {
+            let mut holds = |vals: &Vec<Vec<Line>>| {
                 rel.predicates.iter().enumerate().all(|(k, p)| {
                     if always(p) {
                         return true;
                     }
-                    let vb = theirs[k].get_or_insert_with(|| value(j, fields(p).1));
+                    let vb = theirs[k].get_or_insert_with(|| lines(j, k));
                     // The predicate reads left op right.
                     let (l, r) = if forward {
                         (&vals[k], &*vb)
@@ -5061,10 +5108,6 @@ fn textual(v: &Value) -> bool {
         v.plain_ref(),
         Value::Text(_) | Value::Json { .. } | Value::Styled { .. }
     )
-}
-
-fn numeric(v: &Value) -> bool {
-    matches!(v.plain_ref(), Value::Number(_))
 }
 
 /// Converts text stored in a file with the given formats to a typed value:
@@ -5109,7 +5152,7 @@ fn external_name(
     data: &[u8],
 ) -> String {
     let on_disk = |f: &str| {
-        let p = places.and_then(|x| x.at(&format!("{dir}{f}")).ok());
+        let p = places.and_then(|x| x.at(0, &format!("{dir}{f}")).ok());
         p.filter(|p| p.exists())
             .is_some_and(|p| std::fs::read(p).ok().as_deref() != Some(data))
     };
@@ -5117,7 +5160,8 @@ fn external_name(
         on_disk(f)
             || t.containers.values().any(|s| {
                 s.external().is_some_and(|x| {
-                    x.dir == dir
+                    x.base == 0
+                        && x.dir == dir
                         && x.file.eq_ignore_ascii_case(f)
                         && s.external_data.as_deref() != Some(data)
                 })
@@ -5136,15 +5180,23 @@ struct ContainerPlaces {
     /// The database's folder.
     root: std::path::PathBuf,
     base: std::path::PathBuf,
+    /// [`OpenFolders::other_bases`].
+    others: BTreeMap<u32, std::path::PathBuf>,
     /// [`Database::container_folders`].
     agreed: Vec<std::path::PathBuf>,
 }
 
 impl ContainerPlaces {
-    fn new(dir: &std::path::Path, base: &str, agreed: &[std::path::PathBuf]) -> ContainerPlaces {
+    fn new(
+        dir: &std::path::Path,
+        (first, others): (&str, &BTreeMap<u32, String>),
+        agreed: &[std::path::PathBuf],
+    ) -> ContainerPlaces {
+        let base = |folder: &str| full_path(&dir.join(".").join(folder));
         ContainerPlaces {
             root: full_path(&dir.join(".")),
-            base: full_path(&dir.join(".").join(base)),
+            base: base(first),
+            others: others.iter().map(|(id, f)| (*id, base(f))).collect(),
             // One given as `../files` too.
             agreed: agreed.iter().map(|f| full_path(f)).collect(),
         }
@@ -5156,11 +5208,16 @@ impl ContainerPlaces {
             .map(|f| f.as_path())
     }
 
-    /// The file `path` of the base folder in full, when it lies in the
+    /// The file `path` of base folder `base` in full, when it lies in the
     /// database's folder or in one the user agreed to; else the folder to
-    /// ask about. The disk is not touched.
-    fn at(&self, path: &str) -> Result<std::path::PathBuf, std::path::PathBuf> {
-        let p = full_path(&self.base.join(path));
+    /// ask about, the database's own (never asked) for a base folder the
+    /// file does not have. The disk is not touched.
+    fn at(&self, base: u32, path: &str) -> Result<std::path::PathBuf, std::path::PathBuf> {
+        let base = match base {
+            0 => &self.base,
+            id => self.others.get(&id).ok_or_else(|| self.root.clone())?,
+        };
+        let p = full_path(&base.join(path));
         let within = |f: &std::path::Path| {
             // `a.txt:b` is a hidden stream of `a.txt` on Windows.
             p.strip_prefix(f)
@@ -5168,8 +5225,8 @@ impl ContainerPlaces {
         };
         if self.allowed().any(within) {
             Ok(p)
-        } else if within(&self.base) {
-            Err(self.base.clone())
+        } else if within(base) {
+            Err(base.clone())
         } else {
             Err(p.parent().unwrap_or(&p).to_path_buf())
         }
@@ -5601,6 +5658,8 @@ struct RecordContext<'a, 'e> {
     /// not evaluate them again. (Along a chain of calculations, twice each
     /// would be twice as long at every one.)
     known: Vec<(cal01::recalc::Ref, Value)>,
+    /// Whether the formula read a field that is not empty.
+    read: bool,
     /// A calculation field's: the `$$` variables it sets stay set.
     of_field: bool,
     /// A layout object's: it sees what the row [`Windows::drawn`] shows.
@@ -5628,6 +5687,7 @@ impl<'a, 'e> RecordContext<'a, 'e> {
             self_value: scope.self_value.clone(),
             pending: Vec::new(),
             known: Vec::new(),
+            read: false,
             of_field: false,
             of_layout: false,
         }
@@ -5691,6 +5751,12 @@ impl<'a, 'e> RecordContext<'a, 'e> {
 }
 
 impl RecordContext<'_, '_> {
+    /// `v`, read by the formula from a field.
+    fn note(&mut self, v: Result<Value, calc::EvalError>) -> Result<Value, calc::EvalError> {
+        self.read |= v.as_ref().is_ok_and(|v| !v.is_empty());
+        v
+    }
+
     /// Whether every field `refs` is empty (none is not).
     fn all_empty(&mut self, refs: &[cal01::recalc::Ref]) -> bool {
         !refs.is_empty()
@@ -5858,11 +5924,13 @@ impl calc::Context for RecordContext<'_, '_> {
         {
             return Ok(v.clone());
         }
-        self.rep_value(table, name, repetition, false)
+        let v = self.rep_value(table, name, repetition, false);
+        self.note(v)
     }
 
     fn extended(&mut self, table: Option<&str>, name: &str) -> Result<Value, calc::EvalError> {
-        self.rep_value(table, name, 0, true)
+        let v = self.rep_value(table, name, 0, true);
+        self.note(v)
     }
 
     /// The related records' values, or a repeating field's repetitions.
@@ -5876,15 +5944,18 @@ impl calc::Context for RecordContext<'_, '_> {
             return Ok(vec![Value::empty(); repetitions(f) as usize]);
         }
         if own && repetitions(f) > 1 {
-            return Ok((1..=repetitions(f))
+            let all: Vec<Value> = (1..=repetitions(f))
                 .map(|n| self.db.text_kept(t, self.record, f, n, None))
-                .collect());
+                .collect();
+            self.read |= all.iter().any(|v| !v.is_empty());
+            return Ok(all);
         }
         let _held = calc::hold(records.len() * (size_of::<usize>() + size_of::<Value>()));
-        Ok(records
-            .into_iter()
+        let all: Vec<Value> = (records.into_iter())
             .map(|r| self.db.text_kept(t, r, f, 1, None))
-            .collect())
+            .collect();
+        self.read |= all.iter().any(|v| !v.is_empty());
+        Ok(all)
     }
 
     fn repetitions(&mut self, table: Option<&str>, name: &str) -> usize {
@@ -5901,6 +5972,22 @@ impl calc::Context for RecordContext<'_, '_> {
         self.db
             .to_named(table)
             .is_some_and(|to| !(to.id == self.to || (self.to == 0 && to.base_table == self.table)))
+    }
+
+    /// (A field of a file that could not be opened tells nothing.)
+    fn no_related_record(&mut self, table: &str, name: &str) -> bool {
+        let base = self.db.to_named(table).map(|to| to.base_table);
+        !self.db.closed.iter().any(|t| Some(t.id) == base)
+            && self
+                .resolve(Some(table), name)
+                .is_ok_and(|(_, records, f, own)| {
+                    let stored = match f.kind {
+                        FieldKind::Normal => true,
+                        FieldKind::Calculated => f.def.stored(),
+                        _ => false,
+                    };
+                    !own && records.is_empty() && stored && !f.def.global()
+                })
     }
 
     /// The related records of `table`, or the found set.
@@ -5959,13 +6046,15 @@ impl calc::Context for RecordContext<'_, '_> {
         {
             let r = records.get(n.wrapping_sub(1)).copied();
             drop(records);
-            return Ok(r.map_or_else(Value::empty, |r| self.db.text_kept(t, r, f, 1, None)));
+            let v = r.map_or_else(Value::empty, |r| self.db.text_kept(t, r, f, 1, None));
+            return self.note(Ok(v));
         }
         let (t, _, f, _) = self.resolve(table, name)?;
         // (The list is not kept meanwhile: a running total comes back here
         // for each record.)
         let r = self.found_records().get(n.wrapping_sub(1)).copied();
-        Ok(r.map_or_else(Value::empty, |r| self.db.text_kept(t, r, f, 1, self.found)))
+        let v = r.map_or_else(Value::empty, |r| self.db.text_kept(t, r, f, 1, self.found));
+        self.note(Ok(v))
     }
 
     fn denied(&mut self, table: Option<&str>, name: &str, n: Option<usize>) -> bool {
@@ -6000,7 +6089,10 @@ impl calc::Context for RecordContext<'_, '_> {
         }
         let (t, _, f, _) = self.resolve(table, name)?;
         match db.nearest(&hops, self.record, !higher) {
-            Some(r) => Ok(db.text_kept(t, r, f, 1, None)),
+            Some(r) => {
+                let v = db.text_kept(t, r, f, 1, None);
+                self.note(Ok(v))
+            }
             None => Err(calc::EvalError::new(401, "no lower or higher key")),
         }
     }
@@ -6029,7 +6121,7 @@ impl calc::Context for RecordContext<'_, '_> {
         let _held = list(&found);
         let sort = self.found.map_or(&[][..], |f| f.sort);
         if sf == bf {
-            return Ok(summary::kept_over(self.db, (t, sf), &found, sort));
+            return Ok(summary::kept_total(self.db, (t, sf), &found, sort));
         }
         let Some(level) = sort.iter().position(|f| *f == bf) else {
             return Ok(Value::empty());
@@ -6493,7 +6585,7 @@ pub(crate) mod tests {
             base_folder: String::new(),
             container_dir: None,
             container_folders: Vec::new(),
-            open_folders: BTreeMap::new(),
+            open_folders: OpenFolders::default(),
             encrypted_at_rest: false,
             pictures: BTreeMap::new(),
             saved: Default::default(),

@@ -78,6 +78,13 @@ pub trait Context {
         false
     }
 
+    /// Whether `name` is a stored field, not a global one, of an occurrence
+    /// related to the current one that has no related record.
+    fn no_related_record(&mut self, table: &str, name: &str) -> bool {
+        let _ = (table, name);
+        false
+    }
+
     /// The number of related records of `table` (or of the found set for
     /// `None`).
     fn record_count(&mut self, table: Option<&str>) -> Result<usize, EvalError> {

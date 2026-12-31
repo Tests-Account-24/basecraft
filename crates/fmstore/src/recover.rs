@@ -248,13 +248,29 @@ fn zero_header(p: &Page<'_>) -> bool {
     p.bytes()[..PAGE_HEADER_LEN].iter().all(|&b| b == 0)
 }
 
+/// Whether page 1, the top of the index, is filled with zeros: the data
+/// pages do not need it (STO-01 C16, REC-D1 R7, R8).
+fn blank_root(file: &[u8]) -> bool {
+    file.get(PAGE_SIZE..2 * PAGE_SIZE)
+        .is_some_and(|p| p.iter().all(|b| *b == 0))
+}
+
+/// The kind every other page's is below: page 1's, or past the 16 levels
+/// of an index when it is lost.
+fn root_kind(file: &[u8]) -> u16 {
+    match Page::at(file, ROOT_PAGE) {
+        Some(_) if blank_root(file) => 17,
+        root => root.map_or(1, |r| r.kind()),
+    }
+}
+
 /// A page's structure (§2.2): free count, zero tail, a kind below page 1's
 /// (page 1: not a leaf), and a stream that decodes.
 fn structure_ok(file: &[u8], p: &Page<'_>) -> bool {
     if p.number() != ROOT_PAGE && p.kind() == KIND_FREE {
         return p.data().is_empty() && p.bytes()[PAGE_HEADER_LEN..].iter().all(|&b| b == 0);
     }
-    let root_kind = Page::at(file, ROOT_PAGE).map_or(1, |r| r.kind());
+    let root_kind = root_kind(file);
     let kind_ok = if p.number() == ROOT_PAGE {
         p.kind() != KIND_LEAF
     } else {
@@ -802,8 +818,9 @@ struct Kept {
     items: Vec<(ItemKey, Vec<u8>)>,
 }
 
-/// Reads pages 2 … N−1 as data pages, ignoring the chain (§2.3); index
-/// pages are skipped silently. Returns the kept pages in key order.
+/// Reads pages 2 … N−1 as data pages, ignoring the chain (§2.3), and page 1
+/// when it is [`blank_root`], as one left out; index pages are skipped
+/// silently. Returns the kept pages in key order.
 fn analyse_blocks(file: &[u8], lines: &mut Vec<LogLine>, skipped: &mut Skipped) -> Vec<Kept> {
     let n = page_count(file);
     let mut index_type: BTreeMap<u32, String> = BTreeMap::new();
@@ -814,7 +831,8 @@ fn analyse_blocks(file: &[u8], lines: &mut Vec<LogLine>, skipped: &mut Skipped) 
             index_type.insert(r.page, data_type(r.start.key()));
         }
     }
-    let root_kind = Page::at(file, ROOT_PAGE).map_or(1, |r| r.kind());
+    let blank = blank_root(file);
+    let root_kind = root_kind(file);
     let mut leaves = Vec::new();
     let mut budget = crate::tree::Budget::new(file.len());
     let skip = |lines: &mut Vec<LogLine>, page: &Page<'_>, code: u16, what: &str| {
@@ -829,7 +847,7 @@ fn analyse_blocks(file: &[u8], lines: &mut Vec<LogLine>, skipped: &mut Skipped) 
             format!("La page ignorée commence par des données du type : {ty}"),
         );
     };
-    for p in 2..n as u32 {
+    for p in if blank { 1 } else { 2 }..n as u32 {
         let Some(page) = Page::at(file, p) else {
             continue;
         };
@@ -1125,7 +1143,7 @@ fn log_catalogues(
 /// (R14): links rewritten, stamps kept, the counter restarted low. `None`
 /// when page 1 cannot hold the index.
 fn raw_file(file: &[u8], kept: &[Kept]) -> Option<Vec<u8>> {
-    let mut h = Header::parse(file).ok()?;
+    let mut h = Header::from_page(file).ok()?;
     h.set_counter(LOW_COUNTER);
     let n = kept.len() + 2;
     let mut out = vec![0u8; n * PAGE_SIZE];
@@ -1181,7 +1199,7 @@ fn tree_sound(file: &[u8]) -> bool {
 /// `m` rebuilt into full pages (STO-07 compacted copy): counter = the
 /// largest stamp, page 1's 0x08 = N − 1.
 fn compact(file: &[u8], m: Items) -> Option<Vec<u8>> {
-    let mut h = Header::parse(file).ok()?;
+    let mut h = Header::from_page(file).ok()?;
     h.set_counter(LOW_COUNTER);
     let mut items: Vec<_> = m.into_iter().collect();
     crate::tree::declare_nodes(&mut items);
@@ -1235,7 +1253,13 @@ pub fn recover_to(
     let not_fm = format!(
         "“{out_name}” n'est pas un document FileMaker ou ne peut être ouvert car il est très endommagé."
     );
-    if Header::parse(file).is_err() {
+    // REC-D1 R7: a rebuild reads page 1 like the others.
+    let blank = opts.mode == Mode::Rebuild && blank_root(file);
+    let header = match blank {
+        true => Header::from_page(file),
+        false => Header::parse(file),
+    };
+    if header.is_err() {
         return fail(lines, AS_IS_FAILED, not_fm, false);
     }
     // STO-D3 R2: what an older or a later format holds is not known.
@@ -1318,6 +1342,11 @@ pub fn recover_to(
     let Some(out) = raw.or_else(|| compact(file, m)) else {
         return fail(lines, AS_IS_FAILED, not_fm, false);
     };
+    // Without its page 1, the format was not readable before.
+    if let Some(e) = crate::header::check_format(&out).err().filter(|_| blank) {
+        let code = e.format_error().unwrap_or(AS_IS_FAILED);
+        return fail(lines, code, e.alert(source), false);
+    }
     log_catalogues(&out, opts, &indexes, &mut lines);
     lines.extend(cache_lines);
     let mut report = Report {

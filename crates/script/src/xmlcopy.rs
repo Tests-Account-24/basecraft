@@ -41,11 +41,9 @@ pub fn calc_text(src: &[u8], names: &FileNames) -> String {
         .ok()
         .and_then(|toks| {
             toks.iter().find_map(|t| match t {
-                Tok::Field {
-                    qualified: false,
-                    r,
-                    ..
-                } => Some(r.occurrence),
+                Tok::Field { flag, r, .. } if flag & fmformula::QUALIFIED == 0 => {
+                    Some(r.occurrence)
+                }
                 _ => None,
             })
         })

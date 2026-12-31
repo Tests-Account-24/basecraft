@@ -256,6 +256,9 @@ pub(crate) struct Eval<'c> {
     field_params: Vec<(usize, String, Expr)>,
     /// Error 102 was met inside a custom function body (CAL-40 §2.4).
     cf_missing: bool,
+    /// Inside `IsValid`: whether a stored related field was read with no
+    /// related record.
+    unrelated: Option<bool>,
     /// Custom function calls made by the whole evaluation, `Evaluate`
     /// texts included ([`crate::MAX_CUSTOM_CALLS`]).
     cf_calls: u32,
@@ -284,6 +287,7 @@ impl<'c> Eval<'c> {
             cf_depth: 0,
             field_params: Vec::new(),
             cf_missing: false,
+            unrelated: None,
             cf_calls: 0,
             bodies: HashMap::new(),
             recorded: None,
@@ -451,7 +455,12 @@ impl<'c> Eval<'c> {
             {
                 Err(102)
             }
-            Expr::Field { table, name } => self.ctx.field(table.as_deref(), name),
+            Expr::Field { table, name } => {
+                if let (Some(alone), Some(t)) = (&mut self.unrelated, table) {
+                    *alone |= self.ctx.no_related_record(t, name);
+                }
+                self.ctx.field(table.as_deref(), name)
+            }
             Expr::LetRef(n) => self.lets[self.frame..]
                 .iter()
                 .rev()
@@ -913,7 +922,11 @@ impl<'c> Eval<'c> {
             "EvaluationError" | "IsValid" => {
                 let saved = self.recorded.take();
                 let missing = std::mem::take(&mut self.cf_missing);
-                let r = catchable(self.eval(&args[0]))?;
+                let outer =
+                    std::mem::replace(&mut self.unrelated, (f == "IsValid").then_some(false));
+                let r = self.eval(&args[0]);
+                let alone = std::mem::replace(&mut self.unrelated, outer) == Some(true);
+                let r = catchable(r)?;
                 let c = code_of(&r, self.recorded);
                 // CAL-40 §2.4: a missing field met inside a custom function
                 // stays recorded through `IsValid` (the Data Viewer shows
@@ -924,10 +937,10 @@ impl<'c> Eval<'c> {
                 self.cf_missing |= missing;
                 self.recorded = if keep { saved.or(Some(102)) } else { saved };
                 let n = if f == "IsValid" {
-                    i64::from(!matches!(
-                        r,
-                        Err(_) | Ok(Value::Invalid { temporal: true, .. })
-                    ))
+                    // CAL-D4 R12: no related record is not valid (a later
+                    // error's result decides instead, R1).
+                    let failed = matches!(r, Err(_) | Ok(Value::Invalid { temporal: true, .. }));
+                    i64::from(!failed && !(alone && c == 0))
                 } else if c == crate::MINUS_ONE {
                     -1
                 } else {
@@ -1141,6 +1154,7 @@ impl<'c> Eval<'c> {
         let mut nums = Vec::new();
         let mut items = Vec::new();
         let mut count = 0;
+        let mut failed = vals.iter().any(|(r, ..)| r.is_err());
         for (v, number_field, constant, numeric) in vals
             .iter()
             .filter_map(|(r, nf, c, n)| Some((r.as_ref().ok()?, *nf, *c, *n)))
@@ -1150,7 +1164,6 @@ impl<'c> Eval<'c> {
             }
             count += 1;
             let text = !numeric && matches!(v, Value::Text(_) | Value::Styled(_));
-            // A stored `?` is `?` (CAL-04 §2.5), but counted by Count.
             match self.number(v) {
                 Ok(n) => {
                     // 🔸 §2.2 v1.1: Count leaves out a text in a related
@@ -1160,8 +1173,17 @@ impl<'c> Eval<'c> {
                     nums.extend(n.clone());
                     items.push((v, n, text, numeric && !constant));
                 }
-                Err(e) if f != "Count" => return Err(e),
-                Err(_) => {}
+                // A field's `?` is passed over like an error made in the
+                // argument (CAL-D4 R17): a text one is still a text, which
+                // Count counts and Min and Max compare.
+                Err(_) => {
+                    failed = true;
+                    if numeric || !text {
+                        count -= 1;
+                    } else {
+                        items.push((v, None, true, false));
+                    }
+                }
             }
         }
         let sum = |xs: &[Number]| {
@@ -1172,6 +1194,8 @@ impl<'c> Eval<'c> {
         Ok(match f {
             // Text counted (§2.2).
             "Count" => Value::number(Number::from_i64(count)),
+            // Nothing but errors: no sum.
+            "Sum" if failed && nums.is_empty() => Value::empty(),
             // Text without a digit as 0, `"1,5"` converted.
             "Sum" => Value::number(sum(&nums)?),
             // A text without a digit is ignored, in every form (§2.2 v1.1).
@@ -1531,7 +1555,7 @@ impl<'c> Eval<'c> {
     /// on an integral value and the file's decimal separator (v1.2:
     /// `1000,0`, `1e+20`); true/false 1/0, null empty, a string with its
     /// line feeds as returns, an object or array as compact JSON.
-    /// 🔸 Such a number is returned as text (v1.2 §5: unobserved).
+    /// Such a number compares as a number and keeps its text (CAL-D8 R5).
     fn json_value(&self, j: &Json) -> Value {
         match j {
             Json::Int(n) => {
@@ -1544,7 +1568,11 @@ impl<'c> Eval<'c> {
             }
             Json::Real(x) => {
                 let dec = self.loc.decimal_sep.to_string();
-                Value::Text(json::real15(*x).replace('.', &dec))
+                let text = json::real15(*x).replace('.', &dec);
+                match self.number(&Value::Text(text.clone())) {
+                    Ok(Some(number)) => Value::Typed { number, text },
+                    _ => Value::Text(text),
+                }
             }
             Json::Null => Value::empty(),
             Json::Bool(b) => Value::boolean(*b),
@@ -1598,9 +1626,21 @@ impl<'c> Eval<'c> {
     pub(crate) fn json(&self, f: &str, v: &[Value]) -> R {
         let text = |i: usize| v[i].to_text(self.loc);
         let src = text(0);
-        // An empty document is `{}` when setting (§2.1).
+        // An empty document is `{}` when setting (§2.1), or `[]` when the
+        // first path starts with an index (CAL-D8 R13).
+        // ponytail: a path given as a number (`0`) is refused; FileMaker
+        // makes it a key (R13, V60, to confirm).
         let doc = if src.is_empty() && f == "JSONSetElement" {
-            Ok(Json::Obj(Default::default()))
+            let path = text(1);
+            let index = matches!(v[1], Value::Text(_) | Value::Styled(_))
+                && path
+                    .strip_prefix('[')
+                    .is_some_and(|p| !p.is_empty() && !p.starts_with('\''));
+            Ok(if index {
+                Json::Arr(Vec::new())
+            } else {
+                Json::Obj(Default::default())
+            })
         } else {
             json::parse_doc(&src)
         };

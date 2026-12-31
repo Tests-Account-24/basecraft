@@ -1094,6 +1094,7 @@ impl Context for Live<'_> {
             })
             .collect();
         Some(SqlTable {
+            ids: None,
             columns: fields
                 .iter()
                 .map(|(_, n, t)| {

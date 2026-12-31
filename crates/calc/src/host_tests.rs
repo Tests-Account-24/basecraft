@@ -243,6 +243,7 @@ fn ctx() -> MemoryContext {
     c.tables.insert(
         "customers".into(),
         Rows {
+            ids: None,
             columns: ["Name", "City", "Age", "Joined"].map(String::from).to_vec(),
             rows: vec![
                 vec![
@@ -269,6 +270,7 @@ fn ctx() -> MemoryContext {
     c.tables.insert(
         "orders".into(),
         Rows {
+            ids: None,
             columns: ["Customer", "Amount"].map(String::from).to_vec(),
             rows: [("Ann", 10), ("Ann", 5), ("bob", 7), ("Zed", 3)]
                 .map(|(c, n)| vec![Value::text(c), Value::int(n)])

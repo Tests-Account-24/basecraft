@@ -32,9 +32,7 @@ fn cal01(name: &str, a: &[Value]) -> R {
     let loc = current_locale();
     let args: Vec<cal01::Value> = a.iter().map(to_cal01).collect();
     match cal01::json_call(name, &args, loc) {
-        Ok(cal01::Value::Number(Some(n))) => Ok(Value::Number(n)),
-        // A number cal01 returns as text (a non-integer element) stays text.
-        Ok(v) => Ok(Value::Text(v.to_text(loc))),
+        Ok(v) => Ok(super::from_cal01(v, loc)),
         Err(c) => Err(EvalError::new(c, name)),
     }
 }

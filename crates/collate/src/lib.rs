@@ -19,6 +19,8 @@
 //!   weighted language gives [`Uncovered`]; *Unicode* encodes them as
 //!   UTF-16.
 
+pub mod words;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;

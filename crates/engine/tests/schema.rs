@@ -919,3 +919,171 @@ fn a_calculation_made_unstored_leaves_the_records() {
     assert_eq!(meta.account.as_deref(), Some("Admin"));
     assert_eq!(meta.user, Some(calc::functions::user_name()));
 }
+
+/// Clients and their invoices of amounts empty, 5 and 7, through an
+/// occurrence `Bills` in creation order; a second client has none.
+fn billed() -> (Shop, usize, usize) {
+    use fmp12::schema_edit::RelationshipSpec;
+    let mut s = shop();
+    let bills =
+        s.db.add_occurrence(&mut s.file, s.invoices, "Bills")
+            .unwrap();
+    let rel = RelationshipSpec::equal(s.cto, s.f["Id"], bills, s.f["ClientId"]);
+    s.db.add_relationship(&mut s.file, &rel).unwrap();
+    let ada = s.db.new_record(s.clients).unwrap();
+    let bob = s.db.new_record(s.clients).unwrap();
+    let id = s.f["Id"];
+    s.db.set_values(s.clients, ada, &[(id, "1".into())]);
+    s.db.set_values(s.clients, bob, &[(id, "2".into())]);
+    for amount in ["", "5", "7"] {
+        s.invoice("1", amount);
+    }
+    (s, ada, bob)
+}
+
+/// "Do not evaluate if all referenced fields are empty": a formula that
+/// reads several values of a field is evaluated when one of them is not
+/// empty, even if the first is (CAL-D1 R3).
+#[test]
+fn a_calculation_is_skipped_when_every_value_it_reads_is_empty() {
+    let (mut s, ada, bob) = billed();
+    for (formula, with, without) in [
+        ("Sum ( Bills::Amount )", "12", ""),
+        ("Count ( Bills::Amount )", "2", ""),
+        ("GetNthRecord ( Bills::Amount ; 2 )", "5", ""),
+        ("Last ( Bills::Amount ) & \"x\"", "7x", ""),
+        ("Bills::Amount & \"x\"", "", ""),
+        ("Sum ( Bills::Amount ) + Id", "13", "2"),
+    ] {
+        let mut f = FieldSpec::calculated("Calc", DataType::Text, formula);
+        if let fmp12::schema_edit::FieldType::Calculated {
+            stored, skip_empty, ..
+        } = &mut f.field_type
+        {
+            (*stored, *skip_empty) = (false, true);
+        }
+        let id = s.db.add_field(&mut s.file, s.clients, &f).unwrap();
+        let read = |r| s.db.value(s.clients, r, id).to_text();
+        assert_eq!(
+            (read(ada), read(bob)),
+            (with.into(), without.into()),
+            "{formula}"
+        );
+        s.db.delete_field(&mut s.file, s.clients, id).unwrap();
+    }
+}
+
+/// A validation calculation and its message are evaluated from their own
+/// occurrence, also in a field that has no other formula.
+#[test]
+fn a_validation_reads_related_fields() {
+    let mut s = shop();
+    let r = s.db.new_record(s.clients).unwrap();
+    s.db.set_values(s.clients, r, &[(s.f["Id"], "1".into())]);
+    let mut limit = FieldSpec::new("Limit", DataType::Number);
+    limit.validation.always = true;
+    let limit = s.db.add_field(&mut s.file, s.clients, &limit).unwrap();
+    s.db.set_values(s.clients, r, &[(limit, "10".into())]);
+    let mut qty = FieldSpec::new("Qty", DataType::Number);
+    qty.validation.calculation = Some("Self ≤ Clients::Limit".into());
+    qty.validation.message = Some("\"At most \" & Clients::Limit".into());
+    let qty = s.db.add_field(&mut s.file, s.invoices, &qty).unwrap();
+    let i = s.invoice("1", "5");
+    for (v, wrong) in [("3", false), ("30", true)] {
+        s.db.set_values(s.invoices, i, &[(qty, v.into())]);
+        let errors = s.db.validate(s.invoices, i);
+        assert_eq!(errors.iter().any(|e| e.field == qty), wrong, "{v}");
+    }
+    let message = s.db.validation_message(s.invoices, i, qty);
+    assert_eq!(message.as_deref(), Some("At most 10"));
+}
+
+/// CAL-D4 R1, R12: a stored related field with no related record is not
+/// valid, and no error.
+#[test]
+fn a_field_without_related_record_is_not_valid() {
+    let (mut s, ada, bob) = billed();
+    let mut g = FieldSpec::new("Rate", DataType::Text);
+    g.storage.global = true;
+    s.db.add_field(&mut s.file, s.invoices, &g).unwrap();
+    let eval = |r, src: &str| s.db.eval_source(src, s.clients, s.cto, Some(r)).to_text();
+    for (src, with, without) in [
+        ("IsValid ( Bills::Amount )", "1", "0"),
+        ("IsValid ( Bills::Amount & \"x\" )", "1", "0"),
+        ("IsValid ( Bills::Rate )", "1", "1"),
+        ("EvaluationError ( Bills::Amount )", "0", "0"),
+        ("EvaluationError ( Bills::Amount & 1/0 )", "15", "15"),
+        ("IsValid ( Name )", "1", "1"),
+        (
+            "IsValid ( If ( IsValid ( Bills::Amount ) ; 1 ; 2 ) )",
+            "1",
+            "1",
+        ),
+    ] {
+        assert_eq!(
+            (eval(ada, src), eval(bob, src)),
+            (with.into(), without.into()),
+            "{src}"
+        );
+    }
+}
+
+/// CAL-D4 R17: a calculation in error is left out of the totals.
+#[test]
+fn a_failed_line_does_not_spoil_a_total() {
+    let (mut s, ada, _) = billed();
+    for (name, ty) in [("Unit", DataType::Number), ("Label", DataType::Text)] {
+        let f = FieldSpec::calculated(name, ty, "70 / Amount");
+        s.db.add_field(&mut s.file, s.invoices, &f).unwrap();
+    }
+    let extra = s.invoice("1", "0");
+    let eval = |r, src: &str| s.db.eval_source(src, s.clients, s.cto, Some(r)).to_text();
+    for (src, want) in [
+        ("Bills::Amount & Sum ( Bills::Unit )", "24"),
+        ("Average ( Bills::Unit )", "12"),
+        ("Min ( Bills::Unit )", "10"),
+        ("Max ( Bills::Unit )", "14"),
+        ("Count ( Bills::Unit )", "2"),
+        ("Sum ( Bills::Label )", "24"),
+        ("Count ( Bills::Label )", "4"),
+        ("List ( Bills::Unit )", "?\r14\r10\r?"),
+        ("StDevP ( Bills::Unit )", "2"),
+    ] {
+        assert_eq!(eval(ada, src), want, "{src}");
+    }
+    let own = |src: &str| {
+        let to =
+            s.db.occurrences
+                .iter()
+                .find(|o| o.name == "Invoices")
+                .unwrap()
+                .id;
+        s.db.eval_source(src, s.invoices, to, Some(extra)).to_text()
+    };
+    assert_eq!(own("Sum ( Unit )"), "");
+    assert_eq!(own("Sum ( Unit ; 2 )"), "2");
+}
+
+/// CAL-D7 R20, V34, V80, V135.
+#[test]
+fn sql_reads_the_record_id_and_its_modifications() {
+    let (mut s, _, _) = billed();
+    let get = |s: &Shop, src: &str| s.db.eval_source(src, s.clients, s.cto, Some(0)).to_text();
+    let sql = |s: &Shop, q: &str| get(s, &format!("ExecuteSQL ( \"{q}\" ; \",\" ; \"\" )"));
+    let own = get(
+        &s,
+        "Get ( RecordID ) & \",\" & Get ( RecordModificationCount )",
+    );
+    let q = "SELECT ROWID, rowmodid FROM Clients WHERE Id = 1";
+    assert_eq!(sql(&s, q), own);
+    let q = "SELECT c.ROWID FROM Clients c, Bills b WHERE b.Amount = 5 AND c.Id = 1";
+    assert_eq!(sql(&s, q), own.split_once(',').unwrap().0);
+    let several = "SELECT ROWID FROM Clients c, Bills b";
+    assert_eq!(sql(&s, several), "?");
+    // Not in `*`, and a field of that name is read first.
+    assert_eq!(sql(&s, "SELECT * FROM Clients WHERE Id = 1"), "1,,");
+    let f = FieldSpec::new("ROWMODID", DataType::Text);
+    let f = s.db.add_field(&mut s.file, s.clients, &f).unwrap();
+    s.db.set_values(s.clients, 0, &[(f, "mine".into())]);
+    assert_eq!(sql(&s, "SELECT ROWMODID FROM Clients WHERE Id = 1"), "mine");
+}

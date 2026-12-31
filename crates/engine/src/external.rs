@@ -1566,6 +1566,7 @@ impl Database {
                     o.calc = f.calc;
                     o.auto_calc = f.auto_calc;
                     o.validation_calc = f.validation_calc;
+                    o.def.check_contexts = f.def.check_contexts;
                 }
             }
         }

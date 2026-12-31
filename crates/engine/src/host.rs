@@ -271,8 +271,13 @@ impl Database {
         let mut records: Vec<usize> = (0..t.records.len()).collect();
         self.retain_viewable(t.id, &mut records);
         let _held = calc::hold(records.len() * fields.len() * size_of::<calc::Value>());
+        let ids = |r: &usize| {
+            let r = &t.records[*r];
+            [u64::from(r.id), u64::from(r.modifications)]
+        };
         Some(cs::Rows {
             columns: fields.iter().map(|f| f.name.clone()).collect(),
+            ids: Some(records.iter().map(ids).collect()),
             rows: records
                 .into_iter()
                 .map(|r| {

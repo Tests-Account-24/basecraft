@@ -166,3 +166,86 @@ fn wildcard_next_to_a_hyphen() {
         assert_eq!(found, want, "{c}");
     }
 }
+
+/// The texts of an English field that `criterion` finds.
+fn hits<'a>(texts: &[&'a str], criterion: &str) -> Result<Vec<&'a str>, fmfind::FindError> {
+    let mut t = MemTable::new(fmlocale::fr_fr());
+    t.add_field("t", FieldType::Text, Language::English);
+    for (i, s) in texts.iter().enumerate() {
+        t.add_record(i as u64, &[("t", s)]);
+    }
+    let request = Request {
+        omit: false,
+        criteria: vec![("t".into(), criterion.into())],
+    };
+    let found = find(&t, &[request], Scope::New, 0)?;
+    Ok(found.iter().map(|r| texts[*r as usize]).collect())
+}
+
+/// CAL-10b §2.5: a change of script ends a word, as in the word index.
+#[test]
+fn a_change_of_script_ends_a_word() {
+    let texts = ["日本語のテキスト", "2020年", "abc日本", "テキ スト", "日本"];
+    for (c, want) in [
+        ("テキスト", &texts[..1]),
+        ("年", &texts[1..2]),
+        ("2020年", &texts[1..2]),
+        ("日本語", &texts[..1]),
+        ("本語", &[]),
+        ("日本*ト", &texts[..1]),
+        ("*スト", &["日本語のテキスト", "テキ スト"]),
+        ("日本", &["日本語のテキスト", "abc日本", "日本"]),
+        ("=日本", &["abc日本", "日本"]),
+        ("==日本", &["日本"]),
+    ] {
+        assert_eq!(hits(&texts, c).unwrap_or_default(), want, "{c}");
+    }
+}
+
+/// FND-D1 R9: a comparison with nothing after it is refused.
+#[test]
+fn a_comparison_needs_a_value() {
+    for c in [">", "≥", "<", "<=", "= > "] {
+        let r = hits(&["a", "b"], c);
+        let refused = matches!(r, Err(fmfind::FindError::NonConforming { .. }));
+        assert!(refused, "{c}: {r:?}");
+    }
+    assert_eq!(hits(&["a", "b"], "> a").unwrap_or_default(), ["b"]);
+}
+
+/// FND-D1 R2, R4, R7a: operators are text after `==`, between quotes and
+/// after `\`.
+#[test]
+fn operators_that_are_text() {
+    let texts = [
+        "Loading...",
+        "Loading",
+        "zebra",
+        "<b>",
+        "!",
+        "?",
+        "//",
+        "...",
+        "",
+        "a..c",
+    ];
+    for (c, want) in [
+        ("==Loading...", &["Loading..."][..]),
+        ("==\"Loading...\"", &["Loading..."]),
+        ("==<b>", &["<b>"]),
+        ("==!", &["!"]),
+        ("==?", &["?"]),
+        ("==//", &["//"]),
+        ("==...", &["..."]),
+        ("==\"...\"", &["..."]),
+        ("==Load*", &["Loading...", "Loading"]),
+        ("==", &[""]),
+        ("==\"\"", &[]),
+        ("\"Loading...\"", &["Loading..."]),
+        ("Loading\\...", &["Loading..."]),
+        ("a\\..c", &["a..c"]),
+        ("m...", &["zebra"]),
+    ] {
+        assert_eq!(hits(&texts, c).unwrap_or_default(), want, "{c}");
+    }
+}

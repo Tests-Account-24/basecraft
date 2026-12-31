@@ -645,6 +645,24 @@ fn json() {
             "a\rb",
         ),
         ("JSONListKeys ( \"[5,6,7]\" ; \"\" )", "0\r1\r2"),
+        // CAL-D8 R13: an empty text becomes an array for an index path.
+        ("JSONSetElement ( \"\" ; \"[0]\" ; 1 ; JSONNumber )", "[1]"),
+        (
+            "JSONSetElement ( \"\" ; [ \"[+]\" ; 1 ; 2 ] ; [ \"[+]\" ; 2 ; 2 ] )",
+            "[1,2]",
+        ),
+        (
+            "JSONSetElement ( \"\" ; \"['x']\" ; 1 ; JSONNumber )",
+            "{\"x\":1}",
+        ),
+        // CAL-D8 R5 (V58, V59): a real compares as a number.
+        (
+            "JSONGetElement ( \"[10.5,9.5]\" ; 0 ) > JSONGetElement ( \"[10.5,9.5]\" ; 1 )",
+            "1",
+        ),
+        ("JSONGetElement ( \"[1.0]\" ; 0 ) = 1", "1"),
+        ("JSONGetElement ( \"[99.5]\" ; 0 ) > 100", "0"),
+        ("JSONGetElement ( \"[1.0]\" ; 0 ) & \"x\"", "1.0x"),
         (
             "JSONListValues ( \"{\\\"b\\\":1,\\\"a\\\":\\\"x\\\"}\" ; \"\" )",
             "x\r1",

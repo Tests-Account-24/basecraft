@@ -509,3 +509,78 @@ fn a_base_folder_elsewhere_is_used_only_when_agreed_to() {
     assert_eq!(data(&db, "a.txt"), (true, b"a.txt".to_vec()));
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// CNT-D1 R6: each file outside is looked for under the base folder its
+/// entry names, which the user agrees to like the first; one the database
+/// does not have finds nothing, and the entries are kept as they are.
+#[test]
+fn a_file_is_read_under_its_own_base_folder() {
+    use fmstore::tree::ItemKey;
+    let root = scratch("fix-second-base");
+    let (dir, elsewhere) = (root.join("db"), root.join("elsewhere"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let second = format!("{}/", elsewhere.display()).replace(std::path::MAIN_SEPARATOR, "/");
+    let plain = fmp12::File::open(FIX).unwrap();
+    for storage in [
+        Storage::Open,
+        Storage::Secure {
+            fewer_folders: true,
+        },
+    ] {
+        let mut bytes = set_field_storage(&plain, storage, Storage::Open).unwrap();
+        let lay = fmstore::update::Layout::default();
+        fmstore::containers::set_base_folder(&mut bytes, Some("first/"), lay).unwrap();
+        // The second base folder's entry, `00000001`.
+        let entry = vec![vec![38], vec![5], vec![0, 0, 0, 1]];
+        let text = [entry.clone(), vec![vec![16]]].concat();
+        let text_key = ItemKey::value(text);
+        let value = fmstore::text::encode_text(&second);
+        fmstore::update::put(&mut bytes, text_key, value, lay).unwrap();
+        let mut file = fmp12::File::from_bytes(bytes).unwrap();
+        let mut db = Database::load(&file).unwrap();
+        assert_eq!(db.open_folders.other_bases, [(1, second.clone())].into());
+        let (t, photo) = (db.tables[0].id, db.tables[0].fields[0].id);
+        db.read_external_containers(&dir);
+        for name in ["a.txt", "lost.txt"] {
+            let r = db.new_record(t).unwrap();
+            db.insert_file(t, r, photo, 1, name, name.as_bytes().to_vec());
+        }
+        // As FileMaker names them: base folder 1, and one the file lacks.
+        for s in db.tables[0].containers.values_mut() {
+            let id = match s.name.as_str() {
+                "a.txt" => 1,
+                _ => 7,
+            };
+            if let Some(remo) = s.streams.get_mut(b"REMO") {
+                remo[4] = id;
+            }
+        }
+        let own = |db: &mut Database, folder: &str| {
+            db.container_folders = vec![db.container_base(&dir).join(folder)];
+        };
+        own(&mut db, "../../elsewhere");
+        file = file.replaced(db.save(&file).unwrap()).unwrap();
+        let _ = db.write_external_containers(&dir);
+        assert_eq!(files_outside(&root, &dir).len(), 1, "{storage:?}");
+        let mut db = Database::load(&file).unwrap();
+        let data = |db: &Database, name: &str| {
+            let all = &db.tables[0].containers;
+            all.values().find(|s| s.name == name).unwrap().clone()
+        };
+        // Not agreed to: asked for, and nothing read.
+        db.read_external_containers(&dir);
+        assert!(data(&db, "a.txt").data().is_empty());
+        assert_eq!(db.outside_container_folders(&dir).len(), 1);
+        own(&mut db, "../../elsewhere");
+        assert!(db.outside_container_folders(&dir).is_empty());
+        db.read_external_containers(&dir);
+        assert_eq!(data(&db, "a.txt").data(), b"a.txt", "{storage:?}");
+        assert!(data(&db, "lost.txt").data().is_empty());
+        let again = Database::load(&file.replaced(db.save(&file).unwrap()).unwrap()).unwrap();
+        for name in ["a.txt", "lost.txt"] {
+            assert_eq!(data(&again, name).streams, data(&db, name).streams);
+        }
+        std::fs::remove_dir_all(&elsewhere).unwrap();
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}

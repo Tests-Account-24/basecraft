@@ -285,6 +285,7 @@ impl cal01::Context for SqlHost<'_> {
                 .iter()
                 .map(|r| r.iter().map(to_cal01).collect())
                 .collect(),
+            ids: rows.ids.filter(|_| read("ROWID") || read("ROWMODID")),
         })
     }
 }

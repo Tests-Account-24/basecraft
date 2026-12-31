@@ -1,7 +1,7 @@
 //! Formula text ↔ the source form `05`, and [`compile`]: text → both forms.
 
 use crate::codes::{self, Code};
-use crate::token::{Form, Num, Str, Tok, encode};
+use crate::token::{BRACED_FIELD, BRACED_OCCURRENCE, Form, Num, QUALIFIED, Str, Tok, encode};
 use crate::{Error, Names};
 use cal01::{Context, LocaleElements, Value};
 
@@ -118,8 +118,18 @@ fn raw(src: &str, dec: char) -> Result<Vec<Raw>, Error> {
     let text = |a: usize, b: usize| cs[a..b].iter().collect::<String>();
     let digit = |i: usize| at(i).is_some_and(|c| c.is_ascii_digit());
     let word_end = |mut i: usize| {
-        while at(i).is_some_and(name_char) {
-            i += 1;
+        // A quoted part `${…}` runs to its `}` (`T::${a-b}`), as in cal01.
+        while let Some(c) = at(i) {
+            if c == '$' && at(i + 1) == Some('{') {
+                while at(i).is_some_and(|c| c != '}') {
+                    i += 1;
+                }
+                i = (i + 1).min(cs.len());
+            } else if name_char(c) {
+                i += 1;
+            } else {
+                break;
+            }
         }
         i
     };
@@ -241,10 +251,7 @@ fn raw(src: &str, dec: char) -> Result<Vec<Raw>, Error> {
                 Tok::Num(number(&int, &frac, exp)?)
             }
             '$' if next == Some('{') => {
-                while at(i).is_some_and(|c| c != '}') {
-                    i += 1;
-                }
-                i = (i + 1).min(cs.len());
+                i = word_end(i);
                 out.push(Raw::Word(text(start, i)));
                 continue;
             }
@@ -467,7 +474,7 @@ pub fn lex_source(src: &str, loc: &LocaleElements, names: &dyn Names) -> Result<
                         .ok_or_else(|| Error::Unresolved(w.clone()))?;
                     Tok::Field {
                         whole: false,
-                        qualified: table.is_some(),
+                        flag: if table.is_some() { QUALIFIED } else { 0 },
                         r,
                         rep: 1,
                     }
@@ -561,6 +568,22 @@ pub fn shown_text(toks: &[Tok], loc: &LocaleElements, names: &dyn Names) -> Resu
     text_of(toks, loc, names, true)
 }
 
+/// `name` as written in a formula: `${…}` when it was typed so, or when
+/// it would not read back as one name (a field renamed `Prix-HT` since).
+fn braced(name: String, typed: bool) -> String {
+    let plain = || {
+        let one = raw(&name, '.').is_ok_and(|w| matches!(&w[..], [Raw::Word(_)]));
+        one && codes::constant_named(&name).is_none()
+            && !name.eq_ignore_ascii_case("pi")
+            && !codes::function_named(&name).is_some_and(codes::bare)
+    };
+    // (The evaluator's names come with their `${…}`; no `}` can be in one.)
+    if name.starts_with("${") || name.contains('}') || !typed && plain() {
+        return name;
+    }
+    format!("${{{name}}}")
+}
+
 fn text_of(
     toks: &[Tok],
     loc: &LocaleElements,
@@ -586,16 +609,17 @@ fn text_of(
                 }
                 s.push('"');
             }
-            Tok::Field { r, qualified, .. } => {
+            Tok::Field { r, flag, .. } => {
                 let missing = || {
                     Error::Unresolved(format!("field {} of occurrence {}", r.field, r.occurrence))
                 };
-                if *qualified || r.occurrence != names.context() {
-                    s += &names.occurrence_name(r.occurrence).ok_or_else(missing)?;
+                if flag & QUALIFIED != 0 || r.occurrence != names.context() {
+                    let name = names.occurrence_name(r.occurrence).ok_or_else(missing)?;
+                    s += &braced(name, flag & BRACED_OCCURRENCE != 0);
                     s += "::";
                 }
-                // ponytail: names needing `${…}` are not quoted back.
-                s += &names.field_name(*r).ok_or_else(missing)?;
+                let name = names.field_name(*r).ok_or_else(missing)?;
+                s += &braced(name, flag & BRACED_FIELD != 0);
             }
             Tok::Var(v) | Tok::Local(v) | Tok::Space(v) => s += v.as_str(),
             Tok::Op(c) => s += codes::op(*c).ok_or(Error::Malformed("operator"))?,

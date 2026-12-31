@@ -34,6 +34,10 @@ pub struct Field {
     pub auto_data: String,
     /// Low and high bounds of "in range" validation (keys 33, 34, text).
     pub range: (String, String),
+    /// The occurrences the validation calculation and the custom message
+    /// are evaluated from, each formula having its own (`engine` reads
+    /// them with the formulas).
+    pub check_contexts: [u32; 2],
 }
 
 /// What a lookup copies when no related record matches.

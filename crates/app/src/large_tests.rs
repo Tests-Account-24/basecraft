@@ -230,6 +230,49 @@ fn a_summary_in_a_list_views_sub_summary_is_its_groups() {
     }
 }
 
+/// PRT-D2 R20: a running summary in a header or a grand summary is its
+/// value over the whole found set, that of the record in the body; as a
+/// field and merged in text.
+#[test]
+fn a_running_summary_in_a_header_is_the_whole_found_sets() {
+    let (mut app, i, ..) = grouped(300, 0);
+    let d = app.doc.as_mut().unwrap();
+    let mut run = FieldSpec::summary("Run", SummaryOp::Total, i.amount);
+    if let fmp12::schema_edit::FieldType::Summary { running, .. } = &mut run.field_type {
+        *running = true;
+    }
+    let run = d.db.add_field(&mut d.file, i.big.0, &run).unwrap();
+    app.found.insert(app.on(i.big.0), vec![0, 1, 120]);
+    let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+    let fixed = |kind, top| Part {
+        kind,
+        top,
+        height: 24.0,
+        ..Default::default()
+    };
+    l.parts[0].top = 48.0;
+    let above = [
+        fixed(part::HEADER, 0.0),
+        fixed(part::LEADING_GRAND_SUMMARY, 24.0),
+    ];
+    l.parts.splice(0..0, above);
+    for (top, text) in [(2.0, "H"), (26.0, "G"), (50.0, "B")] {
+        let o = place(&mut app, (i.big.1, run), 10.0);
+        (o.bounds.top, o.bounds.bottom) = (top, top + 20.0);
+        let o = place(&mut app, (i.big.1, run), 130.0);
+        (o.kind, o.field) = (fmp12::layouts::kind::TEXT, None);
+        o.text = Some(format!("{text} <<Run>>"));
+        (o.bounds.top, o.bounds.bottom) = (top, top + 20.0);
+    }
+    let mut h = shown_as(app, View::Form);
+    h.run_steps(2);
+    let mut seen = drawn(&h);
+    seen.retain(|t| t.1.y > 100.0);
+    seen.sort_by(|a, b| (a.1.y, a.1.x).partial_cmp(&(b.1.y, b.1.x)).unwrap());
+    let seen: Vec<_> = seen.iter().map(|t| t.0.as_str()).collect();
+    assert_eq!(seen.join(" "), "3 H 3 3 G 3 1 B 1");
+}
+
 /// Summaries in Preview, merged in text or in a field object, are not for
 /// an account that sees no record through the layout, nor the table.
 #[test]

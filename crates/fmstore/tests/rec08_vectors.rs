@@ -481,7 +481,7 @@ fn rec08(t: &mut Tally) {
             == Some(&dir(4)[..])
             && parse_fnam(&fnam("file", "hello.txt")).and_then(|(k, n)| encode_fnam(&k, &n))
                 == Some(fnam("file", "hello.txt"))
-            && parse_remo(&remo).map(|r| encode_remo(&r)) == Some(remo.clone())
+            && parse_remo(&remo).map(|r| encode_remo(&r.1)) == Some(remo.clone())
             && parse_remote(&remote).map(|(s, h, n)| encode_remote(s, h, &n)) == Some(remote)
             && parse_remote(&big_remote).map(|(s, h, n)| encode_remote(s, h, &n))
                 == Some(big_remote),

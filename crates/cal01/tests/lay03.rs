@@ -923,7 +923,7 @@ fn lay03_v15_vectors() {
     ];
     for (file, stored, wants) in [
         (
-            fmlocale::de_de(),
+            starter(fmlocale::de_de(), ["D$", "D#", "M$", "D$"]),
             "25.11.2020",
             [
                 "25. Nov ",
@@ -943,7 +943,7 @@ fn lay03_v15_vectors() {
             ],
         ),
         (
-            fmlocale::ja_jp(),
+            starter(fmlocale::ja_jp(), ["YYYY#", "M#", "D#", "YYYY#"]),
             "2020/11/25",
             [
                 "2020年11月25日2020",
@@ -1017,7 +1017,7 @@ fn lay03_v15_vectors() {
 fn lay03_v16_vectors() {
     use cal01::display::Lead;
     let mut fails = Vec::new();
-    let ja = fmlocale::ja_jp();
+    let ja = starter(fmlocale::ja_jp(), ["YYYY#", "M#", "D#", "YYYY#"]);
     for (lead, w3, w4, w2, w7) in [
         (
             Lead::Zero,
@@ -1159,4 +1159,16 @@ fn lay03_v17_vectors() {
         }
     }
     assert!(fails.is_empty(), "{fails:#?}");
+}
+
+/// The formats of a starter file, whose long date holds its first element
+/// twice (LOC-D1 R6).
+fn starter(
+    el: &fmlocale::LocaleElements,
+    format_order: [&'static str; 4],
+) -> &'static fmlocale::LocaleElements {
+    Box::leak(Box::new(fmlocale::LocaleElements {
+        format_order,
+        ..el.clone()
+    }))
 }

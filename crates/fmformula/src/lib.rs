@@ -42,7 +42,7 @@ pub use expr::{exec_tokens, source_tokens, to_expr};
 pub use node::{Formula, formula_path, read_formula, write_formula};
 pub use prefix::exec_of_source;
 pub use source::{Compiled, compile, lex_source, shown_text, source_expr, source_text};
-pub use token::{FieldRef, Form, Num, Str, Tok, decode, encode};
+pub use token::{FieldRef, Form, Num, QUALIFIED, Str, Tok, decode, encode};
 pub use tree::{Node, arity_hints, let_names, parse_exec};
 
 use std::fmt;

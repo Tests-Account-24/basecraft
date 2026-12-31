@@ -48,6 +48,8 @@ pub(crate) struct Auto {
     pub id: u32,
     /// The fields the calculation reads, and the record's own among them.
     pub refs: Vec<Ref>,
+    /// [`calc::parser::reads_elsewhere`].
+    pub elsewhere: bool,
     pub reads: Vec<u32>,
     /// Whether the field is emptied when all that its calculation reads
     /// becomes empty (SCH-03 v1.5 §2.9). 🔸 Not observed, so not done, when
@@ -78,7 +80,7 @@ pub(crate) struct Plan {
     /// The stored calculations depending on a field, by field.
     deps: Mutex<HashMap<usize, Vec<usize>>>,
     /// By field, [`Database::skip_refs`].
-    skip: HashMap<u32, Arc<[Ref]>>,
+    skip: HashMap<u32, (Arc<[Ref]>, bool)>,
     /// By field, [`Database::circle`] and [`Database::later`].
     later: HashMap<u32, (u32, Vec<u32>)>,
     /// By field, [`Database::only_data`], and [`Database::only_records`].
@@ -131,9 +133,11 @@ impl Plan {
             let mine: Vec<_> = mine.filter_map(|r| t.field_by_name(&r.name)).collect();
             let reads_self = |s: &String| calc::parser::reads_self(s, &custom);
             let reads_self = f.auto_calc.as_ref().is_some_and(reads_self);
+            let elsewhere = |s: &String| calc::parser::reads_elsewhere(s, &custom);
             auto.push(Auto {
                 id: f.id,
                 reads_self,
+                elsewhere: f.auto_calc.as_ref().is_some_and(elsewhere),
                 empties: mine.len() == refs.len()
                     && mine.iter().all(|f| f.kind != FieldKind::Summary)
                     && !reads_self,
@@ -162,6 +166,7 @@ impl Plan {
                     // The engine evaluates the formula itself.
                     expr: cal01::Expr::Lit(cal01::Value::empty()),
                     refs,
+                    elsewhere: calc::parser::reads_elsewhere(src, &custom),
                     store: f.def.stored(),
                     skip_empty: f.def.store_options().skip_if_refs_empty(),
                     listed_unstored: false,
@@ -205,7 +210,7 @@ impl Plan {
         let skips = |c: &&recalc::Calc| c.skip_empty && !c.refs.is_empty();
         let skip = (0..ids.len()).filter_map(|i| {
             let c = m.tables[0].fields[i].calc.as_ref().filter(skips)?;
-            Some((ids[i], c.refs.as_slice().into()))
+            Some((ids[i], (c.refs.as_slice().into(), c.elsewhere)))
         });
         let skip = skip.collect();
         let groups = m.groups();
@@ -316,17 +321,19 @@ impl Slots for Rec<'_> {
             .ok()
     }
 
-    fn eval(&self, f: usize, rep: usize, pending: &[usize]) -> Value {
+    fn eval(&self, f: usize, rep: usize, pending: &[usize]) -> (Value, bool) {
         let Some((src, to, dt)) = self
             .field(f)
             .and_then(|x| Some((x.calc.as_ref()?, x.context, x.data_type)))
         else {
-            return Value::empty();
+            return (Value::empty(), false);
         };
+        let mut ctx = self.ctx(to, rep, pending);
         // CAL-04 §2.5: a failed formula holds `?`.
-        calc::evaluate(src, &mut self.ctx(to, rep, pending))
+        let v = calc::evaluate(src, &mut ctx)
             .map(|v| crate::calc_result(v, dt, &self.db.locale))
-            .unwrap_or_else(|_| Value::text("?"))
+            .unwrap_or_else(|_| Value::text("?"));
+        (v, ctx.read)
     }
 
     fn held(&self, f: usize, rep: usize) -> Value {
@@ -381,10 +388,11 @@ impl Database {
     /// with every one of them empty it has no value, in every context
     /// (REC-02 v1.3 §2.4, K01–K06; the stored ones are `cal01::recalc`'s).
     /// Related ones are read from the calculation's own occurrence, as when
-    /// it is evaluated.
-    pub(crate) fn skip_refs(&self, table: u32, field: u32) -> Arc<[Ref]> {
+    /// it is evaluated. And whether it reads them elsewhere too
+    /// ([`calc::parser::reads_elsewhere`]).
+    pub(crate) fn skip_refs(&self, table: u32, field: u32) -> (Arc<[Ref]>, bool) {
         let known = self.plan(table).skip.get(&field).cloned();
-        known.unwrap_or_else(|| Arc::new([]))
+        known.unwrap_or_else(|| (Arc::new([]), false))
     }
 
     /// The calculations of its circle evaluated after calculation `field`
@@ -405,22 +413,6 @@ impl Database {
     /// names and that name it, directly or not, when there are any.
     pub(crate) fn circle(&self, table: u32, field: u32) -> Option<u32> {
         self.plan(table).later.get(&field).map(|x| x.0)
-    }
-
-    /// Whether every field `refs`, read from occurrence `to` in
-    /// repetition `rep`, is empty in `record`.
-    pub(crate) fn all_empty(
-        &self,
-        table: u32,
-        record: usize,
-        to: u32,
-        rep: u32,
-        refs: &[Ref],
-    ) -> bool {
-        let scope = Scope::default();
-        let mut ctx = RecordContext::new(self, table, to, Some(record), &scope, None);
-        ctx.rep = rep;
-        ctx.all_empty(refs)
     }
 
     /// Whether a record keeps results (`Some`), and whether they are

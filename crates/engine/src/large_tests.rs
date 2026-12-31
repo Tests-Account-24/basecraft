@@ -3,7 +3,8 @@
 //! record by record way gives.
 
 use calc::Value;
-use fmp12::graph::Predicate;
+use calc::collate::Language;
+use fmp12::graph::{JoinOp, Predicate};
 
 use crate::import::{Mode, Options, import};
 use crate::tests::{AMOUNT, BORN, CITY, NAME, PETS, T, field, sample, summary_field};
@@ -487,7 +488,7 @@ fn indexes_follow_the_records_written() {
     let mut rel = db.relationships[0].clone();
     (rel.left, rel.right) = (T, to);
     let equal = |f| Predicate {
-        op: fmp12::graph::JoinOp::Equal,
+        op: JoinOp::Equal,
         left_field: f,
         right_field: f,
     };
@@ -648,7 +649,7 @@ fn worked_out(db: &Database, f: u32, r: usize, found: &[usize], sort: &[u32]) ->
     };
     vec![
         crate::summary_at(db, T, f, r, found, sort),
-        crate::summarize_sorted(db, T, f, found, found, sort),
+        crate::summarize(db, T, f, found, found),
         group(CITY),
         group(BORN),
     ]
@@ -777,4 +778,214 @@ fn kept_summaries_are_not_shared_between_accounts() {
         db.access.elevated = full;
         assert_eq!(asked(&db, total, 1, &all, &[])[0].to_text(), sum, "{full}");
     }
+}
+
+/// [`sample`] with one criterion, `Pets::Owner` `op` `People::Name`, whose
+/// fields are of type and index language `target` and `current`.
+fn matched(
+    op: JoinOp,
+    (target, values): ((u8, Language), &[&str]),
+    (current, keys): ((u8, Language), &[&str]),
+) -> Database {
+    let mut db = sample();
+    let sides = [(0, NAME, current, keys), (1, 1, target, values)];
+    for (t, f, (ty, lang), values) in sides {
+        let i = db.tables[t].fields.iter().position(|x| x.id == f).unwrap();
+        db.tables[t].fields[i] = field(f, "Key", 1, ty);
+        let code = lang.w3().unwrap().to_be_bytes();
+        db.tables[t].fields[i].def.options.resize(26, 0);
+        db.tables[t].fields[i].def.options[6..8].copy_from_slice(&code);
+        db.tables[t].records.clear();
+        for v in values {
+            let r = db.tables[t].new_record();
+            db.tables[t].records[r].values.insert(f, (*v).into());
+        }
+    }
+    let rel = &mut db.relationships[0];
+    (rel.left, rel.right) = (PETS, T);
+    rel.predicates = vec![Predicate {
+        op,
+        left_field: 1,
+        right_field: NAME,
+    }];
+    db
+}
+
+/// REL-D1 R4, R5, R8, R13: which records a relationship finds (T06, T07,
+/// T10, T12, T13, T15 to T17, T39, T40).
+#[test]
+fn match_fields_compare_as_the_target_reads_them() {
+    use JoinOp::{Equal, Greater, GreaterOrEqual, Less, NotEqual};
+    let (number, date, text) = (2, 3, 1);
+    let numbers = ["", "abc", "0", "5", "10"];
+    let accents = ["eleve", "ELEVE", "Élève", "élève"];
+    let en = Language::English;
+    type Side<'a> = ((u8, Language), &'a [&'a str]);
+    type Row<'a> = (JoinOp, Side<'a>, (u8, &'a str), &'a [usize]);
+    let rows: [Row; 24] = [
+        (Greater, ((number, en), &numbers), (number, "5"), &[4]),
+        (
+            NotEqual,
+            ((number, en), &numbers),
+            (number, "5"),
+            &[1, 2, 4],
+        ),
+        (NotEqual, ((number, en), &numbers), (number, "abc"), &[]),
+        (Equal, ((number, en), &numbers), (number, "abc"), &[]),
+        (Equal, ((number, en), &numbers), (text, "abc"), &[]),
+        (
+            Equal,
+            ((number, en), &["1\rabc", "abc"]),
+            (number, "abc\r1"),
+            &[0],
+        ),
+        (Equal, ((text, en), &["abc", "b"]), (number, "abc"), &[0]),
+        // Two dates that are none.
+        (
+            Equal,
+            ((date, en), &["2/31/2020", "x", "2/3/2020"]),
+            (date, "none"),
+            &[],
+        ),
+        (
+            NotEqual,
+            ((date, en), &["2/31/2020", "2/3/2020"]),
+            (date, "2/3/2020"),
+            &[0],
+        ),
+        (Equal, ((date, en), &["2/3/2020"]), (date, "2/3/2020"), &[0]),
+        // The day number of 2/3/2020.
+        (Equal, ((date, en), &["2/3/2020"]), (number, "737458"), &[]),
+        // Several lines.
+        (
+            NotEqual,
+            ((text, en), &["1", "2", "2\r3", "3"]),
+            (text, "1\r2"),
+            &[3],
+        ),
+        (NotEqual, ((text, en), &["1", "", "3"]), (text, "\r"), &[]),
+        (NotEqual, ((text, en), &["1", "", "3"]), (text, "1"), &[2]),
+        (
+            Less,
+            ((number, en), &["3", "12", "25"]),
+            (number, "20"),
+            &[0, 1],
+        ),
+        // The index language.
+        (
+            Equal,
+            ((text, Language::French), &accents),
+            (text, "élève"),
+            &[0, 1, 2, 3],
+        ),
+        (
+            Equal,
+            ((text, Language::Default), &accents),
+            (text, "élève"),
+            &[2, 3],
+        ),
+        (
+            Equal,
+            ((text, Language::Unicode), &accents),
+            (text, "élève"),
+            &[3],
+        ),
+        (
+            Equal,
+            ((text, Language::Unicode), &["aB3", "Ab3"]),
+            (text, "aB3"),
+            &[0],
+        ),
+        (
+            Less,
+            ((text, Language::Unicode), &["Z", "b"]),
+            (text, "a"),
+            &[0],
+        ),
+        (
+            Less,
+            ((text, Language::French), &["Z", "b"]),
+            (text, "c"),
+            &[1],
+        ),
+        (
+            GreaterOrEqual,
+            ((text, Language::French), &["e", "é"]),
+            (text, "É"),
+            &[0, 1],
+        ),
+        // Letters the tables do not cover, and characters of no key.
+        (
+            Equal,
+            ((text, en), &["\u{20000}", "\u{20001}"]),
+            (text, "\u{20001}"),
+            &[1],
+        ),
+        (Equal, ((text, en), &["\u{200D}"]), (text, "\u{200D}"), &[]),
+    ];
+    for (i, (op, target, (ty, key), want)) in rows.into_iter().enumerate() {
+        // This side's own language plays no part.
+        let db = matched(op, target, ((ty, Language::Unicode), &[key]));
+        for _ in 0..3 {
+            assert_eq!(db.related(T, 0, PETS), want, "row {i}");
+        }
+    }
+}
+
+/// Every operator, type and language: the first lookup, those through the
+/// index, many records followed at once and the lookups after a write all
+/// give the same records.
+#[test]
+fn every_way_to_follow_a_relationship_agrees() {
+    use JoinOp::*;
+    let mut dice = Dice(11);
+    let kinds = [
+        (1, Language::French),
+        (1, Language::Unicode),
+        (1, Language::Default),
+        (2, Language::English),
+        (3, Language::English),
+        (4, Language::English),
+    ];
+    let texts = [
+        "Élève",
+        "eleve",
+        "élève",
+        "b\rE",
+        "1",
+        "\u{200D}",
+        "\u{20000}",
+    ];
+    let mut found = 0;
+    for (target, current) in (kinds.iter()).flat_map(|t| kinds.map(|c| (*t, c))) {
+        for op in [Equal, NotEqual, Less, LessOrEqual, Greater, GreaterOrEqual] {
+            let mut of = |ty| {
+                let mut all = values(ty, false);
+                all.extend(["abc", "2.5\rx"]);
+                if ty == 1 {
+                    all.extend(texts);
+                }
+                (0..14).map(|_| dice.pick(&all)).collect::<Vec<_>>()
+            };
+            let (theirs, ours) = (of(target.0), of(current.0));
+            let mut db = matched(op, (target, &theirs), (current, &ours));
+            for step in 0..3 {
+                let mut each = std::collections::BTreeSet::new();
+                for (r, value) in ours.iter().enumerate() {
+                    // A copy has no index: its first lookup reads them all.
+                    let scan = db.clone().related(T, r, PETS);
+                    db.related(T, r, PETS);
+                    let what = format!("{target:?} {op:?} {current:?} {value:?}");
+                    assert_eq!(db.related(T, r, PETS), scan, "{what}");
+                    found += scan.len();
+                    each.extend(scan);
+                }
+                let all: Vec<usize> = (0..ours.len()).collect();
+                let many = db.hop(T, &all, PETS, &db.relationships[0]);
+                assert!(many.iter().eq(&each), "{target:?} {op:?} {current:?}");
+                db.set_values(PETS, step, &[(1, theirs[step + 5].into())]);
+            }
+        }
+    }
+    assert!(found > 1000, "{found}");
 }

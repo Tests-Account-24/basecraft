@@ -226,6 +226,11 @@ pub trait Context {
     fn is_related(&self, _table: &str) -> bool {
         false
     }
+    /// Whether `name` is a stored field, not a global one, of an occurrence
+    /// related to the context one that has no related record.
+    fn no_related_record(&self, _table: &str, _name: &str) -> bool {
+        false
+    }
     /// The size of a field's record set: the found set for the context
     /// occurrence (`None` or its own name), the related set otherwise
     /// (SCH-04 §2.4). `Err(106)` for an unknown occurrence.

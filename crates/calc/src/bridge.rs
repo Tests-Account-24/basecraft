@@ -328,6 +328,10 @@ impl cal01::Context for Bridge<'_> {
         self.ctx.borrow_mut().is_related(table)
     }
 
+    fn no_related_record(&self, table: &str, name: &str) -> bool {
+        self.ctx.borrow_mut().no_related_record(table, name)
+    }
+
     fn repetitions(&self, table: Option<&str>, name: &str) -> usize {
         self.ctx.borrow_mut().repetitions(table, name)
     }

@@ -174,6 +174,13 @@ impl Num {
     }
 }
 
+/// [`Tok::Field`]'s flag: the field name was written `${…}`.
+pub const BRACED_FIELD: u8 = 1;
+/// The occurrence name was written `${…}`.
+pub const BRACED_OCCURRENCE: u8 = 2;
+/// The occurrence was written.
+pub const QUALIFIED: u8 = 4;
+
 /// One token. Which tokens occur in which form is CAL-42a's §2.4; the
 /// codec itself accepts each token in both forms.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,12 +189,13 @@ pub enum Tok {
     Num(Num),
     /// `13` count, text, `00`.
     Text(Str),
-    /// `16`, a flag (`04` when written qualified, CAL-42b §2.3), the
+    /// `16`, a flag (CAL-42b §2.3, CAL-D3 R7: a sum of [`QUALIFIED`],
+    /// [`BRACED_FIELD`] and [`BRACED_OCCURRENCE`], kept as read), the
     /// length of the occurrence part, the occurrence, the field (`02 01`
     /// field, from 128 on `03 02` field), the repetition; `17` (`whole`) for a repeating field as a whole.
     Field {
         whole: bool,
-        qualified: bool,
+        flag: u8,
         r: FieldRef,
         rep: u16,
     },
@@ -402,18 +410,14 @@ impl Reader<'_> {
             }
             0x13 => Tok::Text(self.text(true)?),
             0x16 | 0x17 => {
-                let qualified = match self.u8()? {
-                    0x00 => false,
-                    0x04 => true,
-                    _ => return Err(Error::Malformed("field reference flag")),
-                };
+                let flag = self.u8()?;
                 let n = usize::from(self.u8()?);
                 let occurrence =
                     parse_id_value(self.take(n)?).ok_or(Error::Malformed("occurrence"))?;
                 let field = self.key_ref("field key")?;
                 Tok::Field {
                     whole: b == 0x17,
-                    qualified,
+                    flag,
                     r: FieldRef { occurrence, field },
                     rep: self.u16()?,
                 }
@@ -624,13 +628,13 @@ pub fn encode(toks: &[Tok], form: Form) -> Result<Vec<u8>, Error> {
             }
             Tok::Field {
                 whole,
-                qualified,
+                flag,
                 r,
                 rep,
             } => {
                 let occ = id_value(r.occurrence).ok_or(Error::Unsupported("occurrence id"))?;
                 out.push(if *whole { 0x17 } else { 0x16 });
-                out.push(if *qualified { 0x04 } else { 0x00 });
+                out.push(*flag);
                 out.push(occ.len() as u8);
                 out.extend(occ);
                 put_key_ref(&mut out, r.field).ok_or(Error::Unsupported("field id"))?;

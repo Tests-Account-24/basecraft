@@ -389,6 +389,7 @@ impl Sql {
                 ..MemoryContext::default()
             },
             table: SqlTable {
+                ids: None,
                 columns: FIELDS[5..]
                     .iter()
                     .map(|f| (f.1.to_string(), f.3.to_string()))
@@ -1609,6 +1610,29 @@ fn endless_queries() {
         let a = "a".repeat(60);
         assert!(!like(&a, &format!("{}b", "%a".repeat(30))));
         assert!(like(&a, &"%a".repeat(30)));
+        // CAL-D7 R4, R5: V04, V36 to V38, V40 to V42 on two records, one
+        // of an empty text.
+        let ids = |cond: &str, args: &[Value]| {
+            let q = format!("SELECT id FROM fnd WHERE id IN (56, 57) AND {cond} ORDER BY id");
+            cal01::sql::execute(&q, "", " ", args, &ctx, loc()).unwrap()
+        };
+        let text = |s: &str| [Value::Text(s.into())];
+        for (cond, args, want) in [
+            ("t NOT LIKE 'x%'", &text("")[..0], "56 57"),
+            ("NOT (t LIKE 'x%')", &[], "56 57"),
+            ("t NOT LIKE 'x'", &[], "57"),
+            ("t NOT LIKE ''", &[], ""),
+            ("t LIKE '%'", &[], "57"),
+            ("t NOT LIKE ?", &text("x"), "56 57"),
+            ("t NOT LIKE ?", &text(""), "56 57"),
+            ("t NOT IN ('zz')", &[], "57"),
+            ("t NOT IN ('zz', '')", &[], ""),
+            ("t IN ('ab', '')", &[], "57"),
+            ("t NOT IN (SELECT t FROM fnd WHERE id = 9999)", &[], "56 57"),
+            ("t IN (SELECT t FROM fnd WHERE id = 9999)", &[], ""),
+        ] {
+            assert_eq!(ids(cond, args), want, "{cond}");
+        }
         for (p, want) in [
             ("abcabd", true),
             ("%", true),

@@ -191,6 +191,13 @@ pub fn reads_self(src: &str, custom: Bodies) -> bool {
     walked(src, custom, cal01::recalc::reads_self).unwrap_or(false)
 }
 
+/// Whether a function of a stored formula may read a field in other
+/// repetitions or records than a plain reference (see
+/// [`cal01::recalc::reads_elsewhere`]).
+pub fn reads_elsewhere(src: &str, custom: Bodies) -> bool {
+    walked(src, custom, cal01::recalc::reads_elsewhere).unwrap_or(false)
+}
+
 /// What `walk` finds in a stored formula; `None` when it does not parse.
 fn walked<T>(
     src: &str,

@@ -157,6 +157,8 @@ pub struct ValueList {
 pub struct Rows {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Value>>,
+    /// Each record's id and modification count (`ROWID`, `ROWMODID`).
+    pub ids: Option<Vec<[u64; 2]>>,
 }
 
 fn eq(a: &str, b: &str) -> bool {

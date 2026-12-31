@@ -216,7 +216,28 @@ pub fn disk_path(base: &str, folder: &str, name: &str) -> String {
 /// the analyst's files; empty when the file has none.
 pub fn base_folder(file: &[u8]) -> Result<String, ContainerError> {
     let cat = [vec![BASE_DIRECTORIES]];
-    Ok(base_folder_in(&tables::items_under(file, &cat)?))
+    Ok(base_folder_in(&tables::items_under(file, &cat)?, 0).unwrap_or_default())
+}
+
+/// Every base folder of the file by its identifier (CNT-D1 R6).
+pub fn base_folders(file: &[u8]) -> Result<BTreeMap<u32, String>, ContainerError> {
+    let m = tables::items_under(file, &[vec![BASE_DIRECTORIES]])?;
+    let at = [vec![BASE_DIRECTORIES], vec![ENTRIES]];
+    let ids: BTreeSet<u32> = (m.keys())
+        .filter(|k| k.full.starts_with(&at))
+        .filter_map(|k| base_id(k.full.get(2)?))
+        .collect();
+    let folder = |id| Some((id, base_folder_in(&m, id)?));
+    Ok(ids.into_iter().filter_map(folder).collect())
+}
+
+/// The identifier of a base folder's entry: four bytes, high first, or the
+/// short number form.
+fn base_id(key: &[u8]) -> Option<u32> {
+    match key.try_into() {
+        Ok(b) => Some(u32::from_be_bytes(b)),
+        Err(_) => tables::parse_key_number(key),
+    }
 }
 
 /// REC-08 v1.6 §2.7, *Gérer les conteneurs* › *Créer…* / *Modifier…* /
@@ -265,10 +286,11 @@ pub fn set_base_folder(
     Ok(())
 }
 
-fn base_folder_in(m: &Items) -> String {
-    // Entry 0, its key in the one-byte or the four-byte number form.
-    [vec![0u8], vec![0u8; 4]]
-        .into_iter()
+/// Base folder `id`; the database's own folder for 0 without an entry.
+fn base_folder_in(m: &Items, id: u32) -> Option<String> {
+    // Its key in the short or the four-byte number form.
+    (tables::key_number(id).into_iter())
+        .chain([id.to_be_bytes().to_vec()])
         .find_map(|id| {
             tables::get_text(
                 m,
@@ -280,7 +302,7 @@ fn base_folder_in(m: &Items) -> String {
                 ],
             )
         })
-        .unwrap_or_default()
+        .or_else(|| (id == 0).then(String::new))
 }
 
 // ---------------------------------------------------------------- MD5
@@ -566,10 +588,21 @@ pub fn encode_remo(folder: &str) -> Vec<u8> {
     [&[0; 8][..], folder.as_bytes(), &[0]].concat()
 }
 
-/// Reads an [`encode_remo`] value.
-pub fn parse_remo(v: &[u8]) -> Option<String> {
-    let rest = v.strip_prefix(&[0; 8])?.strip_suffix(&[0])?;
-    String::from_utf8(rest.to_vec()).ok()
+/// Reads the `REMO` of open storage (CNT-D1 R6): its base folder and the
+/// folder under it. Byte 0 may hold 8, « Avec moins de dossiers ».
+pub fn parse_remo(v: &[u8]) -> Option<(u32, String)> {
+    let (kind, rest) = v.split_at_checked(4)?;
+    if !matches!(kind, [0 | FEWER_FOLDERS, 0, 0, 0]) {
+        return None;
+    }
+    let folder = rest.get(4..)?.strip_suffix(&[0])?;
+    Some((remo_base(v), String::from_utf8(folder.to_vec()).ok()?))
+}
+
+/// The base folder a `REMO` names, of any storage: bytes 4–7, low first.
+pub fn remo_base(v: &[u8]) -> u32 {
+    let id = v.get(4..8).and_then(|b| b.try_into().ok());
+    id.map_or(0, u32::from_le_bytes)
 }
 
 /// The remote stream (`file`, `pngF`): size (8 bytes little-endian), MD5,
@@ -886,11 +919,8 @@ pub fn make_secure(
 
 /// The path of a secure entry's file from the database's folder.
 fn secure_disk_path(m: &Items, e: &Entry) -> Option<String> {
-    Some(format!(
-        "{}{}",
-        base_folder_in(m),
-        secure_of(e)?.path(&e.uid)
-    ))
+    let base = base_folder_in(m, remo_base(e.streams.get(&REMO)?))?;
+    Some(format!("{base}{}", secure_of(e)?.path(&e.uid)))
 }
 
 // ---------------------------------------------------------------- store
@@ -1256,7 +1286,7 @@ fn insert_in(
         return Ok(Value::Entry(entry.id));
     }
     // A name taken on disk by other content: `p_1.png` (H06, H08).
-    let dir = base_folder_in(&m);
+    let dir = base_folder_in(&m, 0).unwrap_or_default();
     let on_disk = match folder {
         Some(f) => free_name(name, |n| {
             disk.read(&disk_path(&dir, f, n)).is_ok_and(|b| b != bytes)
@@ -1355,8 +1385,10 @@ pub fn release(
     }
     let entry = drop_entry(&mut m, &base, &mut store, id)?;
     commit(file, &before, &m, layout)?;
-    if let Some((folder, name)) = remote_of(&entry).map(|(f, _, n, _)| (f, n)) {
-        disk.remove(&disk_path(&base_folder_in(&m), &folder, &name))?;
+    if let Some((at, folder, _, name, _)) = remote_of(&entry)
+        && let Some(dir) = base_folder_in(&m, at)
+    {
+        disk.remove(&disk_path(&dir, &folder, &name))?;
     }
     if let Some(path) = secure_disk_path(&m, &entry) {
         disk.remove(&path)?;
@@ -1410,7 +1442,6 @@ pub fn embed_external(
     let mut store = read_store(&m, &base);
     let mut remap: BTreeMap<u32, u32> = BTreeMap::new();
     let mut changed: BTreeSet<u32> = BTreeSet::new();
-    let dir = base_folder_in(&m);
     let fields: BTreeSet<u16> = fields::read_fields(file, table)?
         .fields
         .values()
@@ -1447,7 +1478,11 @@ pub fn embed_external(
         .map(|e| e.id)
         .collect();
     for id in externals {
-        let Some((folder, size, name, hash)) = store.entries.get(&id).and_then(remote_of) else {
+        let entry = store.entries.get(&id).and_then(remote_of);
+        let Some((at, folder, size, name, hash)) = entry else {
+            continue;
+        };
+        let Some(dir) = base_folder_in(&m, at) else {
             continue;
         };
         let Ok(bytes) = disk.read(&disk_path(&dir, &folder, &name)) else {
@@ -1571,12 +1606,12 @@ fn outside_previews(
     Some(out)
 }
 
-/// An external entry's (folder, size, name, MD5).
-fn remote_of(e: &Entry) -> Option<(String, u64, String, [u8; 16])> {
-    let folder = parse_remo(e.streams.get(&REMO)?)?;
+/// An external entry's (base folder, folder, size, name, MD5).
+fn remote_of(e: &Entry) -> Option<(u32, String, u64, String, [u8; 16])> {
+    let (at, folder) = parse_remo(e.streams.get(&REMO)?)?;
     let key = content_key(&e.streams).filter(|k| is_outside(&e.streams, *k))?;
     let (size, hash, name) = parse_remote(e.streams.get(&key)?)?;
-    Some((folder, size, name, hash))
+    Some((at, folder, size, name, hash))
 }
 
 /// How a container value is stored.
@@ -1690,8 +1725,9 @@ pub fn read(
             bytes,
         });
     }
-    if let Some((folder, size, rname, hash)) = remote_of(&e) {
-        let path = disk_path(&base_folder_in(&m), &folder, &rname);
+    if let Some((at, folder, size, rname, hash)) = remote_of(&e) {
+        let dir = base_folder_in(&m, at).ok_or(ContainerError::BadEntry(id))?;
+        let path = disk_path(&dir, &folder, &rname);
         let bytes = disk.read(&path)?;
         if bytes.len() as u64 != size || md5(&bytes) != hash {
             return Err(ContainerError::Mismatch(path));
@@ -1731,7 +1767,8 @@ pub fn get_as_text(file: &[u8], table: u32, value: &Value) -> Result<String, Con
         .ok_or(ContainerError::BadEntry(id))?;
     // SEC-04 §2.5: `FILE:Secure/…_129`.
     let secure = secure_of(&e).map(|s| (String::new(), s.path(&e.uid)));
-    let Some((folder, rname)) = secure.or_else(|| remote_of(&e).map(|(f, _, n, _)| (f, n))) else {
+    let Some((folder, rname)) = secure.or_else(|| remote_of(&e).map(|(_, f, _, n, _)| (f, n)))
+    else {
         return Ok(name);
     };
     let tag = content_key(&e.streams).map_or(FILE, |k| embedded_form(&e.streams, k));

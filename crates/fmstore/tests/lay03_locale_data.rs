@@ -14,7 +14,8 @@ use fmstore::text::encode_text;
 /// A 29-byte header as §2.11's table gives it (v1.8–v1.9): the 4-byte
 /// number, byte 5 the time flags, 2-byte characters from byte 9 (list
 /// separator, quotes, thousands, decimal, date and time separators), byte
-/// 24 the date order.
+/// 24 the date order, bytes 25–28 the long-date elements of the starter
+/// files (LOC-D1 R5): German and Japanese repeat the first one.
 fn header(
     n: u8,
     flags: u8,
@@ -28,7 +29,13 @@ fn header(
     for c in [list, '“', '”', thousands, decimal, date, ':'] {
         v.extend(u16::try_from(u32::from(c)).unwrap().to_be_bytes());
     }
-    v.extend([2, order, 3, 1, 6, 8]);
+    v.extend([2, order]);
+    v.extend(match n {
+        0x15 => [3, 6, 1, 8],
+        0x19 => [3, 1, 6, 3],
+        0x1F => [8, 4, 1, 8],
+        _ => [3, 1, 6, 8],
+    });
     assert_eq!(v.len(), 29);
     v
 }
@@ -142,7 +149,11 @@ fn decode_the_four_files() {
     );
     assert_eq!((j.am.as_str(), j.pm.as_str()), (" 午前", " 午後"));
     assert_eq!(j.currency_symbol, "¥");
-    assert_eq!(j.apply(fmlocale::ja_jp()), *fmlocale::ja_jp());
+    let starter = LocaleElements {
+        format_order: ["YYYY#", "M#", "D#", "YYYY#"],
+        ..fmlocale::ja_jp().clone()
+    };
+    assert_eq!(j.apply(fmlocale::ja_jp()), starter);
     assert_eq!((e.am.as_str(), e.currency_symbol.as_str()), (" AM", "$"));
     assert_eq!((d.am.as_str(), d.currency_symbol.as_str()), ("", "€"));
 
@@ -428,4 +439,48 @@ fn display_with_the_file_data() {
         display("25.11.2020", "Date", &q, 2026, file, fr, false),
         "Q4 4. QUARTAL"
     );
+}
+
+/// LOC-D1 R5–R7: the long date shows the elements the file holds, and a
+/// computer's own long date (R12) ends with the year. What is written for
+/// each language reads back, and a file of BaseCraft up to 0.1.5, with
+/// the French elements in every language, keeps its language's order.
+#[test]
+fn the_long_date_follows_the_file() {
+    let show = |el: &'static LocaleElements, date: D| {
+        let f = FieldFormat {
+            date,
+            ..FieldFormat::default()
+        };
+        let stored = cal15::text::format_date(cal15::cal::serial(2020, 11, 25), None, el);
+        display(&stored, "Date", &f, 2026, el, el, false)
+    };
+    let all = [
+        D::AbbrevMonth,
+        D::LongMonth,
+        D::AbbrevWeekday,
+        D::LongWeekday,
+    ];
+    let (de, ja, en) = (fmlocale::de_de(), fmlocale::ja_jp(), fmlocale::en_us());
+    assert_eq!(show(de, D::LongWeekday), "Mittwoch, 25. November 2020");
+    assert_eq!(show(ja, D::AbbrevWeekday), "2020年11月25日");
+    assert_eq!(
+        all.map(|d| show(locale(&self::ja(), ja), d)),
+        [
+            "2020年11月25日2020",
+            "令和2年11月25日令和2",
+            "2020年11月25日2020",
+            "令和2年11月25日令和2"
+        ]
+    );
+    // LOC-D1 D13: an abbreviated weekday shows in every format.
+    let mut v = self::en();
+    v[25..29].copy_from_slice(&[2, 1, 6, 7]);
+    assert_eq!(show(locale(&v, en), D::LongMonth), "Wed, 25 November, 20");
+    for el in [de, ja, en, fmlocale::fr_fr()] {
+        let mut v = LocaleData::of(el).encode(21, &self::en()).unwrap();
+        assert_eq!(locale(&v, el).format_order, el.format_order);
+        v[25..29].copy_from_slice(&[3, 1, 6, 8]);
+        assert_eq!(locale(&v, el).format_order, el.format_order);
+    }
 }

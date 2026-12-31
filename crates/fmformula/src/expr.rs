@@ -5,7 +5,7 @@
 //! cal01 may or may not evaluate.
 
 use crate::codes::{self, Code, Func, Shape};
-use crate::token::{FieldRef, Num, Str, Tok};
+use crate::token::{FieldRef, Num, QUALIFIED, Str, Tok};
 use crate::tree::Node;
 use crate::{Error, Names};
 use cal01::{BinOp, Expr, Target, UnOp, Value};
@@ -99,7 +99,7 @@ fn exec(
         Expr::Lit(_) => return Err(Error::Unsupported("literal")),
         Expr::Field { table, name } => out.push(Tok::Field {
             whole: false,
-            qualified: table.is_some(),
+            flag: if table.is_some() { QUALIFIED } else { 0 },
             r: field_ref(names, table.as_deref(), name)?,
             rep: 1,
         }),
@@ -462,7 +462,7 @@ impl Back<'_> {
         Ok(match &n.tok {
             Tok::Num(v) => Expr::Lit(Value::number(num_value(v)?)),
             Tok::Text(s) => Expr::Lit(Value::Text(s.as_str().into())),
-            Tok::Field { r, qualified, .. } => self.field(*r, *qualified)?,
+            Tok::Field { r, flag, .. } => self.field(*r, flag & QUALIFIED != 0)?,
             Tok::Var(s) => Expr::Var {
                 name: s.as_str().into(),
                 rep: None,

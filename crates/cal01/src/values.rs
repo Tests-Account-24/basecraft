@@ -2,7 +2,8 @@
 //! `Filter` (§2.6) and `Quote` (§2.7). `SortValues` and `UniqueValues`
 //! convert values, so they live in the evaluator, with [`crate::collate`].
 
-use crate::text::{bounds, is_mark, lower_char};
+use crate::text::{bounds, lower_char};
+use fmcollate::words::{Class, class, joiner, script};
 
 // ------------------------------------------------------------------ values
 
@@ -76,51 +77,6 @@ pub fn filter_values(s: &str, filter: &str) -> String {
 }
 
 // ------------------------------------------------------------------- words
-
-#[derive(Clone, Copy, PartialEq)]
-enum Class {
-    Letter,
-    Digit,
-    Han,
-    Hiragana,
-    Katakana,
-    Emoji,
-}
-
-fn class(c: char) -> Option<Class> {
-    Some(match c as u32 {
-        // 🔸 emoji: the pictographic blocks, with the zero-width joiner.
-        0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2300..=0x23FF | 0x2B00..=0x2BFF | 0x200D => {
-            Class::Emoji
-        }
-        0x3040..=0x309F => Class::Hiragana,
-        0x30A0..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F => Class::Katakana,
-        0x3005 | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3134F => {
-            Class::Han
-        }
-        _ if c.is_numeric() => Class::Digit,
-        _ if c.is_alphabetic() || is_mark(c) => Class::Letter,
-        _ => return None,
-    })
-}
-
-/// Letters and digits form one script; each other class is its own.
-fn script(c: Class) -> Class {
-    if c == Class::Digit { Class::Letter } else { c }
-}
-
-/// Whether `j` between `a` and `b` joins them (§2.5 *Joiners*). `fr`: the
-/// fr-FR rules (apostrophe and digit `.` separate).
-fn joiner(a: Class, j: char, b: Class, fr: bool) -> bool {
-    use Class::{Digit, Letter};
-    match (j, a, b) {
-        ('.', Letter, Letter) => true,
-        ('.', Digit, Digit) => !fr,
-        ('\'' | '\u{2019}', Letter, Letter) => !fr,
-        (',' | ':' | '/' | '-', Digit, Digit) => true,
-        _ => false,
-    }
-}
 
 /// The byte span of each word.
 pub fn words(s: &str, fr: bool) -> Vec<(usize, usize)> {

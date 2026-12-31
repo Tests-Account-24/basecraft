@@ -88,9 +88,8 @@ pub struct LocaleElements {
     pub long_date_seps: Vec<String>,
     /// LAY-03 v1.5 §2.11: the four elements of date formats 3–6, in the
     /// locale's order, as LOC-01 element names (`D$` the weekday, `D#`,
-    /// `M$`, `M#`, `YYYY#`). German and Japanese repeat their first
-    /// element in the fourth place. 🔸 Not decoded from the file: the
-    /// language's.
+    /// `M$`, `M#`, `YYYY#`), empty for none; a file's own when it holds
+    /// them (`fmstore::locale_data`).
     pub format_order: [&'static str; 4],
     /// LAY-03 v1.5 §2.11: the five separator texts of formats 3–6 (before
     /// element 1, then after elements 1–4); a file's own when it holds
@@ -312,7 +311,6 @@ fn build_de_de() -> LocaleElements {
         quarter_names: strs(["1. Quartal", "2. Quartal", "3. Quartal", "4. Quartal"]),
         quarter_abbrevs: strs(QUARTERS_EN_AB),
         long_date_seps: vstrs(&[", ", ". ", " ", ""]),
-        format_order: ["D$", "D#", "M$", "D$"],
         format_seps: strs(["", ", ", ". ", " ", ""]),
         date_sep: '.',
         id_num: 25,
@@ -349,7 +347,7 @@ fn build_ja_jp() -> LocaleElements {
         quarter_abbrevs: strs(QUARTERS_EN_AB),
         long_date_elements: vstrs(&["M#", "D#"]),
         long_date_seps: vstrs(&["年", "月"]),
-        format_order: ["YYYY#", "M#", "D#", "YYYY#"],
+        format_order: ["YYYY#", "M#", "D#", ""],
         format_seps: strs(["", "年", "月", "日", ""]),
         date_order: DateOrder::Ymd,
         no_dates: false,

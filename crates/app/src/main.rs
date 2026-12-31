@@ -3660,7 +3660,7 @@ impl App {
                 layout_to,
                 found: found_set,
                 sort: sort_keys,
-                level: None,
+                over: SumOver::Record,
                 cell: false,
             }
         };
@@ -3764,13 +3764,35 @@ impl App {
                 top >= p.top && top < p.top + p.height
             })
         };
-        // Its break field's place in the sort, for object `o` at `top`: a
-        // summary field shows the group's value there. (A popover is in no
-        // part.)
-        let sort_level = |o: &fmp12::layouts::LayoutObject, top: f64| {
-            let i = band(top).filter(|_| objects::popover_of(&layout, o).is_none())?;
-            let by = layout.parts[i].break_field?.1;
-            sort_fields.iter().position(|f| *f == by)
+        // Where an object was drawn, before autosizing: its part is there.
+        let home = |o: &fmp12::layouts::LayoutObject| {
+            let outer = ancestors(o).last().map_or(o.id, |a| a.id);
+            let down = by_id.get(&outer).and_then(|&i| down.get(i));
+            layout.absolute(o).top - down.unwrap_or(&0.0)
+        };
+        // What a summary field of object `o` summarises, by the part it is
+        // in. (A popover is in none.)
+        let sum_over = |o: &fmp12::layouts::LayoutObject| {
+            if objects::popover_of(&layout, o).is_some() {
+                return SumOver::Record;
+            }
+            let top = home(o);
+            if let Some(i) = band(top) {
+                let by = layout.parts[i].break_field;
+                let level = by.and_then(|b| sort_fields.iter().position(|f| *f == b.1));
+                return level.map_or(SumOver::Record, SumOver::Group);
+            }
+            use fmp12::layouts::part::*;
+            let fixed = |p: &fmp12::layouts::Part| {
+                let whole = [HEADER, TITLE_HEADER, FOOTER, TITLE_FOOTER];
+                let whole = whole.contains(&p.kind)
+                    || [LEADING_GRAND_SUMMARY, TRAILING_GRAND_SUMMARY].contains(&p.kind);
+                whole && top >= p.top && top < p.top + p.height
+            };
+            match layout.parts.iter().any(fixed) {
+                true => SumOver::Found,
+                false => SumOver::Record,
+            }
         };
         // The field being edited, which stays shown until it is left.
         let held = edited.filter(|_| browse).map(|f| {
@@ -3793,13 +3815,7 @@ impl App {
                 continue;
             }
             let ab = layout.absolute(o);
-            // The part it is in: the one it was drawn in, before autosizing.
-            let outer = anc
-                .last()
-                .and_then(|a| by_id.get(&a.id))
-                .copied()
-                .unwrap_or(i);
-            let home = ab.top - down.get(outer).unwrap_or(&0.0);
+            let home = home(o);
             let pinned = pin(home);
             // APP-09 v1.3 §2.7: the open popover and its contents, over
             // everything, once, beside the button that opened it. `inner`:
@@ -3844,7 +3860,7 @@ impl App {
             // In List view an object of the body or of a flowed
             // sub-summary is drawn in each of its part's rows.
             let in_flow = band(ab.top);
-            let level = sort_level(o, ab.top);
+            let sum = sum_over(o);
             let instances: Vec<(f64, Option<usize>)> = if over.is_some() && !inner {
                 let b = self.objs.opener.map(|b| b.at);
                 let rec = prow.map_or(b.and_then(|b| b.0), |w| w.rec);
@@ -3915,7 +3931,7 @@ impl App {
                 doc.db.windows.drawn.set((layout_to, outer), (cto, rec));
                 let row_ctx = |rec| DrawCtx {
                     at: (ct, cto, prow.map_or(rec, |w| w.rec)),
-                    level,
+                    over: sum,
                     ..row_ctx(rec)
                 };
                 let owner = |doc: &Doc| owner_of(doc, o, ct, cto, prow.map_or(rec, |w| w.rec));
@@ -4463,7 +4479,7 @@ impl App {
                                 if !live {
                                     return s.to_string();
                                 }
-                                let set = (found_set, sort_keys, level);
+                                let set = (found_set, sort_keys, sum);
                                 live_words(doc, &globals, o, (s, &rank), cto, rec, set)
                             };
                             draw_text(&painter, o, lk, r, words);
@@ -4524,8 +4540,8 @@ impl App {
             let s = o.text.as_deref().unwrap_or_default();
             if o.live_text() {
                 let whole = (s, &std::cell::Cell::new(0));
-                let level = sort_level(o, layout.absolute(o).top);
-                let set = (found_set, sort_keys, level);
+                let over = sum_over(o);
+                let set = (found_set, sort_keys, over);
                 live_words(doc, &globals, o, whole, cto, rec, set)
             } else {
                 s.to_string()
@@ -4848,7 +4864,7 @@ fn merge_fields(
     by_name: bool,
     layout_to: u32,
     rec: Option<usize>,
-    (found_set, sort, level): Summed,
+    (found_set, sort, over): Summed,
 ) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -4901,12 +4917,19 @@ fn merge_fields(
             };
             let def = tbl.field(f);
             let summary = def.is_some_and(|x| x.kind == fmp12::schema::FieldKind::Summary);
-            let v = match level.filter(|_| summary && to == layout_to && row.is_none()) {
-                Some(level) => doc.db.can_see(tbl.id, r, f).then(|| {
+            let own = summary && to == layout_to && row.is_none();
+            let v = match over {
+                SumOver::Group(_) | SumOver::Found if own => {
                     let sums = &doc.shown(tbl.id, set.records, sort).sums;
-                    sums.of_group(&doc.db, (tbl.id, f), level, r, set.records, set.sort)
-                }),
-                None => doc.db.shown_value(tbl.id, r, f, 1, Some(set)),
+                    let at = (tbl.id, f);
+                    doc.db.can_see(tbl.id, r, f).then(|| match over {
+                        SumOver::Group(level) => {
+                            sums.of_group(&doc.db, at, level, r, set.records, set.sort)
+                        }
+                        _ => sums.total(&doc.db, at, set.records),
+                    })
+                }
+                _ => doc.db.shown_value(tbl.id, r, f, 1, Some(set)),
             };
             let text = |v| doc.db.plain_text(&v);
             Some(v.map_or(tr(engine::NO_ACCESS_TEXT).into(), text))
@@ -5317,15 +5340,26 @@ struct DrawCtx<'a> {
     layout_to: u32,
     found: engine::FoundSet<'a>,
     sort: &'a [(u32, Order)],
-    /// In a sub-summary, its break field's place in the sort: a summary
-    /// field shows the value of the record's group by it.
-    level: Option<usize>,
+    over: SumOver,
     /// A cell of Table view.
     cell: bool,
 }
 
-/// What a summary field summarises: [`DrawCtx`]'s `found`, `sort` and `level`.
-type Summed<'a> = (engine::FoundSet<'a>, &'a [(u32, Order)], Option<usize>);
+/// The records a summary field shows the value of, by the part it is in
+/// (PRT-D2 R19, R20).
+#[derive(Clone, Copy, PartialEq)]
+enum SumOver {
+    /// The body: a running one, up to the record.
+    Record,
+    /// A sub-summary, by its break field's place in the sort: the record's
+    /// group by it.
+    Group(usize),
+    /// Headers, footers and grand summaries: the whole found set.
+    Found,
+}
+
+/// What a summary field summarises: [`DrawCtx`]'s `found`, `sort` and `over`.
+type Summed<'a> = (engine::FoundSet<'a>, &'a [(u32, Order)], SumOver);
 
 /// Table, occurrence and record.
 type At = (u32, u32, Option<usize>);
@@ -6179,9 +6213,10 @@ fn summary_value(
     if to == c.layout_to || own && at_to == c.layout_to {
         let (found, sort) = (c.found.records, c.found.sort);
         let sums = &doc.shown(t, found, c.sort).sums;
-        return match c.level {
-            Some(level) => sums.of_group(&doc.db, (t, field), level, rec, found, sort),
-            None => sums.at(&doc.db, (t, field), rec, found, sort),
+        return match c.over {
+            SumOver::Group(level) => sums.of_group(&doc.db, (t, field), level, rec, found, sort),
+            SumOver::Found => sums.total(&doc.db, (t, field), found),
+            SumOver::Record => sums.at(&doc.db, (t, field), rec, found, sort),
         };
     }
     let (from, rec, to) = if own {

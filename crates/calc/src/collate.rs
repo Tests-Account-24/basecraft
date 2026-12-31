@@ -45,6 +45,17 @@ pub fn primary(lang: Language, s: &str) -> Vec<u8> {
     weights(fmcollate::index_key, lang, s)
 }
 
+/// The whole index key of `s` in `lang`; `None` when no character of it
+/// has one. A text the tables do not cover takes its *Unicode* key, marked
+/// so that it equals no key of `lang`.
+pub fn index_key(lang: Language, s: &str) -> Option<Vec<u8>> {
+    fmcollate::index_key(lang, s).unwrap_or_else(|_| {
+        let mut k = fmcollate::index_key(Language::Unicode, s).ok()??;
+        *k.first_mut()? = 2;
+        Some(k)
+    })
+}
+
 /// A `SortValues` key.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Key {

@@ -17,9 +17,8 @@
 //!   apply to Décimal, Devise and Pourcentage alike.
 //! - The system formats ignore the 12-hour option and wrap at 24 hours.
 //! - Formats 3–6 (v1.5 §2.11): the four elements of the active locale's
-//!   order ([`LocaleElements::format_order`], 🔸 the language's, not read
-//!   from the file), each followed by its separator
-//!   ([`LocaleElements::format_seps`], the file's own when stored); the
+//!   order ([`LocaleElements::format_order`]), each followed by its
+//!   separator ([`LocaleElements::format_seps`]), the file's own; the
 //!   day and month numbers take the object's leading characters.
 
 use cal02::Decimal;
@@ -507,15 +506,21 @@ fn date_text(
     // v1.4 §2.10: the active locale's quarter names (`T4` / `4ème
     // trimestre`, `Q4` / `4th Quarter`, `Q4` / `4. Quartal`).
     let (qi, year) = (mi / 3, y.to_string());
-    // Formats 3–6 (v1.5 §2.11): the four elements in the locale's order,
-    // each followed by its separator; 3 and 4 leave out the weekday and
-    // its separator. Japanese full forms (4, 6) write the era year.
+    // Formats 3–6 (v1.5 §2.11, LOC-D1 R7): the four elements in the
+    // locale's order, each followed by its separator; 3 and 4 leave out
+    // the weekday's full name and its separator. Japanese full forms (4,
+    // 6) write the era year.
     let era = crate::japanese::year_name(serial, 0);
+    let yy = format!("{:02}", y.rem_euclid(100));
     let long = |abbrev: bool, weekday: bool| {
         let mut out = loc.format_seps[0].clone();
         for (e, sep) in loc.format_order.iter().zip(&loc.format_seps[1..]) {
             out += match (*e, abbrev) {
+                ("", _) => continue,
                 ("D$", _) if !weekday => continue,
+                ("D-$", _) => dab,
+                ("M-$", _) => mab,
+                ("YY#", _) => &yy,
                 ("D$", true) => dab,
                 ("D$", false) => dn,
                 ("M$", true) => mab,

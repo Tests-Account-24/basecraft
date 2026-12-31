@@ -8,8 +8,7 @@
 //! quarters and their 4 abbreviations, then the five long-date separators
 //! (before element 1, after elements 1–4). Each text is a length byte
 //! counting characters, then the text as STO-04 stores it (SCSU XOR
-//! `5A`). The order of the long-date elements is not stored where it was
-//! looked for (§2.11 🔸): it stays the language preset's.
+//! `5A`). Bytes 25–28 are the four long-date elements (LOC-D1 R5).
 
 use fmlocale::{DateOrder, LocaleElements};
 
@@ -50,7 +49,17 @@ pub struct LocaleData {
     pub time_sep: char,
     /// Header byte 24.
     pub date_order: DateOrderByte,
+    /// Header bytes 25–28: the long date's elements ([`ELEMENTS`]).
+    pub long_date_elements: [u8; 4],
 }
+
+/// The long-date elements by their code (LOC-D1 R5, R8), as
+/// [`LocaleElements::format_order`] names them; 0 is none.
+// ponytail: the quarters and Japanese forms (9 to 17) are in hand-made
+// files only: `?` shows nothing but its separator.
+const ELEMENTS: [&str; 9] = ["", "D#", "D-$", "D$", "M#", "M-$", "M$", "YY#", "YYYY#"];
+/// Weekday, day, month, year: the French order.
+const FRENCH: [u8; 4] = [3, 1, 6, 8];
 
 /// Header byte 24, the date order (v1.8, v1.10 V55). A writer uses only
 /// 0, 1 or 2.
@@ -133,6 +142,7 @@ impl LocaleData {
             date_sep: ch(19)?,
             time_sep: ch(21)?,
             date_order: DateOrderByte::decode(v[24]),
+            long_date_elements: [v[25], v[26], v[27], v[28]],
         })
     }
 
@@ -166,12 +176,16 @@ impl LocaleData {
             } else {
                 DateOrderByte::Order(el.date_order)
             },
+            long_date_elements: el.format_order.map(|e| {
+                let code = ELEMENTS.iter().position(|x| *x == e);
+                code.and_then(|c| u8::try_from(c).ok()).unwrap_or(0xFF)
+            }),
         }
     }
 
     /// Key `02 0D` of a file of language `language` (`LocaleID.IDNum`)
     /// holding these formats. The bytes §2.11 leaves undecoded (4, 6–8, 23,
-    /// 25–28, the other bits of byte 5, the third text and the signs) are
+    /// the other bits of byte 5, the third text and the signs) are
     /// those of `base`, a file's own value. `None` when `base` is not one.
     pub fn encode(&self, language: u32, base: &[u8]) -> Option<Vec<u8>> {
         const FORMS: u8 = 0x08 | 0x20 | 0x40;
@@ -203,6 +217,7 @@ impl LocaleData {
             DateOrderByte::Order(DateOrder::Ymd) => 2,
             _ => return None,
         };
+        v[25..29].copy_from_slice(&self.long_date_elements);
         let names = (self.day_names.iter())
             .chain(&self.day_abbrevs)
             .chain(&self.month_names)
@@ -222,11 +237,14 @@ impl LocaleData {
     }
 
     /// `base` with this file's AM/PM texts, currency symbol, names,
-    /// quarters, long-date separators, and the header's 12-hour form,
+    /// quarters, long-date elements and separators, and the header's 12-hour form,
     /// leading zeros, separators and date order (v1.8–v1.10): the form a
     /// value is produced in. An « as entered » value keeps its own form
     /// in the record's stored text (v1.10 V56), not this one.
     pub fn apply(&self, base: &LocaleElements) -> LocaleElements {
+        // BaseCraft up to 0.1.5 wrote the French order in every new file,
+        // with the language's own separators.
+        let french = self.long_date_elements == FRENCH && self.long_date_seps == base.format_seps;
         LocaleElements {
             am: self.am.clone(),
             pm: self.pm.clone(),
@@ -238,6 +256,11 @@ impl LocaleData {
             quarter_names: self.quarter_names.clone(),
             quarter_abbrevs: self.quarter_abbrevs.clone(),
             format_seps: self.long_date_seps.clone(),
+            format_order: match french {
+                true => base.format_order,
+                false => (self.long_date_elements)
+                    .map(|c| ELEMENTS.get(usize::from(c)).copied().unwrap_or("?")),
+            },
             twelve_hour: self.time_flags & 0x08 != 0,
             pad_month: self.time_flags & 0x20 != 0,
             pad_day: self.time_flags & 0x40 != 0,

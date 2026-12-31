@@ -75,15 +75,22 @@ impl fmfind::Table for Src<'_> {
 
 impl Src<'_> {
     /// An `fmfind` result as a calculation value, that of repetition
-    /// [`Src::rep`]. The minimum or maximum of a date or time is one again.
+    /// [`Src::rep`]. The minimum, maximum or average of dates or times is
+    /// one again, and so is a total of times (CAL-D6 R13).
     fn value(&self, s: &Summary, v: Vec<fs::Value>) -> Value {
-        let pick = matches!(s.operation, Operation::Minimum | Operation::Maximum);
-        match (v.into_iter().nth(self.rep - 1), self.serial) {
-            (Some(fs::Value::Number(n)), Some((_, ty))) if pick => match ty {
-                DataType::Date => n.to_i64().map_or_else(Value::empty, Value::Date),
-                DataType::Time => Value::Time(n),
-                _ => Value::Timestamp(n),
-            },
+        let serial = self.serial.map(|(_, ty)| ty);
+        let typed = match s.operation {
+            Operation::Minimum | Operation::Maximum | Operation::Average => serial,
+            Operation::Total => serial.filter(|ty| *ty == DataType::Time),
+            _ => None,
+        };
+        match (v.into_iter().nth(self.rep - 1), typed) {
+            // (An average of dates has a fraction of a day: cut.)
+            (Some(fs::Value::Number(n)), Some(DataType::Date)) => {
+                n.floor().to_i64().map_or_else(Value::empty, Value::Date)
+            }
+            (Some(fs::Value::Number(n)), Some(DataType::Time)) => Value::Time(n),
+            (Some(fs::Value::Number(n)), Some(_)) => Value::Timestamp(n),
             (Some(fs::Value::Number(n)), _) => Value::Number(n),
             (Some(fs::Value::Text(t)), _) => Value::text(t),
             (Some(fs::Value::Error), _) => Value::text("?"),
@@ -381,9 +388,23 @@ impl Summaries {
         if part.is_empty() || found.get(part.clone()) != Some(group) {
             return plain();
         }
+        self.range(field, part, plain)
+    }
+
+    /// The summary of the whole found set, which headers, footers, grand
+    /// summaries and `GetSummary ( S ; S )` show: a running one is its
+    /// final value, restarted nowhere (PRT-D2 R20, CAL-D6 R3). Not that of
+    /// a sort group that has all the records ([`Self::over`]).
+    pub fn total(&self, db: &Database, (table, field): (u32, u32), found: &[usize]) -> Value {
+        let whole = || summarize(db, table, field, found, found);
+        self.range(field, 0..found.len(), whole)
+    }
+
+    /// The value kept for `part` of the found set, or else `make`d.
+    fn range(&self, field: u32, part: Range<usize>, make: impl FnOnce() -> Value) -> Value {
         let known = |s: &Self| s.ranges.borrow().get(&field)?.get(&part).cloned();
         known(self).unwrap_or_else(|| {
-            let v = plain();
+            let v = make();
             let mut ranges = self.ranges.borrow_mut();
             ranges.entry(field).or_default().insert(part, v.clone());
             v
@@ -602,13 +623,11 @@ pub(crate) fn kept_at(
     .unwrap_or_else(|| summary_at(db, at.0, at.1, record, found, sort))
 }
 
-/// [`summarize_sorted`] over the whole found set, worked out once.
-pub(crate) fn kept_over(db: &Database, at: (u32, u32), found: &[usize], sort: &[u32]) -> Value {
+/// [`Summaries::total`], worked out once.
+pub(crate) fn kept_total(db: &Database, at: (u32, u32), found: &[usize], sort: &[u32]) -> Value {
     let fields = read(db, at, sort, false);
-    db.with_sums(at.0, &fields, found, sort, |s| {
-        s.over(db, at, found, found, sort)
-    })
-    .unwrap_or_else(|| summarize_sorted(db, at.0, at.1, found, found, sort))
+    db.with_sums(at.0, &fields, found, sort, |s| s.total(db, at, found))
+        .unwrap_or_else(|| summarize(db, at.0, at.1, found, found))
 }
 
 /// GetSummary on `record` by the sort's field at `level`, each group worked
@@ -723,6 +742,74 @@ pub(crate) mod tests {
         assert_eq!(summarize(&db, T, max, &all, &all).to_text(), "3/4/2024");
         let cnt = summary_field(&mut db, SummaryOp::Count, d);
         assert_eq!(summarize(&db, T, cnt, &all, &all).to_text(), "3");
+        // CAL-D6 R13: an average of dates is a date, its fraction cut.
+        let avg = summary_field(&mut db, SummaryOp::Average, d);
+        let avg = summarize(&db, T, avg, &all, &all);
+        assert!(matches!(avg, Value::Date(_)), "{avg:?}");
+        assert_eq!(avg.to_text(), "2/2/2024");
+        let sum = summary_field(&mut db, SummaryOp::Total, d);
+        let sum = summarize(&db, T, sum, &all, &all);
+        assert!(matches!(sum, Value::Number(_)), "{sum:?}");
+    }
+
+    /// CAL-D6 R13: a total or average of times is a time, an average of
+    /// timestamps a timestamp and their total a number.
+    #[test]
+    fn summaries_of_times_are_times() {
+        let mut db = sample();
+        let (h, ts) = (98, 99);
+        (db.tables[0].fields).extend([
+            crate::tests::field(h, "H", 1, 4),
+            crate::tests::field(ts, "TS", 1, 5),
+        ]);
+        for (r, a, b) in [
+            (0, "8:30:00", "1/1/2024 10:00:00"),
+            (1, "7:45:00", "1/1/2024 12:00:00"),
+        ] {
+            let v = &mut db.tables[0].records[r].values;
+            v.extend([(h, a.into()), (ts, b.into())]);
+        }
+        let all: Vec<usize> = (0..5).collect();
+        for (op, f, want) in [
+            (SummaryOp::Total, h, "16:15:00"),
+            (SummaryOp::Average, h, "8:07:30"),
+            (SummaryOp::Average, ts, "1/1/2024 11:00 AM"),
+        ] {
+            let s = summary_field(&mut db, op, f);
+            let v = summarize(&db, T, s, &all, &all);
+            assert_eq!(v.to_text(), want, "{op:?}");
+            assert!(!matches!(v, Value::Number(_)), "{op:?}: {v:?}");
+        }
+        let s = summary_field(&mut db, SummaryOp::Total, ts);
+        assert!(matches!(summarize(&db, T, s, &all, &all), Value::Number(_)));
+    }
+
+    /// PRT-D2 R20, CAL-D6 R3: over the whole found set, a running total
+    /// that restarts for each group is that of all the records.
+    #[test]
+    fn the_whole_found_set_restarts_nowhere() {
+        let mut db = sample();
+        // A running total of Amount, restarted for each City.
+        let s = option_summary(&mut db, "Run", 1, AMOUNT, 0x15, CITY);
+        let mut found: Vec<usize> = (0..5).collect();
+        crate::sort(&db, T, &mut found, &[(CITY, crate::Order::Ascending)]);
+        let last = summarize_sorted(&db, T, s, &found, &found, &[CITY]);
+        assert_eq!(last.to_text(), "40", "a group: Rome's own");
+        assert_eq!(kept_total(&db, (T, s), &found, &[CITY]).to_text(), "100");
+        let sums = Summaries::default();
+        for _ in 0..2 {
+            assert_eq!(sums.total(&db, (T, s), &found).to_text(), "100");
+        }
+        let scope = crate::Scope {
+            found: Some(crate::FoundSet {
+                table: T,
+                records: &found,
+                sort: &[CITY],
+            }),
+            self_value: None,
+        };
+        let get = db.eval_source_in("GetSummary ( Run ; Run )", T, T, Some(0), &scope);
+        assert_eq!(get.unwrap().to_text(), "100");
     }
 
     #[test]

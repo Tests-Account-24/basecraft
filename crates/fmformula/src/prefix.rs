@@ -198,15 +198,13 @@ impl P<'_> {
                 e
             }
             // `field[n]` is `GetRepetition ( field ; n )` (CAL-42a §2.5).
-            Tok::Field {
-                qualified, r, rep, ..
-            } => match self.repetition()? {
+            Tok::Field { flag, r, rep, .. } => match self.repetition()? {
                 Some(n) => Node {
                     tok: Tok::func(Code::Byte(codes::GET_REPETITION)),
                     args: vec![
                         Node::leaf(Tok::Field {
                             whole: true,
-                            qualified,
+                            flag,
                             r,
                             rep,
                         }),

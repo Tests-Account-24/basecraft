@@ -71,6 +71,8 @@ pub struct SqlTable {
     pub columns: Vec<(String, String)>,
     /// One value per column for each record; empty text is NULL.
     pub rows: Vec<Vec<Value>>,
+    /// Each record's `ROWID` and `ROWMODID` (CAL-D7 R20), when it has them.
+    pub ids: Option<Vec<[u64; 2]>>,
 }
 
 /// A refused query (CAL-41a §2.7, CAL-41b §2.6).
@@ -304,6 +306,19 @@ fn like(s: &[char], p: &[char]) -> bool {
         }
     }
     p[j..].iter().all(|c| *c == '%')
+}
+
+/// Whether a pattern has a `%` or `_` that no `\` precedes (CAL-D7 R2).
+fn wildcard(p: &str) -> bool {
+    let mut it = p.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '\\' => _ = it.next(),
+            '%' | '_' => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 // ----------------------------------------------------------------- lexer
@@ -1239,7 +1254,12 @@ struct Binding {
     names: Vec<String>,
     cols: Vec<String>,
     offset: usize,
+    /// [`ROW_IDS`] follow the columns.
+    ids: bool,
 }
+
+/// The columns of [`SqlTable::ids`], which `*` leaves out.
+const ROW_IDS: [&str; 2] = ["ROWID", "ROWMODID"];
 
 struct Resolver<'a> {
     ctx: &'a dyn Context,
@@ -1307,7 +1327,7 @@ impl Resolver<'_> {
                 let message = format!("The table named \"{}\" does not exist.", src.table);
                 return Err(error(src.pos, "FQL0002", message));
             };
-            let rows = t
+            let mut rows: Vec<Vec<V>> = t
                 .rows
                 .iter()
                 .map(|r| {
@@ -1317,6 +1337,9 @@ impl Resolver<'_> {
                         .collect()
                 })
                 .collect();
+            for (row, ids) in rows.iter_mut().zip(t.ids.iter().flatten()) {
+                row.extend(ids.map(|n| V::Num(Decimal::from_i64(n as i64))));
+            }
             s.data.push((s.width, rows));
             level.push(Binding {
                 names: std::iter::once(src.table.clone())
@@ -1324,8 +1347,9 @@ impl Resolver<'_> {
                     .collect(),
                 cols: t.columns.iter().map(|(n, _)| n.clone()).collect(),
                 offset: s.width,
+                ids: t.ids.is_some(),
             });
-            s.width += t.columns.len();
+            s.width += t.columns.len() + t.ids.map_or(0, |_| ROW_IDS.len());
         }
         // The first column outside an aggregate, for the GROUP BY check.
         let mut bare = None;
@@ -1416,18 +1440,14 @@ impl Resolver<'_> {
     fn expr(&self, e: &mut E, scopes: &mut Vec<Vec<Binding>>) -> Result<bool, SqlError> {
         match e {
             E::Col { qual, name, pos } => {
-                *e =
-                    lookup(scopes, qual.as_ref().map(|q| q.0.as_str()), name).ok_or_else(|| {
-                        match qual {
-                            Some((q, at)) => {
-                                let message = format!(
-                                    "The column named \"{name}\" does not exist in table \"{q}\"."
-                                );
-                                error(*at, "FQL0009", message)
-                            }
-                            None => unknown_column(*pos, name),
-                        }
-                    })?;
+                *e = lookup(scopes, qual.as_ref(), name, *pos)?.ok_or_else(|| match qual {
+                    Some((q, at)) => {
+                        let message =
+                            format!("The column named \"{name}\" does not exist in table \"{q}\".");
+                        error(*at, "FQL0009", message)
+                    }
+                    None => unknown_column(*pos, name),
+                })?;
                 return Ok(false);
             }
             E::Func(up, name, pos, _) if !FUNCTIONS.contains(&up.as_str()) => {
@@ -1489,19 +1509,40 @@ fn out_of(e: &E, names: &[Option<String>], n: usize) -> Result<Option<E>, SqlErr
     }
 }
 
-/// A column: the innermost scope that has it.
-fn lookup(scopes: &[Vec<Binding>], qual: Option<&str>, name: &str) -> Option<E> {
+/// A column: the innermost scope that has it, a field before one of
+/// [`ROW_IDS`].
+fn lookup(
+    scopes: &[Vec<Binding>],
+    qual: Option<&(String, usize)>,
+    name: &str,
+    pos: usize,
+) -> Result<Option<E>, SqlError> {
+    let same = |n: &str| n.eq_ignore_ascii_case(name);
     for (depth, level) in scopes.iter().rev().enumerate() {
-        for b in level {
-            if qual.is_some_and(|q| !b.names.iter().any(|n| n.eq_ignore_ascii_case(q))) {
-                continue;
-            }
-            if let Some(i) = b.cols.iter().position(|c| c.eq_ignore_ascii_case(name)) {
-                return Some(E::Ref(depth, b.offset + i));
+        let named = |b: &&Binding| {
+            qual.is_none_or(|(q, _)| b.names.iter().any(|n| n.eq_ignore_ascii_case(q)))
+        };
+        for b in level.iter().filter(named) {
+            if let Some(i) = b.cols.iter().position(|c| same(c)) {
+                return Ok(Some(E::Ref(depth, b.offset + i)));
             }
         }
+        let Some(id) = ROW_IDS.iter().position(|n| same(n)) else {
+            continue;
+        };
+        if let Some(b) = level.iter().filter(named).find(|b| b.ids) {
+            if qual.is_none() && level.len() > 1 {
+                // 🔸 The position, and the second one's text.
+                let message = format!(
+                    "A reference to {} must be qualified if more than one table is present in the query.",
+                    ROW_IDS[id]
+                );
+                return Err(error(pos, ["FQL0024", "FQL0006"][id], message));
+            }
+            return Ok(Some(E::Ref(depth, b.offset + b.cols.len() + id)));
+        }
     }
-    None
+    Ok(None)
 }
 
 // --------------------------------------------------------- system tables
@@ -1589,6 +1630,7 @@ fn system_table(name: &str, d: &dyn Design) -> Option<SqlTable> {
     let file = d.file_name();
     Some(match name.to_ascii_lowercase().as_str() {
         "filemaker_tables" => SqlTable {
+            ids: None,
             columns: columns(
                 &[
                     "TableName",
@@ -1613,6 +1655,7 @@ fn system_table(name: &str, d: &dyn Design) -> Option<SqlTable> {
                 .collect(),
         },
         "filemaker_fields" => SqlTable {
+            ids: None,
             columns: columns(&field_names("TableName"), &[3, 5, 6]),
             rows: occs
                 .iter()
@@ -1625,6 +1668,7 @@ fn system_table(name: &str, d: &dyn Design) -> Option<SqlTable> {
                 .collect(),
         },
         "filemaker_basetables" => SqlTable {
+            ids: None,
             columns: columns(
                 &["BaseTableName", "BaseTableId", "Source", "ModCount"],
                 &[1, 3],
@@ -1642,6 +1686,7 @@ fn system_table(name: &str, d: &dyn Design) -> Option<SqlTable> {
                 .collect(),
         },
         "filemaker_basetablefields" => SqlTable {
+            ids: None,
             columns: columns(&field_names("BaseTableName"), &[3, 5, 6]),
             rows: tables
                 .iter()
@@ -1657,6 +1702,7 @@ fn system_table(name: &str, d: &dyn Design) -> Option<SqlTable> {
             let mut lists = d.value_lists();
             lists.sort_by_key(|(_, n)| n.to_lowercase());
             SqlTable {
+                ids: None,
                 columns: columns(
                     &["ValueListName", "ValueListId", "Source", "ModCount"],
                     &[1, 3],
@@ -1925,10 +1971,15 @@ impl Run<'_> {
                 .next()
                 .and_then(|r| r.into_iter().next())
                 .unwrap_or(V::Null),
-            E::Like(a, p, neg) => {
-                let (v, p) = (ev(a), ev(p));
+            E::Like(a, pattern, neg) => {
+                let (v, p) = (ev(a), ev(pattern));
                 if v.is_null() || p.is_null() {
-                    return V::Null;
+                    // CAL-D7 R4: `NOT LIKE` finds empty values, unless its
+                    // pattern is written without wildcard (then it is `<>`).
+                    return match &**pattern {
+                        E::Lit(p) if !wildcard(&p.out()) => V::Null,
+                        _ => V::Bool(*neg),
+                    };
                 }
                 let s: Vec<char> = v.out().chars().collect();
                 let p: Vec<char> = p.out().chars().collect();
@@ -2014,14 +2065,23 @@ impl Run<'_> {
     }
 }
 
+/// CAL-D7 R5: an empty element makes `NOT IN` unknown, and nothing is in an
+/// empty list, not even an empty value.
+// ponytail: a text without a number, in a number column, is no empty
+// element yet (V104, to confirm).
 fn in_list(v: &V, list: &[V], neg: bool) -> V {
-    if v.is_null() {
-        return V::Null;
+    let found = |x: &V| !x.is_null() && compare(v, x) == Some(Ordering::Equal);
+    if list.is_empty() {
+        V::Bool(neg)
+    } else if v.is_null() {
+        V::Null
+    } else if list.iter().any(found) {
+        V::Bool(!neg)
+    } else if list.iter().any(V::is_null) {
+        V::Null
+    } else {
+        V::Bool(neg)
     }
-    let found = list
-        .iter()
-        .any(|x| !x.is_null() && compare(v, x) == Some(Ordering::Equal));
-    V::Bool(found != neg)
 }
 
 /// Keeps the first row of each distinct set of values.

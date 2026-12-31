@@ -161,6 +161,44 @@ fn qualified_references() -> R {
     Ok(())
 }
 
+/// CAL-D3 R7: the flag's other bits say which names were written `${…}`;
+/// a name that needs it now (renamed since) gets it too.
+#[test]
+fn names_in_braces() -> R {
+    let mut n = names();
+    n.fields.push((REL, 9, "Prix-HT".into()));
+    n.fields.push((CTX, 10, "Random".into()));
+    for (flag, occurrence, field, shown) in [
+        ("00", "D00001", "07", "fN"),
+        ("01", "D00001", "07", "${fN}"),
+        ("05", "D00002", "07", "rel::${v}"),
+        ("06", "D00002", "07", "${rel}::v"),
+        ("07", "D00002", "07", "${rel}::${v}"),
+        ("02", "D00001", "07", "fN"),
+        ("0F", "D00002", "07", "${rel}::${v}"),
+        ("04", "D00002", "09", "rel::${Prix-HT}"),
+        ("00", "D00001", "0A", "${Random}"),
+    ] {
+        let reference = |flag: &str| {
+            h(
+                &format!("16 {flag} 04 03 {occurrence} 02 01 {field} 0001"),
+                true,
+            )
+        };
+        for form in [Form::Source, Form::Exec] {
+            roundtrip(&reference(flag), form)?;
+        }
+        let toks = decode(&reference(flag), Form::Source)?;
+        assert_eq!(source_text(&toks, loc(), &n)?, shown);
+        // Typed again, it names the same field.
+        let again = encode(&lex_source(shown, loc(), &n)?, Form::Source)?;
+        let plain = if shown.contains("::") { "04" } else { "00" };
+        assert_eq!(again, reference(plain), "{shown}");
+        source_expr(&toks, loc(), &n)?;
+    }
+    Ok(())
+}
+
 /// §2.4 texts of 128 characters or more.
 #[test]
 fn long_texts() -> R {

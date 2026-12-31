@@ -24,6 +24,17 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Relationships: values that are not valid numbers or dates are no longer related to each other, ≠ works with several lines, and text is compared in the field's index language.
+- Finds: Japanese, Chinese and mixed texts are cut into words as FileMaker does, emoji can be found, and a comparison sign without a value is refused instead of finding almost every record.
+- Finds: `==` and quotes find texts that contain `..` or `>`.
+- Summaries: averages of dates and times are shown as dates and times. On screen, headers, footers and grand summaries show the value for the whole found set.
+- Field validation formulas can use related fields from the right table occurrence.
+- Formulas: IsValid gives 0 without a related record, a field in error no longer spoils a total, and names written `${...}` are kept.
+- JSON numbers with decimals compare as numbers, and JSONSetElement can start an array from an empty text.
+- ExecuteSQL knows ROWID and ROWMODID, and follows the rules for empty values with NOT IN and NOT LIKE.
+- Long dates show the year on German computers, and no longer repeat it on Japanese ones.
+- Recover rebuilds a file whose first index page was wiped.
+- Container files stored under a second base folder are found.
 - Fields with FileMaker's Classic theme, as in converted files, no longer lose half of their text. Thank you to [@rhaksw](https://github.com/rhaksw) (#119).
 - Delete All Records does nothing in Find mode or when no record is found.
 - Rename File never replaces a file that already has the new name.

@@ -585,3 +585,48 @@ fn a_leaf_out_of_the_index_is_never_erased() {
     }
     assert!(saved > 0);
 }
+
+/// REC-D1 R7, R8: a file whose page 1 is filled with zeros is refused at
+/// opening, and Recover rebuilds it from its data pages, page 1 counting
+/// as one left out. The other ways to recover still refuse it.
+#[test]
+fn recover_rebuilds_a_file_without_its_page_1() {
+    use fmp12::schema::DataType;
+    use fmp12::schema_edit::FieldSpec;
+    use fmstore::recover::{Mode, Options, recover};
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("A").unwrap()).unwrap();
+    let mut db = engine::Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let spec = FieldSpec::new("Name", DataType::Text);
+    let name = db.add_field(&mut file, t, &spec).unwrap();
+    for i in 0..300 {
+        let r = db.new_record(t).unwrap();
+        db.set_values(t, r, &[(name, format!("record {i}"))]);
+    }
+    let whole = db.save(&file).unwrap();
+    let mut f = whole.clone();
+    f[4096..8192].fill(0);
+    let before = f.clone();
+    assert!(fmp12::File::from_bytes(f.clone()).is_err());
+    let (out, report) = recover("f.fmp12", &f, &Options::default()).unwrap();
+    assert_eq!(f, before);
+    assert_eq!(report.skipped.zero_header, 1);
+    assert!(report.lines.iter().any(|l| l.code == 8451));
+    let rows = |bytes: Vec<u8>| {
+        let db = engine::Database::load(&fmp12::File::from_bytes(bytes).unwrap()).unwrap();
+        let t = &db.tables[0];
+        let all = t.records.iter().map(|r| (r.id, r.values.clone()));
+        all.collect::<Vec<_>>()
+    };
+    assert_eq!(rows(out), rows(whole));
+    for mode in [Mode::AsIs, Mode::Logical] {
+        let o = Options {
+            mode,
+            ..Options::default()
+        };
+        assert!(recover("f.fmp12", &f, &o).is_err());
+    }
+    // Page 0 is still needed.
+    f[..4096].fill(0);
+    assert!(recover("f.fmp12", &f, &Options::default()).is_err());
+}

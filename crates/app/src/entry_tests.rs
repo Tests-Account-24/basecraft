@@ -5847,7 +5847,7 @@ fn a_merged_date_is_in_the_active_form() {
             records: &[0],
             sort: &[],
         };
-        let found = (found, &[][..], None);
+        let found = (found, &[][..], SumOver::Record);
         merge_fields(d, &Globals::new(), "on <<Ne>>", true, to, Some(0), found)
     };
     calc::functions::set_use_system_formats(true);

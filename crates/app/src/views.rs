@@ -930,7 +930,7 @@ impl App {
                 sort: &[],
             },
             sort: &[],
-            level: None,
+            over: crate::SumOver::Record,
             cell: true,
         };
         let wide = MARGIN + cells.iter().map(|x| x.1).sum::<f32>();

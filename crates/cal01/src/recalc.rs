@@ -33,7 +33,7 @@ use crate::{
     Context, CustomFunction, Expr, LocaleElements, Outcome, SyntaxError, Target, Value, eval,
     parse, parse_function,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 /// A field reference as written: `name` or `table::name`.
@@ -57,6 +57,14 @@ pub fn reads_self(expr: &Expr, loc: &'static LocaleElements, ctx: &dyn Context) 
     walk(expr, loc, ctx).reads_self
 }
 
+/// Whether a function of `expr`, or of a custom function it calls, may read
+/// a field in other repetitions or records than a plain reference to it:
+/// with those empty, the option of §2.3 is judged by what it read (CAL-D1
+/// R3).
+pub fn reads_elsewhere(expr: &Expr, loc: &'static LocaleElements, ctx: &dyn Context) -> bool {
+    walk(expr, loc, ctx).elsewhere
+}
+
 fn walk<'a>(expr: &Expr, loc: &'static LocaleElements, ctx: &'a dyn Context) -> Walk<'a> {
     let mut w = Walk {
         loc,
@@ -64,6 +72,7 @@ fn walk<'a>(expr: &Expr, loc: &'static LocaleElements, ctx: &'a dyn Context) -> 
         seen: Vec::new(),
         out: Vec::new(),
         reads_self: false,
+        elsewhere: false,
     };
     w.expr(expr);
     w
@@ -75,6 +84,7 @@ struct Walk<'a> {
     seen: Vec<String>,
     out: Vec<Ref>,
     reads_self: bool,
+    elsewhere: bool,
 }
 
 impl Walk<'_> {
@@ -98,9 +108,21 @@ impl Walk<'_> {
             }
             Expr::Call(name, args) => {
                 self.reads_self |= *name == "Self";
+                const OTHERS: [&str; 5] = [
+                    "Last",
+                    "Extend",
+                    "GetRepetition",
+                    "GetNthRecord",
+                    "LookupNext",
+                ];
+                self.elsewhere |= (OTHERS.contains(name)
+                    || crate::parse::AGGREGATES.contains(name))
+                    && args.iter().any(is_field);
                 args.iter().for_each(|a| self.expr(a));
             }
             Expr::Custom { name, args } => {
+                // It may give the field to an aggregate.
+                self.elsewhere |= args.iter().any(is_field);
                 args.iter().for_each(|a| self.expr(a));
                 let key = name.to_lowercase();
                 if self.seen.contains(&key) {
@@ -141,12 +163,18 @@ impl Walk<'_> {
     }
 }
 
+fn is_field(e: &Expr) -> bool {
+    matches!(e, Expr::Field { .. })
+}
+
 /// A calculation field's definition.
 #[derive(Clone, Debug)]
 pub struct Calc {
     pub formula: String,
     pub expr: Expr,
     pub refs: Vec<Ref>,
+    /// [`reads_elsewhere`].
+    pub elsewhere: bool,
     /// The storage option: false for *Do not store calculation results*.
     pub store: bool,
     /// *Do not evaluate if all referenced fields are empty* (§2.3).
@@ -312,6 +340,7 @@ impl Db {
                 let ctx = self.ctx(t, None, &[]).with_extra(name);
                 let expr = parse(formula, self.loc, &ctx).map_err(DefineError::Syntax)?;
                 let refs = references(&expr, self.loc, &ctx);
+                let elsewhere = reads_elsewhere(&expr, self.loc, &ctx);
                 let own = |r: &Ref| {
                     r.table
                         .as_deref()
@@ -324,6 +353,7 @@ impl Db {
                     formula: formula.into(),
                     expr,
                     refs,
+                    elsewhere,
                     store,
                     skip_empty,
                     listed_unstored: false,
@@ -494,11 +524,11 @@ impl Db {
             && c.refs
                 .iter()
                 .all(|r| s.field(r, rep, pending).is_some_and(|v| s.is_empty(&v)));
-        if skip && why != Why::Change {
+        if skip && why != Why::Change && !c.elsewhere {
             return s.empty();
         }
-        let out = s.eval(f, rep, pending);
-        if skip {
+        let (out, read) = s.eval(f, rep, pending);
+        if skip && !(c.elsewhere && read) {
             return s.empty();
         }
         out
@@ -752,6 +782,7 @@ impl Db {
             rec,
             rep: 1,
             pending,
+            read: Cell::new(false),
             extra: None,
         }
     }
@@ -768,8 +799,9 @@ pub trait Slots {
     /// the record (§2.7); `None` when it names no field.
     fn field(&self, r: &Ref, rep: usize, pending: &[usize]) -> Option<Self::Value>;
     /// Calculation `f` evaluated at repetition `rep`: its result, or the
-    /// value a failed formula holds (CAL-04 §2.5).
-    fn eval(&self, f: usize, rep: usize, pending: &[usize]) -> Self::Value;
+    /// value a failed formula holds (CAL-04 §2.5); and whether it read a
+    /// value that is not empty.
+    fn eval(&self, f: usize, rep: usize, pending: &[usize]) -> (Self::Value, bool);
     /// The value field `f` holds at repetition `rep`.
     fn held(&self, f: usize, rep: usize) -> Self::Value;
     /// Stores the repetitions of calculation `f`.
@@ -800,16 +832,18 @@ impl Slots for Own<'_> {
             .field(r.table.as_deref(), &r.name)
             .ok()
     }
-    fn eval(&self, f: usize, rep: usize, pending: &[usize]) -> Value {
+    fn eval(&self, f: usize, rep: usize, pending: &[usize]) -> (Value, bool) {
         let Some(c) = self.db.calc((self.t, f)) else {
-            return Value::empty();
+            return (Value::empty(), false);
         };
-        let out = eval(&c.expr, self.db.loc, &mut self.ctx(rep, pending));
+        let mut ctx = self.ctx(rep, pending);
+        let out = eval(&c.expr, self.db.loc, &mut ctx);
         // CAL-04 §2.5: a failed formula holds `?`.
-        out.result.unwrap_or(Value::Invalid {
+        let failed = Value::Invalid {
             temporal: false,
             text: None,
-        })
+        };
+        (out.result.unwrap_or(failed), ctx.read.get())
     }
     fn held(&self, f: usize, rep: usize) -> Value {
         self.db.tables[self.t].records[self.rec][f][rep - 1].clone()
@@ -885,6 +919,8 @@ struct RecordCtx<'a> {
     rep: i64,
     /// Stored calculations of this record not yet evaluated: empty.
     pending: &'a [usize],
+    /// Whether a field that is not empty was read.
+    read: Cell<bool>,
     /// A field being created, resolved (as empty) to detect D01.
     extra: Option<&'a str>,
 }
@@ -929,7 +965,9 @@ impl<'a> RecordCtx<'a> {
         if x == self.t && rec == self.rec && self.pending.contains(&f) {
             return Value::empty();
         }
-        self.db.value(x, rec, f, rep, &[])
+        let v = self.db.value(x, rec, f, rep, &[]);
+        self.read.set(self.read.get() || !is_empty(&v, self.db.loc));
+        v
     }
 }
 
