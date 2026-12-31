@@ -28,7 +28,7 @@
   <img alt="Agent-drivable over MCP and CLI" src="https://img.shields.io/badge/agents-MCP%20%C2%B7%20CLI-8a5cc2?style=flat-square">
   <br>
   <a href="https://github.com/ripleyXLR8/basecraft/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ripleyXLR8/basecraft/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="#progress-to-10"><img alt="Progress to 1.0" src="https://img.shields.io/badge/progress%20to%201.0-80%25-orange?style=flat-square"></a>
+  <a href="#progress-to-10"><img alt="Progress to 1.0" src="https://img.shields.io/badge/progress%20to%201.0-83%25-orange?style=flat-square"></a>
 </p>
 
 <p align="center">
@@ -74,17 +74,17 @@ Early development. See **[PROGRESS.md](PROGRESS.md)** for the live feature matri
 
 ## Progress to 1.0
 
-**Estimated overall progress: ~80 %** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░) · revised 2026-12-30
+**Estimated overall progress: ~83 %** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░) · revised 2026-12-31
 
 Version 1.0 means a faithful single-user FileMaker Pro; server hosting (M9) is
 excluded. The figure counts behaviour, not features: of about 8,700 written
-rules on how FileMaker Pro behaves, BaseCraft follows about 80 % exactly or with
-a minor difference, and about 70 % exactly. Every rule counts the same, common
+rules on how FileMaker Pro behaves, BaseCraft follows about 83 % exactly or with
+a minor difference, and about 75 % exactly (80 % and 70 % on 30 December 2026). Every rule counts the same, common
 or rare, and some still have to be confirmed in FileMaker Pro.
 
-The earlier figure (88 %) counted the features present. BaseCraft did not go
-backwards: the measure is stricter. The table below still gives the features,
-by milestone. Details live in [PROGRESS.md](PROGRESS.md).
+The first figure (88 %) counted the features present, until 29 December: a less
+strict measure. The table below still gives the features, by milestone. What we
+are working on now is in the [open issues](https://github.com/ripleyXLR8/basecraft/issues). Details live in [PROGRESS.md](PROGRESS.md).
 
 | Milestone | Weight | Features present | Basis |
 |-----------|-------:|-----:|-------|
@@ -96,7 +96,7 @@ by milestone. Details live in [PROGRESS.md](PROGRESS.md).
 | M5 Script engine | 12 | 88 % | 162 full + 15 partial of 222 steps (45 more give FileMaker's own desktop error); 135 + 3 of 138 `Get` flags; 22 of 26 triggers (the 4 others are FileMaker Go events) |
 | M6 Layout mode | 10 | 88 % | 15 + 4 of 19 object types, 5 + 2 of 7 control styles; groups, guides, format painter, tab order, themes |
 | M7 Write `.fmp12` | 10 | 85 % | FileMaker Pro opens the files written; saves write the open file in place, page by page, as FileMaker does (STO-05 v1.1, the default; `in_place_saves=false` in the settings file or CLI `--whole-file` writes a whole new file instead) |
-| M8 Import/export, print, security… | 12 | 78 % | printing hands a PDF to the OS (no direct printer output); 96 of 300 error codes raised |
+| M8 Import/export, print, security… | 12 | 78 % | printing uses the Mac's own print dialog; on Windows and Linux it hands a PDF to the system's viewer; 96 of 300 error codes raised |
 
 The clean-room rework (below) is a second, separate measure: how much of the
 code is re-derived from written specifications. The table below has 129
@@ -664,8 +664,9 @@ The sector and byte-code layer is based on the public notes of
 [fmptools](https://github.com/evanmiller/fmptools) (MIT) by Evan Miller.
 
 A big thank you to [@rhaksw](https://github.com/rhaksw), BaseCraft's first code
-contributor: report assistant totals, group totals in List view, Table View on
-paper, and careful bug reports.
+contributor: Table View, sliding and precise printing, report totals, the Mac
+version (menu bar, print dialog, spelling, Finder, shortcuts), and careful bug
+reports measured in FileMaker.
 
 ## License
 
