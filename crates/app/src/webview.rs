@@ -34,8 +34,10 @@ use eframe::egui;
 use fmp12::layouts::web;
 use script::WebAction;
 
-/// A web viewer drawn: layout id, object id, row offset (list view).
-pub type Key = (u32, u64, i64);
+/// A web viewer drawn: layout id, object id, and the ids of the layout's
+/// record and of its portal row's (the same without one), `None` for a find
+/// request: each has its own page (WEB-D1 R6, R7).
+pub type Key = (u32, u64, [Option<u32>; 2]);
 
 /// One web viewer drawn this frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +111,8 @@ struct State {
     inbox: Inbox,
     calls: std::collections::VecDeque<Call>,
     pages: BTreeMap<String, (String, String)>,
+    #[cfg(test)]
+    drawn: Vec<Key>,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     context: Option<wry::WebContext>,
     /// Linux: whether GTK started (asked once).
@@ -131,9 +135,17 @@ const NATIVE: bool = cfg!(any(
 /// A web viewer drawn this frame.
 pub fn want(w: Want) {
     STATE.with_borrow_mut(|s| {
+        #[cfg(test)]
+        s.drawn.push(w.key);
         s.wants.retain(|x| x.id() != w.id());
         s.wants.push(w);
     });
+}
+
+/// The web viewers drawn since the last call.
+#[cfg(test)]
+pub(crate) fn drawn() -> Vec<Key> {
+    STATE.with_borrow_mut(|s| std::mem::take(&mut s.drawn))
 }
 
 /// A script's action on web viewer `name` of `layout` (`Host::web_viewer`),
@@ -321,9 +333,11 @@ fn nav(a: &WebAction, w: &Want) -> Option<Nav> {
 
 /// The address a web viewer loads: `about:blank` when empty, `http://`
 /// before an address without a scheme, and with "Automatically encode
-/// URL" the characters a URL cannot hold percent-encoded (not in `data:`
-/// URLs, whose content is the page). 🔸 FileMaker's exact rules were not
-/// observed.
+/// URL" the characters a URL cannot hold percent-encoded. 🔸 FileMaker's
+/// exact rules were not observed. A `data:` address holds the page as it is
+/// typed (WEB-D1 R1, NET-05 W5: `100%25` shows `100%25`): what the engine
+/// would decode, drop or cut there is encoded whatever `encode`, not in
+/// base64.
 pub fn resolve(url: &str, encode: bool) -> String {
     let url = url.trim();
     if url.is_empty() {
@@ -340,16 +354,29 @@ pub fn resolve(url: &str, encode: bool) -> String {
     } else {
         format!("http://{url}")
     };
-    if !encode
-        || url
-            .get(..5)
-            .is_some_and(|p| p.eq_ignore_ascii_case("data:"))
-    {
+    let is_data = |p: &str| p.eq_ignore_ascii_case("data:");
+    if url.get(..5).is_some_and(is_data) {
+        return match url.split_once(',') {
+            Some((head, body)) if !head.to_ascii_lowercase().ends_with(";base64") => {
+                let kept = |b: u8| b.is_ascii_graphic() && !b"%#".contains(&b);
+                format!("{head},{}", percent(body, kept))
+            }
+            _ => url,
+        };
+    }
+    if !encode {
         return url;
     }
+    percent(&url, |b| {
+        b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&b)
+    })
+}
+
+/// `s` with every byte but the `kept` ones as `%XX`.
+fn percent(s: &str, kept: impl Fn(u8) -> bool) -> String {
     let mut out = String::new();
-    for b in url.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&'()*+,;=%".contains(&b) {
+    for b in s.bytes() {
+        if kept(b) {
             out.push(b as char);
         } else {
             out.push_str(&format!("%{b:02X}"));
@@ -660,15 +687,8 @@ pub fn inject(url: &str, flags: u64) -> String {
         EVAL.len(),
         bridge(flags)
     );
-    let mut out = format!("{head},");
-    for b in script.bytes() {
-        if b.is_ascii_alphanumeric() {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out + body
+    let script = percent(&script, |b| b.is_ascii_alphanumeric());
+    format!("{head},{script}{body}")
 }
 
 /// Prefix of Perform JavaScript's messages to an iframe.
@@ -802,9 +822,9 @@ mod tests {
         }
     }
 
-    fn w(key: i64, url: &str, flags: u64, rect: Option<[i32; 4]>) -> Want {
+    fn w(key: u32, url: &str, flags: u64, rect: Option<[i32; 4]>) -> Want {
         Want {
-            key: (1, 5, key),
+            key: (1, 5, [Some(key); 2]),
             viewport: egui::ViewportId::ROOT,
             name: "web".into(),
             url: url.into(),
@@ -823,8 +843,18 @@ mod tests {
         );
         assert_eq!(
             resolve("data:text/html,<b>a b</b>", true),
-            "data:text/html,<b>a b</b>"
+            "data:text/html,<b>a%20b</b>"
         );
+        // The page as typed: `%25`, `#` and line ends reach it.
+        for encode in [true, false] {
+            assert_eq!(
+                resolve("Data:text/html,100%25 #f00\r\n//é", encode),
+                "Data:text/html,100%2525%20%23f00%0D%0A//%C3%A9"
+            );
+            for url in ["data:text/html;BASE64,PGI+PC9iPg==", "data:text/html"] {
+                assert_eq!(resolve(url, encode), url);
+            }
+        }
         assert_eq!(resolve("about:blank", true), "about:blank");
     }
 
@@ -895,6 +925,7 @@ mod tests {
             Some(Box::new(Fake(l.clone())))
         };
         let r = Some([10, 20, 300, 200]);
+        let id0 = (1, 5, [Some(0); 2]);
         s.wants.push(w(0, "about:blank", web::JAVASCRIPT, r));
         s.update(false, &mut make);
         s.wants.push(w(0, "about:blank", web::JAVASCRIPT, r));
@@ -916,8 +947,8 @@ mod tests {
             },
         ));
         s.inbox.borrow_mut().extend([
-            ((egui::ViewportId::ROOT, (1, 5, 0)), "s|0|Go|p".into()),
-            ((egui::ViewportId::ROOT, (1, 5, 0)), "c|u|h".into()),
+            ((egui::ViewportId::ROOT, id0), "s|0|Go|p".into()),
+            ((egui::ViewportId::ROOT, id0), "c|u|h".into()),
         ]);
         s.update(false, &mut make);
         assert_eq!(
@@ -932,15 +963,23 @@ mod tests {
         s.wants.push(w(0, "about:blank", 0, r));
         s.inbox
             .borrow_mut()
-            .push(((egui::ViewportId::ROOT, (1, 5, 0)), "s|0|Go|p".into()));
+            .push(((egui::ViewportId::ROOT, id0), "s|0|Go|p".into()));
         s.update(false, &mut make);
         assert!(s.calls.is_empty());
+        // Another record, the same address: a page of its own, and what
+        // the first one's still says is not heard.
+        s.wants.push(w(1, "about:blank", web::JAVASCRIPT, r));
+        let late = ((egui::ViewportId::ROOT, id0), "s|0|Go|p".into());
+        s.inbox.borrow_mut().push(late);
+        s.update(false, &mut make);
+        assert!(s.calls.is_empty() && s.live.len() == 1);
         assert_eq!(
             log.borrow().join("; "),
             "make 1; place Some([10, 20, 300, 200]); place None; \
              Load(\"http://x/\"); place Some([10, 20, 300, 200]); \
              Load(\"http://y.org\"); Eval(\"f(\\\"1\\\");\"); \
-             make 2; place Some([10, 20, 300, 200])"
+             make 2; place Some([10, 20, 300, 200]); \
+             make 3; place Some([10, 20, 300, 200])"
         );
     }
 

@@ -756,16 +756,29 @@ fn draw_in(
 /// Whether « Available menu commands » (SEC-02 §2.2) keeps `a`. Claris help,
 /// « Editing other privileges »: *Minimum* keeps opening, closing and
 /// creating files, switching windows, running scripts, Help and Settings;
-/// *Editing only* the basic editing commands too.
+/// *Editing only* the basic editing commands too. MNU-D1 R18: moving from
+/// record to record stays with both, reverting and inserting the date, the
+/// time and the user's name with *Editing only*.
 /// 🔸 The exact lists were not observed. Save (BaseCraft's own) and Exit
 /// stay, or work would be lost.
 fn kept(menus: Menus, a: &Act) -> bool {
     match a {
         _ if menus == Menus::All => true,
-        Act::Undo | Act::Redo | Act::Cut | Act::Copy | Act::Paste | Act::Clear | Act::SelectAll => {
-            menus == Menus::EditingOnly
-        }
+        Act::Undo
+        | Act::Redo
+        | Act::Cut
+        | Act::Copy
+        | Act::Paste
+        | Act::Clear
+        | Act::SelectAll
+        | Act::Revert
+        | Act::RevertRequest
+        | Act::Remote(RemoteCommand::Refresh)
+        | Act::InsertNow(_) => menus == Menus::EditingOnly,
         Act::None
+        | Act::Step { .. }
+        | Act::GoTo
+        | Act::GoNumber(crate::browse::GoTo::Record | crate::browse::GoTo::Request)
         | Act::Launch(_)
         | Act::AddFavorite
         | Act::Remote(RemoteCommand::Open)
@@ -788,13 +801,13 @@ fn kept(menus: Menus, a: &Act) -> bool {
     }
 }
 
-/// Greys the items [`kept`] leaves out.
-fn limit(menus: Menus, nodes: &mut [Node]) {
+/// Greys the items whose command `may` refuses ([`App::may_do`]).
+fn limit(may: &dyn Fn(&Act) -> bool, nodes: &mut [Node]) {
     for n in nodes {
         match n {
-            Node::Item(i) => i.on &= kept(menus, &i.act),
+            Node::Item(i) => i.on &= may(&i.act),
             Sep => {}
-            Node::Sub { items, .. } | Node::Dyn(items) => limit(menus, items),
+            Node::Sub { items, .. } | Node::Dyn(items) => limit(may, items),
         }
     }
 }
@@ -841,6 +854,63 @@ impl App {
         self.menus_allowed() == Menus::All
     }
 
+    /// Whether command `a` can be chosen: the account's menus keep it
+    /// ([`kept`]) and a paused script leaves it to the user. Every way to a
+    /// command asks here: the menus, a Mac's own, the shortcuts and the
+    /// toolbar.
+    fn may_do(&self, a: &Act) -> bool {
+        kept(self.menus_allowed(), a) && self.pause_allows(a)
+    }
+
+    /// Whether the user has command `a` while a script is paused (MNU-D1
+    /// R18, R19); no script paused, he does.
+    // ponytail: saved finds, Quick Find and the sorts and finds of a
+    // field's own menu are taken for finds and sorts; MNU-D1 does not name
+    // them.
+    pub(crate) fn pause_allows(&self, a: &Act) -> bool {
+        if !self.paused() {
+            return true;
+        }
+        match a {
+            Act::NewRecord
+            | Act::DuplicateRecord
+            | Act::Delete { .. }
+            | Act::ShowAll
+            | Act::FindShowAll
+            | Act::ShowOmitted
+            | Act::Omit
+            | Act::OmitMultiple
+            | Act::RunFind(_)
+            | Act::QuickFind(_)
+            | Act::MatchField(..)
+            | Act::Sort
+            | Act::SortBy(..)
+            | Act::SortByList(..)
+            | Act::Unsort
+            | Act::Replace
+            | Act::Relookup
+            | Act::PerformFind
+            | Act::Constrain
+            | Act::Extend
+            | Act::SetView(_)
+            | Act::Export
+            | Act::ImportFile
+            | Act::ImportFolder
+            | Act::ImportXml
+            | Act::ImportOdbc
+            // LAY-D13 R15.
+            | Act::SaveXml
+            | Act::Ddr
+            | Act::DeveloperUtilities => false,
+            // The whole record or request; Preview's page stays.
+            Act::Copy | Act::CopyRecord | Act::CopyRequest => {
+                self.mode() == Mode::Preview || self.menu_state.field.is_some()
+            }
+            Act::Mode(_) => (self.engine.as_ref()).is_some_and(|e| e.session.user_abort),
+            _ => true,
+        }
+    }
+
     /// The shortcuts of commands the account's menus leave out do nothing.
     /// What a text field does by itself with a key stays.
     pub(crate) fn drop_refused_keys(&self, ctx: &egui::Context) {
@@ -848,6 +918,7 @@ impl App {
         if self.all_menus() {
             return;
         }
+        let edits = self.menus_allowed() == Menus::EditingOnly;
         ctx.input_mut(|i| {
             i.events.retain(|e| {
                 let egui::Event::Key {
@@ -862,9 +933,10 @@ impl App {
                 match key {
                     Key::F3 => false,
                     // Insert › Current Date…, From Last Visited Record;
-                    // Records › Replace Field Contents, Next, Previous.
+                    // Records › Replace Field Contents.
+                    Key::Minus | Key::Semicolon if edits => true,
                     Key::Minus | Key::Semicolon | Key::Equals | Key::Quote => !m.command,
-                    Key::ArrowUp | Key::ArrowDown => !m.command || m.shift,
+                    Key::N | Key::R if edits && m.shift => true,
                     // Open, Favorites, Hosts, Open Quickly, Close, Exit.
                     Key::O | Key::K | Key::W | Key::Q => true,
                     // The field's own; Spelling has Ctrl+Shift+Y.
@@ -876,9 +948,9 @@ impl App {
         });
     }
 
-    /// Whether the status toolbar's button `name` is on: the account's
-    /// menus have every command, and the custom menu set shown, if any, has
-    /// this one (SCH-08 §2.2).
+    /// Whether the status toolbar's button `name` is on: its command can be
+    /// chosen ([`Self::may_do`]), and the custom menu set shown, if any, has
+    /// it (SCH-08 §2.2).
     pub(crate) fn offers(&self, name: &str) -> bool {
         let (act, keys) = match name {
             "Show All" => (Act::ShowAll, "Ctrl+J"),
@@ -894,7 +966,7 @@ impl App {
             _ => (Act::None, "-"),
         };
         let o = self.menu_state.offered.as_ref();
-        (name == "Share" || self.all_menus())
+        (name == "Share" || self.may_do(&act))
             && o.is_none_or(|o| !matches!(act, Act::None) && o.has(&act, &self::keys(keys)))
     }
 
@@ -971,8 +1043,10 @@ impl App {
             }
             // Greyed or not, the key is the command's.
             ctx.input_mut(|i| i.events.retain(|e| pressed_keys(e, board) != hit));
-            // While a script waits, its window takes no command of its own.
+            // While a script waits, its window takes no command of its own;
+            // a paused one's takes those its menus have.
             let waits = self.active.is_some()
+                && !self.paused()
                 && !matches!(
                     i.act,
                     Act::DebugGo(_)
@@ -1096,9 +1170,8 @@ impl App {
     /// The menu bar of the current mode (APP-01 §2.1).
     pub(crate) fn menu_bar_model(&mut self, ctx: &egui::Context) -> Vec<Menu> {
         let mut bar = self.whole_menu_bar(ctx);
-        let menus = self.menus_allowed();
         for m in &mut bar {
-            limit(menus, &mut m.items);
+            limit(&|a| self.may_do(a), &mut m.items);
         }
         bar
     }
@@ -1281,10 +1354,7 @@ impl App {
                 at.map(|p| i.events.remove(p)).is_some()
             });
             if hit {
-                // What the account's menus grey, its key does not do.
-                if kept(self.menus_allowed(), &act) {
-                    self.run_menu(ctx, act);
-                }
+                self.run_menu(ctx, act);
                 return true;
             }
         }
@@ -2644,7 +2714,8 @@ impl App {
 
     /// The Find button's ▾ and Find mode's Saved Finds button.
     pub(crate) fn saved_finds_menu(&mut self, ui: &mut egui::Ui) {
-        let nodes = self.saved_finds(self.doc.is_some());
+        let mut nodes = self.saved_finds(self.doc.is_some());
+        limit(&|a| self.may_do(a), &mut nodes);
         let mut act = None;
         draw(ui, &nodes, &mut act);
         if let Some(a) = act {
@@ -2670,6 +2741,7 @@ impl App {
             true,
             Act::ClearQuickFinds,
         ));
+        limit(&|a| self.may_do(a), &mut nodes);
         let mut act = None;
         draw(ui, &nodes, &mut act);
         if let Some(a) = act {
@@ -2749,7 +2821,7 @@ impl App {
     /// mode, a current record (SCR-12 §2.5).
     pub(crate) fn copy_record_on(&self) -> bool {
         self.doc.is_some()
-            && kept(self.menus_allowed(), &Act::Copy)
+            && self.may_do(&Act::Copy)
             && self.menu_state.field.is_none()
             && matches!(self.mode(), Mode::Browse | Mode::Preview)
             && self.occ().is_some_and(|o| self.found_or_all(o).0 > 0)
@@ -3584,8 +3656,9 @@ impl App {
         }
     }
 
-    fn run_menu(&mut self, ctx: &egui::Context, a: Act) {
-        if !kept(self.menus_allowed(), &a) {
+    pub(crate) fn run_menu(&mut self, ctx: &egui::Context, a: Act) {
+        // What the menus grey, no key or button does.
+        if !self.may_do(&a) {
             return;
         }
         if !self.run_layout_command(&a) {

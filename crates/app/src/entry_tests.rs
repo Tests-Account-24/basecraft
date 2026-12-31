@@ -2819,6 +2819,53 @@ fn a_date_is_inserted_in_the_system_form() {
     }
 }
 
+/// Tab goes on from a repeating field, which the tab order holds once per
+/// repetition shown.
+#[test]
+fn tab_leaves_a_repeating_field() {
+    let mut app = no_portal(bills(2, 0, 1));
+    let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+    l.objects[0].repetitions = 3;
+    l.tab_order = vec![100, 100, 100, 101, 102, 103];
+    let mut h = run(app);
+    enter(&mut h, 101, 0);
+    let mut at = |k| {
+        h.key_press_modifiers(k, Key::Tab);
+        h.run_steps(4);
+        h.state().m8.focus
+    };
+    assert_eq!(at(M::SHIFT), Some(100));
+    assert_eq!(at(M::NONE), Some(101));
+}
+
+/// WEB-D1 R6: a web viewer's page is its record's, though the address is
+/// the same, whatever place the record has.
+#[test]
+fn a_web_page_for_each_record() {
+    let mut app = no_portal(bills(3, 0, 1));
+    let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+    let mut o = l.objects[0].clone();
+    (o.id, o.kind, o.field) = (150, fmp12::layouts::kind::EXTERNAL, None);
+    o.external = Some((fmp12::layouts::WEB_VIEWER, 0));
+    o.url = Some(fmp12::save::text_literal_tokens("about:blank"));
+    l.objects.push(o);
+    let mut h = run(app);
+    let ids = |h: &mut Harness<'_, App>| {
+        crate::webview::drawn();
+        h.run_steps(1);
+        let mut v: Vec<_> = crate::webview::drawn().iter().map(|k| k.2).collect();
+        v.dedup();
+        v
+    };
+    let t = h.state().table().unwrap();
+    let db = &h.state().doc.as_ref().unwrap().db;
+    let want: Vec<_> = db.table(t).unwrap().records.iter().map(|r| r.id).collect();
+    for id in want {
+        assert_eq!(ids(&mut h), [[Some(id); 2]]);
+        ctrl(&mut h, Key::ArrowDown);
+    }
+}
+
 /// SEC-02 §2.2: Ctrl+' and, with no field active, Ctrl+C do nothing where
 /// the account's menus leave out their commands.
 #[test]
@@ -5848,7 +5895,18 @@ fn a_merged_date_is_in_the_active_form() {
             sort: &[],
         };
         let found = (found, &[][..], SumOver::Record);
-        merge_fields(d, &Globals::new(), "on <<Ne>>", true, to, Some(0), found)
+        // LAY-D4 R23: a variable too, and in the text's own formats.
+        let day = calc::Value::Date(calc::value::day_number(2026, 4, 3));
+        let vars: Globals = [("$$d", day), ("$$n", calc::Value::int(-12))]
+            .map(|(n, v)| ((n.to_string(), 1), v))
+            .into();
+        let mut own = fmp12::formats::Format::new_default();
+        own.fmt.number.style = fmp12::formats::NumberStyle::Percent;
+        let merge = |s, f| merge_fields(d, &vars, s, (true, f), to, Some(0), found);
+        assert_eq!(merge("on <<$$D>>", None), merge("on <<Ne>>", None));
+        assert_eq!(merge("on <<$$d>>", Some(&own)), merge("on <<Ne>>", None));
+        assert!(merge("<<$$n>>", Some(&own)).contains("1200"));
+        merge("on <<Ne>>", None)
     };
     calc::functions::set_use_system_formats(true);
     assert_eq!(merged(false, "4/3/2026"), "on 03/04/2026");

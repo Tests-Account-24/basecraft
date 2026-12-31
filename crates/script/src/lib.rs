@@ -1543,6 +1543,13 @@ impl Run {
             && (self.stack.frames.last()).is_some_and(|f| e.full_access.contains(&f.script))
     }
 
+    /// Whether a script of this run is in progress for event `ev` of
+    /// `object` on layout `layout`.
+    pub fn runs_for(&self, ev: u16, object: Option<u64>, layout: u32) -> bool {
+        let by = Some(triggers::fired_on((ev, object), layout));
+        self.stack.frames.iter().any(|f| f.body.fired == by)
+    }
+
     /// Whether the run is waiting for an answer.
     pub fn is_suspended(&self) -> bool {
         self.pending.is_some()
@@ -1778,6 +1785,8 @@ pub struct Timer {
 // holds its records in memory). They are shared until a table is written,
 // which copies that table once per transaction.
 struct Transaction {
+    /// The window it was opened in.
+    window: u32,
     records: Vec<(u32, engine::Tracked<Vec<engine::Record>>)>,
     /// [`Database::visited`] before it.
     visited: BTreeMap<u32, u32>,
@@ -3059,7 +3068,14 @@ impl Engine {
                 self.session.last_error = error::USER_CANCELED as u16;
                 Self::halt(run);
             }
-            (Pending::Pause, _) => self.complete(run, host, Flow::Next, 0),
+            (Pending::Pause, _) => {
+                // A mode step's own changes: those the user made in its
+                // pause fired their triggers then.
+                if let Some(was) = run.seen.take() {
+                    run.seen = Some(was.but_for(self.watch(host)));
+                }
+                self.complete(run, host, Flow::Next, 0);
+            }
             (Pending::Busy, _) => {}
             (Pending::Break, Answer::Cancel) => Self::halt(run),
             (Pending::Break, _) => run.resumed = true,
@@ -3517,6 +3533,17 @@ impl Engine {
     /// Whether a script's transaction is open.
     pub fn in_transaction(&self) -> bool {
         self.transaction.is_some()
+    }
+
+    /// The window the open transaction was opened in.
+    pub fn transaction_window(&self) -> Option<u32> {
+        self.transaction.as_ref().map(|t| t.window)
+    }
+
+    /// Whether another run reverted the block of a paused one, which goes
+    /// on after its end once resumed.
+    pub fn block_reverted(&self) -> bool {
+        !self.reverted.is_empty()
     }
 
     /// Auto-enter applies, unless Open Transaction skips it.

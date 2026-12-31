@@ -794,7 +794,12 @@ impl Engine {
                 let w = host.window();
                 let to = windowsteps::view_as(s.arg, views, w.view as u8);
                 if let Some(v) = to {
+                    let was = w.view;
                     w.view = [View::Form, View::List, View::Table][usize::from(v)];
+                    // LAY-D6 R30: the default panels show.
+                    if w.view != was {
+                        w.panels.clear();
+                    }
                 }
                 Ok(Flow::Next)
             }
@@ -1176,6 +1181,7 @@ impl Engine {
                     .map(|t| (t.id, t.records.clone()))
                     .collect();
                 self.transaction = Some(crate::Transaction {
+                    window: host.window().id,
                     records,
                     visited: host.db().visited.clone(),
                     level: 0,

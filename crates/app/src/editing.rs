@@ -611,7 +611,7 @@ impl App {
         });
         for (i, ev) in LEFT.into_iter().enumerate().skip(x.left.unwrap_or(0)) {
             // As in `object_events`: OnObjectSave waits for no other script.
-            if ev == event::OBJECT_SAVE && self.active.is_some() {
+            if ev == event::OBJECT_SAVE && !self.may_run() {
                 self.fire_object(o, ev);
                 continue;
             }
@@ -735,7 +735,7 @@ impl App {
         {
             ctx.input_mut(|i| i.events.extend(held));
         }
-        if !keys || self.mode() != Mode::Browse || self.active.is_some() {
+        if !keys || self.mode() != Mode::Browse || self.active.is_some() && !self.paused() {
             return;
         }
         let focus = ctx.memory(|m| m.focused());

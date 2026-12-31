@@ -452,10 +452,21 @@ fn window_transaction_and_view_change() {
         global(&h, "$$json"),
         format!("{{\"Shop\":{{\"Invoices\":[[\"Modified\",{id},\"\"]]}}}}")
     );
+    // However many records: more than one text constant holds.
+    let t = h.state().table().unwrap();
+    h.state_mut().window_transaction("Deleted", t, &[0; 3000]);
+    h.run_steps(3);
+    let json = global(&h, "$$json");
+    let row = format!("[\"Deleted\",{id},\"\"]");
+    assert!(json.len() > 0x8000 && json.ends_with(&format!(",{row}]}}}}")));
+    assert_eq!(json.matches(&row).count(), 3000);
+    // LAY-D6 R30: another view shows the default panels.
     h.state_mut().view = View::Form;
+    h.state_mut().tabs.insert(9999, 1);
     h.get_by_label(crate::toolbar::tx("Table View")).click();
     h.run_steps(3);
     assert_eq!(global(&h, "$$view"), "1");
+    assert!(h.state().tabs.is_empty());
 }
 
 /// OnRecordCommit runs before the commit, the record still open: False
@@ -1462,5 +1473,288 @@ fn steps_show_a_hidden_panel() {
         app.with_host(|e, h| e.run_step(h, &step).last_error);
         let g = &app.engine.as_ref().unwrap().session.globals;
         assert!(!g.contains_key(&("$$panels".into(), 1)));
+    }
+}
+
+/// Script 80, paused: error capture on, user abort as `abort`, `$own` = 7,
+/// Pause, then `$$end` = its `$own`, capture and abort states. Started.
+fn paused(mut app: App, abort: bool) -> Harness<'static, App> {
+    let switch = |id, on| {
+        let mut s = Step::new(id);
+        s.params = StepParams::Switch(on);
+        s
+    };
+    let set = |app: &App, name: &str, v: &str| {
+        let mut s = Step::new(id::SET_VARIABLE);
+        s.params = StepParams::SetVariable {
+            name: name.into(),
+            value: Some(calc(app, v)),
+            repetition: None,
+        };
+        s
+    };
+    let end = "$own & \" \" & Get ( ErrorCaptureState ) & Get ( AllowAbortState )";
+    let steps = vec![
+        switch(id::SET_ERROR_CAPTURE, true),
+        switch(id::ALLOW_USER_ABORT, abort),
+        set(&app, "$own", "7"),
+        pause(),
+        set(&app, "$$end", end),
+    ];
+    app.engine.as_mut().unwrap().scripts.push(Script {
+        id: 80,
+        name: "Paused".into(),
+        options: 0,
+        steps,
+    });
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    h.state_mut().run_script(80);
+    h.run_steps(3);
+    assert!(h.state().paused());
+    h
+}
+
+fn pause() -> Step {
+    let mut s = Step::new(id::PAUSE_RESUME);
+    s.params = StepParams::Pause(None);
+    s
+}
+
+/// SCR-D1 R11, R12: a button's step and a script of the Scripts menu run
+/// while a script is paused, which stays paused with its own settings and
+/// variables; Pause/Resume, Exit and Halt Script act on the paused one.
+#[test]
+fn buttons_and_scripts_run_in_a_pause() {
+    for (way, end) in [
+        (id::PAUSE_RESUME, "7 10"),
+        (id::EXIT_SCRIPT, ""),
+        (id::HALT_SCRIPT, ""),
+    ] {
+        let mut app = shop_app();
+        script(&mut app, 90, "ran", "$$ran + 1", None);
+        let mut h = paused(app, false);
+        let since = h.state().active.as_ref().unwrap().since;
+        h.state_mut().pending_script = Some(90);
+        h.run_steps(3);
+        assert_eq!(global(&h, "$$ran"), "1", "the script of the menu");
+        let step = h.state().engine.as_ref().unwrap().scripts.iter();
+        let step = step.clone().find(|s| s.id == 90).unwrap().steps[0].clone();
+        h.state_mut().pending_step = Some(step);
+        h.run_steps(3);
+        assert_eq!(global(&h, "$$ran"), "2", "the button's step");
+        let a = h.state().active.as_ref().unwrap();
+        assert!(h.state().paused() && a.since == since && h.state().held.is_empty());
+        assert_eq!(global(&h, "$$end"), "");
+        h.state_mut().pending_step = Some(Step::new(way));
+        h.run_steps(3);
+        assert!(h.state().active.is_none(), "{way}");
+        assert_eq!(global(&h, "$$end"), end, "{way}");
+    }
+}
+
+/// SCR-D1 R16: a trigger that refuses a value refuses it during a pause
+/// too, and the others run then, not after the paused script.
+#[test]
+fn triggers_run_in_a_pause() {
+    let mut app = shop_app();
+    script(&mut app, 90, "v", "$$v + 1", Some("False"));
+    script(&mut app, 91, "in", "$$in + 1", None);
+    script(&mut app, 92, "key", "$$key + 1", None);
+    on_object(&mut app, 100, trigger(event::OBJECT_VALIDATE, 90));
+    on_object(&mut app, 101, trigger(event::OBJECT_ENTER, 91));
+    on_object(&mut app, 102, trigger(event::OBJECT_KEYSTROKE, 92));
+    let mut h = paused(app, true);
+    retype(&mut h, 0, "2");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert_eq!(global(&h, "$$v"), "1");
+    assert!(in_field(&h) && h.state().paused(), "the value is refused");
+    // A value refused holds the script back, never its Cancel.
+    h.state_mut().answer(script::Answer::Continue, 0.0);
+    h.run_steps(2);
+    assert!(h.state().paused());
+    h.state_mut()
+        .doc
+        .as_mut()
+        .unwrap()
+        .triggers
+        .objects
+        .retain(|k, _| k.1 != 100);
+    click_input(&mut h, 1);
+    h.run_steps(3);
+    assert_eq!(global(&h, "$$in"), "1");
+    retype(&mut h, 2, "S");
+    assert_eq!(global(&h, "$$key"), "1");
+    assert!(h.state().paused());
+    h.get_by_label(tr("Cancel")).click();
+    h.run_steps(3);
+    assert!(h.state().active.is_none());
+    assert_eq!(global(&h, "$$end"), "");
+}
+
+/// SCR-D1 R18: a trigger whose script pauses does not start itself again
+/// for the same event; each pause is gone on with in turn.
+#[test]
+fn a_trigger_that_pauses_does_not_nest() {
+    let mut app = shop_app();
+    script(&mut app, 90, "load", "$$load + 1", None);
+    let e = app.engine.as_mut().unwrap();
+    let s = e.scripts.iter_mut().find(|s| s.id == 90).unwrap();
+    s.steps.push(pause());
+    on_layout(&mut app, trigger(event::RECORD_LOAD, 90));
+    let mut h = paused(app, true);
+    for _ in 0..3 {
+        h.state_mut().fire(event::RECORD_LOAD);
+        h.run_steps(3);
+    }
+    assert_eq!(global(&h, "$$load"), "1");
+    assert_eq!(h.state().held.len(), 1);
+    h.get_by_label(tr("Continue")).click();
+    h.run_steps(3);
+    assert!(h.state().paused() && h.state().held.is_empty());
+    assert_eq!(global(&h, "$$end"), "");
+    h.get_by_label(tr("Continue")).click();
+    h.run_steps(3);
+    assert!(h.state().active.is_none());
+    assert_eq!(global(&h, "$$end"), "7 11");
+}
+
+/// SCR-D1 R14, R15: a record left while a paused script has a transaction
+/// open joins it, without its triggers; once another script has reverted
+/// it, no script runs until the paused one goes on.
+#[test]
+fn a_pause_in_a_transaction() {
+    let mut app = shop_app();
+    script(&mut app, 90, "commit", "$$commit + 1", None);
+    script(&mut app, 91, "ran", "$$ran + 1", None);
+    on_layout(&mut app, trigger(event::RECORD_COMMIT, 90));
+    let e = app.engine.as_mut().unwrap();
+    let steps = vec![
+        Step::new(id::OPEN_TRANSACTION),
+        pause(),
+        Step::new(id::COMMIT_TRANSACTION),
+    ];
+    for (id, name, steps) in [(70, "Block", steps), (71, "Revert", vec![Step::new(207)])] {
+        let name = name.into();
+        e.scripts.push(Script {
+            id,
+            name,
+            options: 0,
+            steps,
+        });
+    }
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    h.state_mut().run_script(70);
+    h.run_steps(3);
+    retype(&mut h, 2, "S");
+    assert!(h.state_mut().commit());
+    h.run_steps(3);
+    assert_eq!(invoice(&h, "Size"), "S");
+    assert_eq!(global(&h, "$$commit"), "");
+    h.state_mut().run_script(91);
+    h.run_steps(3);
+    assert_eq!(global(&h, "$$ran"), "1");
+    assert!(h.state().paused() && h.state().in_transaction());
+    h.state_mut().run_script(71);
+    h.run_steps(3);
+    assert_eq!(invoice(&h, "Size"), "M", "reverted with the block");
+    h.state_mut().run_script(91);
+    h.run_steps(3);
+    assert_eq!(global(&h, "$$ran"), "1", "no step runs");
+    assert!(h.state().paused());
+    h.get_by_label(tr("Continue")).click();
+    h.run_steps(3);
+    assert!(h.state().active.is_none());
+    h.state_mut().run_script(91);
+    assert_eq!(global(&h, "$$ran"), "2");
+}
+
+/// MNU-D1 R18, R19: while a script is paused the menus, their shortcuts and
+/// the toolbar offer only what the user may do to it; the modes too when
+/// it does not allow to be cancelled.
+#[test]
+fn commands_greyed_in_a_pause() {
+    fn on(app: &mut App, ctx: &egui::Context, want: fn(&menus::Act) -> bool) -> bool {
+        fn any(nodes: &[menus::Node], want: fn(&menus::Act) -> bool) -> bool {
+            nodes.iter().any(|n| match n {
+                menus::Node::Item(i) => i.on && want(&i.act),
+                menus::Node::Sub { items, .. } | menus::Node::Dyn(items) => any(items, want),
+                menus::Node::Sep => false,
+            })
+        }
+        let bar = app.menu_bar_model(ctx);
+        bar.iter().any(|m| any(&m.items, want))
+    }
+    use menus::Act;
+    for abort in [true, false] {
+        let mut app = shop_app();
+        script(&mut app, 90, "ran", "$$ran + 1", None);
+        let mut h = paused(app, abort);
+        let ctx = h.ctx.clone();
+        let n = records(&h);
+        let a = h.state_mut();
+        assert!(!on(a, &ctx, |a| matches!(
+            a,
+            Act::NewRecord | Act::Delete { .. } | Act::Sort | Act::Export | Act::SetView(_)
+        )));
+        assert!(on(a, &ctx, |a| matches!(a, Act::ModifyLastFind)));
+        assert!(on(a, &ctx, |a| matches!(a, Act::RunScript(_))));
+        assert_eq!(on(a, &ctx, |a| matches!(a, Act::Mode(_))), abort);
+        assert!(!a.offers("New Record") && !a.offers("Sort"));
+        assert_eq!(a.offers("Find"), abort);
+        ctrl(&mut h, egui::Key::N);
+        ctrl(&mut h, egui::Key::S);
+        assert_eq!(records(&h), n, "Ctrl+N");
+        assert!(h.state().m5.sort.is_none(), "Ctrl+S");
+        ctrl(&mut h, egui::Key::F);
+        assert_eq!(h.state().mode() == Mode::Find, abort, "Ctrl+F");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.state().active.is_none(), abort);
+        h.state_mut().answer(script::Answer::Cancel, 0.0);
+        assert!(h.state().active.is_none());
+    }
+}
+
+/// MNU-D1 R18: an account with the fewest menu commands still goes from
+/// record to record, by the menu, its keys and the toolbar; reverting and
+/// the current date come with *Editing only*.
+#[test]
+fn the_fewest_menus_still_move_between_records() {
+    use fmp12::security::{Menus, RecordAccess};
+    for menus in [Menus::Minimum, Menus::EditingOnly] {
+        let mut app = shop_app();
+        crate::ui_tests::restrict(&mut app, |s| {
+            s.records = Some(RecordAccess::ALL);
+            s.set_menus(menus);
+        });
+        let d = app.doc.as_mut().unwrap();
+        let t =
+            d.db.tables
+                .iter()
+                .find(|t| t.name == "Invoices")
+                .unwrap()
+                .id;
+        d.db.new_record(t).unwrap();
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        let at = |h: &mut Harness<'_, App>| h.state_mut().current_record().unwrap();
+        assert_eq!(at(&mut h), 0);
+        ctrl(&mut h, egui::Key::ArrowDown);
+        assert_eq!(at(&mut h), 1);
+        let a = h.state();
+        assert!(a.offers("Next") && a.offers("Previous") && !a.offers("Sort"));
+        h.get_by_label(toolbar::tx("Previous record")).click();
+        h.run_steps(3);
+        assert_eq!(at(&mut h), 0);
+        retype(&mut h, 2, "S");
+        assert!(h.state().editing.is_some());
+        let ctx = h.ctx.clone();
+        h.state_mut().run_menu(&ctx, menus::Act::Revert);
+        h.run_steps(2);
+        let asked = h.query_by_label(tr("Revert")).is_some();
+        assert_eq!(asked, menus == Menus::EditingOnly);
     }
 }

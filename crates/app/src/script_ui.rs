@@ -560,7 +560,7 @@ impl App {
             D::ManageValueLists => crate::value_lists_ui::is_open(ctx),
             D::ManageDataSources => crate::sources_ui::is_open(ctx),
             D::ManageContainers => self.containers.is_some(),
-            _ => false,
+            d => self.spelling_step_open(d),
         }
     }
 
@@ -765,7 +765,11 @@ impl App {
         out
     }
 
-    fn layout_pdf(&mut self, existing: Option<&[u8]>, c: &PrintChoice) -> Option<Vec<u8>> {
+    pub(crate) fn layout_pdf(
+        &mut self,
+        existing: Option<&[u8]>,
+        c: &PrintChoice,
+    ) -> Option<Vec<u8>> {
         let (o, t) = (self.occ()?, self.table()?);
         let mut found = match c.records {
             PrintRecords::Found => self.found(o).clone(),
@@ -805,12 +809,19 @@ impl App {
         } else {
             &d.db
         };
+        // PRT-D2 R9: the current record prints with no sub-summary.
+        // ponytail: its summary fields still cover it alone; `print` has to
+        // take the found set apart from the records it places.
+        let sort = match c.records {
+            PrintRecords::Current if table.is_none() => &[],
+            _ => self.current_sort(),
+        };
         match print::pdf_from(
             db,
             &print::Charts::new(),
             l.id,
             &found,
-            self.current_sort(),
+            sort,
             &crate::preview::pdf_paper(c.setup.unwrap_or(d.page_setup), l),
             existing,
             &opts,

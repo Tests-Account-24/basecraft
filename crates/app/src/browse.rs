@@ -12,6 +12,7 @@ use fmp12::scripts::SortOrder;
 use fmstore::savedfinds as sf;
 use fmstore::scripts::StoredRequest;
 
+use crate::menus::Act;
 use crate::{App, View, i18n, tr};
 
 /// UI strings: English keys, French as FileMaker 26 shows them.
@@ -852,6 +853,8 @@ impl App {
     pub(crate) fn set_view(&mut self, v: View) {
         if self.view != v {
             self.view = v;
+            // LAY-D6 R30: the default panels show.
+            self.tabs.clear();
             self.fire(fmp12::triggers::event::VIEW_CHANGE);
         }
     }
@@ -900,8 +903,11 @@ impl App {
                 let since = *self.m5.timer_at.get_or_insert(now);
                 if now - since >= tm.interval {
                     if self.active.is_none() && self.trigger_queue.is_empty() {
-                        self.trigger_queue
-                            .push_back((tm.script, tm.parameter, (0, None)));
+                        self.trigger_queue.push_back((
+                            tm.script,
+                            tm.parameter.map(Into::into),
+                            (0, None),
+                        ));
                     }
                     self.m5.timer_at = Some(now);
                 }
@@ -957,7 +963,7 @@ impl App {
 
     /// Records › Unsort Records: creation order.
     pub fn unsort(&mut self) {
-        if !self.commit_then(Self::unsort) {
+        if !self.pause_allows(&Act::Unsort) || !self.commit_then(Self::unsort) {
             return;
         }
         let Some(o) = self.occ() else { return };

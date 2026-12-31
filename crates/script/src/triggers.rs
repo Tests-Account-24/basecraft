@@ -60,6 +60,17 @@ pub(crate) struct Seen {
     focus: Option<u64>,
 }
 
+impl Seen {
+    /// `now`, but for what a mode step changed.
+    pub(crate) fn but_for(self, now: Seen) -> Seen {
+        Seen {
+            mode: self.mode,
+            record: self.record.and(now.record),
+            ..now
+        }
+    }
+}
+
 /// An event and the layout object it is on (`None`: the layout's or the
 /// file's).
 pub(crate) type Ev = (u16, Option<u64>);
@@ -69,8 +80,12 @@ pub(crate) type Ev = (u16, Option<u64>);
 pub(crate) type Fired = (Ev, u32);
 
 fn fired(ev: Ev, host: &mut dyn Host) -> Fired {
+    fired_on(ev, host.window().layout)
+}
+
+pub(crate) fn fired_on(ev: Ev, layout: u32) -> Fired {
     let file = ev.0 >= event::FIRST_WINDOW_OPEN;
-    (ev, if file { 0 } else { host.window().layout })
+    (ev, if file { 0 } else { layout })
 }
 
 impl Run {

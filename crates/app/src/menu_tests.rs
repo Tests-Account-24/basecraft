@@ -1714,6 +1714,29 @@ fn popover_opens_beside_its_button() {
     assert_eq!(h.state().objs.popover, None, "Find mode, outside");
 }
 
+/// LAY-D6 R22, R25: each window has its own open popover, which another
+/// window on another layout neither closes nor shares.
+#[test]
+fn each_window_has_its_popover() {
+    let (mut app, pop) = placed_app((279.0, 377.0), 0, (290.0, 400.0), 767.0);
+    let (first, here) = (app.win.id, app.layout);
+    app.new_window();
+    let second = app.win.id;
+    app.show_layout(usize::from(here == 0));
+    app.select_id(first);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    assert_eq!((h.state().win.id, h.state().layout), (first, here));
+    h.state_mut().objs.popover = Some(pop);
+    h.run_steps(3);
+    assert_eq!(h.state().objs.popover, Some(pop), "the other window drawn");
+    h.state_mut().select_id(second);
+    h.run_steps(3);
+    assert_eq!(h.state().objs.popover, None);
+    h.state_mut().select_id(first);
+    assert_eq!(h.state().objs.popover, Some(pop));
+}
+
 /// §2.7 at the window's bottom: a popover below flips above, one past the
 /// body and the layout's width is drawn whole.
 #[test]

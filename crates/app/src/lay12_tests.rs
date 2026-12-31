@@ -597,6 +597,36 @@ fn subtotals_and_grand_totals() {
     h.get_by_label("RS2").click();
     h.run_steps(6);
     shot(&mut h, "lay12_totals_list");
+    // LAY-12 §2.5 (R3) in List view: a band before and after each group.
+    let app = h.state();
+    let l = &app.doc.as_ref().unwrap().layouts[app.layout];
+    let found = app.found[&app.occ().unwrap()].clone();
+    let sort: Vec<u32> = app.current_sort().iter().map(|k| k.0).collect();
+    let db = &app.doc.as_ref().unwrap().db;
+    let entries = |sort: &[u32]| {
+        let flow = list_flow(db, l, &found, sort).2;
+        flow.iter().map(|e| (e.0, e.1)).collect::<Vec<_>>()
+    };
+    let group = |i| [(2, i), (3, i), (3, i + 1), (4, i + 1)];
+    assert_eq!(entries(&sort), [group(0), group(2)].concat());
+    assert_eq!(entries(&[]), [0, 1, 2, 3].map(|i| (3, i)), "not sorted");
+    let shown = crate::lay02_tests::painted(&h);
+    let count = |s: &str| shown.iter().filter(|x| *x == s).count();
+    assert_eq!((count("11"), count("20"), count("31")), (2, 2, 2));
+    // PRT-D2 R9: the current record prints alone, sorted or not.
+    let size = |h: &mut Harness<'_, App>| {
+        let c = crate::script_ui::PrintChoice {
+            records: crate::script_ui::PrintRecords::Current,
+            ..Default::default()
+        };
+        h.state_mut().layout_pdf(None, &c).unwrap().len()
+    };
+    let sorted = size(&mut h);
+    let o = h.state().occ().unwrap();
+    h.state_mut().sorted.insert(o, false);
+    let unsorted = size(&mut h);
+    assert_eq!(sorted, unsorted);
+    h.state_mut().sorted.insert(o, true);
     h.state_mut().mode = Some(Mode::Preview);
     h.run_steps(3);
     shot(&mut h, "lay12_totals_preview");

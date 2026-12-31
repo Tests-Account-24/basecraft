@@ -203,6 +203,8 @@ pub fn layouter(
 struct Seg {
     table: u32,
     record: usize,
+    /// Its id: another record may be at that index when *Fin* writes.
+    id: Option<u32>,
     key: u32,
     /// Byte range in the stored value.
     value: Range<usize>,
@@ -285,14 +287,19 @@ fn suggest(word: &str) -> Vec<String> {
 }
 
 impl Check {
-    fn new(sources: Vec<(u32, usize, u32, Range<usize>, String)>) -> Self {
+    fn new(
+        db: Option<&engine::Database>,
+        sources: Vec<(u32, usize, u32, Range<usize>, String)>,
+    ) -> Self {
         let mut text = String::new();
         let mut checked = String::new();
         let mut segs = Vec::new();
         for (table, record, key, value, s) in sources {
+            let rec = db.and_then(|d| d.table(table)?.records.get(record));
             segs.push(Seg {
                 table,
                 record,
+                id: rec.map(|x| x.id),
                 key,
                 value,
                 at: text.len(),
@@ -439,19 +446,24 @@ impl Check {
             if reps.is_empty() || s.table == NO_TABLE {
                 continue;
             }
-            let Some(old) = db.table(s.table).and_then(|t| t.raw(s.record, s.key)) else {
+            // Not a record deleted since, nor a value changed since: the
+            // places of the words are those of the text that was checked.
+            let record =
+                s.id.and_then(|id| crate::records::index_of(db, s.table, id));
+            let Some((r, old)) = record.and_then(|r| Some((r, db.table(s.table)?.raw(r, s.key)?)))
+            else {
                 continue;
             };
+            if old.get(s.value.clone()) != self.text.get(s.at..end - 1) {
+                continue;
+            }
             let mut v = old.clone();
             reps.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
-            for (r, w) in reps {
-                let at = s.value.start + r.start - s.at;
-                let to = s.value.start + r.end - s.at;
-                if v.is_char_boundary(at) && to <= v.len() && v.is_char_boundary(to) {
-                    v.replace_range(at..to, w);
-                }
+            for (at, w) in reps {
+                let from = s.value.start + at.start - s.at;
+                v.replace_range(from..from + at.len(), w);
             }
-            out.push((s.table, s.record, s.key, v));
+            out.push((s.table, r, s.key, v));
         }
         out
     }
@@ -539,7 +551,7 @@ impl App {
                 None => Vec::new(),
             },
         };
-        self.spell.check = Some(Check::new(sources));
+        self.spell.check = Some(Check::new(self.doc.as_ref().map(|d| &d.db), sources));
     }
 
     /// Check Selection from a script (SCR-12): characters `chars` of
@@ -559,7 +571,24 @@ impl App {
         let byte = |c: usize| v.char_indices().nth(c).map_or(v.len(), |(b, _)| b);
         let range = byte(chars.start)..byte(chars.end);
         let text = v[range.clone()].to_string();
-        self.spell.check = Some(Check::new(vec![(t, r, key, range, text)]));
+        let db = self.doc.as_ref().map(|d| &d.db);
+        self.spell.check = Some(Check::new(db, vec![(t, r, key, range, text)]));
+    }
+
+    /// Whether the dialog of a spelling step is open: its script waits
+    /// (SCR-D6 R20, SPL-D1 R17). So does it while an alert asks about the
+    /// record the check leaves first.
+    pub(crate) fn spelling_step_open(&self, d: script::AppDialog) -> bool {
+        use script::AppDialog as D;
+        match d {
+            D::CheckSelection { .. } | D::CheckRecord | D::CheckFoundSet | D::CorrectWord => {
+                self.spell.check.is_some() || self.asking()
+            }
+            D::SelectDictionaries => self.spell.dicts.is_some(),
+            D::UserDictionary => self.spell.user.is_some(),
+            D::SpellingOptions => self.spell.options.is_some(),
+            _ => false,
+        }
     }
 
     /// The field being edited: (table, record, key, byte range, value)
@@ -1607,6 +1636,69 @@ mod tests {
         assert!(with(|d| d.user.as_ref().unwrap().contains("zqx")));
     }
 
+    /// SCR-D6 R20: a script waits while the window of its Check Record step
+    /// is open. A record deleted since, or a value changed since, takes no
+    /// correction: another record may be in its place.
+    #[test]
+    fn a_spelling_step_waits_and_writes_in_its_record() {
+        use fmp12::scripts::id;
+        set_main(Some(WordList::parse("bonjour\nle\nmonde\n")));
+        let mut h = harness_for(notes_app("Bonjour le mond"));
+        h.run_steps(2);
+        let d = h.state_mut().doc.as_mut().unwrap();
+        let t = d.db.tables[0].id;
+        let f = d.db.tables[0].field_by_name("Body").unwrap().id;
+        for text in ["le le le le le le le", "Bonjour mond"] {
+            let r = d.db.new_record(t).unwrap();
+            d.db.set_values(t, r, &[(f, text.into())]);
+        }
+        let steps = [(19, "", ""), (id::SET_VARIABLE, "$$done", "1")];
+        crate::ui_tests::add_script(&mut h, 900, "Spell", &steps);
+        let a = h.state_mut();
+        a.show_all();
+        a.start_run(move |e, host| e.start(host, 900, None));
+        h.run_steps(3);
+        let done = |h: &egui_kittest::Harness<'_, App>| {
+            let e = h.state().engine.as_ref().unwrap();
+            e.session.globals.contains_key(&("$$done".to_string(), 1))
+        };
+        let body = |h: &egui_kittest::Harness<'_, App>, r: usize| {
+            let d = h.state().doc.as_ref().unwrap();
+            d.db.table(t).unwrap().raw(r, f).cloned().unwrap()
+        };
+        let fix = |h: &mut egui_kittest::Harness<'_, App>| {
+            h.get_by_label("monde").click();
+            h.run_steps(2);
+            h.get_by_label(l("Remplacer", "Replace")).click();
+            h.run_steps(2);
+        };
+        assert!(h.state().spell.check.is_some() && !done(&h), "it waits");
+        fix(&mut h);
+        h.get_by_label(l("Fin", "Done")).click();
+        h.run_steps(3);
+        assert!(done(&h) && h.state().active.is_none());
+        assert_eq!(body(&h, 0), "Bonjour le monde");
+        // The record goes while its words are being checked.
+        let d = h.state_mut().doc.as_mut().unwrap();
+        d.db.set_values(t, 0, &[(f, "Bonjour le mond".into())]);
+        h.state_mut().open_spelling(Scope::Record);
+        h.run_steps(2);
+        fix(&mut h);
+        h.state_mut().doc.as_mut().unwrap().db.delete_record(t, 0);
+        h.get_by_label(l("Fin", "Done")).click();
+        h.run_steps(2);
+        assert_eq!(body(&h, 0), "le le le le le le le");
+        // Its value changes.
+        h.state_mut().open_spelling(Scope::FoundSet);
+        h.run_steps(2);
+        fix(&mut h);
+        let d = h.state_mut().doc.as_mut().unwrap();
+        d.db.set_values(t, 1, &[(f, "Un tout autre texte".into())]);
+        h.get_by_label(l("Fin", "Done")).click();
+        h.run_steps(2);
+        assert_eq!(body(&h, 1), "Un tout autre texte");
+    }
+
     /// 🔸 SCH-03 v1.4 §2.8: a correction in a field not modifiable is
     /// refused with its alert.
     #[test]
@@ -1880,7 +1972,7 @@ monde
             start: 11,
             len: 4,
         };
-        assert_eq!(open(&mut app, sel), Some(script::Answer::Continue));
+        assert_eq!(open(&mut app, sel), None, "the script waits");
         let c = app.spell.check.take().unwrap();
         assert_eq!((c.word.as_str(), c.walk.words_checked()), ("mond", 1));
         open(&mut app, D::CheckRecord);

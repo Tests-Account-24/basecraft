@@ -236,7 +236,12 @@ fn palette_search<'a>(h: &'a Harness<'_, App>) -> egui_kittest::Node<'a> {
 }
 
 /// Adds a script built from calculation sources to the engine.
-fn add_script(h: &mut Harness<'_, App>, id: u32, name: &str, steps: &[(u16, &str, &str)]) {
+pub(crate) fn add_script(
+    h: &mut Harness<'_, App>,
+    id: u32,
+    name: &str,
+    steps: &[(u16, &str, &str)],
+) {
     let app = h.state_mut();
     let d = app.doc.as_ref().unwrap();
     let names = script::text::Names {

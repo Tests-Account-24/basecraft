@@ -36,6 +36,18 @@ pub struct State {
     pub(crate) left: Option<crate::leaving::Tabbed>,
 }
 
+impl State {
+    /// LAY-D6 R22: each window has its own open popover.
+    pub(crate) fn swap_popover(&mut self, x: &mut State) {
+        use std::mem::swap;
+        swap(&mut self.popover, &mut x.popover);
+        swap(&mut self.popover_at, &mut x.popover_at);
+        swap(&mut self.opener, &mut x.opener);
+        swap(&mut self.popover_box, &mut x.popover_box);
+        swap(&mut self.popover_scroll, &mut x.popover_scroll);
+    }
+}
+
 /// The records an instance of an object is drawn for: the layout's, and
 /// the one of its own row (a portal row's, else the same).
 pub(crate) type Instance = (Option<usize>, Option<usize>);
@@ -784,7 +796,7 @@ pub fn tab_navigation(
         ui.ctx()
             .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     }
-    let order: Vec<u64> = l
+    let mut order: Vec<u64> = l
         .tab_order
         .iter()
         .copied()
@@ -792,6 +804,11 @@ pub fn tab_navigation(
             id == cur || by_id(l, id).is_some_and(|o| o.kind == kind::FIELD && !hidden(o))
         })
         .collect();
+    // A repeating field is there once per repetition shown.
+    // ponytail: one stop at its first one; LAY-D9 R9, R11 (deduced) stop at
+    // each, to be observed first.
+    let mut seen = std::collections::BTreeSet::new();
+    order.retain(|id| seen.insert(*id));
     let Some(i) = order.iter().position(|x| *x == cur) else {
         return out();
     };

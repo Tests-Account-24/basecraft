@@ -176,6 +176,21 @@ struct Active {
     pre: Option<triggers::Fired>,
     /// The dialog was drawn once.
     opened: bool,
+    /// The triggers already in the queue when it began to wait: they run
+    /// after its end, those of what the user does meanwhile at once.
+    queued: usize,
+}
+
+/// A paused run put aside while another one runs in its pause.
+struct HeldRun {
+    act: Active,
+    /// It goes on once that one has ended (else it is paused again).
+    go_on: bool,
+    /// Its error capture and user abort, and what started it: a run has
+    /// its own.
+    capture: bool,
+    user_abort: bool,
+    trigger: script::TriggerInfo,
 }
 
 use script::View;
@@ -294,10 +309,10 @@ struct App {
     /// LAY-02 v1.14 §2.5: paused runs set aside while a button's script
     /// runs, and whether each goes on (`true`) or stays paused when it
     /// ends; the last is the most recent.
-    held: Vec<(Active, bool)>,
+    held: Vec<HeldRun>,
     /// Scripts started by triggers, run one after the other: (script,
     /// parameter calculation).
-    trigger_queue: VecDeque<(u32, Option<fmp12::scripts::Calc>, triggers::Fired)>,
+    trigger_queue: VecDeque<(u32, Option<triggers::Param>, triggers::Fired)>,
     /// Field object events of this frame (object id, trigger event).
     obj_events: Vec<(u64, u16)>,
     /// Script Workspace window.
@@ -1194,7 +1209,7 @@ impl App {
             return;
         }
         let held = std::mem::take(&mut self.held);
-        let runs = held.into_iter().map(|x| x.0).chain(self.active.take());
+        let runs = held.into_iter().map(|x| x.act).chain(self.active.take());
         for mut act in runs.collect::<Vec<_>>().into_iter().rev() {
             self.with_host(|e, h| act.run.stop(e, h));
         }
@@ -1946,13 +1961,14 @@ impl App {
         &mut self,
         start: impl FnOnce(&mut script::Engine, &mut AppHost) -> script::Run + 'static,
     ) {
-        if self.active.is_some() {
+        if !self.may_run() {
             return;
         }
         if !self.untouched() && !self.commit_record() {
             self.or_later(false, move |a| a.start_run(start));
             return;
         }
+        self.hold(false);
         // Tools › Script Debugger open: stop at the first step and at
         // the scripts' breakpoints.
         let debug = (self.debugger.open && self.may_debug()).then(|| self.breakpoints());
@@ -1965,14 +1981,57 @@ impl App {
             let st = run.resume(e, h, script::Answer::Start);
             (run, st)
         });
-        if let Some((run, st)) = r {
-            self.after(run, st, 0.0, None);
+        match r {
+            Some((run, st)) => self.after(run, st, 0.0, None),
+            None => self.unhold(0.0),
+        }
+    }
+
+    /// The script waits on a pause (Pause/Resume Script, or a mode step's).
+    pub(crate) fn paused(&self) -> bool {
+        let wait = self.active.as_ref().map(|a| &a.wait);
+        matches!(wait, Some(script::Suspend::Pause(_)))
+    }
+
+    /// Whether a script can start now: none runs, or the one there is
+    /// paused (SCR-D1 R8, R12, R16). Not while the event of a "pre" trigger
+    /// waits for the paused one, nor once the block of a paused script was
+    /// reverted (R14: no step runs until it goes on).
+    pub(crate) fn may_run(&self) -> bool {
+        !self.engine.as_ref().is_some_and(|e| e.block_reverted())
+            && (self.active.is_none() || self.paused() && !self.pre_runs())
+    }
+
+    /// Whether a script is in progress, paused, for the event `key` of the
+    /// layout shown: the same event starts none (SCR-D1 R18), or a trigger
+    /// that pauses would nest for ever.
+    pub(crate) fn runs_for(&self, key: triggers::Fired) -> bool {
+        let d = self.doc.as_ref();
+        let layout = d
+            .and_then(|d| d.layouts.get(self.layout))
+            .map_or(0, |l| l.id);
+        let held = self.held.iter().map(|x| &x.act);
+        let mut runs = held.chain(&self.active);
+        runs.any(|a| a.run.runs_for(key.0, key.1, layout))
+    }
+
+    /// Puts the paused run aside, if there is one: another one runs, then
+    /// [`Self::unhold`].
+    fn hold(&mut self, go_on: bool) {
+        if let (Some(act), Some(e)) = (self.active.take(), self.engine.as_mut()) {
+            self.held.push(HeldRun {
+                act,
+                go_on,
+                capture: e.session.capture,
+                user_abort: e.session.user_abort,
+                trigger: std::mem::take(&mut e.trigger),
+            });
         }
     }
 
     /// The user's script `id` (Scripts menu, Script Workspace).
     fn run_script(&mut self, id: u32) {
-        if self.active.is_none()
+        if self.may_run()
             && (self.settles_record(Some(id), None)
                 || self.untouched()
                 || self.commit_then(move |a| a.run_script(id)))
@@ -1985,32 +2044,47 @@ impl App {
     /// a Perform Script button's « current script » option (LAY-02 v1.14
     /// §2.5, 16.3.2) says what becomes of it: 1 halt it, 2 exit it (its
     /// callers go on afterwards), 3 resume it after the button's script,
-    /// 4 leave it paused. Other buttons, and any while a dialog waits, do
-    /// nothing until the run ends.
+    /// 4 leave it paused. Pause/Resume, Exit and Halt Script act on it;
+    /// another step runs in its pause (SCR-D1 R11). While a dialog waits
+    /// buttons do nothing.
     fn run_button(&mut self, step: fmp12::scripts::Step, now: f64) {
+        use fmp12::scripts::id;
+        match step.id {
+            id::PAUSE_RESUME | id::EXIT_SCRIPT | id::HALT_SCRIPT if self.paused() => {
+                // R14: nothing either once its block was reverted.
+                if self.engine.as_ref().is_some_and(|e| e.block_reverted()) {
+                    return;
+                }
+                if step.id == id::HALT_SCRIPT {
+                    return self.answer(script::Answer::Cancel, now);
+                }
+                if step.id == id::EXIT_SCRIPT {
+                    if !self.leave_field() {
+                        return;
+                    }
+                    self.exit_paused();
+                }
+                return self.answer(script::Answer::Continue, now);
+            }
+            _ => {}
+        }
         let again = step.clone();
-        if self.active.is_none()
+        if self.may_run()
             && !self.settles_record(None, Some(&step))
             && !self.untouched()
             && !self.commit_then(move |a| a.run_button(again, now))
         {
             return;
         }
-        let paused = matches!(
-            self.active.as_ref().map(|a| &a.wait),
-            Some(script::Suspend::Pause(_))
-        );
+        let paused = self.paused();
         let option = (step.id == fmp12::scripts::id::PERFORM_SCRIPT).then_some(step.arg);
         match option.filter(|_| paused) {
             Some(1) => self.answer(script::Answer::Cancel, now),
             Some(o @ 2..=4) => {
-                let Some(mut act) = self.active.take() else {
-                    return;
-                };
                 if o == 2 {
-                    self.with_host(|e, h| act.run.exit_paused(e, h));
+                    self.exit_paused();
                 }
-                self.held.push((act, o != 4));
+                self.hold(o != 4);
             }
             _ => {}
         }
@@ -2028,17 +2102,30 @@ impl App {
         }
     }
 
+    /// The paused script ends, as Exit Script would; it goes on, in its
+    /// caller if any, once answered.
+    fn exit_paused(&mut self) {
+        if let Some(mut act) = self.active.take() {
+            self.with_host(|e, h| act.run.exit_paused(e, h));
+            self.active = Some(act);
+        }
+    }
+
     /// The last held run back once nothing else runs: continued, or
     /// paused again.
     fn unhold(&mut self, now: f64) {
         if self.active.is_some() {
             return;
         }
-        let Some((act, go_on)) = self.held.pop() else {
+        let Some(held) = self.held.pop() else {
             return;
         };
-        self.active = Some(act);
-        if go_on {
+        self.active = Some(held.act);
+        if let Some(e) = self.engine.as_mut() {
+            (e.session.capture, e.session.user_abort) = (held.capture, held.user_abort);
+            e.trigger = held.trigger;
+        }
+        if held.go_on {
             self.answer(script::Answer::Continue, now);
         }
     }
@@ -2046,11 +2133,7 @@ impl App {
     /// Answers the waiting run and continues it.
     fn answer(&mut self, a: script::Answer, now: f64) {
         // What was typed during a pause is there when the script goes on.
-        let paused = |x: &Active| matches!(x.wait, script::Suspend::Pause(_));
-        if self.active.as_ref().is_some_and(paused)
-            && matches!(a, script::Answer::Continue)
-            && !self.leave_field()
-        {
+        if self.paused() && matches!(a, script::Answer::Continue) && !self.leave_field() {
             return;
         }
         let Some(mut act) = self.active.take() else {
@@ -2099,6 +2182,7 @@ impl App {
                     since: now,
                     pre,
                     opened: false,
+                    queued: self.trigger_queue.len(),
                 });
             }
         }
@@ -2108,15 +2192,18 @@ impl App {
     fn fire(&mut self, ev: u16) {
         if let Some(t) = self.layout_trigger(ev) {
             self.trigger_queue
-                .push_back((t.script, t.parameter, (ev, None)));
+                .push_back((t.script, t.parameter.map(Into::into), (ev, None)));
         }
     }
 
     /// Queues an object's trigger for `ev`.
     fn fire_object(&mut self, object: u64, ev: u16) {
         if let Some(t) = self.object_trigger(object, ev) {
-            self.trigger_queue
-                .push_back((t.script, t.parameter, (ev, Some(object))));
+            self.trigger_queue.push_back((
+                t.script,
+                t.parameter.map(Into::into),
+                (ev, Some(object)),
+            ));
         }
     }
 
@@ -2157,22 +2244,35 @@ impl App {
         }
     }
 
-    /// Starts the next triggered script when nothing runs.
+    /// Starts the next triggered script when nothing runs, or in the pause
+    /// of the script that does (SCR-D1 R16).
     fn run_triggers(&mut self) {
         // An alert holds an action back: nothing starts before it.
-        if self.active.is_some() || self.asking() {
+        if !self.may_run() || self.asking() {
             return;
         }
-        let Some((script, param, (ev, object))) = self.trigger_queue.pop_front() else {
+        // What a transaction changes is not kept yet: OnWindowTransaction
+        // waits for its end.
+        let block = self.in_transaction();
+        let before = self.active.as_ref().map_or(0, |a| a.queued);
+        let mut queue = self.trigger_queue.iter().skip(before);
+        let next = queue.position(|t| !(block && t.2.0 == event::WINDOW_TRANSACTION));
+        let next = next.and_then(|i| self.trigger_queue.remove(before + i));
+        let Some((script, param, (ev, object))) = next else {
             return;
         };
-        let value = self.trigger_value(param);
-        if let Some(e) = self.engine.as_mut() {
-            e.trigger = Default::default();
+        if self.runs_for((ev, object)) {
+            return;
         }
+        let value = match param {
+            Some(triggers::Param::Ready(v)) => Some(v),
+            Some(triggers::Param::Calc(c)) => self.trigger_value(Some(c)),
+            None => None,
+        };
         // The user did not leave the field he types in.
         self.edits.stays = true;
         self.start_run(move |e, h| {
+            e.trigger = Default::default();
             let mut run = e.start(h, script, value);
             run.fired_by(h, ev, object);
             run
@@ -2842,7 +2942,8 @@ impl App {
     }
 
     fn new_record(&mut self) {
-        if !self.commit_then(Self::new_record) {
+        let may = self.pause_allows(&menus::Act::NewRecord);
+        if !may || !self.commit_then(Self::new_record) {
             return;
         }
         let (Some(o), Some(t)) = (self.occ(), self.table()) else {
@@ -3378,11 +3479,12 @@ impl App {
             .filter(|e| layout.parts.get(e.0).is_some_and(|p| p.kind == 4))
             .map(|e| e.2)
             .collect();
-        let extra = if list {
-            flow.last().map_or(0.0, |e| e.2 + part_h(e.0) - (btop + bh))
-        } else {
-            0.0
-        };
+        // What the rows and bands take below the body and the trailing
+        // sub-summaries as designed, which they stand for.
+        let below = flowed.iter().filter(|&&i| layout.parts[i].top > btop);
+        let below: f64 = below.map(|&i| part_h(i)).sum();
+        let flow_end = flow.last().map(|e| e.2 + part_h(e.0));
+        let extra = flow_end.map_or(0.0, |end| end - (btop + bh + below));
         use fmp12::layouts::part::{BOTTOM_NAVIGATION, FOOTER, HEADER, TOP_NAVIGATION};
         use fmp12::layouts::part::{TITLE_FOOTER, TITLE_HEADER};
         // List view leaves out the title header and footer, which are for
@@ -3487,7 +3589,7 @@ impl App {
                 // A pinned part hides what scrolls under it.
                 let gradient = pl.fx.gradient.is_some().then_some(Color32::TRANSPARENT);
                 let (top, bottom) = if p.kind == 4 {
-                    (p.top.min(flow_top), p.top + p.height + extra)
+                    (p.top.min(flow_top), flow_end.unwrap_or(p.top + p.height))
                 } else {
                     (shift(p.top), shift(p.top + p.height))
                 };
@@ -3625,8 +3727,9 @@ impl App {
         let drawn_rows: Vec<(usize, usize, f64)> = {
             let kept = |r: Option<usize>| {
                 let i = r.and_then(|r| found.iter().position(|x| *x == r))?;
-                // The body comes last among the entries of a record.
-                let k = flow.partition_point(|e| e.1 <= i).checked_sub(1)?;
+                let k = flow.partition_point(|e| e.1 < i);
+                let body = |e: &(usize, usize, f64)| layout.parts[e.0].kind == 4;
+                let k = k + flow[k..].iter().position(body)?;
                 (!near.contains(&k)).then_some(flow[k])
             };
             let (cur, act) = (kept(record), kept(active.filter(|a| Some(*a) != record)));
@@ -4054,7 +4157,15 @@ impl App {
                             || mode == Mode::Find
                                 && o.external
                                     .is_some_and(|e| e.1 & fmp12::layouts::web::FIND_MODE != 0))
-                        .then_some((layout.id, o.id, if over.is_some() { 0 } else { dy as i64 })),
+                        .then(|| {
+                            // The layout's record and the row's own; in Find
+                            // mode the request.
+                            let id = |t, r: Option<usize>| {
+                                let r = doc.db.table(t)?.records.get(r.filter(|_| browse)?)?;
+                                Some(r.id)
+                            };
+                            (layout.id, o.id, [id(t, lrec), id(ct, rec)])
+                        }),
                     ) => {}
                     // Tab control: one clickable tab per panel. The app's own
                     // painting: tab panels are not in LAY-08's display list.
@@ -4762,12 +4873,14 @@ pub(crate) fn ask_save_layout(ctx: &egui::Context) -> Option<Option<bool>> {
 /// A text object, its text passed through `f`: from LAY-08's display
 /// list, or with the app's own painting when it has style runs or
 /// paragraph alignments (not in the display list yet).
-/// LAY-12 §2.4: List view's flow. Leading sub-summaries placed above the
-/// body are drawn as bands: before each group of `found` (sorted by
-/// `sort`, fields of the layout's table), one band per sub-summary whose
-/// break field is a sort key, outer categories first; then the body once
-/// per record. Returns the flow's top, the flowed parts, and the entries
-/// (part index, found-set index, top).
+/// LAY-12 §2.4, §2.5: List view's flow. Sub-summaries are drawn as bands
+/// for each group of `found` (sorted by `sort`, fields of the layout's
+/// table), one per sub-summary whose break field is a sort key: the leading
+/// ones above the body before the group's first record, outer categories
+/// first; the trailing ones below it after its last record, inner ones
+/// first (PRT-D2 R2); the body once per record between them. Returns the
+/// flow's top, the flowed parts, and the entries (part index, found-set
+/// index, top).
 #[allow(clippy::type_complexity)]
 pub(crate) fn list_flow(
     db: &Database,
@@ -4779,11 +4892,12 @@ pub(crate) fn list_flow(
     let Some(body) = layout.parts.iter().position(|p| p.kind == part::BODY) else {
         return (0.0, Vec::new(), Vec::new());
     };
-    let (btop, bh) = (layout.parts[body].top, layout.parts[body].height);
+    let btop = layout.parts[body].top;
     let flowed: Vec<usize> = (0..layout.parts.len())
         .filter(|&i| {
             let p = &layout.parts[i];
             p.kind == part::LEADING_SUB_SUMMARY && p.top < btop
+                || p.kind == part::TRAILING_SUB_SUMMARY && p.top > btop
         })
         .collect();
     let top = flowed
@@ -4793,25 +4907,36 @@ pub(crate) fn list_flow(
     let table = db
         .table_of((layout.table_occurrence & 0xFFF) as u32)
         .map_or(0, |t| t.id);
-    // Each shown sub-summary's group starts.
-    let starts: Vec<(usize, BTreeSet<usize>)> = flowed
-        .iter()
-        .filter_map(|&i| {
-            let f = layout.parts[i].break_field?.1;
-            let level = sort.iter().position(|s| *s == f)?;
-            let groups = engine::groups(db, table, found, &sort[..=level]);
-            Some((i, groups.into_iter().map(|g| g.start).collect()))
-        })
-        .collect();
+    // Each shown sub-summary: its level, and the records it is drawn at
+    // (the first of each group, or the last).
+    let mut leading: Vec<(usize, usize, BTreeSet<usize>)> = Vec::new();
+    let mut trailing = Vec::new();
+    for &i in &flowed {
+        let by = layout.parts[i].break_field.map(|b| b.1);
+        let Some(level) = sort.iter().position(|s| Some(*s) == by) else {
+            continue;
+        };
+        let groups = engine::groups(db, table, found, &sort[..=level]).into_iter();
+        if layout.parts[i].top < btop {
+            leading.push((level, i, groups.map(|g| g.start).collect()));
+        } else {
+            trailing.push((level, i, groups.map(|g| g.end - 1).collect()));
+        }
+    }
+    leading.sort_by_key(|b| b.0);
+    trailing.sort_by_key(|b| std::cmp::Reverse(b.0));
+    let at = |bands: &[(usize, usize, BTreeSet<usize>)], i: usize| -> Vec<usize> {
+        let here = bands.iter().filter(|b| b.2.contains(&i));
+        here.map(|b| b.1).collect()
+    };
     let mut y = top;
     let mut out = Vec::new();
     for i in 0..found.len() {
-        for (p, _) in starts.iter().filter(|(_, s)| s.contains(&i)) {
-            out.push((*p, i, y));
-            y += layout.parts[*p].height;
+        let parts = at(&leading, i).into_iter().chain([body]);
+        for p in parts.chain(at(&trailing, i)) {
+            out.push((p, i, y));
+            y += layout.parts[p].height;
         }
-        out.push((body, i, y));
-        y += bh;
     }
     (top, flowed, out)
 }
@@ -4848,24 +4973,34 @@ fn live_words(
 ) -> String {
     let s = s.replace("{{1015}}", "?");
     let s = print::placeholders(&doc.db, o, (&s, rank), cto, rec, Some(set.0));
-    let by_name = o.merges_names();
-    merge_fields(doc, globals, &s, by_name, cto, rec, set)
+    let how = (o.merges_names(), o.format.as_ref());
+    merge_fields(doc, globals, &s, how, cto, rec, set)
 }
 
 /// Replaces `<<Field>>` and `<<TO::Field>>` merge fields in layout text.
 /// LAY-09 v1.6 §2.5 (P07): only the stored identifier form is merged
 /// unless `by_name` ([`fmp12::layouts::LayoutObject::merges_names`]); a
-/// name form is then drawn as text. `found_set`: the window's found set, what
-/// a summary field summarises, or in a sub-summary `rec`'s group in it.
+/// name form is then drawn as text. `format`: the text object's own data
+/// formats, which every value merged in it follows (LAY-D4 R23).
+/// `found_set`: the window's found set, what a summary field summarises, or
+/// in a sub-summary `rec`'s group in it.
 fn merge_fields(
     doc: &Doc,
     globals: &Globals,
     text: &str,
-    by_name: bool,
+    (by_name, format): (bool, Option<&fmp12::formats::Format>),
     layout_to: u32,
     rec: Option<usize>,
     (found_set, sort, over): Summed,
 ) -> String {
+    // ponytail: the negative colour is left out (LAY-D4 R25, to observe).
+    let shown = |v: &calc::Value| {
+        let loc = &doc.db.locale;
+        let own = |f| print::format::apply_stored(f, v, fmp12::schema::DataType::Text, None, loc);
+        format
+            .and_then(own)
+            .map_or_else(|| doc.db.plain_text(v), |x| x.0)
+    };
     let mut out = String::new();
     let mut rest = text;
     while let Some(a) = rest.find("<<") {
@@ -4878,7 +5013,7 @@ fn merge_fields(
         // Merge variable `<<$$name>>` (globals keep lower-case names).
         if name.starts_with("$$") {
             if let Some(v) = globals.get(&(name.to_lowercase(), 1)) {
-                out.push_str(&v.to_text());
+                out.push_str(&shown(v));
             }
             rest = &rest[a + b + 2..];
             continue;
@@ -4931,8 +5066,7 @@ fn merge_fields(
                 }
                 _ => doc.db.shown_value(tbl.id, r, f, 1, Some(set)),
             };
-            let text = |v| doc.db.plain_text(&v);
-            Some(v.map_or(tr(engine::NO_ACCESS_TEXT).into(), text))
+            Some(v.map_or(tr(engine::NO_ACCESS_TEXT).into(), |v| shown(&v)))
         });
         out.push_str(&value.unwrap_or_default());
         rest = &rest[a + b + 2..];

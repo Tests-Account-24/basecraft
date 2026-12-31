@@ -223,13 +223,13 @@ impl App {
     /// The record is reverted, OnRecordRevert runs on it, then the action
     /// kept is done, unless the script opened a record.
     fn revert_and_go_on(&mut self) {
-        // Behind a paused script, the trigger waits for its end.
-        let free = self.active.is_none();
+        // (Behind a paused script it may run too: that one is not it.)
+        let (free, held) = (self.active.is_none(), self.held.len());
         self.revert_record();
         for _ in 0..self.trigger_queue.len() {
             self.run_triggers();
         }
-        if free
+        if (free || self.held.len() > held)
             && self.leaving.again.is_some()
             && let Some(a) = self.active.as_mut()
         {

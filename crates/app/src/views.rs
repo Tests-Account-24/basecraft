@@ -17,7 +17,7 @@ use fmp12::theme::{self, Length, ObjectStyle, PropsExt, Rgba, Unit, Value, prop}
 
 use crate::chrome::{self, rgb};
 use crate::look::{self, Look};
-use crate::menus::context;
+use crate::menus::{Act, context};
 use crate::modify_table::Modify;
 use crate::{App, Doc, DrawCtx, Mode, View, container, controls, i18n, tr, wpf};
 
@@ -842,7 +842,7 @@ impl App {
 
     /// Records › Sort by a column header (ascending, then descending).
     pub fn sort_by(&mut self, f: u32, order: Order) {
-        if !self.commit_then(move |a| a.sort_by(f, order)) {
+        if !self.pause_allows(&Act::Sort) || !self.commit_then(move |a| a.sort_by(f, order)) {
             return;
         }
         let o = match order {

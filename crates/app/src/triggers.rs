@@ -22,10 +22,29 @@ use crate::{App, Mode, windows};
 /// the layout's or the file's).
 pub(crate) type Fired = (u16, Option<u64>);
 
+/// A queued trigger's parameter: a formula, evaluated as its script starts,
+/// or what the app gives it.
+pub(crate) enum Param {
+    Calc(Calc),
+    Ready(calc::Value),
+}
+
+impl From<Calc> for Param {
+    fn from(c: Calc) -> Self {
+        Param::Calc(c)
+    }
+}
+
 impl App {
     /// The current layout's trigger for `ev` in the current mode (none in
     /// Layout mode).
     pub(crate) fn layout_trigger(&self, ev: u16) -> Option<Trigger> {
+        // SCR-D1 R15: in a paused script's transaction the record joins it,
+        // neither committed nor reverted now.
+        let block = self.engine.as_ref().and_then(|e| e.transaction_window());
+        if matches!(ev, event::RECORD_COMMIT | event::RECORD_REVERT) && block == Some(self.win.id) {
+            return None;
+        }
         let d = self.doc.as_ref().filter(|_| !self.triggers_off())?;
         let l = d.layouts.get(self.layout)?;
         d.triggers.layout(l.id, ev, self.mode_bit()?).cloned()
@@ -69,7 +88,7 @@ impl App {
     pub(crate) fn fire_file(&mut self, ev: u16) {
         if let Some(t) = self.file_trigger(ev) {
             self.trigger_queue
-                .push_back((t.script, t.parameter, (ev, None)));
+                .push_back((t.script, t.parameter.map(Into::into), (ev, None)));
         }
     }
 
@@ -93,8 +112,8 @@ impl App {
     /// cancels the event, as in FileMaker, and when it waits (a dialog, a
     /// pause): the event is then held back ([`App::pre_runs`]) and the
     /// caller gives [`App::or_later`] what does it again once the script
-    /// ended. No trigger, or another script already running, lets the event
-    /// happen.
+    /// ended. No trigger, or a script already running that is not paused or
+    /// runs for this event, lets the event happen.
     pub(crate) fn run_pre(
         &mut self,
         t: Option<Trigger>,
@@ -106,10 +125,14 @@ impl App {
         if self.leaving.passed.contains(&key) {
             return true;
         }
-        if self.active.is_some() || self.engine.is_none() {
+        if !self.may_run() || self.engine.is_none() {
             return !self.pre_asks();
         }
+        if self.runs_for(key) {
+            return true;
+        }
         let value = self.trigger_value(t.parameter);
+        self.hold(false);
         if let Some(e) = self.engine.as_mut() {
             e.trigger = info;
         }
@@ -123,7 +146,10 @@ impl App {
             }
             (run, st)
         });
-        let Some((run, st)) = r else { return true };
+        let Some((run, st)) = r else {
+            self.unhold(0.0);
+            return true;
+        };
         let (ok, waits) = match &st {
             script::Status::Finished(o) => (o.result.is_empty() || o.result.truth(), None),
             script::Status::Suspended(_) => (false, Some(key)),
@@ -268,7 +294,7 @@ impl App {
             match ev {
                 event::OBJECT_VALIDATE | event::OBJECT_SAVE | event::OBJECT_EXIT => {
                     // ponytail: OnObjectSave waits for no other script.
-                    if ev == event::OBJECT_SAVE && self.active.is_some() {
+                    if ev == event::OBJECT_SAVE && !self.may_run() {
                         self.fire_object(o, ev);
                         continue;
                     }
@@ -402,7 +428,7 @@ impl App {
     /// control character for Enter, Tab, arrows…; menu shortcuts (Ctrl or
     /// Cmd) do not count.
     pub(crate) fn keystrokes(&mut self, ctx: &egui::Context) {
-        if self.active.is_some() {
+        if !self.may_run() {
             return;
         }
         // The keystrokes held back, their trigger answered.
@@ -591,7 +617,7 @@ impl App {
             rows.join(",")
         );
         let script = trig.script;
-        let param = Calc(fmp12::save::text_literal_tokens(&param));
+        let param = Param::Ready(calc::Value::text(param));
         self.trigger_queue
             .push_back((script, Some(param), (event::WINDOW_TRANSACTION, None)));
     }

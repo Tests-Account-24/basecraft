@@ -288,6 +288,8 @@ pub struct Extras {
     req: usize,
     req_was: Option<(usize, crate::FindRequest)>,
     tabs: BTreeMap<u64, u64>,
+    /// Its open popover ([`crate::objects::State::swap_popover`]).
+    objs: crate::objects::State,
     page: usize,
     last_sort: BTreeMap<crate::Occ, Vec<(u32, engine::Order)>>,
     kept_sorts: BTreeMap<crate::Occ, crate::browse::Kept>,
@@ -628,6 +630,7 @@ impl App {
         if layouts.and_then(|l| l.get(self.layout)).map(|l| l.id) != Some(now) {
             x.tabs.clear();
         }
+        self.objs.swap_popover(&mut x.objs);
         self.wins.extras.insert(self.win.id, x);
     }
 
@@ -637,8 +640,10 @@ impl App {
     pub(crate) fn enter_front(&mut self, id: u32, same_layout: bool) {
         let x = self.wins.extras.entry(id).or_default();
         self.tabs = std::mem::take(&mut x.tabs);
+        self.objs.swap_popover(&mut x.objs);
         if !same_layout {
             self.tabs.clear();
+            self.objs.popover = None;
         }
         self.last_sort = std::mem::take(&mut x.last_sort);
         self.kept_sorts = std::mem::take(&mut x.kept_sorts);
@@ -679,6 +684,7 @@ impl App {
         swap(&mut self.req, &mut x.req);
         swap(&mut self.req_was, &mut x.req_was);
         swap(&mut self.tabs, &mut x.tabs);
+        self.objs.swap_popover(&mut x.objs);
         swap(&mut self.page, &mut x.page);
         swap(&mut self.last_sort, &mut x.last_sort);
         swap(&mut self.kept_sorts, &mut x.kept_sorts);

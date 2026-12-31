@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use eframe::egui::{self, Color32};
 use fmp12::triggers::event;
 
+use crate::menus::Act;
 use crate::{App, Mode, View, chrome, design, i18n, tr};
 
 pub fn tx(key: &'static str) -> &'static str {
@@ -1051,7 +1052,7 @@ impl App {
                 [545.0, 15.0, 17.0, 18.0],
                 500.0,
                 110.0,
-                true,
+                self.pause_allows(&Act::PerformFind),
             ),
             (
                 "Cancel Find",
@@ -1059,7 +1060,7 @@ impl App {
                 [669.0, 19.0, 8.0, 8.0],
                 620.0,
                 109.0,
-                true,
+                self.pause_allows(&Act::Mode(Mode::Browse)),
             ),
             (
                 "Saved Finds",
@@ -1207,6 +1208,7 @@ impl App {
         egui::Popup::menu(&r).show(|ui| self.saved_finds_menu(ui));
         // FND-07 §2.5: the box shows only on a layout with « Activer la
         // recherche rapide » on.
+        let access = access && self.pause_allows(&Act::PerformFind);
         if self.quick_find_enabled() {
             chrome::region(
                 ui,
@@ -1345,6 +1347,7 @@ impl App {
                         tx("Sharing a file needs FileMaker Server.").into(),
                     ));
                 }
+                let access = access && self.pause_allows(&Act::PerformFind);
                 if self.quick_find_enabled() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let r = ui.add(
@@ -1370,10 +1373,12 @@ impl App {
                     self.delete_request();
                 }
                 ui.separator();
-                if tool(ui, Icon::Perform, "Perform Find", true, labels) {
+                let on = self.pause_allows(&Act::PerformFind);
+                if tool(ui, Icon::Perform, "Perform Find", on, labels) {
                     self.perform_find();
                 }
-                if tool(ui, Icon::Cancel, "Cancel Find", true, labels) {
+                let on = self.pause_allows(&Act::Mode(Mode::Browse));
+                if tool(ui, Icon::Cancel, "Cancel Find", on, labels) {
                     self.cancel_find();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1616,6 +1621,7 @@ impl App {
         .zip(views)
         .enumerate()
         {
+            let ok = ok && self.pause_allows(&Act::SetView(v));
             let on = self.view == v;
             let look = if on {
                 chrome::BUTTON_ON
@@ -1640,9 +1646,8 @@ impl App {
                 view_icon(p, r.center(), v, c);
             });
             crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
-            if r.on_hover_text(tx(label)).clicked() && self.view != v {
-                self.view = v;
-                self.fire(event::VIEW_CHANGE);
+            if r.on_hover_text(tx(label)).clicked() {
+                self.set_view(v);
             }
         }
         if self.bar.below {
@@ -1710,7 +1715,7 @@ impl App {
                 &ui,
                 at([397.0, 4.0, 137.0, 18.0]),
                 tr("Exit Preview"),
-                true,
+                self.pause_allows(&Act::Mode(Mode::Browse)),
                 chrome::BUTTON,
             )
             .clicked()
