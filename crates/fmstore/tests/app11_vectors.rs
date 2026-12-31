@@ -318,3 +318,31 @@ fn record_round_trip() {
     );
     assert_eq!(got.len(), 2);
 }
+
+/// §2.3.1 (v1.3): bold « prix 10 € », made by a calculation in FileMaker,
+/// has the third word 1; it was read as an empty field.
+#[test]
+fn a_styled_text_with_a_euro_sign() {
+    let at = [vec![1u8]];
+    let run = one_run("0000000D", &chr("0010", "0000", "0100", "000C", "000000FF"));
+    for text in ["prix 10 €", "l’été", "a\nb", "日本"] {
+        let bytes = fmstore::text::encode_text(text);
+        let words = [bytes.len() as u32, text.chars().count() as u32, 1];
+        let header = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+        let want: Vec<(ItemKey, Vec<u8>)> = vec![
+            (ItemKey::marker(at.to_vec()), vec![]),
+            (ItemKey::value(vec![vec![1], vec![0]]), header),
+            (ItemKey::value(vec![vec![1], vec![1]]), bytes),
+            (ItemKey::marker(vec![vec![1], vec![0xFF]]), vec![]),
+            (
+                ItemKey::value(vec![vec![1], vec![0xFF], vec![1]]),
+                run.clone(),
+            ),
+        ];
+        let view = want.iter().filter(|(k, _)| k.kind == ItemKind::Value);
+        let view = view.map(|(k, v)| (k.full.clone(), v.clone())).collect();
+        let (s, keys) = styled::read(&view, &at).unwrap();
+        assert_eq!((s.text.as_str(), keys.len()), (text, 3));
+        assert_eq!(s.items(&at).unwrap(), want, "{text}");
+    }
+}

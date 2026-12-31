@@ -353,7 +353,7 @@ impl Slots for Rec<'_> {
                 }
             }
             // CAL-11: a styled result keeps its runs (APP-11 §2.4).
-            self.db.store_styles(self.table, self.record, key, v);
+            self.db.keep_styles(self.table, self.record, key, v);
         }
     }
 

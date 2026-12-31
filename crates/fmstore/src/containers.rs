@@ -4,7 +4,7 @@
 //!   with open external storage (definition byte 10 = `30`, key `26`,
 //!   node `27` holding the path as a text-constant calculation, CAL-42a).
 //! - The record value (§2.2) is a text ([`Value`]): the store entry's
-//!   number in two digits plus [`MARKER`] (stored in the SCH-02 §2.8 node
+//!   key in hexadecimal plus [`MARKER`] (stored in the SCH-02 §2.8 node
 //!   form by [`crate::text`]), or the two reference lines. Callers put
 //!   [`Value::text`] into the record like any other text.
 //! - IO-06 §2.2: a picture imported from a folder by reference,
@@ -32,7 +32,9 @@
 //! - (v1.1) `REMO` and the remote stream's name are raw UTF-8, not XOR-5A;
 //!   `FNAM` is SCSU XOR-5A with a 2-byte *character* count;
 //! - header `08` values and `00` use the catalog id form (`01 01`);
-//! - an id above `FF` is written with all its hex digits (🔸 §5);
+//! - an id from 128 on is written as its key (`8000` = 128) and read in
+//!   the form BaseCraft wrote up to 0.1.2 too ([`entry_ids`]; §2.2,
+//!   v1.9: seen up to 300, 🔸 three-byte keys not seen);
 //! - SEC-04: an image keeps its image streams (`SIZE`, `DPI_`, `pngF`) as
 //!   in open storage (🔸 not observed); a secure file is decrypted to
 //!   the plain size stated in its remote stream, padding not checked
@@ -349,8 +351,90 @@ pub const DPI: [u8; 4] = *b"DPI_";
 /// The content tags in their embedded form (external: [`swap_case`]).
 pub const CONTENT: [[u8; 4]; 4] = [FILE, PNGF, JPEG, GIFF];
 
+/// The streams that go with a content and are never it (CNT-D2 R5).
+const BESIDE: [&[u8; 4]; 13] = [
+    b"FNAM", b"REMO", b"SIZE", b"DPI_", b"ROT8", b"FRM#", b"SIGN", b"BAR#", b"BART", b"ENCR",
+    b"FORK", b"GLPH", b"MAIN",
+];
+
+/// Where the content comes among an entry's streams without `MAIN`
+/// (CNT-D2 R5): a preview (`PNGf`, `JPEG`) after what it shows.
+fn content_rank(tag: [u8; 4]) -> usize {
+    const RANKS: [&[&[u8; 4]]; 8] = [
+        &[b"BMPf", b"PDF "],
+        &[b"TIFF", b"META"],
+        &[b"GIFf"],
+        &[b"PNGf"],
+        &[b"PICT", b"DIB "],
+        &[b"HEIC"],
+        &[b"JPEG"],
+        &[b"WEBP"],
+    ];
+    let at = RANKS.iter().position(|r| r.contains(&&tag));
+    at.map_or(0, |i| i + 1)
+}
+
+/// Whether `streams` are those of secure storage (SEC-04): their content
+/// is found as SEC-04 has it, not as CNT-D2 (out of its scope).
+fn is_secure(streams: &Streams) -> bool {
+    let flags = streams.get(&REMO).and_then(|r| r.first());
+    flags.is_some_and(|f| f & (SECURE | SECURE_AT_REST) != 0)
+}
+
+/// Whether stream `tag` of `streams` lies outside the database: its case
+/// is swapped (CNT-D2 R1).
+pub fn is_outside(streams: &Streams, tag: [u8; 4]) -> bool {
+    let first = tag.iter().find(|b| b.is_ascii_alphabetic());
+    streams.contains_key(&REMO)
+        && !BESIDE.contains(&&tag)
+        && first.is_some_and(u8::is_ascii_lowercase)
+}
+
+/// Stream `tag` of `streams` in its embedded form.
+fn embedded_form(streams: &Streams, tag: [u8; 4]) -> [u8; 4] {
+    match is_outside(streams, tag) {
+        true => swap_case(tag),
+        false => tag,
+    }
+}
+
+/// The key of the stream that is an entry's content, as it is stored
+/// (`PDF `, or `pdf ` outside): the one `MAIN` names, else the first by
+/// [`content_rank`] (CNT-D2 R5).
+pub fn content_key(streams: &Streams) -> Option<[u8; 4]> {
+    if is_secure(streams) {
+        let tag = content_tag(streams)?;
+        let outside = swap_case(tag);
+        return Some(if streams.contains_key(&outside) {
+            outside
+        } else {
+            tag
+        });
+    }
+    let embedded = |k: [u8; 4]| embedded_form(streams, k);
+    let all = || streams.keys().copied().filter(|k| !BESIDE.contains(&k));
+    let main = streams.get(b"MAIN").map(Vec::as_slice);
+    all()
+        .find(|k| main == Some(&embedded(*k)[..]))
+        // 🔸 `MAIN` naming a stream that is not there: as without it.
+        .or_else(|| all().min_by_key(|k| (content_rank(embedded(*k)), embedded(*k))))
+}
+
+/// The preview of a content no program may be able to draw (a PDF, a
+/// TIFF…): the key, as stored, of its `PNGf` or `JPEG` (CNT-D2 R4).
+pub fn preview_key(streams: &Streams) -> Option<[u8; 4]> {
+    let content = content_key(streams).filter(|_| !is_secure(streams))?;
+    let tag = embedded_form(streams, content);
+    if CONTENT.contains(&tag) || &tag == b"BMPf" {
+        return None;
+    }
+    [PNGF, JPEG, swap_case(PNGF), swap_case(JPEG)]
+        .into_iter()
+        .find(|k| *k != content && streams.contains_key(k))
+}
+
 /// An entry's content tag in its embedded form, whether it is stored
-/// embedded or external.
+/// embedded or external, among those BaseCraft writes (secure storage).
 fn content_tag(streams: &Streams) -> Option<[u8; 4]> {
     CONTENT
         .into_iter()
@@ -549,13 +633,19 @@ pub fn streams_of(name: &str, bytes: &[u8], external: Option<(&str, &str)>) -> O
 /// `content` (the file's bytes); `REMO` and the rest as stored; `ENCR`
 /// not at all (SEC-04 §2.2).
 pub fn entry_md5(streams: &Streams, content: &[u8]) -> [u8; 16] {
+    let content = content_key(streams).map(|k| (k, content));
+    entry_md5_of(streams, &content.into_iter().collect())
+}
+
+/// [`entry_md5`] of an entry with several streams outside: `files` gives
+/// the bytes of each file by its stream's key (CNT-D2 R4, R5: a preview
+/// counts as the content does).
+pub fn entry_md5_of(streams: &Streams, files: &BTreeMap<[u8; 4], &[u8]>) -> [u8; 16] {
     let mut s: BTreeMap<[u8; 4], &[u8]> = streams.iter().map(|(t, v)| (*t, v.as_slice())).collect();
     s.remove(&ENCR);
-    if streams.contains_key(&REMO)
-        && let Some(t) = content_tag(streams)
-    {
-        s.remove(&swap_case(t));
-        s.insert(t, content);
+    for (k, file) in files.iter().filter(|(k, _)| is_outside(streams, **k)) {
+        s.remove(k);
+        s.insert(swap_case(*k), file);
     }
     let mut all = Vec::new();
     for (t, v) in s {
@@ -963,6 +1053,28 @@ fn drop_entry(
     Ok(entry)
 }
 
+/// The store entries a record's text may name, the likeliest first; none
+/// for any other text. The digits are the entry's key ([`key_number`]):
+/// `7F` = 127, `8000` = 128, `C00000` = 16 512. BaseCraft wrote the plain
+/// number up to 0.1.2: `80` = 128, `100` = 256. A text is both only from
+/// `8000` to `BFFF`, 128 or 32 768: the entries the store has tell.
+pub fn entry_ids(text: &str) -> Vec<u32> {
+    let digits = text.strip_suffix(MARKER).filter(|d| {
+        let hex = |b: u8| b.is_ascii_digit() || (b'A'..=b'F').contains(&b);
+        d.len() >= 2 && d.bytes().all(hex)
+    });
+    let Some(n) = digits.and_then(|d| u32::from_str_radix(d, 16).ok()) else {
+        return Vec::new();
+    };
+    let len = digits.map_or(0, str::len);
+    let key = match len {
+        2 | 4 | 6 => parse_key_number(&n.to_be_bytes()[4 - len / 2..]),
+        _ => None,
+    };
+    let plain = Some(n).filter(|&n| key != Some(n) && key_number(n).is_some());
+    key.into_iter().chain(plain).collect()
+}
+
 /// A record value of a container field (§2.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
@@ -980,7 +1092,11 @@ impl Value {
     /// (CR-separated).
     pub fn text(&self) -> String {
         match self {
-            Self::Entry(id) => format!("{id:02X}{MARKER}"),
+            Self::Entry(id) => {
+                let key = key_number(*id).unwrap_or_else(|| id.to_be_bytes().to_vec());
+                let hex: String = key.iter().map(|b| format!("{b:02X}")).collect();
+                format!("{hex}{MARKER}")
+            }
             Self::Reference { relative, absolute } => {
                 format!("file:{relative}\rfilewin:{absolute}")
             }
@@ -1009,13 +1125,10 @@ impl Value {
         self.disk_path()?.rsplit('/').next()
     }
 
-    /// Reads a record's text.
+    /// Reads a record's text, a store entry as the first of [`entry_ids`].
     pub fn parse(text: &str) -> Option<Self> {
-        if let Some(d) = text.strip_suffix(MARKER) {
-            let hex = |b: u8| b.is_ascii_digit() || (b'A'..=b'F').contains(&b);
-            return (d.len() >= 2 && d.bytes().all(hex))
-                .then(|| u32::from_str_radix(d, 16).ok().map(Self::Entry))
-                .flatten();
+        if text.ends_with(MARKER) {
+            return entry_ids(text).first().map(|id| Self::Entry(*id));
         }
         if let Some(p) = text.strip_prefix("image:") {
             let path = p.split('\r').next().unwrap_or_default();
@@ -1219,7 +1332,7 @@ fn embedded_bytes(e: &Entry) -> Option<&Vec<u8>> {
     if e.streams.contains_key(&REMO) {
         return None;
     }
-    e.streams.get(&content_tag(&e.streams)?)
+    e.streams.get(&content_key(&e.streams)?)
 }
 
 /// The embedded entry whose content is `bytes`, compared byte for byte
@@ -1261,6 +1374,35 @@ pub fn embed_external(
     let mut remap: BTreeMap<u32, u32> = BTreeMap::new();
     let mut changed: BTreeSet<u32> = BTreeSet::new();
     let dir = base_folder_in(&m);
+    let fields: BTreeSet<u16> = fields::read_fields(file, table)?
+        .fields
+        .values()
+        .filter(|f| f.definition.and_then(|d| d.data_type()) == Some(DataType::Container))
+        .filter_map(|f| u16::try_from(f.id).ok())
+        .collect();
+    let recs = join(&base[..1], &[&[crate::records::RECORDS]]);
+    let ids: BTreeSet<u32> = before
+        .keys()
+        .filter(|k| k.full.len() > recs.len() && k.full.starts_with(&recs))
+        .filter_map(|k| parse_key_number(&k.full[recs.len()]))
+        .collect();
+    // The values rewritten below, by the only entry they can name: one with
+    // more references (a global's, a text not understood) is not dropped.
+    let had: BTreeSet<u32> = store.entries.keys().copied().collect();
+    let entry_named = |text: &str| -> Option<u32> {
+        let mut ids = entry_ids(text).into_iter().filter(|id| had.contains(id));
+        ids.next().filter(|_| ids.next().is_none())
+    };
+    let mut found: BTreeMap<u32, u32> = BTreeMap::new();
+    for rid in ids.iter().filter(|_| !fields.is_empty()) {
+        let path = join(&recs, &[&key_number(*rid).ok_or(ContainerError::NoId)?]);
+        let rec = crate::record::record_of(&before, &path);
+        for (_, reps) in rec.fields.iter().filter(|(f, _)| fields.contains(f)) {
+            for id in reps.values().filter_map(|t| entry_named(t)) {
+                *found.entry(id).or_default() += 1;
+            }
+        }
+    }
     let externals: Vec<u32> = store
         .entries
         .values()
@@ -1277,7 +1419,24 @@ pub fn embed_external(
         if bytes.len() as u64 != size || md5(&bytes) != hash {
             continue;
         }
-        if let Some(to) = same_content(&store, &bytes) {
+        // The previews (CNT-D2 R4) come in with the content, all or none.
+        let Some(previews) = outside_previews(&store, id, |name| {
+            disk.read(&disk_path(&dir, &folder, name)).ok()
+        }) else {
+            continue;
+        };
+        let refs = store.entries.get(&id).map(|e| e.refs);
+        let same_kind = |to: &u32| {
+            let kind = |id: &u32| {
+                let s = &store.entries.get(id)?.streams;
+                Some(embedded_form(s, content_key(s)?))
+            };
+            kind(to) == kind(&id)
+        };
+        let to = same_content(&store, &bytes)
+            .filter(|_| found.get(&id).copied() == refs)
+            .filter(same_kind);
+        if let Some(to) = to {
             let gone = drop_entry(&mut m, &base, &mut store, id)?;
             if let Some(t) = store.entries.get_mut(&to) {
                 t.refs += gone.refs;
@@ -1285,25 +1444,15 @@ pub fn embed_external(
             remap.insert(id, to);
             changed.insert(to);
         } else if let Some(e) = store.entries.get_mut(&id) {
-            let tag = content_tag(&e.streams).unwrap_or(FILE);
-            e.streams.remove(&swap_case(tag));
+            let key = content_key(&e.streams).unwrap_or(swap_case(FILE));
+            for (key, bytes) in previews.into_iter().chain([(key, bytes)]) {
+                e.streams.remove(&key);
+                e.streams.insert(swap_case(key), bytes);
+            }
             e.streams.remove(&REMO);
-            e.streams.insert(tag, bytes);
             changed.insert(id);
         }
     }
-    let fields: BTreeSet<u16> = fields::read_fields(file, table)?
-        .fields
-        .values()
-        .filter(|f| f.definition.and_then(|d| d.data_type()) == Some(DataType::Container))
-        .filter_map(|f| u16::try_from(f.id).ok())
-        .collect();
-    let recs = join(&base[..1], &[&[crate::records::RECORDS]]);
-    let ids: BTreeSet<u32> = before
-        .keys()
-        .filter(|k| k.full.len() > recs.len() && k.full.starts_with(&recs))
-        .filter_map(|k| parse_key_number(&k.full[recs.len()]))
-        .collect();
     let mut rewrites = Vec::new();
     for rid in ids.into_iter().filter(|_| !fields.is_empty()) {
         let path = join(&recs, &[&key_number(rid).ok_or(ContainerError::NoId)?]);
@@ -1312,7 +1461,9 @@ pub fn embed_external(
         for (_, reps) in rec.fields.iter_mut().filter(|(f, _)| fields.contains(f)) {
             for text in reps.values_mut() {
                 let to = match Value::parse(text) {
-                    Some(Value::Entry(id)) => remap.get(&id).copied(),
+                    Some(Value::Entry(_)) => {
+                        entry_named(text).and_then(|id| remap.get(&id).copied())
+                    }
                     Some(v @ (Value::Reference { .. } | Value::Picture { .. })) => {
                         let relative = v.disk_path().unwrap_or_default();
                         let Ok(bytes) = disk.read(relative) else {
@@ -1361,11 +1512,33 @@ pub fn embed_external(
     Ok(())
 }
 
+/// The files of entry `id`'s outside streams other than its content, by
+/// key, read with `read` by their name; `None` when one is missing or is
+/// not what the entry says.
+fn outside_previews(
+    store: &Store,
+    id: u32,
+    read: impl Fn(&str) -> Option<Vec<u8>>,
+) -> Option<Streams> {
+    let e = store.entries.get(&id)?;
+    let content = content_key(&e.streams);
+    let mut out = Streams::new();
+    for (key, v) in &e.streams {
+        if Some(*key) == content || !is_outside(&e.streams, *key) {
+            continue;
+        }
+        let (size, hash, name) = parse_remote(v)?;
+        let bytes = read(&name).filter(|b| b.len() as u64 == size && md5(b) == hash)?;
+        out.insert(*key, bytes);
+    }
+    Some(out)
+}
+
 /// An external entry's (folder, size, name, MD5).
 fn remote_of(e: &Entry) -> Option<(String, u64, String, [u8; 16])> {
     let folder = parse_remo(e.streams.get(&REMO)?)?;
-    let v = e.streams.get(&swap_case(content_tag(&e.streams)?))?;
-    let (size, hash, name) = parse_remote(v)?;
+    let key = content_key(&e.streams).filter(|k| is_outside(&e.streams, *k))?;
+    let (size, hash, name) = parse_remote(e.streams.get(&key)?)?;
     Some((folder, size, name, hash))
 }
 
@@ -1493,7 +1666,7 @@ pub fn read(
             bytes,
         });
     }
-    let bytes = content_tag(&e.streams)
+    let bytes = content_key(&e.streams)
         .and_then(|t| e.streams.get(&t))
         .cloned()
         .ok_or(ContainerError::BadEntry(id))?;
@@ -1524,7 +1697,7 @@ pub fn get_as_text(file: &[u8], table: u32, value: &Value) -> Result<String, Con
     let Some((folder, rname)) = secure.or_else(|| remote_of(&e).map(|(f, _, n, _)| (f, n))) else {
         return Ok(name);
     };
-    let tag = content_tag(&e.streams).unwrap_or(FILE);
+    let tag = content_key(&e.streams).map_or(FILE, |k| embedded_form(&e.streams, k));
     let size = image_of(&e).map_or(String::new(), |(w, h)| format!("size:{w},{h}\r"));
     // v1.3: a stated resolution, `DPI:<x>`, before the tag line.
     let dpi = match e.streams.get(&DPI).map(Vec::as_slice) {
@@ -1540,10 +1713,16 @@ pub fn get_as_text(file: &[u8], table: u32, value: &Value) -> Result<String, Con
 // ---------------------------------------------------------------- field
 
 /// A text constant of a calculation (CAL-42a §2.3): `13`, the character
-/// count, the text XOR-5A, `00`. `None` over 255 characters (🔸).
+/// count, the text XOR-5A, `00`. The count takes two bytes, `8000 | n`,
+/// from 128 characters (CAL-42b §2.4); `None` over 32 767.
 pub fn text_constant(text: &str) -> Option<Vec<u8>> {
-    let n = u8::try_from(crate::text::char_count(text)).ok()?;
-    Some([&[0x13, n][..], &encode_text(text), &[0]].concat())
+    let n = u16::try_from(crate::text::char_count(text)).ok()?;
+    let count = match n {
+        0..=0x7F => vec![n as u8],
+        0x80..=0x7FFF => (0x8000 | n).to_be_bytes().to_vec(),
+        _ => return None,
+    };
+    Some([&[0x13][..], &count, &encode_text(text), &[0]].concat())
 }
 
 /// The default open-storage folder (§2.1): table name, then field name.
@@ -1677,6 +1856,24 @@ mod tests {
         // v1.3 H01: upper-case hexadecimal.
         assert_eq!(Value::parse("12\u{E000}"), Some(Value::Entry(18)));
         assert_eq!(Value::parse("1\u{E000}"), None);
+        // The entry's key; then what BaseCraft wrote up to 0.1.2.
+        for (id, digits) in [
+            (127, "7F"),
+            (128, "8000"),
+            (255, "807F"),
+            (256, "8080"),
+            (16_511, "BFFF"),
+            (16_512, "C00000"),
+        ] {
+            let text = format!("{digits}\u{E000}");
+            assert_eq!(Value::Entry(id).text(), text);
+            assert_eq!(Value::parse(&text), Some(Value::Entry(id)));
+        }
+        for id in [128, 255, 256, 4095, 4096, 32_767, 49_152, 65_536] {
+            assert_eq!(entry_ids(&format!("{id:02X}\u{E000}")), [id]);
+        }
+        assert_eq!(entry_ids("8000\u{E000}"), [128, 32_768]);
+        assert_eq!(entry_ids("FFFFFFFFF\u{E000}"), []);
         assert_eq!(Value::parse("abc"), None);
         assert_eq!(swap_case(PNGF), *b"pngF");
     }

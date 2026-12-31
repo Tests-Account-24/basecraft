@@ -217,6 +217,7 @@ fn db(people: &[(&str, &str, &str)]) -> Database {
         base_folder: String::new(),
         container_dir: None,
         container_folders: Vec::new(),
+        open_folders: Default::default(),
         encrypted_at_rest: false,
         pictures: Default::default(),
         saved: Default::default(),
@@ -254,6 +255,8 @@ struct TestHost {
     answers: VecDeque<DialogAnswer>,
     dialogs: Vec<Dialog>,
     errors: Vec<u32>,
+    /// The alerts the steps word themselves.
+    alerts: Vec<String>,
     /// What writing another file gives, and the names it was written with.
     saves: Result<(), u32>,
     saved: Vec<Vec<String>>,
@@ -271,6 +274,7 @@ impl TestHost {
             answers: VecDeque::new(),
             dialogs: Vec::new(),
             errors: Vec::new(),
+            alerts: Vec::new(),
             saves: Ok(()),
             saved: Vec::new(),
             elsewhere: None,
@@ -304,6 +308,10 @@ impl Host for TestHost {
     fn error(&mut self, _: &Step, code: u32) -> bool {
         self.errors.push(code);
         true
+    }
+    fn error_alerts(&mut self, _: &Step, _: u32, text: Option<&str>) -> Vec<Dialog> {
+        self.alerts.extend(text.map(String::from));
+        Vec::new()
     }
     fn open_elsewhere(&mut self, _: u32, id: u32) -> bool {
         self.elsewhere == Some(id)
@@ -1404,6 +1412,7 @@ fn lookup_host() -> (TestHost, [u32; 5]) {
         answers: VecDeque::new(),
         dialogs: Vec::new(),
         errors: Vec::new(),
+        alerts: Vec::new(),
         saves: Ok(()),
         saved: vec![],
         elsewhere: None,
@@ -1440,7 +1449,8 @@ fn script_steps_write_the_fields_type() {
     // The text given stays, for the other records too.
     assert_eq!(e.run_step(&mut h, &set(c("\"001,50\""))).last_error, 0);
     assert_eq!(raw(&h, 0), "001,50");
-    let same = raw_step(id::REPLACE_FIELD_CONTENTS, ito, cid, &[], 0);
+    let mut same = raw_step(id::REPLACE_FIELD_CONTENTS, ito, cid, &[], 0);
+    set_byte(&mut same, 1, 1);
     assert_eq!(e.run_step(&mut h, &same).last_error, 0);
     assert_eq!(raw(&h, 1), "001,50");
     let mut replace = raw_step(id::REPLACE_FIELD_CONTENTS, ito, cid, &[date], 0);
@@ -1695,6 +1705,7 @@ mod rec07;
 mod spec_gaps;
 mod steps;
 mod triggers;
+mod u02;
 
 /// SCR-13 v1.1 §2.3 (V06–V08): Insert Text without « select » writes at
 /// the active field's selection; into a field that is not active it goes
@@ -1863,6 +1874,7 @@ fn go_to_portal_row_master_detail() {
         answers: VecDeque::new(),
         dialogs: Vec::new(),
         errors: Vec::new(),
+        alerts: Vec::new(),
         saves: Ok(()),
         saved: vec![],
         elsewhere: None,
@@ -1975,6 +1987,7 @@ fn v14_layout_cases() {
         answers: VecDeque::new(),
         dialogs: Vec::new(),
         errors: Vec::new(),
+        alerts: Vec::new(),
         saves: Ok(()),
         saved: vec![],
         elsewhere: None,
@@ -2481,6 +2494,7 @@ fn staff_host() -> (TestHost, u32, u32, [u32; 3], [u32; 2]) {
         answers: VecDeque::new(),
         dialogs: Vec::new(),
         errors: Vec::new(),
+        alerts: Vec::new(),
         saves: Ok(()),
         saved: Vec::new(),
         elsewhere: None,

@@ -101,7 +101,7 @@ use crate::tables::{
     TABLES, commit, get, get_text, id_value, items, join, key_number, marker, parse_id_value,
     parse_key_number, read_catalog, remove_under, set_text,
 };
-use crate::tree::{Item, ItemKey, ItemKind, scan_under};
+use crate::tree::{Item, ItemKey, ItemKind, lookup, scan_under};
 use crate::update::{Layout, UpdateError};
 
 /// The records' node under the table (`t/05`).
@@ -565,6 +565,25 @@ fn ids(m: &Items, t: &Key) -> Vec<u32> {
 pub fn last_record_id(file: &[u8], table: u32) -> Result<u32, RecordError> {
     let t = table_key(file, table)?;
     counter(&items(file)?, &t)
+}
+
+/// Raises the last record id assigned to `id`, never lowers it (§2.2.1):
+/// the ids of records created and deleted without being written. One with
+/// no key number (a damaged file's) is none a record can have.
+pub fn raise_last_id(
+    file: &mut Vec<u8>,
+    table: u32,
+    id: u32,
+    layout: Layout,
+) -> Result<(), RecordError> {
+    let t = key_number(table).ok_or(RecordError::NoTable(table))?;
+    let was = lookup(file, std::slice::from_ref(&t), &[KEY_00])?;
+    if was.and_then(|v| parse_id_value(&v)).unwrap_or(0) < id {
+        let Some(v) = id_value(id) else { return Ok(()) };
+        let change = [(ItemKey::value(vec![t, vec![KEY_00]]), Some(v))];
+        crate::update::commit(file, &change.into(), layout)?;
+    }
+    Ok(())
 }
 
 /// The existence bitmap (`t/0D`) as 32-bit words from id 0 up to the word

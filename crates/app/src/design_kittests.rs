@@ -894,6 +894,45 @@ fn new_layout_gets_basecraft_theme() {
     assert_eq!(d.layouts[i].theme, ours[0]);
 }
 
+/// A new part has its theme's color at once, the one it has when the saved
+/// file is opened again.
+#[test]
+fn a_new_part_has_its_themes_color() {
+    let header = fmp12::layouts::part::HEADER;
+    // The fill as wide as the layout and as high as the header, at its place.
+    let fill = |h: &Harness<'_, App>| {
+        let ds = designer(h);
+        let l = &ds.layout;
+        let p = l.parts.iter().find(|p| p.kind == header).unwrap();
+        let at = ds.canvas_origin + egui::vec2(0.0, p.top as f32);
+        let r = egui::Rect::from_min_size(at, egui::vec2(l.width as f32, p.height as f32));
+        let near = |a: egui::Pos2, b: egui::Pos2| a.distance(b) < 0.5;
+        h.output().shapes.iter().rev().find_map(|c| match &c.shape {
+            egui::Shape::Rect(s) if near(s.rect.min, r.min) && near(s.rect.max, r.max) => {
+                Some(s.fill)
+            }
+            _ => None,
+        })
+    };
+    // A new file: its theme colors the parts.
+    let open = |bytes| {
+        let mut app = App::default();
+        app.open("New".into(), bytes);
+        layout_mode_in(harness_for(app))
+    };
+    let mut h = open(crate::launch::blank_file("New").unwrap());
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    assert!(ds.layout.parts.iter().all(|p| p.kind != header));
+    ds.add_part(header, None);
+    h.run_steps(2);
+    let new = fill(&h);
+    assert!(new.is_some(), "no color of its own");
+
+    save_layout(&mut h);
+    let out = crate::saved_bytes(h.state().doc.as_ref().unwrap(), None).unwrap();
+    assert_eq!(fill(&open(out)), new);
+}
+
 /// LAY-04: Browse mode draws a field of a new layout (BaseCraft's theme)
 /// with the theme's white fill and 1 pt grey border
 /// (`fmstore::themes::neutral_styles`), not the defaults (neither).
@@ -1085,7 +1124,7 @@ fn text_inputs(h: &Harness<'_, App>) -> Vec<egui::Pos2> {
     v
 }
 
-fn click_at(h: &mut Harness<'_, App>, at: egui::Pos2) {
+pub(crate) fn click_at(h: &mut Harness<'_, App>, at: egui::Pos2) {
     let button = |pressed| egui::Event::PointerButton {
         pos: at,
         button: egui::PointerButton::Primary,
@@ -1419,7 +1458,12 @@ fn app07_portal_setup() {
 }
 
 /// A mouse drag from `a` to `b` (screen) with `m` held.
-fn drag_with(h: &mut Harness<'_, App>, a: egui::Pos2, b: egui::Pos2, m: egui::Modifiers) {
+pub(crate) fn drag_with(
+    h: &mut Harness<'_, App>,
+    a: egui::Pos2,
+    b: egui::Pos2,
+    m: egui::Modifiers,
+) {
     let button = |pos, pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -1559,12 +1603,18 @@ fn fields_tab_drag_onto_layout() {
     assert_eq!(steps.0, Some(Action::New));
 }
 
-/// Book A6: an Alt-drag (or Ctrl-drag) of a field drags a copy; the
-/// original stays (one « Nouveau » step).
+/// Book A6: an Alt-drag (or Ctrl-drag, but not Command on a Mac) of a field
+/// drags a copy; the original stays (one « Nouveau » step).
 #[test]
 fn alt_drag_duplicates() {
-    for m in [egui::Modifiers::ALT, egui::Modifiers::COMMAND] {
+    use egui::os::OperatingSystem as Os;
+    for (os, m) in [
+        (Os::Windows, egui::Modifiers::ALT),
+        (Os::Windows, egui::Modifiers::COMMAND),
+        (Os::Mac, egui::Modifiers::ALT),
+    ] {
         let mut h = layout_mode();
+        h.ctx.set_os(os);
         let b = designer(&h)
             .layout
             .objects
@@ -1587,6 +1637,66 @@ fn alt_drag_duplicates() {
         assert_eq!((c.field, c.bounds.top - b.top), (orig.field, 60.0));
         let steps = h.state_mut().designer.as_mut().unwrap().undo_steps();
         assert_eq!(steps.0, Some(Action::New));
+    }
+}
+
+/// Claris help, « Moving objects »: with Shift a drag goes straight across
+/// or straight down; the object under the pointer goes with it whether it
+/// was selected or not, and only a click takes it out of the selection.
+#[test]
+fn shift_drags_straight() {
+    use egui::Modifiers as M;
+    let mut h = layout_mode();
+    let o = designer(&h).canvas_origin;
+    let at = |h: &Harness<'_, App>, id: u64| {
+        let o = designer(h).layout.objects.iter().find(|o| o.id == id);
+        let b = &o.unwrap().bounds;
+        (b.left, b.top)
+    };
+    let row = at(&h, 100).1;
+    let on = |left: f32, top: f64| o + egui::vec2(left + 20.0, top as f32 + 10.0);
+    // Selected before the drag, mostly down.
+    click_with(&mut h, on(10.0, row), M::NONE);
+    let from = on(10.0, row);
+    drag_with(&mut h, from, from + egui::vec2(16.0, 60.0), M::SHIFT);
+    assert_eq!(at(&h, 100), (10.0, row + 60.0));
+    assert_eq!(designer(&h).selection(), [100]);
+    // Added by the press of the drag, mostly across: both move.
+    let from = on(270.0, row);
+    drag_with(&mut h, from, from + egui::vec2(60.0, 16.0), M::SHIFT);
+    assert_eq!(designer(&h).selection(), [100, 102]);
+    assert_eq!(at(&h, 102), (330.0, row));
+    assert_eq!(at(&h, 100), (70.0, row + 60.0));
+    click_with(&mut h, on(330.0, row), M::SHIFT);
+    assert_eq!(designer(&h).selection(), [100]);
+}
+
+/// Claris help, « Moving objects »: on a Mac, Command drags an object, or
+/// its handle, past what it would snap to, and makes no copy.
+#[test]
+fn command_drags_without_snapping_on_a_mac() {
+    use egui::Modifiers as M;
+    let command = M::MAC_CMD | M::COMMAND;
+    for (m, left, right) in [(M::NONE, 150.0, 270.0), (command, 144.0, 276.0)] {
+        let mut h = layout_mode();
+        h.ctx.set_os(egui::os::OperatingSystem::Mac);
+        let o = designer(&h).canvas_origin;
+        let n = designer(&h).layout.objects.len();
+        let bounds = |h: &Harness<'_, App>| {
+            let o = designer(h).layout.objects.iter().find(|o| o.id == 101);
+            o.unwrap().bounds.clone()
+        };
+        let row = bounds(&h).top as f32;
+        // Its right edge comes 6 points from the left edge of the next field.
+        let from = o + egui::vec2(160.0, row + 10.0);
+        drag_with(&mut h, from, from + egui::vec2(4.0, 60.0), m);
+        assert_eq!(bounds(&h).left, left, "{m:?}: moved");
+        assert_eq!(designer(&h).layout.objects.len(), n, "{m:?}: a copy");
+        h.state_mut().designer.as_mut().unwrap().undo();
+        h.run_steps(1);
+        let from = o + egui::vec2(260.0, row + 11.0);
+        drag_with(&mut h, from, from + egui::vec2(16.0, 0.0), m);
+        assert_eq!(bounds(&h).right, right, "{m:?}: resized");
     }
 }
 
@@ -1661,6 +1771,34 @@ fn double_click_field_and_group_member() {
     assert_eq!(designer(&h).selection(), vec![102]);
 }
 
+/// Claris help, « Layout mode keyboard shortcuts »: a selection box takes
+/// every object it touches, with Ctrl (Command on a Mac) only those it
+/// encloses, with Shift what was selected too.
+#[test]
+fn a_selection_box_takes_what_it_touches() {
+    use egui::Modifiers as M;
+    let mut h = layout_mode();
+    let o = designer(&h).canvas_origin;
+    let row = {
+        let all = &designer(&h).layout.objects;
+        all.iter().find(|o| o.id == 100).unwrap().bounds.top as f32
+    };
+    // The fields are 120 wide at 10, 140 and 270: the box goes around the
+    // last one and over the right end of the one before.
+    let from = o + egui::vec2(420.0, row + 40.0);
+    let to = o + egui::vec2(200.0, row - 5.0);
+    let mut pick = |m: M| {
+        drag_with(&mut h, from, to, m);
+        designer(&h).selection()
+    };
+    assert_eq!(pick(M::NONE), [101, 102]);
+    assert_eq!(pick(M::COMMAND), [102]);
+    drag_canvas(&mut h, (5.0, row + 40.0), (30.0, row + 10.0));
+    assert_eq!(designer(&h).selection(), [100]);
+    drag_with(&mut h, from, to, M::SHIFT);
+    assert_eq!(designer(&h).selection(), [100, 101, 102]);
+}
+
 /// Book A10: Always lock layout tools keeps the tool after drawing; so
 /// does a double-click on the tool.
 #[test]
@@ -1689,6 +1827,82 @@ fn locked_tools_stay() {
     p.extra.remove("lock_tools");
     crate::prefs::set(p);
     assert_eq!(tool, design::Tool::Rect, "Always lock layout tools");
+}
+
+/// FileMaker 26: for several objects, the Inspector's position boxes show
+/// the rectangle around them, grey where an object has another number. A
+/// number typed, even the one shown, goes to each object, and a side's moves
+/// it without resizing it. Tab alone changes nothing.
+#[test]
+fn position_boxes_of_several_objects() {
+    let mut h = layout_mode();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    // A column of three fields: the second is wider, the third higher.
+    for (id, width, height) in [(100, 120.0, 22.0), (101, 160.0, 22.0), (102, 120.0, 40.0)] {
+        let o = ds.layout.objects.iter_mut().find(|o| o.id == id).unwrap();
+        let b = &mut o.bounds;
+        b.top += 50.0 * (id - 100) as f64;
+        (b.left, b.right, b.bottom) = (10.0, 10.0 + width, b.top + height);
+    }
+    ds.select([100, 101, 102]);
+    h.run_steps(2);
+    // The box's number, and whether it is grey.
+    let shown = |h: &Harness<'_, App>, name: &'static str| {
+        let r = chart_box(h, tr(name));
+        let mut texts = all_shapes(h).into_iter().filter_map(|s| match s {
+            egui::Shape::Text(t) if r.contains(t.visual_bounding_rect().center()) => Some(t),
+            _ => None,
+        });
+        let t = texts.next_back().unwrap();
+        let grey = t.galley.job.sections[0].format.color == chrome::TEXT_OFF;
+        (t.galley.text().to_owned(), grey)
+    };
+    // Each object's left, top, width and height.
+    let boxes = |h: &Harness<'_, App>| {
+        [100, 101, 102].map(|id| {
+            let l = &designer(h).layout;
+            let b = &l.objects.iter().find(|o| o.id == id).unwrap().bounds;
+            [b.left, b.top, b.right - b.left, b.bottom - b.top]
+        })
+    };
+    let was = boxes(&h);
+    assert_eq!(shown(&h, "Left"), ("10".into(), false));
+    assert_eq!(shown(&h, "Width"), ("160".into(), true));
+    assert_eq!(shown(&h, "Height"), ("140".into(), true));
+    let at = chart_box(&h, tr("Width")).center();
+    type_at(&mut h, at, "");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert_eq!(boxes(&h), was);
+    for (name, v) in [("Width", "160"), ("Height", "30")] {
+        retype(&mut h, tr(name), v);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+    }
+    let resized = was.map(|[left, top, ..]| [left, top, 160.0, 30.0]);
+    assert_eq!(boxes(&h), resized);
+    assert_eq!(shown(&h, "Width"), ("160".into(), false));
+    assert_eq!(shown(&h, "Height"), ("130".into(), true));
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.undo();
+    assert_eq!(boxes(&h), was, "one step");
+    for (name, v) in [("Right", "300"), ("Bottom", "200")] {
+        retype(&mut h, tr(name), v);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+    }
+    let moved = was.map(|[.., w, high]| [300.0 - w, 200.0 - high, w, high]);
+    assert_eq!(boxes(&h), moved);
+    // A locked object stays as it is.
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select([102]);
+    ds.set_locked(true);
+    ds.select([100, 101, 102]);
+    h.run_steps(2);
+    retype(&mut h, tr("Width"), "90");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(boxes(&h).map(|b| b[2]), [90.0, 90.0, 120.0]);
 }
 
 /// LAY-04 v1.2: [`styled_layout`] « Fresh » in [`shop_app`].
@@ -2166,6 +2380,60 @@ fn insert_merge_field_dialog() {
             .is_some_and(|t| t.starts_with("<<\u{1}\u{1}\u{e}"))
     });
     assert!(t.is_some(), "a merge field text object");
+}
+
+/// Claris help, « Adding text »: a click with the text tool shows an
+/// insertion point, and the new text is what is typed there, on one line.
+/// One undo step takes it away; with nothing typed, no object stays.
+#[test]
+fn text_tool_starts_empty() {
+    const TITLE: &str = "Riverside Singers";
+    let mut h = layout_mode();
+    let texts = |h: &Harness<'_, App>| -> Vec<String> {
+        let all = &designer(h).layout.objects;
+        all.iter().filter_map(|o| o.text.clone()).collect()
+    };
+    let before = texts(&h);
+    let row = {
+        let all = &designer(&h).layout.objects;
+        all.iter().find(|o| o.id == 100).unwrap().bounds.top as f32
+    };
+    let place =
+        |x: f32, h: &Harness<'_, App>| designer(h).canvas_origin + egui::vec2(x, row + 50.0);
+    let start = |h: &mut Harness<'_, App>| {
+        h.get_by_label(tr("Text tool")).click();
+        h.run_steps(2);
+        let at = place(40.0, h);
+        click_at(h, at);
+        h.run_steps(1);
+    };
+    start(&mut h);
+    h.event(egui::Event::Text(TITLE.into()));
+    h.run_steps(3);
+    let rows: Vec<usize> = (all_shapes(&h).iter())
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == TITLE => Some(t.galley.rows.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows, [1], "typed on one line");
+    let away = place(500.0, &h);
+    click_at(&mut h, away);
+    h.run_steps(1);
+    let mut now = texts(&h);
+    now.retain(|t| !before.contains(t));
+    assert_eq!(now, [TITLE]);
+    let undo = |h: &mut Harness<'_, App>| {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(2);
+    };
+    undo(&mut h);
+    assert_eq!(texts(&h), before, "one step");
+    start(&mut h);
+    click_at(&mut h, away);
+    h.run_steps(1);
+    assert_eq!(texts(&h), before, "nothing typed");
+    assert!(!designer(&h).changed());
 }
 
 /// Set Tab Order's panel (VIS-78): the button `label` (the layout's own
@@ -3043,11 +3311,9 @@ fn lay04_rename_style() {
         assert!(!designer(h).changed());
     };
     assert!(designer(&h).theme_dirty());
-    let ds = h.state_mut().designer.as_mut().unwrap();
-    let i = ds.index;
-    ds.ask = Some(design::Then::Switch(i));
+    h.state_mut().designer.as_mut().unwrap().ask = Some(design::Then::Revert);
     h.run_steps(3);
-    h.get_by_label(tr("No")).click();
+    h.get_by_label(tr("Yes")).click();
     h.run_steps(3);
     undone(&h);
     styles_of(&mut h, ids[0]);
@@ -3097,6 +3363,43 @@ fn lay04_rename_style() {
     assert!(stored_layout(&out, lid).names_raw.is_empty());
     assert_eq!(name4(&out, lid, ids[0]), "StR");
     assert_eq!(name4(&out, other, there[0]), "Alpha");
+}
+
+/// FileMaker 26: Layouts › Revert Layout… asks whether to discard the
+/// changes. No, Return (🔸) and Escape keep them; Yes undoes them and stays
+/// in Layout mode.
+#[test]
+fn revert_layout_asks_to_discard() {
+    let mut h = layout_mode();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select([100]);
+    ds.nudge(5.0, 0.0);
+    for (answer, kept) in [
+        ("No", true),
+        ("Return", true),
+        ("Escape", true),
+        ("Yes", false),
+    ] {
+        h.get_by_label(tr("Layouts")).click();
+        h.run_steps(2);
+        h.get_by_label_contains(if i18n::french() {
+            "Rétablir modèle"
+        } else {
+            "Revert Layout"
+        })
+        .click();
+        h.run_steps(3);
+        h.get_by_label(i18n::revert_layout_question());
+        match answer {
+            "Return" => h.key_press(egui::Key::Enter),
+            "Escape" => h.key_press(egui::Key::Escape),
+            _ => h.get_by_label(tr(answer)).click(),
+        }
+        h.run_steps(3);
+        assert!(h.query_by_label(i18n::revert_layout_question()).is_none());
+        assert_eq!(designer(&h).changed(), kept, "{answer}");
+    }
+    assert_eq!(h.state().mode(), Mode::Layout);
 }
 
 /// *Enreg. sous nv thème…* gives the new theme what the layout holds; the
@@ -3356,4 +3659,402 @@ fn popover_contents_and_cross() {
         holder.record.block(18).unwrap().int(4),
         os.button_of(holder.id).map(u64::from)
     );
+}
+
+const ON_PANEL: egui::Vec2 = egui::vec2(60.0, 260.0);
+const TAB_ONE: egui::Vec2 = egui::vec2(50.0, 212.0);
+const TAB_TWO: egui::Vec2 = egui::vec2(110.0, 212.0);
+
+/// [`shop_app`] in Browse mode, its Invoices layout with a tab control
+/// (`slide`: a slide control) and one rectangle on each panel, all at the
+/// same place: (the control, its panels, their rectangles).
+fn panels_app(slide: bool) -> (Harness<'static, App>, u64, Vec<u64>, Vec<u64>) {
+    let mut h = layout_mode();
+    let app = h.state_mut();
+    let (ds, doc) = (app.designer.as_mut().unwrap(), app.doc.as_mut().unwrap());
+    let rect = |top, left, bottom, right| fmp12::layouts::Bounds {
+        top,
+        left,
+        bottom,
+        right,
+    };
+    if slide {
+        ds.insert_now(design::Tool::SlideControl);
+        ds.controls.slide = None;
+    } else {
+        ds.insert_tab_control(
+            rect(200.0, 20.0, 370.0, 310.0),
+            &["One".into(), "Two".into()],
+        );
+    }
+    let c = ds.selection()[0];
+    let objs = &mut ds.layout.objects;
+    objs.iter_mut().find(|o| o.id == c).unwrap().bounds = rect(200.0, 20.0, 370.0, 310.0);
+    let panels: Vec<u64> = (objs.iter().filter(|o| o.parent == Some(c)))
+        .map(|o| o.id)
+        .collect();
+    let mut on = Vec::new();
+    for p in &panels {
+        let style = objs[0].style_raw.clone();
+        on.push(500 + p);
+        objs.insert(
+            0,
+            fmp12::layouts::LayoutObject {
+                id: 500 + p,
+                kind: 5,
+                parent: Some(*p),
+                options: fmp12::layouts::anchor::LEFT | fmp12::layouts::anchor::TOP,
+                bounds: rect(40.0, 20.0, 80.0, 120.0),
+                style_raw: style,
+                ..Default::default()
+            },
+        );
+    }
+    ds.select([]);
+    ds.apply(doc);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(3);
+    assert_eq!(h.state().mode(), Mode::Browse);
+    (h, c, panels, on)
+}
+
+fn toggle_layout_mode(h: &mut Harness<'_, App>) {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(3);
+}
+
+/// Clicks the canvas at `at` (layout coordinates); what is selected then.
+fn pick(h: &mut Harness<'_, App>, at: egui::Vec2) -> Vec<u64> {
+    let o = designer(h).canvas_origin;
+    // Not the second click of a double-click.
+    h.run_steps(4);
+    click_at(h, o + at);
+    designer(h).selection()
+}
+
+fn browse_tab<'a>(h: &'a Harness<'_, App>, name: &'a str) -> egui_kittest::Node<'a> {
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, name)
+}
+
+/// LAY-D6 R30, ded2:886: Layout mode opens on the tab Browse mode showed; a
+/// click on a tab brings its panel to the front, where objects are picked,
+/// moved, inserted and pasted. None of it is an edit but the edits.
+#[test]
+fn layout_mode_shows_the_tab_clicked() {
+    let (mut h, tc, panels, on) = panels_app(false);
+    let objects = |h: &Harness<'_, App>| {
+        let app = h.state();
+        let d = app.doc.as_ref().unwrap();
+        let file = fmp12::File::from_bytes(crate::saved_bytes(d, None).unwrap()).unwrap();
+        let all = fmp12::layouts::layouts(&file).unwrap();
+        let id = d.layouts[app.layout].id;
+        all.into_iter().find(|l| l.id == id).unwrap().objects
+    };
+    let get = |os: &[fmp12::layouts::LayoutObject], id: u64| {
+        os.iter().find(|o| o.id == id).unwrap().clone()
+    };
+    browse_tab(&h, "Two").click();
+    h.run_steps(3);
+    toggle_layout_mode(&mut h);
+    // (The fixture's own insertion is there to undo.)
+    let steps = |h: &mut Harness<'_, App>| h.state_mut().designer.as_mut().unwrap().undo_steps();
+    let before = steps(&mut h);
+    assert_eq!(pick(&mut h, ON_PANEL), [on[1]], "the tab of Browse mode");
+    assert_eq!(pick(&mut h, TAB_ONE), [tc], "the control, as before");
+    assert_eq!(pick(&mut h, ON_PANEL), [on[0]], "the first tab in front");
+    // Shift keeps the rest of the selection, not what is now behind.
+    h.run_steps(4);
+    let o = designer(&h).canvas_origin;
+    let shift = egui::Modifiers::SHIFT;
+    h.event(egui::Event::PointerMoved(o + TAB_TWO));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: o + TAB_TWO,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: shift,
+        });
+    }
+    h.run_steps(2);
+    assert!(!designer(&h).selection().contains(&on[0]), "hidden");
+    assert_eq!(pick(&mut h, ON_PANEL), [on[1]]);
+    assert!(!designer(&h).changed(), "only looked at");
+    assert_eq!(steps(&mut h), before, "no undo step");
+    // Moved there, it stays there.
+    let at = |h: &Harness<'_, App>, id: u64| {
+        let o = designer(h).layout.objects.iter().find(|o| o.id == id);
+        o.map(|o| (o.parent, o.bounds.left, o.bounds.top)).unwrap()
+    };
+    let from = (ON_PANEL.x, ON_PANEL.y);
+    drag_canvas(&mut h, from, (from.0 + 100.0, from.1 + 40.0));
+    let (parent, left, top) = at(&h, on[1]);
+    assert_eq!(parent, Some(panels[1]));
+    assert!(left > 100.0 && top > 60.0, "moved: {left} {top}");
+    // Pasted and drawn: on the front panel too.
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.copy();
+    ds.paste();
+    let copy = ds.selection()[0];
+    assert_ne!(copy, on[1]);
+    let (parent, x, y) = at(&h, copy);
+    assert_eq!((parent, x, y), (Some(panels[1]), left + 10.0, top + 10.0));
+    h.state_mut().designer.as_mut().unwrap().undo();
+    // Saved and read again: moved, the default tab as it was.
+    save_layout(&mut h);
+    let ds = designer(&h);
+    assert_eq!(get(&ds.layout.objects, tc).active_child, Some(panels[0]));
+    let back = objects(&h);
+    assert_eq!(
+        get(&back, tc).active_child,
+        Some(panels[0]),
+        "the default tab"
+    );
+    let moved = get(&back, on[1]);
+    assert_eq!((moved.bounds.left, moved.bounds.top), (left, top));
+    assert_eq!(moved.parent, Some(panels[1]));
+    // LAY-02 §2.9: Browse mode opens on the default tab.
+    toggle_layout_mode(&mut h);
+    assert!(h.state().tabs.is_empty());
+    let toggled = browse_tab(&h, "One").accesskit_node().toggled();
+    assert_eq!(toggled, Some(egui::accesskit::Toggled::True));
+}
+
+/// VIS-77, vis-k 921: the arrows of Slide Control Setup show the slide
+/// they name; a slide added shows, and the last one removed gives way to
+/// the one before it (LAY-D6 R3).
+#[test]
+fn slide_setup_arrows_show_the_slide() {
+    let (mut h, c, _, on) = panels_app(true);
+    toggle_layout_mode(&mut h);
+    let next = design::controls_ui::t("Next panel");
+    let press = |h: &mut Harness<'_, App>, name: &str| {
+        h.get_by_label(name).click();
+        h.run_steps(3);
+    };
+    assert_eq!(pick(&mut h, ON_PANEL), [on[0]]);
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select([c]);
+    ds.open_slide_setup();
+    h.run_steps(3);
+    press(&mut h, next);
+    assert_eq!(pick(&mut h, ON_PANEL), [on[1]]);
+    press(&mut h, next);
+    assert!(designer(&h).selection().is_empty(), "it went behind");
+    assert_eq!(pick(&mut h, ON_PANEL), [on[2]]);
+    press(&mut h, design::controls_ui::t("Previous panel"));
+    assert_eq!(pick(&mut h, ON_PANEL), [on[1]]);
+    assert!(!designer(&h).changed());
+    press(&mut h, design::controls_ui::t("Add panel"));
+    assert_eq!(pick(&mut h, ON_PANEL), [c], "the new one, empty");
+    press(&mut h, design::controls_ui::t("Remove panel"));
+    assert_eq!(pick(&mut h, ON_PANEL), [on[2]]);
+}
+
+/// A front panel that goes (undo, Tab Control Setup) leaves another in
+/// front, and the choice is not taken to another layout (ded2:874).
+#[test]
+fn a_front_tab_gone_leaves_another() {
+    let (mut h, tc, panels, on) = panels_app(false);
+    toggle_layout_mode(&mut h);
+    let setup = |h: &mut Harness<'_, App>, f: &dyn Fn(&mut design::controls_ui::TabDlg)| {
+        let ds = h.state_mut().designer.as_mut().unwrap();
+        ds.select([tc]);
+        ds.open_tab_setup_selected();
+        let mut d = ds.controls.tabs.take().unwrap();
+        f(&mut d);
+        ds.apply_tabs(&d);
+        h.run_steps(3);
+    };
+    // A third tab, in front, undone.
+    setup(&mut h, &|d| d.tabs.push((None, "Three".into())));
+    assert_eq!(pick(&mut h, egui::vec2(180.0, 212.0)), [tc]);
+    assert_eq!(pick(&mut h, ON_PANEL), [tc], "empty");
+    h.state_mut().designer.as_mut().unwrap().undo();
+    h.run_steps(3);
+    assert_eq!(pick(&mut h, ON_PANEL), [on[0]], "the default one");
+    // R2: the last tab, in front, deleted: the first one; back by undo.
+    pick(&mut h, TAB_TWO);
+    assert_eq!(pick(&mut h, ON_PANEL), [on[1]]);
+    setup(&mut h, &|d| drop(d.tabs.remove(1)));
+    assert_eq!(pick(&mut h, ON_PANEL), [on[0]]);
+    h.state_mut().designer.as_mut().unwrap().undo();
+    // The first one in front, deleted: the next, now the default.
+    setup(&mut h, &|d| drop(d.tabs.remove(0)));
+    assert_eq!(pick(&mut h, ON_PANEL), [on[1]]);
+    let o = designer(&h).layout.objects.iter().find(|o| o.id == tc);
+    assert_eq!(o.unwrap().active_child, Some(panels[1]));
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.undo();
+    toggle_layout_mode(&mut h);
+    // Another layout and back: the default tab.
+    browse_tab(&h, "Two").click();
+    h.run_steps(3);
+    let here = h.state().layout;
+    let other = (0..h.state().doc.as_ref().unwrap().layouts.len()).find(|i| *i != here);
+    h.state_mut().go_to_layout(other.unwrap());
+    h.run_steps(2);
+    assert!(h.state().tabs.is_empty(), "kept on another layout");
+    h.state_mut().go_to_layout(here);
+    h.run_steps(2);
+    let toggled = browse_tab(&h, "One").accesskit_node().toggled();
+    assert_eq!(toggled, Some(egui::accesskit::Toggled::True));
+}
+
+/// APP-01 §2.3: the shortcuts that the View, Layouts and Arrange menus show
+/// run their commands, with Command on a Mac, and none acts as the same key
+/// with fewer keys held: Ctrl+Alt+L locks, or does nothing with nothing
+/// selected, and never leaves Layout mode as Ctrl+L does.
+#[test]
+fn layout_shortcuts_run_their_commands() {
+    use egui::{Key as K, Modifiers as M, os::OperatingSystem as Os};
+    type On = fn(&design::Designer) -> bool;
+    let (alt, shift, alone) = (M::ALT, M::SHIFT, M::NONE);
+    let press = |h: &mut Harness<'_, App>, m, k| {
+        h.key_press_modifiers(m, k);
+        h.run_steps(2);
+    };
+    let edges = |h: &Harness<'_, App>, right: bool| {
+        [100, 101, 102].map(|id| {
+            let o = designer(h).layout.objects.iter().find(|o| o.id == id);
+            let b = &o.unwrap().bounds;
+            if right { b.right } else { b.left }
+        })
+    };
+    for (os, cmd) in [
+        (Os::Windows, M::CTRL | M::COMMAND),
+        (Os::Mac, M::MAC_CMD | M::COMMAND),
+    ] {
+        let mut h = layout_mode();
+        h.ctx.set_os(os);
+        let settings: [(M, K, On); 9] = [
+            (alt | shift, K::R, |d| d.show_rulers),
+            (alt, K::Y, |d| d.show_grid),
+            (alt | shift, K::Y, |d| d.snap_grid),
+            (alt, K::X, |d| d.show_guides),
+            (alt | shift, K::X, |d| d.snap_guides),
+            (alt, K::B, |d| d.dynamic_guides),
+            (alone, K::I, |d| d.show_inspector),
+            (alt, K::K, |d| d.show_objects && d.objects_tab == 0),
+            (alt, K::N, |d| d.show_objects && d.objects_tab == 2),
+        ];
+        for (m, k, on) in settings {
+            let was = on(designer(&h));
+            press(&mut h, cmd | m, k);
+            assert_eq!(on(designer(&h)), !was, "{os:?}: {m:?} {k:?}");
+        }
+        assert!(!h.state().launch.open, "{os:?}: Quick Open");
+        let bar = h.state().win.toolbar;
+        press(&mut h, cmd | alt, K::S);
+        assert_eq!(h.state().win.toolbar, !bar, "{os:?}: the status toolbar");
+        // A Mac's own list has other keys for the zoom.
+        if os == Os::Windows {
+            press(&mut h, alone, K::F3);
+            assert!(h.state().win.zoom > 100, "{}", h.state().win.zoom);
+            press(&mut h, shift, K::F3);
+        }
+
+        // Nothing selected: Lock is greyed.
+        press(&mut h, cmd | alt, K::L);
+        assert!(h.state().mode() == Mode::Layout, "{os:?}: left the layout");
+        h.state_mut().designer.as_mut().unwrap().select([100]);
+        press(&mut h, cmd | alt, K::L);
+        assert_eq!(designer(&h).movable_count(), 0, "{os:?}: locked");
+        press(&mut h, cmd | alt | shift, K::L);
+        assert_eq!(designer(&h).movable_count(), 1, "{os:?}: unlocked");
+        press(&mut h, cmd | shift, K::L);
+        assert!(h.state().mode() == Mode::Layout, "{os:?}: Align Left");
+        let place = |h: &Harness<'_, App>| {
+            let all = &designer(h).layout.objects;
+            all.iter().position(|o| o.id == 100).unwrap()
+        };
+        let last = designer(&h).layout.objects.len() - 1;
+        for (m, k, at) in [
+            (alt, K::J, last),
+            (alt | shift, K::F, last - 1),
+            (alt, K::F, 0),
+            (alt | shift, K::J, 1),
+        ] {
+            press(&mut h, cmd | m, k);
+            assert_eq!(place(&h), at, "{os:?}: {m:?} {k:?}");
+        }
+        let all = [100, 101, 102];
+        h.state_mut().designer.as_mut().unwrap().select(all);
+        press(&mut h, cmd, K::R);
+        assert!(designer(&h).group_selected(), "{os:?}: grouped");
+        press(&mut h, cmd | shift, K::R);
+        assert!(!designer(&h).group_selected(), "{os:?}: ungrouped");
+        press(&mut h, cmd | alt, K::ArrowLeft);
+        assert_eq!(edges(&h, false), [10.0; 3], "{os:?}: aligned");
+        press(&mut h, cmd, K::S);
+        assert!(!designer(&h).changed(), "{os:?}: saved");
+        assert!(h.state().mode() == Mode::Layout);
+        let arrows = if os == Os::Mac { M::CTRL } else { cmd };
+        press(&mut h, arrows, K::ArrowUp);
+        assert_eq!(h.state().layout, 0, "{os:?}: the layout before");
+        press(&mut h, arrows, K::ArrowDown);
+        assert_eq!(h.state().layout, 1, "{os:?}: the next one");
+        press(&mut h, cmd, K::N);
+        assert!(
+            h.query_all_by_label("Computer").next().is_some(),
+            "{os:?}: a new layout"
+        );
+    }
+    // The French menus write Ctrl+Alt+Droite.
+    let mut h = layout_mode();
+    crate::i18n::set_french(Some(true));
+    h.state_mut().designer.as_mut().unwrap().select([100, 101]);
+    press(&mut h, M::COMMAND | alt, K::ArrowRight);
+    crate::i18n::set_french(None);
+    assert_eq!(edges(&h, true), [260.0, 260.0, 390.0]);
+}
+
+/// A custom menu set shows in Browse, Find and Preview mode only (SCH-08
+/// v1.4 §2.5): in Layout mode the menus are the standard ones, and the
+/// shortcuts theirs. The set here has no Arrange menu, and Ctrl+Alt+L is one
+/// of its own commands'.
+#[test]
+fn layout_shortcuts_under_a_custom_menu_set() {
+    use fmstore::menus::{self as mn, NewItem, NewMenu, modifier};
+    let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+    let mut app = shop_app();
+    let d = app.doc.as_mut().unwrap();
+    design::write_layouts(d).unwrap();
+    let mut b = d.file.bytes().to_vec();
+    let view = mn::create_menu_from_standard(&mut b, 4, who, st).unwrap();
+    let own = NewMenu {
+        name: "Own",
+        comment: "",
+        title: None,
+        options: mn::OPTIONS_OBSERVED,
+    };
+    let own = mn::create_menu(&mut b, &own, who, st).unwrap();
+    let copy = NewItem::Command {
+        command: mn::cmd::COPY,
+        name: None,
+    };
+    mn::add_menu_item(&mut b, own, &copy, None, who, st).unwrap();
+    let keys = (b'L', modifier::CTRL | modifier::ALT);
+    mn::set_item_overrides(&mut b, own, 0, Some(keys), false, who, st).unwrap();
+    let set = mn::create_menu_set(&mut b, "Short", "", &[view, own], who, st).unwrap();
+    mn::write_default_set(&mut b, set, st).unwrap();
+    d.db.reload_schema(&mut d.file, b).unwrap();
+    app.refresh_menus();
+
+    let mut h = harness_for(app);
+    h.run_steps(2);
+    let shows = |h: &Harness<'_, App>, menu| h.query_all_by_label(menu).next().is_some();
+    assert!(shows(&h, "Own") && !shows(&h, "Scripts"), "the set's menus");
+    let mut h = layout_mode_in(h);
+    assert!(
+        !shows(&h, "Own") && shows(&h, "Arrange"),
+        "the standard ones"
+    );
+    h.state_mut().designer.as_mut().unwrap().select([100]);
+    h.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::ALT,
+        egui::Key::L,
+    );
+    h.run_steps(2);
+    assert!(h.state().mode() == Mode::Layout);
+    assert_eq!(designer(&h).movable_count(), 0, "locked");
 }

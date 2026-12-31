@@ -265,7 +265,8 @@ impl Seen<'_> {
         let shown = |v: Value, stored: Option<&str>| {
             let f = o.format.as_ref();
             let t = f.and_then(|f| {
-                engine::format::apply_stored(f, v.plain_ref(), stored, &self.db.locale)
+                let dt = self.db.shown_type(o.field);
+                engine::format::apply_stored(f, v.plain_ref(), dt, stored, &self.db.locale)
             });
             Value::Text(t.map_or_else(|| v.to_text(), |t| t.0))
         };
@@ -287,8 +288,11 @@ impl Seen<'_> {
                 let at = of.and_then(|&r| self.db.row_field_record((self.to, outer), (pto, r), to));
                 let v = self.db.table_of(to).zip(at).map(|(t, r)| {
                     let rep = rep.max(1) as u32;
-                    let v = self.db.value_rep(t.id, r, f as u32, rep);
-                    shown(v, self.db.stored_rep(t.id, r, f as u32, rep))
+                    let v = self.db.shown_value(t.id, r, f as u32, rep, None);
+                    // Not seen, its stored text neither.
+                    v.map_or(Value::Text(String::new()), |v| {
+                        shown(v, self.db.stored_rep(t.id, r, f as u32, rep))
+                    })
                 });
                 return v.unwrap_or_else(Value::empty);
             }
@@ -334,8 +338,8 @@ impl Seen<'_> {
             *self.db.related(self.to, r, to).get(row.max(1) - 1)?
         };
         let rep = rep as u32;
-        let stored = self.db.stored_rep(t.id, at, f, rep);
-        Some((self.db.value_rep(t.id, at, f, rep), stored))
+        let v = self.db.shown_value(t.id, at, f, rep, None)?;
+        Some((v, self.db.stored_rep(t.id, at, f, rep)))
     }
 
     /// What summary field `f` of occurrence `to` shows on the layout's

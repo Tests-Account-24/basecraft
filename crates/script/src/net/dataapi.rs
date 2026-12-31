@@ -204,7 +204,7 @@ fn json_value(
         }
         (Some(fmp12::schema::DataType::Number), _) => {
             // JSON wants the 0 FileMaker leaves out of `.5` and `-.5`.
-            let t = match v.to_text() {
+            let t = match engine::as_number(&v).to_text() {
                 t if t.starts_with('.') => format!("0{t}"),
                 t if t.starts_with("-.") => t.replacen('-', "-0", 1),
                 t => t,

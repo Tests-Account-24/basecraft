@@ -1762,7 +1762,9 @@ impl Runtime {
                 };
                 let chrome = self.window().chrome.child(crate::windows::step_style(step));
                 let name = name.unwrap_or_else(|| {
-                    windowsteps::new_window_name(&self.name_of(self.window()), self.windows.len())
+                    let open: Vec<String> = self.windows.iter().map(|w| self.name_of(w)).collect();
+                    let front = self.name_of(self.window());
+                    windowsteps::new_window_name(&front, &open, &self.file_name())
                 });
                 self.new_window();
                 let w = self.front();
@@ -1933,6 +1935,9 @@ impl Runtime {
                 }
                 0
             }
+            // 🔸 A script of another file is not run, nor one of this file in
+            // its place (SCH-D6 R8).
+            PERFORM_SCRIPT if step.source.is_some_and(|s| s != 0) => SCRIPT_MISSING,
             PERFORM_SCRIPT => {
                 let param = match self.eval(step, 0, calc) {
                     Some(Err(c)) => return Ok(Some(c)),

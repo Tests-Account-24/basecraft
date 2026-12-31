@@ -852,6 +852,10 @@ fn rec07_v13() {
     h.errors.clear();
     assert_eq!(e.perform(&mut h, 1, None).result.to_text(), "5002", "X35");
     assert_eq!(h.errors, [5002]);
+    assert_eq!(
+        h.alerts.last().unwrap(),
+        "Erreur de script personnalisée : [5002] b"
+    );
     // X43: skip auto-enter takes no serial.
     let s = vec![
         rawp(sid::OPEN_TRANSACTION, &[], 0x1000, 0),

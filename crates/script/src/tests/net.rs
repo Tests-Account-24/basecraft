@@ -1649,3 +1649,26 @@ fn database_names_lists_a_file_once() {
     let names = e.evaluate(&mut h, &c).unwrap().to_text();
     assert_eq!(names, "M1\rOther");
 }
+
+/// Without a target the reply goes in the active field (URL-D1 R19): a
+/// container gets a file, whatever the type of the reply.
+#[test]
+fn a_text_reply_is_a_file_in_an_active_container() {
+    let text = "Content-Type: text/plain\r\n";
+    let (url, _) = serve(vec![("200 OK", text, "one"), ("200 OK", text, "two")]);
+    let mut h = container_host("url-active");
+    h.h.win.field = Some(FieldRef {
+        to: T,
+        field: CONTAINER,
+        repetition: 1,
+    });
+    let mut e = Engine::new(Vec::new());
+    for want in ["one", "two"] {
+        let mut s = fetch(&format!("{url}/a.txt"), "", true);
+        s.raw_params.kv.remove(&(vec![160], 1));
+        s.raw[6..20].fill(0);
+        s.options &= !5;
+        assert_eq!(run(&mut e, &mut h, s), 0);
+        assert_eq!(container_of(&h).1, want.as_bytes());
+    }
+}

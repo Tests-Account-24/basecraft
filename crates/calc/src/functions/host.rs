@@ -244,7 +244,7 @@ fn image_size(d: &[u8]) -> Option<(u32, u32)> {
 fn image(a: &[Value]) -> Option<(u32, u32)> {
     match &a[0] {
         Value::Container(c) if c.data.is_empty() => None,
-        Value::Container(c) => Some(image_size(&c.data).unwrap_or_default()),
+        Value::Container(c) => Some(image_size(c.picture()).unwrap_or_default()),
         v => (!v.is_empty()).then_some((0, 0)),
     }
 }
@@ -335,8 +335,9 @@ pub fn get_container_attribute(ev: &mut Evaluator, a: &[Value]) -> R {
 }
 
 fn attribute(c: &Container, attr: &str) -> Value {
-    let size = image_size(&c.data);
-    let picture = size.is_some();
+    // CNT-D2 R13: only width and height for one shown by its preview.
+    let size = image_size(c.picture());
+    let picture = size.is_some() && c.preview.is_empty();
     let jpeg = c.data.starts_with(&[0xFF, 0xD8]);
     let md5 = || -> String {
         use md5::Digest;
@@ -392,12 +393,15 @@ fn attribute(c: &Container, attr: &str) -> Value {
                 outside as u8,
             );
             if let Some((w, h)) = size {
-                let t = transparent(&c.data);
-                s += &format!(
-                    "\r\r[Image]\rWidth: {w}\rHeight: {h}\rDPI Width: {dpi}\rDPI Height: {dpi}\rTransparency: {} ({})",
-                    t as u8,
-                    if t { "True" } else { "False" }
-                );
+                s += &format!("\r\r[Image]\rWidth: {w}\rHeight: {h}");
+                if picture {
+                    let t = transparent(&c.data);
+                    s += &format!(
+                        "\rDPI Width: {dpi}\rDPI Height: {dpi}\rTransparency: {} ({})",
+                        t as u8,
+                        if t { "True" } else { "False" }
+                    );
+                }
             }
             if jpeg {
                 s += "\r\r[Photo]\rOrientation: 1 (Normal)\rCreated:\rModified:\rLatitude:\rLongitude:\rMake:\rModel:";
@@ -416,15 +420,21 @@ pub fn get_thumbnail(_: &mut Evaluator, a: &[Value]) -> R {
     let Value::Container(c) = &a[0] else {
         return Ok(Value::empty());
     };
-    let Some((w, h)) = image_size(&c.data) else {
+    let Some((w, h)) = image_size(c.picture()) else {
         return Ok(Value::empty());
     };
     let (mw, mh) = (int(a, 1)?.max(1) as u32, int(a, 2)?.max(1) as u32);
+    // The thumbnail of a file shown by its preview is a picture.
+    let c = &Container {
+        data: c.picture().to_vec(),
+        preview: Vec::new(),
+        ..c.clone()
+    };
     if w <= mw && h <= mh {
-        return Ok(a[0].clone());
+        return Ok(Value::Container(c.clone()));
     }
     Ok(thumbnail(&c.data, mw, mh).map_or_else(
-        || a[0].clone(),
+        || Value::Container(c.clone()),
         |data| Value::Container(Container { data, ..c.clone() }),
     ))
 }

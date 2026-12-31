@@ -314,15 +314,7 @@ mod native {
             if !keep {
                 return Err(code);
             }
-            let container = x.container
-                || match target(s) {
-                    Target::Field(f) => host
-                        .db()
-                        .table_of(f.to)
-                        .and_then(|t| t.field(f.field))
-                        .is_some_and(|x| x.data_type == fmp12::schema::DataType::Container),
-                    _ => false,
-                };
+            let container = x.container || into.is_some_and(|f| crate::is_container(host, f));
             let v = if o.head {
                 // §2.3: `-I`'s headers keep their CR LF.
                 Value::text(resp.header_text())

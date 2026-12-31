@@ -2,14 +2,13 @@
 //! changes the mode, the record, the layout, the window or the active
 //! object fires the triggers a user doing the same would fire.
 //!
-//! "Pre" triggers (OnObjectExit, OnRecordCommit, OnRecordRevert,
-//! OnLayoutExit, OnModeExit, OnWindowClose, OnLastWindowClose) run their
-//! script before the step; an `Exit Script [ False ]` cancels the step,
-//! which fails with error 20 (`Get ( LastError )`, shown only without
-//! Set Error Capture). "Post" triggers (OnObjectEnter, OnLayoutEnter,
-//! OnModeEnter, OnRecordLoad, OnViewChange, OnWindowOpen) run after the
-//! step, before the next one: the running script waits for them (it is
-//! not interrupted in the middle of a step). For errors a trigger's
+//! "Pre" triggers (OnObjectExit, OnRecordCommit, OnLayoutExit,
+//! OnModeExit, OnWindowClose, OnLastWindowClose) run their script before
+//! the step; an `Exit Script [ False ]` cancels the step, which fails with
+//! error 20 (`Get ( LastError )`, shown only without Set Error Capture). "Post" triggers (OnObjectEnter, OnLayoutEnter,
+//! OnModeEnter, OnRecordLoad, OnViewChange, OnWindowOpen,
+//! OnRecordRevert) run after the step, before the next one: the running
+//! script waits for them (it is not interrupted in the middle of a step). For errors a trigger's
 //! script is a sub-script of the step (SCR-04 v1.2 §2.7, SCR-03 v1.2
 //! §2.2): `Get ( LastError )` is 0 at its start, and nothing is restored
 //! after it: the caller reads the trigger script's last error.
@@ -48,7 +47,7 @@ pub(crate) enum Kind {
 /// What a step may change that fires post triggers.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Seen {
-    name: String,
+    window: u32,
     windows: usize,
     layout: u32,
     mode: Mode,
@@ -61,7 +60,7 @@ pub(crate) struct Seen {
 
 /// An event and the layout object it is on (`None`: the layout's or the
 /// file's).
-type Ev = (u16, Option<u64>);
+pub(crate) type Ev = (u16, Option<u64>);
 
 /// The trigger a script runs for: its event, and the layout it is on (0
 /// for the file's).
@@ -100,6 +99,14 @@ fn focus(host: &mut dyn Host) -> Option<u64> {
         .map(|o| o.id)
 }
 
+/// The events of a Revert Record, which the values are back for: nothing
+/// is refused any more.
+pub(crate) fn reverted(host: &mut dyn Host) -> Vec<Ev> {
+    let exit = focus(host).map(|o| (event::OBJECT_EXIT, Some(o)));
+    let revert = (event::RECORD_REVERT, None);
+    exit.into_iter().chain([revert]).collect()
+}
+
 /// Layout `to` exists and is not the one shown.
 fn other_layout(host: &mut dyn Host, to: u32) -> bool {
     to != host.window().layout && crate::layout_table(host.db(), to).is_some()
@@ -110,7 +117,7 @@ fn seen(e: &Engine, host: &mut dyn Host) -> Seen {
     let record = Engine::place(host);
     let w: &Window = host.window();
     Seen {
-        name: w.name.clone(),
+        window: w.id,
         windows: e.windows.len(),
         layout: w.layout,
         mode: w.mode,
@@ -204,7 +211,6 @@ impl Engine {
                 leave(&mut v);
                 commit(&mut v);
             }
-            (_, id::REVERT_RECORD) if open => v.push((event::RECORD_REVERT, None)),
             (StepParams::GoToRecord { .. }, _) => {
                 leave(&mut v);
                 commit(&mut v);
@@ -370,11 +376,11 @@ impl Engine {
     /// After a step: pushes the post triggers of what it changed (the
     /// first event's script on top, so it runs first). True if any.
     pub(crate) fn post_triggers(&mut self, run: &mut Run, host: &mut dyn Host, was: Seen) -> bool {
+        let mut evs = std::mem::take(&mut self.reverted_events);
         if run.stack.is_empty() {
             return false;
         }
         let now = seen(self, host);
-        let mut evs: Vec<Ev> = Vec::new();
         if now.windows > was.windows {
             // 🔸 OnWindowOpen first: the order of the two kinds was not seen.
             evs.push((event::WINDOW_OPEN, None));
@@ -383,7 +389,7 @@ impl Engine {
             if now.record.is_some() {
                 evs.push((event::RECORD_LOAD, None));
             }
-        } else if now.name == was.name && now.windows == was.windows {
+        } else if now.window == was.window && now.windows == was.windows {
             let layout = now.layout != was.layout;
             if layout {
                 evs.push((event::LAYOUT_ENTER, None));

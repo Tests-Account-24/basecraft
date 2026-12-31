@@ -339,6 +339,23 @@ fn lookup_deps(t: u32, f: u32) -> Vec<Vec<u8>> {
     [sp(&[t, 3, 1, 14]), vec![vec![RELS]], sp(&[f])].concat()
 }
 
+/// The kinds of direct dependency lists (SCH-D4 R16): `FFF0` what a field's
+/// value reads, `FFF1` what its validation reads. A key number of their own
+/// size would be spelled `C0 3F F0`.
+const VALUE_USES: u8 = 0xF0;
+const CHECK_USES: u8 = 0xF1;
+
+/// `[T].[3].[1].[14].[FF kind].[F]`: the direct list of field F.
+fn uses_list(t: u32, kind: u8, f: u32) -> Vec<Vec<u8>> {
+    [sp(&[t, 3, 1, 14]), vec![vec![0xFF, kind]], sp(&[f])].concat()
+}
+
+/// [`uses_list`] where BaseCraft up to 0.1.4 wrote it: FileMaker does not
+/// look there. Removed when the field is written again.
+fn misplaced_list(t: u32, kind: u8, f: u32) -> Vec<Vec<u8>> {
+    sp(&[t, 3, 1, 14, 0x80 + 0x7F00 + u32::from(kind), f])
+}
+
 /// An entry keyed by 3 bytes (an occurrence `D0 hi lo`), as FileMaker
 /// writes them: ops 11–15 for values of 1, 2, 4, 6 or 8 bytes, else 16.
 fn kv3(path: Vec<Vec<u8>>, key: Vec<u8>, data: Vec<u8>) -> Entry {
@@ -560,6 +577,18 @@ fn summary_block(op: SummaryOp, field: u32, running: bool, by: Option<u32>, ctx:
         Some(f) => ref14(Some(ctx), 0x7F, Some(f)),
     });
     b
+}
+
+/// Whether two field types are the same kind with the same formula in the
+/// same context, whatever the other options.
+fn same_formula(a: &FieldType, b: &FieldType) -> bool {
+    let formula = |t: &FieldType| match t {
+        FieldType::Calculated {
+            formula, context, ..
+        } => Some((formula.clone(), *context)),
+        _ => None,
+    };
+    std::mem::discriminant(a) == std::mem::discriminant(b) && formula(a) == formula(b)
 }
 
 /// Lookup definition (key 8): no-match option, copy-empty flag, the
@@ -1820,6 +1849,8 @@ impl Editor {
                 .map(|o| o.base_table);
             let now = (source == 0).then_some(t);
             self.drop_uses(was.into_iter().chain(now), &[to]);
+            // The record list (FORMAT.md §13) is of the former table.
+            self.remove_tree(&[to_elem(to), vec![7]]);
             self.set(node.clone(), 2, new);
             self.bump(node);
         }
@@ -2675,9 +2706,11 @@ impl Editor {
         })?;
         // Dependencies of the field and on the field.
         self.remove_tree(&lookup_deps(t, f));
-        for d in [32880, 32881] {
-            self.remove_tree(&sp(&[t, 3, 1, 14, d, f]));
-            let dp = sp(&[t, 3, 1, 14, d]);
+        for d in [VALUE_USES, CHECK_USES] {
+            self.remove_tree(&misplaced_list(t, d, f));
+            let mut dp = uses_list(t, d, f);
+            self.remove_tree(&dp);
+            dp.pop();
             self.entries.retain(|e| {
                 !(e.path.len() == dp.len() + 1
                     && e.path.starts_with(&dp)
@@ -2828,6 +2861,26 @@ impl Editor {
         self.check_field_refs(t, spec)?;
         // Compile first: nothing is written when a calculation is wrong.
         let names = self.names();
+        // What the field was: a formula or a reference that did not change
+        // stays as FileMaker wrote it.
+        let old = self.field_spec(t, f).ok();
+        // SCH-D2 R3: each formula is stored with its own context, which it
+        // keeps while that is an occurrence of the table; a new formula takes
+        // the first one.
+        let own = |k: u32, was: Option<&String>| {
+            let p = [node.clone(), vec![path_elem(k)]].concat();
+            was.and_then(|_| self.get(&p, 4))
+                .and_then(|k4| calc::context(&k4))
+                .filter(|c| {
+                    let mut o = names.occurrences.iter();
+                    o.any(|o| o.id == *c && o.base_table == t)
+                })
+                .unwrap_or(ctx)
+        };
+        let was = old.as_ref();
+        let actx = own(5, was.and_then(|o| o.auto_enter.calculation.as_ref()));
+        let cctx = own(25, was.and_then(|o| o.validation.calculation.as_ref()));
+        let mctx = own(32, was.and_then(|o| o.validation.message.as_ref()));
         // SCH-03 §2.7: a calculation field's own context, an occurrence of its table.
         let fctx = match spec.field_type {
             FieldType::Calculated {
@@ -2844,22 +2897,23 @@ impl Editor {
                 }
                 c
             }
-            _ => ctx,
+            FieldType::Calculated { .. } => ctx,
+            _ => actx,
         };
         let main = match &spec.field_type {
             FieldType::Calculated { formula, .. } => Some(calc::compile(formula, fctx, &names)?),
             FieldType::Normal => match &spec.auto_enter.calculation {
-                Some(c) => Some(calc::compile(c, ctx, &names)?),
+                Some(c) => Some(calc::compile(c, actx, &names)?),
                 None => None,
             },
             FieldType::Summary { .. } => None,
         };
         let check = match (&spec.field_type, &spec.validation.calculation) {
-            (FieldType::Normal, Some(c)) => Some(calc::compile(c, ctx, &names)?),
+            (FieldType::Normal, Some(c)) => Some(calc::compile(c, cctx, &names)?),
             _ => None,
         };
         let message = match (&spec.field_type, &spec.validation.message) {
-            (FieldType::Normal, Some(c)) => Some(calc::compile(c, ctx, &names)?),
+            (FieldType::Normal, Some(c)) => Some(calc::compile(c, mctx, &names)?),
             _ => None,
         };
         let records = self.has_records(t);
@@ -2927,6 +2981,12 @@ impl Editor {
         // Node: keep the keys BaseCraft does not write (UUIDs, tags,
         // metadata…) and the sub-nodes other than the calculations.
         let uuid = self.get(&node, 216);
+        let kept = |k: u32, same: bool| same.then(|| self.get(&node, k)).flatten();
+        let (lookup, list) = (&spec.auto_enter.lookup, spec.validation.value_list);
+        let old_lookup = was.and_then(|o| o.auto_enter.lookup.as_ref());
+        let old_list = kept(7, was.is_some_and(|o| o.validation.value_list == list));
+        let old_block = kept(8, old_lookup == lookup.as_ref());
+        let old_summary = kept(9, was.is_some_and(|o| o.field_type == spec.field_type));
         let calcs = [5u32, 25, 32].map(|k| [node.clone(), vec![path_elem(k)]].concat());
         self.entries.retain(|e| {
             if !e.path.starts_with(&node) {
@@ -2950,18 +3010,27 @@ impl Editor {
             by,
         } = spec.field_type
         {
-            self.set(node.clone(), 9, summary_block(op, field, running, by, ctx));
+            let new = || summary_block(op, field, running, by, ctx);
+            self.set(node.clone(), 9, old_summary.unwrap_or_else(new));
         }
         let a = &spec.auto_enter;
         if spec.field_type == FieldType::Normal {
             if let Some(l) = &a.lookup {
-                self.set(node.clone(), 8, lookup_block(l));
+                self.set(
+                    node.clone(),
+                    8,
+                    old_block.unwrap_or_else(|| lookup_block(l)),
+                );
                 if let NoMatch::Constant(c) = &l.no_match {
                     self.set(node.clone(), 11, encode_text(c));
                 }
             }
             if let Some(vl) = spec.validation.value_list {
-                self.set(node.clone(), 7, value_list_block(vl));
+                self.set(
+                    node.clone(),
+                    7,
+                    old_list.unwrap_or_else(|| value_list_block(vl)),
+                );
             }
             if let Some(m) = &spec.validation.message {
                 self.set(node.clone(), 24, encode_text(m));
@@ -2973,11 +3042,11 @@ impl Editor {
             None => self.uuid(),
         };
         self.set(node.clone(), 216, uuid);
-        for (k, c) in [(5, &main), (25, &check), (32, &message)] {
+        for (k, c, own) in [(5, &main, fctx), (25, &check, cctx), (32, &message, mctx)] {
             if let Some(c) = c {
                 let mut p = node.clone();
                 p.push(path_elem(k));
-                self.set(p.clone(), 4, to_ref(if k == 5 { fctx } else { ctx }));
+                self.set(p.clone(), 4, to_ref(own));
                 self.set_long(p.clone(), 5, c.tokens.clone());
                 self.set_long(p, 6, c.compiled.clone());
             }
@@ -3054,13 +3123,43 @@ impl Editor {
             .unwrap_or_default();
         // A lookup: empty node [14].[251].[F].[context TO].[lookup TO]
         // (FileMaker runs lookups from it; without it they never fire).
+        // SCH-D4 R5, R16: a calculation has such nodes too, which nothing
+        // here writes: they stay while the formula is the same.
         let lp = lookup_deps(t, f);
-        self.remove_tree(&lp);
+        let through = |l: &Option<Lookup>| l.as_ref().map(|l| (l.context, l.from));
+        let same = main.is_some()
+            && old.as_ref().is_some_and(|o| {
+                same_formula(&o.field_type, &spec.field_type)
+                    && o.auto_enter.calculation == a.calculation
+                    && through(&o.auto_enter.lookup) == through(&a.lookup)
+            });
+        if !same {
+            self.remove_tree(&lp);
+        }
         if let (FieldType::Normal, Some(l)) = (&spec.field_type, &a.lookup) {
             self.ensure([lp, vec![to_elem(l.context), to_elem(l.from)]].concat());
         }
-        for (d, list, long) in [(32880, deps, long_deps), (32881, checks, Vec::new())] {
-            let p = sp(&[t, 3, 1, 14, d, f]);
+        let same_check = old.as_ref().is_some_and(|o| {
+            check.is_some() && o.validation.calculation == spec.validation.calculation
+        });
+        for (d, list, long, same) in [
+            (VALUE_USES, deps, long_deps, same),
+            (CHECK_USES, checks, Vec::new(), same_check),
+        ] {
+            let p = uses_list(t, d, f);
+            let misplaced = misplaced_list(t, d, f);
+            // The list in its place is then an older one, or none.
+            let same = same && !self.entries.iter().any(|e| e.path == misplaced);
+            self.remove_tree(&misplaced);
+            // FileMaker rebuilds its tree from these lists: those of the same
+            // formula stay whole, with the related fields it reads, except
+            // the `FF00` / `FF01` / `FF02` the options decide.
+            let option = |e: &Entry| entry_kv(e).is_some_and(|(k, _)| (32640..=32642).contains(&k));
+            let listed = |e: &Entry| e.path == p && e.item != [0x80] && !option(e);
+            if same && self.entries.iter().any(listed) {
+                self.entries.retain(|e| e.path != p || !option(e));
+                continue;
+            }
             self.remove_tree(&p);
             if !list.is_empty() || !long.is_empty() {
                 self.ensure(p.clone());
@@ -3113,7 +3212,7 @@ impl Editor {
         // without fields of their table only, or `01` / none. Only those
         // keep them, as before.
         if matches!(spec.field_type, FieldType::Calculated { .. }) && !calc_lists {
-            let p = sp(&[t, 3, 1, 14, 32880, f]);
+            let p = uses_list(t, VALUE_USES, f);
             self.remove_kv(&p, 32640);
             self.remove_kv(&p, 32641);
             if always {

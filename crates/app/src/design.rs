@@ -25,6 +25,7 @@ use crate::Doc;
 use crate::i18n::tr;
 use crate::layout_setup::t as setup_t;
 use crate::look::{self, Look};
+use crate::objects::front_panel;
 use fmstore::undo::Action;
 
 mod accessibility;
@@ -229,11 +230,15 @@ pub enum NewKind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Then {
     Exit,
+    /// File › Close: to Browse mode, then the window closes.
+    Close,
     /// APP-01 §2.3: to Find or Preview mode, the same layout.
     Find,
     Preview,
     Switch(usize),
     Op(LayoutOp),
+    /// Layouts › Revert Layout…, which has a question of its own.
+    Revert,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -262,6 +267,9 @@ enum Drag {
         member: Option<u64>,
         /// The selection before an Alt-drag's copies took its place.
         sel: BTreeSet<u64>,
+        /// The selected object under a press with Shift: a click (no move)
+        /// takes it out of the selection.
+        out: Option<u64>,
     },
     Resize {
         id: u64,
@@ -278,6 +286,8 @@ enum Drag {
         start: Pos2,
         now: Pos2,
         add: bool,
+        /// Only what the box encloses, not all it touches.
+        whole: bool,
     },
     Create {
         start: Pos2,
@@ -597,6 +607,10 @@ pub struct Designer {
     pub index: usize,
     pub layout: Layout,
     saved: Layout,
+    /// The front panel of each tab and slide control brought there, in this
+    /// window only: neither saved nor undone (the default one is the
+    /// control's `active_child`).
+    pub(crate) fronts: BTreeMap<u64, u64>,
     sel: BTreeSet<u64>,
     /// Part selected by a click on its label.
     sel_part: Option<usize>,
@@ -682,6 +696,10 @@ pub struct Designer {
     pub dynamic_guides: bool,
     /// LAY-14 v1.4 §2.10: the press has moved far enough to be a drag.
     dragging: bool,
+    /// Shift held: the drag moves straight across or straight down.
+    straight: bool,
+    /// Command held on a Mac: the drag snaps to nothing.
+    no_snap: bool,
     /// LAY-14 §2.6: View › Page Breaks (off by default).
     pub show_page_breaks: bool,
     /// LAY-14 v1.3 §2.9: page breaks, rulers and grid as last written to
@@ -794,22 +812,11 @@ fn with_contents(l: &Layout, ids: impl IntoIterator<Item = u64>) -> BTreeSet<u64
     }
 }
 
-/// Front panel of a tab control: field 6, else its first panel.
-fn front_panel(l: &Layout, tc: &LayoutObject) -> Option<u64> {
-    tc.active_child.or_else(|| {
-        l.objects
-            .iter()
-            .filter(|x| {
-                x.parent == Some(tc.id) && matches!(x.kind, kind::TAB_PANEL | kind::SLIDE_PANEL)
-            })
-            .map(|x| x.id)
-            .min()
-    })
-}
-
-/// False for objects on a tab panel that is not in front.
-fn visible(l: &Layout, o: &LayoutObject) -> bool {
-    ancestors(l, o).iter().all(|a| {
+/// False for a panel that is not in front (`fronts`: the ones chosen, by
+/// control) and for the objects on it.
+fn visible(l: &Layout, fronts: &BTreeMap<u64, u64>, o: &LayoutObject) -> bool {
+    let around = ancestors(l, o);
+    std::iter::once(&o.id).chain(&around).all(|a| {
         let Some(p) = l.objects.iter().find(|x| x.id == *a) else {
             return true;
         };
@@ -817,8 +824,24 @@ fn visible(l: &Layout, o: &LayoutObject) -> bool {
             return true;
         }
         let tc = p.parent.and_then(|t| l.objects.iter().find(|x| x.id == t));
-        tc.is_none_or(|tc| front_panel(l, tc) == Some(p.id))
+        tc.is_none_or(|tc| front_panel(l, tc, fronts) == Some(p.id))
     })
+}
+
+/// The tabs of tab control `o`, drawn in `r`: (panel, its tab).
+fn tab_boxes<'a>(l: &'a Layout, o: &LayoutObject, r: Rect) -> Vec<(&'a LayoutObject, Rect)> {
+    let of = l.objects.iter().filter(|p| p.parent == Some(o.id));
+    let mut panels: Vec<&LayoutObject> = of.collect();
+    panels.sort_by_key(|p| p.id);
+    let mut x = r.left();
+    let place = |p: &'a LayoutObject| {
+        let chars = p.text.as_deref().unwrap_or_default().chars().count();
+        let w = (chars as f32 * 8.0 + 32.0).max(60.0);
+        let tab = Rect::from_min_size(egui::pos2(x, r.top()), Vec2::new(w, 26.0));
+        x += w;
+        (p, tab)
+    };
+    panels.into_iter().map(place).collect()
 }
 
 /// LAY-04 v1.2 §2.7: whether an object style has local changes of its
@@ -1049,6 +1072,7 @@ impl Designer {
             index,
             saved: layout.clone(),
             layout,
+            fronts: BTreeMap::new(),
             sel: BTreeSet::new(),
             sel_part: None,
             history: LayoutUndo::default(),
@@ -1093,6 +1117,8 @@ impl Designer {
             snap_guides: true,
             dynamic_guides: true,
             dragging: false,
+            straight: false,
+            no_snap: false,
             show_page_breaks: view[0],
             kept_view: view,
             style_clip: None,
@@ -1199,6 +1225,8 @@ impl Designer {
             return;
         };
         self.index = i;
+        // Its table is changed in Table View, maybe in another window.
+        self.layout.take_table(&doc.layouts[i]);
         doc.layouts[i] = self.layout.clone();
         doc.triggers.layouts.insert(l, self.layout.triggers.clone());
         doc.triggers.objects.retain(|k, _| k.0 != l);
@@ -1227,6 +1255,22 @@ impl Designer {
             self.saved = self.layout.clone();
             self.prune_selection();
         }
+    }
+
+    /// The layout as it is stored now, without the changes made here.
+    pub fn start_over(&mut self, doc: &Doc) {
+        let Some(i) = doc.layouts.iter().position(|l| l.id == self.layout.id) else {
+            return;
+        };
+        let new = Designer::new(doc, i);
+        let old = std::mem::replace(self, new);
+        (self.fronts, self.tab, self.extra_tab) = (old.fronts, old.tab, old.extra_tab);
+    }
+
+    /// Whether the layout is no longer stored as this window last had it.
+    pub fn outdated(&self, doc: &Doc) -> bool {
+        let mut all = doc.layouts.iter();
+        all.any(|l| l.id == self.layout.id && *l != self.saved)
     }
 
     /// The file was written: the ids of its objects now.
@@ -1437,8 +1481,8 @@ impl Designer {
     }
 
     /// Takes back the history kept for this layout. The name and the
-    /// catalog flags Manage Layouts changed since are no step of it: its
-    /// whole-layout states take them.
+    /// catalog flags Manage Layouts changed since are no step of it, nor
+    /// are Table View's columns: its whole-layout states take them.
     pub fn with_history(mut self, kept: Option<KeptUndo>) -> Self {
         if let Some((was, mut h)) = kept.filter(|(l, _)| l.id == self.layout.id) {
             for s in h.states_mut().flatten() {
@@ -1449,15 +1493,41 @@ impl Designer {
                 if l.flags == was.flags {
                     l.flags = self.layout.flags;
                 }
+                l.take_table(&self.layout);
             }
             self.history = h;
         }
         self
     }
 
+    /// Panel `p` of tab or slide control `c` comes to the front, for this
+    /// window only; what is selected on the one behind no longer is.
+    fn bring_front(&mut self, c: u64, p: u64) {
+        self.end_text_edit();
+        self.caret = None;
+        self.fronts.insert(c, p);
+        self.prune_selection();
+    }
+
+    /// The panel of tab or slide control `c` in front.
+    fn front_of(&self, c: u64) -> Option<u64> {
+        front_panel(&self.layout, self.object(c)?, &self.fronts)
+    }
+
+    /// The tab at `p`: its control and its panel.
+    fn tab_at(&self, p: Pos2) -> Option<(u64, u64)> {
+        let (l, id) = (&self.layout, self.hit_inner(p)?);
+        let o = self.object(id).filter(|o| o.kind == kind::TAB_CONTROL)?;
+        let tabs = tab_boxes(l, o, rect_of(&l.absolute(o)));
+        let (panel, _) = tabs.into_iter().find(|t| t.1.contains(p))?;
+        Some((id, panel.id))
+    }
+
+    /// Only objects still there and shown stay selected.
     fn prune_selection(&mut self) {
-        let ids: BTreeSet<u64> = self.layout.objects.iter().map(|o| o.id).collect();
-        self.sel.retain(|i| ids.contains(i));
+        let mut sel = std::mem::take(&mut self.sel);
+        sel.retain(|i| (self.object(*i)).is_some_and(|o| self.shown(&self.layout, o)));
+        self.sel = sel;
         if self.sel_part.is_some_and(|p| p >= self.layout.parts.len()) {
             self.sel_part = None;
         }
@@ -1674,14 +1744,16 @@ impl Designer {
         }
     }
 
+    /// Whether a dialog, a question or Set Tab Order is open: the layout
+    /// takes no keys.
+    pub fn asking(&self) -> bool {
+        self.dialog.is_some() || self.setup.is_some() || self.ask.is_some() || self.tab_order_open()
+    }
+
     /// Keyboard: arrows move (Shift = 10 pt), Delete, Escape, undo/redo,
     /// clipboard, duplicate.
     pub fn keys(&mut self, ctx: &egui::Context) {
-        if self.dialog.is_some()
-            || self.setup.is_some()
-            || self.ask.is_some()
-            || self.tab_order_open()
-        {
+        if self.asking() {
             return;
         }
         if self.text_edit.is_some() {
@@ -1814,8 +1886,19 @@ impl Designer {
                 .iter()
                 .find(|o| o.id == id)
                 .and_then(|o| o.text.clone());
+            // The text tool's new text: made and typed in one step; with
+            // nothing typed there is no object, as after *Insertion ›
+            // Texte* (G16; 🔸 not observed after the tool).
+            let started = new && cur.as_deref() == Some("");
+            if started && t.is_empty() {
+                self.layout.objects.retain(|o| o.id != id);
+                self.sel.remove(&id);
+                return;
+            }
             if cur.as_deref() != Some(t.as_str()) {
-                self.checkpoint();
+                if !started {
+                    self.checkpoint();
+                }
                 if let Some(o) = self.layout.objects.iter_mut().find(|o| o.id == id) {
                     // LAY-09 v1.11 §2.1.4: one layout calculation per
                     // `<<ƒ:…>>` left in the text (A8 with one).
@@ -2143,10 +2226,9 @@ impl Designer {
                 {
                     self.place = Some(p);
                 }
+                let out = Some(id).filter(|i| shift && self.sel.contains(i));
                 if shift {
-                    if !self.sel.remove(&id) {
-                        self.sel.insert(id);
-                    }
+                    self.sel.insert(id);
                 } else if !self.sel.contains(&id) {
                     self.sel = BTreeSet::from([id]);
                 }
@@ -2164,6 +2246,7 @@ impl Designer {
                     before: Box::new(before),
                     member,
                     sel,
+                    out,
                 });
             }
             None => {
@@ -2175,6 +2258,7 @@ impl Designer {
                     start: p,
                     now: p,
                     add: shift,
+                    whole: false,
                 });
             }
         }
@@ -2250,6 +2334,13 @@ impl Designer {
         match &self.drag {
             Some(Drag::Move { start, orig, .. }) => {
                 let d = (p - *start).round();
+                // Straight across or straight down with Shift.
+                let across = d.x.abs() >= d.y.abs();
+                let straight = |d: (f64, f64)| match (self.straight, across) {
+                    (false, _) => d,
+                    (true, true) => (d.0, 0.0),
+                    (true, false) => (0.0, d.1),
+                };
                 let mut l = orig.clone();
                 // Snap the selection's bounding box.
                 let bb = union(
@@ -2258,12 +2349,14 @@ impl Designer {
                         .filter(|o| movable.contains(&o.id))
                         .map(|o| l.absolute(o)),
                 );
-                let (dx, dy) = match bb {
+                let to = straight((d.x as f64, d.y as f64));
+                let (dx, dy) = match bb.filter(|_| !self.no_snap) {
                     Some(b) => {
-                        let others = dynamic::targets(&l, &(&movable | &self.controls.hidden));
-                        self.snapped(&b, &others, d.x as f64, d.y as f64)
+                        let others =
+                            dynamic::targets(&l, &self.fronts, &(&movable | &self.controls.hidden));
+                        straight(self.snapped(&b, &others, to.0, to.1))
                     }
-                    None => (d.x as f64, d.y as f64),
+                    None => to,
                 };
                 for o in l.objects.iter_mut().filter(|o| movable.contains(&o.id)) {
                     shift(&mut o.bounds, dx, dy);
@@ -2287,18 +2380,29 @@ impl Designer {
                 let mut b = abs;
                 let moved = dynamic::handle_moves(handle);
                 let [[left, _, right], [top, _, bottom]] = moved;
-                let (x, y) = self.snap_point(
+                let to = (
                     if left { b.left } else { b.right } + d.x as f64,
                     if top { b.top } else { b.bottom } + d.y as f64,
                 );
+                let (x, y) = match self.no_snap {
+                    true => to,
+                    false => self.snap_point(to.0, to.1),
+                };
                 let set = |b: &Bounds, x: f64, y: f64| Bounds {
                     left: if left { x } else { b.left },
                     right: if right { x } else { b.right },
                     top: if top { y } else { b.top },
                     bottom: if bottom { y } else { b.bottom },
                 };
-                let others = dynamic::targets(&l, &(&BTreeSet::from([id]) | &self.controls.hidden));
-                let (gx, gy) = self.dynamic_snap(&set(&b, x, y), &others, moved);
+                let others = dynamic::targets(
+                    &l,
+                    &self.fronts,
+                    &(&BTreeSet::from([id]) | &self.controls.hidden),
+                );
+                let (gx, gy) = match self.no_snap {
+                    true => (0.0, 0.0),
+                    false => self.dynamic_snap(&set(&b, x, y), &others, moved),
+                };
                 let (x, y) = (x + gx, y + gy);
                 if left {
                     b.left = x.min(b.right - 1.0);
@@ -2342,13 +2446,38 @@ impl Designer {
     }
 
     fn release(&mut self) {
+        // 🔸 A click on a tab: on release, so that a drag by it moves the
+        // control only; whatever Shift or Alt does to the selection.
+        let click = match &self.drag {
+            Some(Drag::Move { start, .. }) if !self.dragging => Some(*start),
+            _ => None,
+        };
+        self.drop_drag();
+        if let Some((c, panel)) = click.and_then(|p| self.tab_at(p)) {
+            self.bring_front(c, panel);
+        }
+    }
+
+    /// Ends the drag in progress.
+    fn drop_drag(&mut self) {
         match self.drag.take() {
             // Not moved far enough: a click, an Alt-drag's copies go.
-            Some(Drag::Move { before, sel, .. }) if !self.dragging && *before != self.layout => {
+            Some(Drag::Move {
+                before, sel, out, ..
+            }) if !self.dragging && *before != self.layout => {
                 self.layout = *before;
                 self.sel = sel;
+                self.sel.retain(|i| Some(*i) != out);
             }
-            Some(Drag::Move { before, member, .. }) => {
+            Some(Drag::Move {
+                before,
+                member,
+                out,
+                ..
+            }) => {
+                if !self.dragging {
+                    self.sel.retain(|i| Some(*i) != out);
+                }
                 if let Some(m) = member.filter(|_| !self.dragging) {
                     self.sel = BTreeSet::from([m]);
                     self.member_pick = true;
@@ -2373,7 +2502,12 @@ impl Designer {
                     self.layout.guides.remove(i);
                 }
             }
-            Some(Drag::Marquee { start, now, add }) => {
+            Some(Drag::Marquee {
+                start,
+                now,
+                add,
+                whole,
+            }) => {
                 let m = Rect::from_two_pos(start, now);
                 if m.area() < 4.0 {
                     return;
@@ -2385,7 +2519,14 @@ impl Designer {
                     .filter(|o| {
                         !matches!(o.kind, kind::TAB_PANEL | kind::SLIDE_PANEL) && self.shown(l, o)
                     })
-                    .filter(|o| m.contains_rect(rect_of(&l.absolute(o))))
+                    .filter(|o| {
+                        let r = rect_of(&l.absolute(o));
+                        if whole {
+                            m.contains_rect(r)
+                        } else {
+                            m.intersects(r)
+                        }
+                    })
                     .map(|o| self.outer_group(o.id))
                     .collect();
                 if !add {
@@ -2528,7 +2669,9 @@ impl Designer {
         match tool {
             Tool::Text => {
                 self.checkpoint();
-                let text = tr("Text").to_string();
+                // Claris help, « Adding text »: an insertion point, and
+                // the text is what is typed there.
+                let text = String::new();
                 // LAY-09 v1.9 §2.5 (P13–P14): a click stores 7.1 = 0 (one
                 // line, growing across), a dragged box 02 (wraps in it).
                 let id = self.add(LayoutObject {
@@ -2693,7 +2836,7 @@ impl Designer {
         let w = text.split('\r').map(text_width).fold(1.0, f64::max);
         let (left, top) = self.text_corner();
         self.checkpoint();
-        self.add(LayoutObject {
+        let id = self.add(LayoutObject {
             kind: kind::TEXT,
             style_raw: new_style(70),
             text: Some(text),
@@ -2705,7 +2848,9 @@ impl Designer {
                 right: left + w,
             },
             ..Default::default()
-        })
+        });
+        self.place_inside(id);
+        id
     }
 
     /// LAY-14 v1.1 §2.7 (G16): *Insertion › Objet graphique › Texte*
@@ -3381,14 +3526,15 @@ impl Designer {
             return;
         }
         self.checkpoint();
-        let occupied = objs.iter().filter(|o| o.parent.is_none()).any(|o| {
-            self.layout
-                .objects
-                .iter()
-                .any(|x| x.parent.is_none() && x.bounds == o.bounds)
-        });
+        let l = &self.layout;
+        let occupied = objs
+            .iter()
+            .filter(|o| o.parent.is_none())
+            .any(|o| (l.objects.iter()).any(|x| self.shown(l, x) && l.absolute(x) == o.bounds));
         let d = if offset > 0.0 || occupied { 10.0 } else { 0.0 };
         self.place_copies(objs, d);
+        // As when they are dropped there: into the front panel around them.
+        self.reparent_moved();
     }
 
     /// `objs` added with new ids, `d` points down and right, selected.
@@ -3478,6 +3624,7 @@ impl Designer {
                 top,
                 height: h,
                 break_field,
+                style_raw: fmp12::layouts::new_part_style(kind),
                 ..Default::default()
             },
         );
@@ -3621,7 +3768,19 @@ impl Designer {
             let painter = clip.map_or(painter.clone(), |c| painter.with_clip_rect(c));
             // LAY-06 v1.7: a rotated object is drawn turned, text included.
             let (r, _turn) = crate::display::Turn::start(&painter, o, r);
-            paint_object(&painter, doc, &pics, &l, o, &lk, r, table, layout_to, view);
+            paint_object(
+                &painter,
+                doc,
+                &pics,
+                &l,
+                &self.fronts,
+                o,
+                &lk,
+                r,
+                table,
+                layout_to,
+                view,
+            );
             show::marks(&painter, doc, view.show, layout_to, o, r);
             crate::chrome::object_node(ui, doc, o, &lk, r);
             if o.kind == fmp12::layouts::kind::POPOVER {
@@ -3794,8 +3953,16 @@ impl Designer {
                     None
                 };
                 let m = ui.input(|i| i.modifiers);
-                let dup = resp.drag_started() && (m.alt || m.command);
+                // Not Command on a Mac, which drags without snapping.
+                let mac = ui.ctx().os().is_mac();
+                let dup = resp.drag_started() && (m.alt || m.command && !mac);
                 self.press(to_layout(p), shift, dup, p.x < o0.x && r.is_none(), r);
+                // Claris help, « Layout mode keyboard shortcuts »: a
+                // selection box takes what it touches, with Ctrl (Command
+                // on a Mac) only what it encloses.
+                if let Some(Drag::Marquee { whole, .. }) = &mut self.drag {
+                    *whole = m.command;
+                }
             }
         }
         if resp.dragged()
@@ -3808,6 +3975,9 @@ impl Designer {
                 from.is_none_or(|o| o.distance(p) * ui.ctx().zoom_factor() > dynamic::DRAG_START);
             let waits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Resize { .. }));
             if self.dragging || far || !waits {
+                // Claris help, « Moving objects ».
+                self.straight = shift;
+                self.no_snap = ui.ctx().os().is_mac() && ui.input(|i| i.modifiers.command);
                 self.drag_to(to_layout(p));
             }
         }
@@ -3910,11 +4080,15 @@ impl Designer {
             let id = *id;
             let lay = &self.layout;
             if let Some(o) = lay.objects.iter().find(|o| o.id == id) {
-                let r = to_screen(rect_of(&lay.absolute(o)));
-                let edit = ui.put(
-                    r.expand(2.0),
-                    egui::TextEdit::multiline(buf).desired_rows(1),
-                );
+                let mut r = to_screen(rect_of(&lay.absolute(o))).expand(2.0);
+                if self.grow == Some(id) {
+                    // One line growing across: the box's font is not the
+                    // text's, and it must hold the next letter too.
+                    let font = egui::TextStyle::Body.resolve(ui.style());
+                    let line = painter.layout_no_wrap(buf.clone(), font, Color32::BLACK);
+                    r.max.x = r.max.x.max(r.min.x + line.size().x + 24.0);
+                }
+                let edit = ui.put(r, egui::TextEdit::multiline(buf).desired_rows(1));
                 if !edit.has_focus() && !edit.lost_focus() {
                     edit.request_focus();
                 }
@@ -4028,7 +4202,11 @@ impl Designer {
                     ui.label(tr("Layout width"));
                     let mut w = self.layout.width;
                     if crate::chrome::named(
-                        ui.add(egui::DragValue::new(&mut w).range(1.0..=32000.0)),
+                        ui.add(
+                            egui::DragValue::new(&mut w)
+                                .range(1.0..=32000.0)
+                                .clamp_existing_to_range(false),
+                        ),
                         tr("Layout width"),
                     )
                     .changed()
@@ -4066,6 +4244,7 @@ impl Designer {
                 ui.add(
                     egui::DragValue::new(&mut h)
                         .range(1.0..=10000.0)
+                        .clamp_existing_to_range(false)
                         .suffix(" pt"),
                 ),
                 tr("Height"),
@@ -4372,17 +4551,22 @@ impl Designer {
                 ui.end_row();
                 ui.label(tr("Size"));
                 let mut sz = lk.font_size as f64;
-                if crate::chrome::named(
+                let r = crate::chrome::named(
                     ui.add(
                         egui::DragValue::new(&mut sz)
                             .range(4.0..=500.0)
+                            .clamp_existing_to_range(false)
                             .suffix(" pt"),
                     ),
                     tr("Size"),
-                )
-                .changed()
-                {
+                );
+                if r.changed() {
                     self.set_prop(ids, "size", prop::FONT_SIZE, Some(pt(sz)));
+                }
+                // Once dragged: a box keeps the height of any size it had.
+                let dragged = r.drag_stopped() && self.touched == Some("size");
+                if r.changed() && !r.dragged() || dragged {
+                    self.fit_spelled(doc, ids, false);
                 }
                 ui.end_row();
                 ui.label(tr("Style"));
@@ -4949,7 +5133,9 @@ impl Designer {
 
     /// APP-11 v1.1 §2.6: text objects `ids` as wide as their longest
     /// line in their font (a right-aligned one keeps its right edge). A
-    /// wrapping text keeps a width its lines do not fill, unless `grow`.
+    /// wrapping text keeps its width, unless `grow`. A box too low for its
+    /// lines grows downwards, and stays that high when the text gets
+    /// smaller (both FileMaker 26).
     /// 🔸 A centred one keeps its centre; a rotated one its bounds.
     fn fit_texts(&mut self, doc: &Doc, ids: &[u64], grow: bool) {
         for id in ids {
@@ -4957,17 +5143,23 @@ impl Designer {
             let Some(o) = self.object(*id).filter(|o| o.kind == kind::TEXT) else {
                 continue;
             };
-            let (w, align) = self.text_fit(doc, o);
-            let wraps = o.text_flags.unwrap_or(0) & fmstore::layouts::TEXT_WRAP != 0;
-            if wraps && !grow && w > o.bounds.right - o.bounds.left
-                || fmstore::themes::style_rotation(&o.style_raw) != 0
-            {
+            if fmstore::themes::style_rotation(&o.style_raw) != 0 {
                 continue;
             }
+            let (w, align) = self.text_fit(doc, o);
+            let wraps = o.text_flags.unwrap_or(0) & fmstore::layouts::TEXT_WRAP != 0;
+            let keeps = wraps && !grow;
+            // (A box fitted to its text has room for each of its lines.)
+            let room = keeps.then_some(o.bounds.right - o.bounds.left);
+            let high = self.text_height(doc, o, room.unwrap_or(1e5));
             let Some(o) = self.object_mut(*id) else {
                 continue;
             };
             let b = &mut o.bounds;
+            b.bottom = b.bottom.max(b.top + high);
+            if keeps {
+                continue;
+            }
             match align {
                 1 => b.left = ((b.left + b.right - w) / 2.0).round(),
                 2 => b.left = b.right - w,
@@ -5020,6 +5212,20 @@ impl Designer {
             None => lk.align,
         };
         (f64::from(longest.round()) + 12.0, align)
+    }
+
+    /// The height text object `o` takes with its text `w` points wide.
+    // ponytail: lines of several sizes all count as the largest one.
+    fn text_height(&self, doc: &Doc, o: &LayoutObject, w: f64) -> f64 {
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let mut lk = look::resolve(theme.as_deref(), &ObjectStyle::parse(&o.style_raw));
+        let text = o.text.as_deref().unwrap_or_default();
+        let runs = o.char_runs();
+        let sizes = fmp12::layouts::styled_pieces(text, &runs).into_iter();
+        let sizes = sizes.map(|(_, s)| s.size.map_or(lk.font_size, f32::from));
+        lk.font_size = sizes.reduce(f32::max).unwrap_or(lk.font_size);
+        let to = (self.layout.table_occurrence & 0xFFF) as u32;
+        crate::display::text_height(o, &lk, w, &doc.db.merge_names(text, to))
     }
 
     fn data_tab(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
@@ -5249,12 +5455,20 @@ impl Designer {
         ui.horizontal(|ui| {
             ui.label(tr("Initial row"));
             crate::chrome::named(
-                ui.add(egui::DragValue::new(&mut f).range(1..=1000)),
+                ui.add(
+                    egui::DragValue::new(&mut f)
+                        .range(1..=1000)
+                        .clamp_existing_to_range(false),
+                ),
                 tr("Initial row"),
             );
             ui.label(tr("Number of rows"));
             crate::chrome::named(
-                ui.add(egui::DragValue::new(&mut r).range(1..=1000)),
+                ui.add(
+                    egui::DragValue::new(&mut r)
+                        .range(1..=1000)
+                        .clamp_existing_to_range(false),
+                ),
                 tr("Number of rows"),
             );
         });
@@ -6549,6 +6763,81 @@ impl Designer {
         self.sel = sel;
     }
 
+    /// APP-03 §5: fields just defined in Manage Database, one under the
+    /// other below the body's lowest object, which grows to hold them, each
+    /// with its label to its left. Places and widths as FileMaker Pro 26.0.1
+    /// gives them, on a narrower layout too; without a body, none.
+    pub(crate) fn add_new_fields(&mut self, doc: &Doc, fields: &[u32]) {
+        use fmp12::schema::DataType as Ty;
+        let l = &self.layout;
+        let Some(i) = l.parts.iter().position(|p| p.kind == part::BODY) else {
+            return;
+        };
+        let (top, end) = (l.parts[i].top, l.parts[i].top + l.parts[i].height);
+        let low = (l.objects.iter())
+            .filter(|o| o.parent.is_none() && (top..end).contains(&o.bounds.top))
+            .fold(top, |y, o| y.max(o.bounds.bottom));
+        let to = (l.table_occurrence & 0xFFF) as u32;
+        let theme = fmp12::theme::of_layout(&doc.db.themes, l);
+        let space = theme.map_or(0.0, |t| t.field_spacing);
+        let line = crate::display::one_line_height(&self.default_look(doc, 61));
+        let mut bottom = low;
+        let mut placed = Vec::new();
+        for f in fields {
+            let Some(x) = doc.db.table_of(to).and_then(|t| t.field(*f)) else {
+                continue;
+            };
+            let (w, h) = match x.data_type {
+                Ty::Container => (253.0, 125.0),
+                Ty::Timestamp => (241.0, line),
+                Ty::Date | Ty::Time => (121.0, line),
+                Ty::Number => (101.0, line),
+                _ => (253.0, line),
+            };
+            let rect = Bounds {
+                top: bottom + space,
+                left: 138.0,
+                bottom: bottom + space + h,
+                right: 138.0 + w,
+            };
+            bottom = rect.bottom;
+            placed.push((*f, rect));
+        }
+        if placed.is_empty() {
+            return;
+        }
+        self.end_text_edit();
+        self.checkpoint();
+        let sel = self.sel.clone();
+        if bottom > end {
+            resize_part(&mut self.layout, i, bottom - end);
+        }
+        let label = self.default_look(doc, 70);
+        for (f, rect) in placed {
+            // The label is one line, 5 points wider than its text, and ends
+            // 11 points before the field; a long one, under the field.
+            let ids = self.field_objects(doc, rect, to, f, true);
+            if let Some(o) = ids.first().and_then(|id| self.object_mut(*id)) {
+                let name = o.text.as_deref().unwrap_or_default();
+                let w = crate::display::one_line_width(&label, name).ceil() + 5.0;
+                o.bounds.left = (127.0 - w).max(0.0);
+                o.bounds.right = o.bounds.left + w;
+                let high = crate::display::one_line_height(&label);
+                o.bounds.bottom = o.bounds.bottom.min(o.bounds.top + high);
+                o.text_flags = Some(0);
+                let right = Some(theme::Value::Enum(3));
+                o.style_raw = theme::with_local_prop(
+                    &o.style_raw,
+                    theme::SELF,
+                    theme::NORMAL,
+                    prop::TEXT_ALIGN,
+                    right.as_ref(),
+                );
+            }
+        }
+        self.sel = sel;
+    }
+
     /// The look the layout's theme gives a new object of `object_type`.
     fn default_look(&self, doc: &Doc, object_type: u8) -> Look {
         let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
@@ -6649,6 +6938,7 @@ impl Designer {
             );
         }
         self.sel = BTreeSet::from([pid]);
+        self.reparent_moved();
     }
 
     /// Portal Setup's OK: one « Formatage » step. The options (15.3) are
@@ -6815,6 +7105,7 @@ impl Designer {
             o.active_child = first;
         }
         self.sel = BTreeSet::from([tc]);
+        self.reparent_moved();
     }
 
     #[cfg(test)]
@@ -6907,6 +7198,7 @@ fn paint_object(
     doc: &Doc,
     pictures: &crate::svg::Pictures<'_>,
     l: &Layout,
+    fronts: &BTreeMap<u64, u64>,
     o: &LayoutObject,
     lk: &Look,
     r: Rect,
@@ -6914,7 +7206,9 @@ fn paint_object(
     layout_to: u32,
     view: &show::View,
 ) {
-    if objects::paint(painter, doc, pictures, l, o, lk, r, table, layout_to) {
+    if objects::paint(
+        painter, doc, pictures, l, fronts, o, lk, r, table, layout_to,
+    ) {
         return;
     }
     let thin = Stroke::new(0.5, Color32::from_gray(150));
@@ -7034,7 +7328,7 @@ fn paint_object(
                 .picture
                 .and_then(|id| pictures.iter().find_map(|m| m.get(&id)))
             {
-                crate::container::picture(painter, r, p.data(), true);
+                crate::container::picture(painter, r, p.picture(), true);
             }
         }
         kind::RECT if !boxed => {
@@ -7094,29 +7388,18 @@ fn paint_object(
             }
         }
         kind::TAB_CONTROL => {
-            let front = front_panel(l, o);
-            let mut panels: Vec<&LayoutObject> = l
-                .objects
-                .iter()
-                .filter(|p| p.parent == Some(o.id))
-                .collect();
-            panels.sort_by_key(|p| p.id);
-            let mut x = r.left();
-            for p in panels {
-                let label = p.text.clone().unwrap_or_default();
-                let w = (label.chars().count() as f32 * 8.0 + 32.0).max(60.0);
-                let tab = Rect::from_min_size(egui::pos2(x, r.top()), Vec2::new(w, 26.0));
+            let front = front_panel(l, o, fronts);
+            for (p, tab) in tab_boxes(l, o, r) {
                 let on = front == Some(p.id);
                 painter.rect_filled(tab, 0.0, Color32::from_gray(if on { 255 } else { 232 }));
                 painter.rect_stroke(tab, 0.0, thin, StrokeKind::Inside);
                 painter.text(
                     tab.center(),
                     egui::Align2::CENTER_CENTER,
-                    &label,
+                    p.text.as_deref().unwrap_or_default(),
                     lk.font(),
                     Color32::from_gray(40),
                 );
-                x += w;
             }
             if !boxed {
                 painter.rect_stroke(r, 0.0, thin, StrokeKind::Inside);
@@ -8137,9 +8420,9 @@ pub(crate) mod tests {
             egui::pos2(450.0, (y + 60.0) as f32),
             egui::pos2(650.0, (y + 84.0) as f32),
         );
+        ds.text_edit.as_mut().unwrap().1 = "Hello from BaseCraft".into();
         ds.end_text_edit();
         let t = *ds.sel.iter().next().unwrap();
-        ds.object_mut(t).unwrap().text = Some("Hello from BaseCraft".into());
         ds.set_prop(&[t], "u", prop::UNDERLINE, Some(theme::Value::Enum(1)));
         if let Some(o) = ds.object_mut(t) {
             o.options |= anchor::RIGHT;
@@ -8258,9 +8541,8 @@ pub(crate) mod tests {
             egui::pos2(20.0, (y + 50.0) as f32),
             egui::pos2(300.0, (y + 70.0) as f32),
         );
+        ds.text_edit.as_mut().unwrap().1 = "Hello from BaseCraft".into();
         ds.end_text_edit();
-        let id = *ds.sel.iter().next().unwrap();
-        ds.object_mut(id).unwrap().text = Some("Hello from BaseCraft".into());
         let lid = ds.layout.id;
         ds.set_button(
             b(y + 90.0, 20.0, y + 120.0, 160.0),
@@ -8428,6 +8710,20 @@ pub(crate) mod tests {
         assert_eq!((p.columns, p.column_width), (3, 189.0));
         let f = read_print_flags(d.file.bytes(), l.id).unwrap().unwrap();
         assert!(f.columns && f.vertical && f.fixed_margins);
+        assert_eq!(l.column_width, 189.0);
+        let theme = fmp12::theme::of_layout(&d.db.themes, &l).expect("a theme");
+        let style = fmp12::theme::ObjectStyle::parse(&t.style_raw);
+        let look = print::look::resolve(Some(&theme), &style);
+        assert_eq!(look.valign, 1, "centred down the label");
+        // Its labels print side by side; its rows in Table view do not.
+        let columns = |l: &Layout| {
+            let paper = crate::preview::pdf_paper(Default::default(), l);
+            let pages = print::paginate(&d.db, l, &[0; 200], &[], &paper);
+            let bands = pages.iter().flat_map(|p| &p.bands);
+            bands.map(|b| b.column).max()
+        };
+        assert_eq!(columns(&l), Some(2));
+        assert_eq!(columns(&crate::views::paper_rows(&l)), Some(0));
         let env = LayoutOp::Wizard {
             name: "Enveloppes".into(),
             to,
@@ -8447,6 +8743,16 @@ pub(crate) mod tests {
         assert!(f.duplex && f.columns && f.vertical && f.fixed_margins);
         let p = read_print_setup(&b, l.id).unwrap().unwrap();
         assert_eq!((p.columns, p.column_width), (3, 189.0));
+        // Two columns, then no fixed margins either: they share the page.
+        for (off, width) in [(0, 279.5), (fmstore::labels::F1_FIXED_MARGINS, 285.5)] {
+            let mut to = d.db.layouts[k].clone();
+            to.columns = 2;
+            to.options &= !off;
+            assert!(crate::layout_setup::apply(&mut d.db.layouts[k], &to));
+            let b = crate::saved_bytes(&d, None).unwrap();
+            let p = read_print_setup(&b, l.id).unwrap().unwrap();
+            assert_eq!((p.columns, p.column_width), (2, width));
+        }
     }
 
     /// LAY-09 v1.8 §2.5 (P10–P11): the Insert-menu and paste gestures,

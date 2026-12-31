@@ -46,7 +46,8 @@ impl Database {
                     .filter_map(|o| o.popover)
                     .collect();
                 let top = |o: &&LayoutObject| o.parent.is_none() && !held.contains(&o.id);
-                d.objects = (l.objects.iter().filter(top))
+                // Back to front (LAY-02 §2.9; LayoutObjectNames).
+                d.objects = (l.objects.iter().rev().filter(top))
                     .map(|o| self.describe_object(l, &held, o, 0))
                     .collect();
             }
@@ -74,6 +75,15 @@ impl Database {
         });
         let list = o.value_list.filter(|_| o.field.is_some());
         let b = l.absolute(o);
+        // Back to front; panels and segments first to last (LAY-02 §2.9).
+        // (A damaged file may hold an object that is its own parent.)
+        let mut children: Vec<cs::LayoutObject> = (l.objects.iter())
+            .filter(|x| depth < 32 && x.id != o.id && mine(x))
+            .map(|x| self.describe_object(l, held, x, depth + 1))
+            .collect();
+        if !fmp12::layouts::in_order(o.kind) {
+            children.reverse();
+        }
         cs::LayoutObject {
             name: o.name.clone(),
             field,
@@ -98,11 +108,7 @@ impl Database {
                     | kind::SLIDE_PANEL
                     | kind::BUTTON_BAR
             ),
-            // (A damaged file may hold an object that is its own parent.)
-            children: (l.objects.iter())
-                .filter(|x| depth < 32 && x.id != o.id && mine(x))
-                .map(|x| self.describe_object(l, held, x, depth + 1))
-                .collect(),
+            children,
         }
     }
 
@@ -162,7 +168,8 @@ impl Database {
                 .occurrences
                 .iter()
                 .map(|o| cs::Occurrence {
-                    id: o.id as u64,
+                    // As FileMaker writes it (CAL-20 §2.2, 1065089).
+                    id: 0x10_4000 | u64::from(o.id),
                     name: o.name.clone(),
                     base_table: self
                         .table(o.base_table)
@@ -248,14 +255,11 @@ impl Database {
         }
     }
 
-    /// Rows of an occurrence's table, or of a base table, for ExecuteSQL:
-    /// the columns that are not `read` are empty.
+    /// Rows of an occurrence's table for ExecuteSQL (CAL-41a §2.1: a base
+    /// table's name is not one): the columns that are not `read` are empty.
     pub fn calc_rows(&self, table: &str, read: &dyn Fn(&str) -> bool) -> Option<cs::Rows> {
-        let same = |n: &str| n.eq_ignore_ascii_case(table);
-        let t = match self.occurrences.iter().find(|o| same(&o.name)) {
-            Some(o) => self.table(o.base_table),
-            None => self.tables.iter().find(|t| same(&t.name)),
-        }?;
+        let same = |o: &&fmp12::graph::TableOccurrence| o.name.eq_ignore_ascii_case(table);
+        let t = self.table(self.occurrences.iter().find(same)?.base_table)?;
         // FileMaker 26: a table with no view right and a field with no
         // access do not exist here, and hidden records give no row.
         if self.unseen_table(t.id) {

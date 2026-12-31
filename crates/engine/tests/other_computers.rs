@@ -104,8 +104,14 @@ fn values_are_the_same_on_every_computer() {
                     let v = db.value(t, r, field);
                     assert_eq!(v.plain_ref(), &value(k, i), "{who}: {stored}");
                     // Shown, then typed as shown.
-                    let shown = apply_stored(&Format::new_default(), &v, Some(&stored), &db.locale)
-                        .map_or(stored.clone(), |x| x.0);
+                    let shown = apply_stored(
+                        &Format::new_default(),
+                        &v,
+                        DataType::Text,
+                        Some(&stored),
+                        &db.locale,
+                    )
+                    .map_or(stored.clone(), |x| x.0);
                     if !(no_times && matches!(k, 1 | 2)) {
                         let typed = db.entered_text(t, field, &shown).unwrap();
                         db.set_values(t, r, &[(field, typed.clone())]);
@@ -133,7 +139,9 @@ fn values_are_the_same_on_every_computer() {
     let d = calc::Value::Date(days[0]);
     for (sys, want) in [(1, "3/4/2026"), (0, "04/03/2026"), (3, "2026/03/04")] {
         fmlocale::set_system_locale(computers[sys]);
-        let s = apply_stored(&short, &d, None, &db.locale).unwrap().0;
+        let s = apply_stored(&short, &d, DataType::Date, None, &db.locale)
+            .unwrap()
+            .0;
         assert_eq!(s, want);
     }
     // A computer whose formats are not known never decides of a decimal

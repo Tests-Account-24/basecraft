@@ -50,7 +50,7 @@ impl Format {
         text(18, ",.");
         text(28, "Yes");
         text(44, "No");
-        text(155, ":");
+        text(156, ":");
         text(158, " AM");
         text(174, " PM");
         text(64, "/");

@@ -139,7 +139,10 @@ mod old {
             value_list: m.msg(8).and_then(|f| f.uint(6)).map(|v| v as u32),
             field_flags: m.msg(8).and_then(|f| f.uint(1)).unwrap_or(0),
             repetitions: m.msg(8).and_then(|f| f.uint(3)).unwrap_or(0),
-            active_child: m.uint(6),
+            // LAY-02 §2.9: a tab control's default front tab is 13.5.
+            active_child: (m.msg(13).filter(|_| kind == 11))
+                .and_then(|t| t.uint(5))
+                .or(m.uint(6)),
             portal,
             portal_flags: m.msg(15).and_then(|p| p.uint(3)).unwrap_or(0),
             portal_sort: if portal.is_some() {
@@ -340,10 +343,19 @@ mod old {
                         }
                     }
                 }
-                // Siblings front first, as `fmp12::layouts::layouts` puts them.
+                // Siblings front first, as `fmp12::layouts::layouts` puts them;
+                // panels and segments in their order (LAY-02 §2.8).
                 if stacked {
-                    objects
-                        .sort_by_key(|o| std::cmp::Reverse(place.get(&o.id).map_or(0, |i| i + 1)));
+                    let ordered: std::collections::BTreeSet<u64> = objects
+                        .iter()
+                        .filter(|o| matches!(o.kind, 11 | 16 | 18))
+                        .map(|o| o.id)
+                        .collect();
+                    objects.sort_by_key(|o| {
+                        let i = place.get(&o.id).map_or(0, |i| *i as i64 + 1);
+                        let first = kids.get(&o.id).is_some_and(|p| ordered.contains(p));
+                        if first { i } else { -i }
+                    });
                 }
                 if kids.is_empty() {
                     link_parents(&mut objects, &top);
@@ -367,6 +379,7 @@ mod old {
                     flags: r.flags,
                     menu_set: header.uint(3).unwrap_or(0),
                     columns: header.uint(11).unwrap_or(2),
+                    column_width: header.f64(10).unwrap_or(0.0),
                     margins: [1, 2, 3, 4].map(|f| margins.f64(f).unwrap_or(36.0)),
                     ..Default::default()
                 }

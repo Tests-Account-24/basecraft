@@ -183,8 +183,8 @@ pub enum Tok {
     /// `13` count, text, `00`.
     Text(Str),
     /// `16`, a flag (`04` when written qualified, CAL-42b §2.3), the
-    /// length of the occurrence part, the occurrence, `02 01` field, the
-    /// repetition; `17` (`whole`) for a repeating field as a whole.
+    /// length of the occurrence part, the occurrence, the field (`02 01`
+    /// field, from 128 on `03 02` field), the repetition; `17` (`whole`) for a repeating field as a whole.
     Field {
         whole: bool,
         qualified: bool,
@@ -200,8 +200,8 @@ pub enum Tok {
     Slot(u16),
     /// A custom function call (SCH-07 §2.3): `flag` ([`codes::CALL_NEW`]
     /// or [`codes::CALL`]), in `06` the argument count (arguments follow
-    /// last first), then the reference `14`, its length, `01` and the
-    /// function's id as a key number.
+    /// last first), then the reference `14`, its length, and the
+    /// function's id as a key number after its own length.
     Custom {
         flag: u8,
         count: Option<u16>,
@@ -289,6 +289,18 @@ impl Reader<'_> {
             true => Ok(()),
             false => Err(Error::Malformed(what)),
         }
+    }
+    /// A field or a custom function (CAL-42b §2.3): the length of the key
+    /// with its own length, then both. BaseCraft up to 0.1.4 wrote 1 for
+    /// the length of a 2- or 3-byte key too: still read.
+    fn key_ref(&mut self, what: &'static str) -> Result<u32, Error> {
+        let n = usize::from(self.u8()?);
+        let s = self.take(n)?;
+        match s.split_first() {
+            Some((&l, k)) if l == 1 || usize::from(l) == k.len() => parse_key_number(k),
+            _ => None,
+        }
+        .ok_or(Error::Malformed(what))
     }
     /// A character count: 1 byte, or `8000 | n` (CAL-42b §2.4).
     fn count(&mut self) -> Result<usize, Error> {
@@ -398,10 +410,7 @@ impl Reader<'_> {
                 let n = usize::from(self.u8()?);
                 let occurrence =
                     parse_id_value(self.take(n)?).ok_or(Error::Malformed("occurrence"))?;
-                let n = usize::from(self.u8()?);
-                self.expect(&[0x01], "field part 01")?;
-                let k = self.take(n.checked_sub(1).ok_or(Error::Malformed("field part"))?)?;
-                let field = parse_key_number(k).ok_or(Error::Malformed("field key"))?;
+                let field = self.key_ref("field key")?;
                 Tok::Field {
                     whole: b == 0x17,
                     qualified,
@@ -413,13 +422,10 @@ impl Reader<'_> {
             codes::CALL_NEW | codes::CALL => {
                 let count = self.count16(form)?;
                 self.expect(&[codes::CALL_REF], "custom function reference")?;
-                let n = usize::from(self.u8()?);
-                self.expect(&[0x01], "custom function reference 01")?;
-                let k = self.take(n.checked_sub(1).ok_or(Error::Malformed("reference"))?)?;
                 Tok::Custom {
                     flag: b,
                     count,
-                    id: parse_key_number(k).ok_or(Error::Malformed("custom function id"))?,
+                    id: self.key_ref("custom function id")?,
                 }
             }
             0x1A => Tok::Var(self.text(false)?),
@@ -479,6 +485,14 @@ impl Reader<'_> {
             }
         })
     }
+}
+
+/// Writes a field or a custom function as [`Reader::key_ref`] reads it.
+fn put_key_ref(out: &mut Vec<u8>, id: u32) -> Option<()> {
+    let k = key_number(id)?;
+    out.extend([k.len() as u8 + 1, k.len() as u8]);
+    out.extend(k);
+    Some(())
 }
 
 /// Decodes a whole stored form into its tokens.
@@ -619,10 +633,7 @@ pub fn encode(toks: &[Tok], form: Form) -> Result<Vec<u8>, Error> {
                 out.push(if *qualified { 0x04 } else { 0x00 });
                 out.push(occ.len() as u8);
                 out.extend(occ);
-                let k = key_number(r.field).ok_or(Error::Unsupported("field id"))?;
-                out.push(k.len() as u8 + 1);
-                out.push(0x01);
-                out.extend(k);
+                put_key_ref(&mut out, r.field).ok_or(Error::Unsupported("field id"))?;
                 out.extend_from_slice(&rep.to_be_bytes());
             }
             Tok::Slot(n) => {
@@ -634,9 +645,8 @@ pub fn encode(toks: &[Tok], form: Form) -> Result<Vec<u8>, Error> {
                 if let Some(n) = count {
                     out.extend_from_slice(&n.to_be_bytes());
                 }
-                let k = key_number(*id).ok_or(Error::Unsupported("custom function id"))?;
-                out.extend_from_slice(&[codes::CALL_REF, k.len() as u8 + 1, 0x01]);
-                out.extend(k);
+                out.push(codes::CALL_REF);
+                put_key_ref(&mut out, *id).ok_or(Error::Unsupported("custom function id"))?;
             }
             Tok::Var(s) => {
                 out.push(0x1A);

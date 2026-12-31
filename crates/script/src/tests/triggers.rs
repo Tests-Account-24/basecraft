@@ -179,7 +179,8 @@ fn mode_exit_and_enter() {
     assert_eq!(global(&e, "$$log"), "ABAB");
 }
 
-/// Revert Record: OnRecordRevert's False keeps the changes.
+/// Revert Record: OnRecordRevert runs once the values are back, and its
+/// False changes nothing (SCR-04 §2.4).
 #[test]
 fn record_revert() {
     let main = vec![set_field(NAME, "\"Zed\""), plain(id::REVERT_RECORD)];
@@ -187,7 +188,8 @@ fn record_revert() {
     let mut h = host(&on);
     let mut e = engine(main.clone(), false);
     e.perform(&mut h, 1, None);
-    assert_eq!(h.h.db.tables[0].records[0].values[&NAME], "Zed");
+    assert_eq!(h.h.db.tables[0].records[0].values[&NAME], "Ann");
+    assert_eq!(h.h.win.field, None);
     let mut h = host(&on);
     let mut e = engine(main, true);
     e.perform(&mut h, 1, None);

@@ -12,7 +12,16 @@
   <key>CFBundleVersion</key><string>VERSION</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <!-- No CFBundleDocumentTypes: Finder sends a document as an event that
-       winit 0.30 does not pass on, so BaseCraft would open without it. -->
+  <!-- Open With in the Finder. Alternate: another program that opens these
+       files by a double click keeps doing so. -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>FileMaker Pro database</string>
+      <key>CFBundleTypeRole</key><string>Editor</string>
+      <key>CFBundleTypeExtensions</key><array><string>fmp12</string></array>
+      <key>LSHandlerRank</key><string>Alternate</string>
+    </dict>
+  </array>
 </dict>
 </plist>

@@ -1714,8 +1714,9 @@ mod tests {
         assert_eq!(found(&h, t, se), ["a"]);
     }
 
-    /// Table view: a container's cell has no text menu, and exporting a
-    /// container writes its own bytes, never its name.
+    /// Table view: a container's cell has the container's menu, not the
+    /// text's, and exporting a container writes its own bytes, never its
+    /// name.
     #[test]
     fn container_exported_as_its_file() {
         use fmp12::schema::DataType;
@@ -1723,10 +1724,9 @@ mod tests {
         let (mut h, t, _, pic) = with_field(&FieldSpec::new("pic", DataType::Container));
         let p = at(&h, "pic") + egui::vec2(0.0, 12.0 + 11.0);
         right_click(&mut h, p);
-        assert!(
-            !egui::Popup::is_any_open(&h.ctx),
-            "text menu on a container"
-        );
+        let text = h.ctx.data(|d| d.get_temp::<Target>(target_id()));
+        assert!(text.is_none(), "text menu on a container");
+        h.get_by_label(crate::tr("Insert Picture or File…"));
         let dir = tempdir("pic");
         let to = dir.join("out.png");
         crate::launch::SAVE_AS.with(|p| *p.borrow_mut() = Some(to.clone()));

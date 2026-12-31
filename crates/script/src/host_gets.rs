@@ -175,7 +175,8 @@ impl Seen<'_> {
                     .zip(r)
                     .and_then(|(t, r)| db.field_record(self.to, r, f.to).map(|at| (t.id, at)));
                 return at.map_or_else(V::empty, |(t, at)| {
-                    calc::functions::to_cal01(&db.value_rep(t, at, f.field, rep))
+                    let v = db.shown_value(t, at, f.field, rep, None);
+                    calc::functions::to_cal01(&v.unwrap_or_else(calc::Value::empty))
                 });
             }
         };

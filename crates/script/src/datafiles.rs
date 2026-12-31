@@ -163,11 +163,7 @@ impl Engine {
             INSERT_OBJECT => Err(err::COMMAND_UNKNOWN),
             INSERT_PDF | INSERT_AUDIO_VIDEO => {
                 // No field in the step and none active: 3 (FileMaker 26).
-                let f = s
-                    .inline_field()
-                    .or(host.window().field)
-                    .ok_or(error::UNAVAILABLE)?;
-                crate::may_enter(host, f)?;
+                let f = crate::file_target(host, s)?;
                 let (name, data) = host.pick_file(false).ok_or(error::USER_CANCELED)?;
                 let file = calc::value::Container {
                     name,

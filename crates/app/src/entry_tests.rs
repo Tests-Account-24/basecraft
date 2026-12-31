@@ -20,7 +20,7 @@ use crate::ui_tests::harness_for;
 /// `n` bills named B1…Bn (Ville Vn…V1), the first with `lines` lines
 /// L1… of quantity 1…; the Bills layout with its fields (objects 100 to
 /// 102) over a portal (110) of `rows` rows on Item and Qty (111, 112).
-fn bills(n: usize, lines: usize, rows: u32) -> App {
+pub(crate) fn bills(n: usize, lines: usize, rows: u32) -> App {
     let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("Bills").unwrap()).unwrap();
     let mut db = Database::load(&file).unwrap();
     let b = db.tables[0].id;
@@ -140,7 +140,7 @@ fn no_portal(mut app: App) -> App {
     app
 }
 
-fn run(app: App) -> Harness<'static, App> {
+pub(crate) fn run(app: App) -> Harness<'static, App> {
     prefs::set(prefs::Prefs {
         french: Some(false),
         ..Default::default()
@@ -198,7 +198,7 @@ fn enter(h: &mut Harness<'_, App>, id: u64, row: usize) {
 }
 
 /// Values of `field` in `table`, in creation order, as stored.
-fn values(h: &Harness<'_, App>, table: &str, field: &str) -> Vec<String> {
+pub(crate) fn values(h: &Harness<'_, App>, table: &str, field: &str) -> Vec<String> {
     let db = &h.state().doc.as_ref().unwrap().db;
     let t = db.tables.iter().find(|t| t.name == table).unwrap();
     let f = t.field_by_name(field).unwrap().id;
@@ -244,7 +244,7 @@ fn sort_with(h: &mut Harness<'_, App>, field: &str, check: Option<&'static str>)
 }
 
 /// A menu item: its menu, then the item whose label starts with `item`.
-fn menu(h: &mut Harness<'_, App>, top: &str, item: &str) {
+pub(crate) fn menu(h: &mut Harness<'_, App>, top: &str, item: &str) {
     h.get_by_label(top).click();
     h.run_steps(2);
     h.get_by_label_contains(item).click();
@@ -369,6 +369,41 @@ fn press_input(h: &mut Harness<'_, App>, s: &str) {
         .map(|n| n.rect().center());
     press(h, at.expect("an input with the text"));
     h.run_steps(3);
+}
+
+/// File › Print… has Ctrl+P (⌘P on a Mac), as its menu says. The field is
+/// left first: what is typed in it is printed too.
+#[test]
+fn ctrl_p_opens_print() {
+    let mut h = run(bills(2, 0, 1));
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Nice");
+    ctrl(&mut h, Key::P);
+    assert!(h.state().steps_ui.print_dialog.is_some());
+    assert_eq!(values(&h, "Bills", "Ville")[0], "Nice");
+}
+
+/// With Shift too, P and L are Format's: Plain Text and Align Left. Print
+/// stays closed and Layout mode isn't entered.
+#[test]
+fn ctrl_shift_p_and_l_format_the_text() {
+    let mut h = run(bills(2, 0, 1));
+    enter(&mut h, 101, 0);
+    ctrl(&mut h, Key::A);
+    let shift = |h: &mut Harness<'_, App>, k| {
+        h.key_press_modifiers(M::COMMAND | M::SHIFT, k);
+        h.run_steps(4);
+        assert!(h.state().steps_ui.print_dialog.is_none(), "{k:?}");
+        assert!(h.state().mode() == Mode::Browse, "{k:?}");
+        let db = &h.state().doc.as_ref().unwrap().db;
+        let t = db.tables.iter().find(|t| t.name == "Bills").unwrap();
+        let f = t.fields.iter().find(|f| f.name == "Ville").unwrap();
+        let st = db.styled_rep(t.id, 0, f.id, 1);
+        st.map(|s| (s.chars.len(), s.paras.len()))
+    };
+    assert_eq!(shift(&mut h, Key::B), Some((1, 0)));
+    assert_eq!(shift(&mut h, Key::P), None);
+    assert_eq!(shift(&mut h, Key::L), Some((0, 1)));
 }
 
 /// SCH-03 v1.5 §2.9, O56 with Ctrl+D, on the record and on a portal row;
@@ -595,6 +630,54 @@ fn the_close_box_ends_the_field_being_typed() {
     );
 }
 
+/// A minimized window is not drawn, but it can be closed (from the taskbar).
+/// The record being typed in is kept, and the window comes back to ask about
+/// a file never saved; with nothing to save it closes.
+#[test]
+fn a_minimized_windows_close_saves_or_asks() {
+    use eframe::App as _;
+    use egui::{ViewportCommand as C, ViewportEvent, ViewportId};
+    let mut h = run(bills(2, 0, 1));
+    let close = |h: &mut Harness<App>| {
+        let mut raw = egui::RawInput::default();
+        let root = raw.viewports.entry(ViewportId::ROOT).or_default();
+        root.minimized = Some(true);
+        root.events.push(ViewportEvent::Close);
+        let mut frame = eframe::Frame::_new_kittest();
+        let ctx = h.ctx.clone();
+        let logic = |ctx: &egui::Context| h.state_mut().logic(ctx, &mut frame);
+        let mut asked = ctx.run_logic(&raw, logic).viewport_commands;
+        asked.remove(&ViewportId::ROOT).unwrap_or_default()
+    };
+    assert_eq!(close(&mut h), []);
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Nice");
+    assert!(h.state().editing.is_some());
+    let back = [C::CancelClose, C::Minimized(false), C::Focus];
+    assert_eq!(close(&mut h), back);
+    assert!(h.state().editing.is_none() && h.state().ask_close);
+    assert_eq!(values(&h, "Bills", "Ville")[0], "Nice");
+}
+
+/// What a Mac's Quit must not end at once: a record being typed in, and
+/// Layout mode.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_record_or_layout_open_is_not_saved_yet() {
+    let mut h = run(bills(2, 0, 1));
+    assert!(h.state().saved());
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Nice");
+    assert!(!h.state().saved());
+    let app = h.state_mut();
+    app.commit();
+    // As the end of a frame leaves a file on disk.
+    app.dirty = false;
+    assert!(app.saved());
+    app.enter_layout();
+    assert!(!app.saved());
+}
+
 /// Layout mode: undoing or redoing a move leaves every object on the
 /// layout, also when the move before it was of another selection with
 /// the same lowest object id.
@@ -659,6 +742,33 @@ fn shortcuts_do_not_leave_a_refused_entry() {
     assert_eq!(values(&h, "Bills", "Nom").len(), 2);
 }
 
+/// On a Mac, Control and an arrow go to the next or the previous record
+/// from a field too. Command and an arrow do with no field entered; in a
+/// field they go to an end of its text, as in every Mac application.
+#[test]
+fn a_macs_keys_between_records() {
+    let mut h = run(bills(2, 0, 1));
+    h.ctx.set_os(egui::os::OperatingSystem::Mac);
+    // As a Mac's keyboard gives them: Command is not Control there.
+    let command = M::MAC_CMD | M::COMMAND;
+    let press = |h: &mut Harness<'_, App>, m: M, k: Key| {
+        h.key_press_modifiers(m, k);
+        h.run_steps(4);
+        shown(h).1
+    };
+    assert_eq!(press(&mut h, M::CTRL, Key::ArrowDown), "B2");
+    assert_eq!(press(&mut h, command, Key::ArrowUp), "B1");
+    assert_eq!(press(&mut h, command, Key::ArrowDown), "B2");
+    enter(&mut h, 101, 0);
+    retype(&mut h, "Nice");
+    assert_eq!(press(&mut h, command, Key::ArrowUp), "B2", "in the field");
+    typed(&mut h, "A ");
+    press(&mut h, command, Key::ArrowDown);
+    typed(&mut h, "!");
+    assert_eq!(press(&mut h, M::CTRL, Key::ArrowUp), "B1");
+    assert_eq!(values(&h, "Bills", "Ville")[1], "A Nice!");
+}
+
 /// FND-04 §2.1, §2.8: a sort keeps the current record; a changed key
 /// moves it to its place, still current; a new record waits for its
 /// commit.
@@ -693,7 +803,9 @@ fn a_kept_sort_ends_with_its_found_set() {
     let mut h = run(bills(3, 2, 2));
     sort(&mut h, "Ville");
     assert_eq!(shown(&mut h).0, ["B3", "B2", "B1"]);
-    ctrl(&mut h, Key::J);
+    // (Ctrl+J is greyed: every record is shown.)
+    h.state_mut().show_all();
+    h.run_steps(3);
     enter(&mut h, 100, 0);
     let was = shown(&mut h).1;
     retype(&mut h, "Changed");
@@ -846,7 +958,7 @@ fn a_changed_key_of_a_sort_not_kept_shows_in_sort_state() {
     assert_eq!(state(&mut h), "1");
 }
 
-fn wheel(h: &mut Harness<'_, App>, at: egui::Pos2, dy: f32) {
+pub(crate) fn wheel(h: &mut Harness<'_, App>, at: egui::Pos2, dy: f32) {
     h.event(egui::Event::PointerMoved(at));
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
@@ -1463,9 +1575,9 @@ fn a_scripts_sort_ends_the_kept_one_of_its_table() {
     assert!(!w.saved[&b.id].sorted_now);
 }
 
-/// OnRecordRevert's script deletes the record being reverted: the next
-/// record keeps its values, and what was typed in the portal is settled,
-/// not left to that record's Revert.
+/// OnRecordRevert's script deletes the record reverted: the next record
+/// keeps its values, and what was typed in the portal went back before
+/// (SCR-04 §2.4), not left to that record's Revert.
 #[test]
 fn a_revert_trigger_may_delete_the_record() {
     use fmp12::scripts::{Script, Step, StepParams, id};
@@ -1492,9 +1604,10 @@ fn a_revert_trigger_may_delete_the_record() {
     enter(&mut h, 100, 0);
     retype(&mut h, "Bad");
     h.state_mut().revert_record();
+    h.run_steps(3);
     assert_eq!(values(&h, "Bills", "Nom"), ["B2", "B3"]);
-    assert_eq!(values(&h, "Lines", "Item"), ["L1", "New"]);
-    assert_eq!(values(&h, "Lines", "Ser"), ["", "7"], "committed");
+    assert_eq!(values(&h, "Lines", "Item"), ["L1"]);
+    assert_eq!(values(&h, "Lines", "Ser"), [""]);
     let a = h.state();
     assert!(a.editing.is_none() && a.m8.lines.is_empty());
 }
@@ -2184,7 +2297,7 @@ fn the_wheel_over_a_portal() {
         };
         let at = field(&h).center();
         wheel(&mut h, at, -40.0);
-        let id = windows::body_scroll_id(h.state().wins.file, &h.state().front_name());
+        let id = windows::body_scroll_id(h.state().wins.file, h.state().win.id);
         let body = h.ctx.data(|d| d.get_temp::<[f64; 3]>(id)).unwrap()[0];
         let rows = h.state().m8.portal_scroll.values().map(|s| s.1);
         let rows = rows.fold(0.0, f32::max);
@@ -3677,6 +3790,538 @@ fn drop_down_lists_in_portals() {
     assert_eq!(h.state().m8.focus, Some(112));
 }
 
+/// [`run`] in Table view.
+fn as_table(app: App) -> Harness<'static, App> {
+    let mut h = run(app);
+    h.state_mut().set_view(View::Table);
+    h.run_steps(4);
+    h
+}
+
+/// A click in the first of Table view's cells of `role` that holds `v`.
+fn click_cell(h: &mut Harness<'_, App>, role: Role, v: &str) {
+    let all = h.query_all_by_role(role);
+    let all = all.filter(|n| n.accesskit_node().value().as_deref() == Some(v));
+    let at = all.map(|n| n.rect().center());
+    let at = at.min_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
+    press(h, at.unwrap_or_else(|| panic!("no cell {v}")));
+    h.run_steps(4);
+}
+
+/// The record and the field of the cell entered in Table view.
+fn cell_entered(h: &Harness<'_, App>) -> (usize, String) {
+    let f = toolbar::last_focus(&h.ctx).filter(|f| h.ctx.memory(|m| m.has_focus(f.id)));
+    let (t, r, f) = f.unwrap().record.unwrap();
+    let t = h.state().doc.as_ref().unwrap().db.table(t).unwrap();
+    (r, t.field(f).unwrap().name.clone())
+}
+
+/// A field's drop-down list in its column of Table view, as in a form: it
+/// opens under the cell, a pick goes into that row's record and on to the
+/// next cell, Escape takes nothing; closed, the typing is completed.
+#[test]
+fn drop_down_lists_in_table_view() {
+    let mut h = as_table(liste(1, ff::AUTO_COMPLETE, "Six"));
+    assert!(!is_open(&h));
+    click_cell(&mut h, Role::TextInput, "V1");
+    assert_eq!((rows(&h).0.len(), at_hand(&h).as_str()), (20, ""));
+    assert_eq!(cell_entered(&h), (1, "Ville".into()));
+    typed(&mut h, "Tro");
+    assert_eq!(at_hand(&h), "Trois");
+    key(&mut h, Key::Enter);
+    assert!(!is_open(&h));
+    assert_eq!(values(&h, "Bills", "Ville"), ["Six", "Trois"]);
+    assert_eq!(cell_entered(&h), (1, "Id".into()));
+
+    click_cell(&mut h, Role::TextInput, "Six");
+    assert_eq!(at_hand(&h), "Six");
+    click_row(&mut h, "Neuf");
+    assert_eq!(values(&h, "Bills", "Ville"), ["Neuf", "Trois"]);
+    assert_eq!(cell_entered(&h), (0, "Id".into()));
+
+    click_cell(&mut h, Role::TextInput, "Neuf");
+    key(&mut h, Key::ArrowDown);
+    key(&mut h, Key::Escape);
+    assert_eq!((ville(&h).as_str(), is_open(&h)), ("Neuf", false));
+    retype(&mut h, "Qua");
+    assert_eq!(editor(&h).as_deref(), Some("Quatre"));
+    key(&mut h, Key::Tab);
+    assert_eq!(ville(&h), "Quatre");
+
+    // With its arrow, only the arrow opens it.
+    let mut h = as_table(liste(1, ff::ARROW, "Six"));
+    click_cell(&mut h, Role::TextInput, "Six");
+    assert_eq!((editor(&h).as_deref(), is_open(&h)), (Some("Six"), false));
+    arrow(&mut h);
+    assert_eq!(at_hand(&h), "Six");
+    click_row(&mut h, "Un");
+    assert_eq!(values(&h, "Bills", "Ville"), ["Un", "V1"]);
+}
+
+/// A field's pop-up menu fills its cell in Table view, « Other… » included.
+#[test]
+fn pop_up_menus_in_table_view() {
+    let mut h = as_table(liste(2, ff::OTHER, "Deux"));
+    click_cell(&mut h, Role::ComboBox, "V1");
+    assert_eq!(rows(&h).0[..2], ["Un", "Deux"]);
+    click_row(&mut h, "Cinq");
+    assert_eq!(values(&h, "Bills", "Ville"), ["Deux", "Cinq"]);
+    assert_eq!(shown(&mut h).1, "B2", "the row's record is the current one");
+    click_cell(&mut h, Role::ComboBox, "Deux");
+    key(&mut h, Key::End);
+    click_row(&mut h, "Other…");
+    h.key_press_modifiers(M::COMMAND, Key::A);
+    typed(&mut h, "Hors liste");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert_eq!(values(&h, "Bills", "Ville"), ["Hors liste", "Cinq"]);
+    // The keyboard is in the menu's cell: Tab goes on from it.
+    key(&mut h, Key::Tab);
+    assert_eq!(cell_entered(&h), (0, "Id".into()));
+}
+
+/// In Table view the arrows of lists and menus show only in the current
+/// record's row, once one of its fields is entered (FileMaker Pro 26). A
+/// list's opens it from any row.
+#[test]
+fn arrows_show_in_the_row_being_edited() {
+    // How far down each arrow is drawn.
+    let arrows = |h: &Harness<'_, App>| {
+        let line = egui::Stroke::new(1.5, egui::Color32::from_gray(100));
+        let shapes = h.output().shapes.iter();
+        let lines = shapes.filter_map(|c| match &c.shape {
+            egui::Shape::LineSegment { points, stroke } if *stroke == line => Some(points[0].y),
+            _ => None,
+        });
+        // (Two lines each.)
+        lines.step_by(2).collect::<Vec<f32>>()
+    };
+    for (display, role) in [(1, Role::TextInput), (2, Role::ComboBox)] {
+        let mut h = as_table(liste(display, ff::ARROW, "Six"));
+        assert_eq!(arrows(&h), [0.0; 0], "{display}");
+        // Another field of the second row, then the first row's own.
+        for (entered, clicked, row) in [(Role::TextInput, "B2", "V1"), (role, "Six", "Six")] {
+            click_cell(&mut h, entered, clicked);
+            let cells = h.query_all_by_role(role);
+            let mut cells = cells.filter(|n| n.accesskit_node().value().as_deref() == Some(row));
+            let cell = cells.next().unwrap().rect();
+            let at = arrows(&h);
+            assert_eq!(at.len(), 1, "{display} {clicked}");
+            assert!(cell.y_range().contains(at[0]), "{display} {clicked}");
+        }
+    }
+    let mut h = as_table(liste(1, ff::ARROW, "Six"));
+    arrow(&mut h);
+    assert_eq!(at_hand(&h), "Six");
+}
+
+/// The checkboxes or radio buttons (`role`) named `label`, top to bottom:
+/// where each is, and whether it is on.
+fn buttons(h: &Harness<'_, App>, role: Role, label: &str) -> Vec<(egui::Pos2, bool)> {
+    let on = Some(egui::accesskit::Toggled::True);
+    let mut all: Vec<_> = (h.query_all_by_role(role))
+        .filter(|n| n.accesskit_node().label().as_deref() == Some(label))
+        .map(|n| (n.rect().center(), n.accesskit_node().toggled() == on))
+        .collect();
+    all.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+    all
+}
+
+/// A field's checkboxes or radio buttons fill its cell in Table view, on
+/// paper too: a click changes that row's record, which becomes the current
+/// one.
+#[test]
+fn checkboxes_and_radio_buttons_in_table_view() {
+    let both = [
+        (3, Role::CheckBox, ["Un\rDeux", "Un\rV1"]),
+        (4, Role::RadioButton, ["Un", "Un"]),
+    ];
+    for (display, role, want) in both {
+        let mut h = as_table(liste(display, 0, "Deux"));
+        let on = |h: &Harness<'_, App>, label| -> Vec<bool> {
+            buttons(h, role, label).iter().map(|b| b.1).collect()
+        };
+        assert_eq!(on(&h, "Un"), [false, false]);
+        assert_eq!(on(&h, "Deux"), [true, false]);
+        for (row, name) in [(0, "B1"), (1, "B2")] {
+            let at = buttons(&h, role, "Un")[row].0;
+            press(&mut h, at);
+            h.run_steps(4);
+            assert_eq!(shown(&mut h).1, name);
+        }
+        assert_eq!(values(&h, "Bills", "Ville"), want);
+        assert_eq!(on(&h, "Un"), [true, true]);
+        let pdf = h.state_mut().pdf_bytes_as(None, &Default::default());
+        let text = fmstore::pdf::text::text(&pdf.unwrap());
+        assert_eq!(text.matches("Un Deux").count(), 2, "{text}");
+    }
+}
+
+/// A drop-down calendar's month opens under its cell in Table view, from
+/// its icon too: the day picked goes into that row's record, in the file's
+/// form.
+#[test]
+fn a_calendar_in_table_view() {
+    let mut app = no_portal(bills(2, 0, 1));
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let (b, ne) = (b.id, b.field_by_name("Ne").unwrap().id);
+    for r in [0, 1] {
+        d.db.set_values(b, r, &[(ne, "4/3/2026".into())]);
+    }
+    let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 102);
+    let o = o.unwrap();
+    o.display = 6;
+    o.field_flags |= ff::ARROW;
+    let mut h = as_table(app);
+    for system in [false, true] {
+        calc::functions::set_use_system_formats(system);
+        h.run_steps(3);
+        let day = if system { "03/04/2026" } else { "4/3/2026" };
+        let cells = h.query_all_by_role(Role::TextInput);
+        let cells = cells.filter(|n| n.accesskit_node().value().as_deref() == Some(day));
+        let cell = cells
+            .map(|n| n.rect())
+            .max_by(|a, b| a.top().total_cmp(&b.top()));
+        let cell = cell.unwrap();
+        let row = usize::from(!system);
+        let icon = cell.right_center() - egui::vec2(8.0, 0.0);
+        press(&mut h, if system { icon } else { cell.center() });
+        h.run_steps(4);
+        assert_eq!(cell_entered(&h), (row, "Ne".into()));
+        h.get_by_label("April 2026");
+        h.get_by_label("5").click();
+        h.run_steps(4);
+        assert_eq!(values(&h, "Bills", "Ne")[row], "4/5/2026");
+        assert!(h.query_by_label("April 2026").is_none());
+    }
+    calc::functions::set_use_system_formats(false);
+}
+
+/// Find mode from Table view: the table stays, with a row for each request.
+/// Each is typed in, the row entered is the current request, and a new one's
+/// first cell takes the insertion point.
+#[test]
+fn a_tables_find_requests() {
+    let mut h = as_table(liste(1, ff::AUTO_COMPLETE, "Six"));
+    // The cells typed in, by row: where they are and their texts.
+    let rows = |h: &Harness<'_, App>| {
+        let mut all: BTreeMap<i32, Vec<(egui::Pos2, String)>> = BTreeMap::new();
+        for n in h.query_all_by_role(Role::TextInput) {
+            let (r, v) = (n.rect(), n.accesskit_node().value().unwrap_or_default());
+            if r.top() > 100.0 {
+                let row = all.entry(r.center().y as i32).or_default();
+                row.push((r.center(), v));
+            }
+        }
+        all.into_values().collect::<Vec<_>>()
+    };
+    let texts = |h: &Harness<'_, App>| -> Vec<Vec<String>> {
+        let row = |r: Vec<(egui::Pos2, String)>| r.into_iter().map(|c| c.1).collect();
+        rows(h).into_iter().map(row).collect()
+    };
+    // The current request, and the field entered.
+    let entered = |h: &Harness<'_, App>| {
+        let f = toolbar::last_focus(&h.ctx).filter(|f| h.ctx.memory(|m| m.has_focus(f.id)));
+        let t = (h.state().doc.as_ref().unwrap().db.tables.iter()).find(|t| t.name == "Bills");
+        let name = |f: u32| t.unwrap().field(f).unwrap().name.clone();
+        (h.state().req, f.and_then(|f| f.find).map(name))
+    };
+    let at = |field: &str| Some(field.to_string());
+    h.state_mut().enter_find();
+    h.run_steps(4);
+    assert_eq!(texts(&h), [[""; 6]]);
+    assert_eq!(entered(&h), (0, at("Nom")));
+    // A field's list opens under its cell, and a pick goes on to the next.
+    let cell = rows(&h)[0][1].0;
+    press(&mut h, cell);
+    h.run_steps(4);
+    assert!(is_open(&h));
+    typed(&mut h, "Six");
+    key(&mut h, Key::Enter);
+    assert_eq!(entered(&h), (0, at("Id")));
+    h.key_press_modifiers(M::COMMAND, Key::N);
+    h.run_steps(4);
+    let first = ["", "Six", "", "", "", ""];
+    assert_eq!(texts(&h), [first, [""; 6]]);
+    assert_eq!(entered(&h), (1, at("Nom")));
+    typed(&mut h, "B2");
+    let cell = rows(&h)[0][3].0;
+    press(&mut h, cell);
+    h.run_steps(4);
+    assert_eq!(entered(&h).0, 0);
+    assert_eq!(texts(&h), [first, ["B2", "", "", "", "", ""]]);
+    h.state_mut().perform_find();
+    h.run_steps(4);
+    assert_eq!(shown(&mut h).0, ["B1", "B2"]);
+    assert_eq!(rows(&h).len(), 2);
+}
+
+/// In Table view too, a list showing only its second field names the value
+/// in a cell not entered, on paper as well; a pick stores the first one's.
+#[test]
+fn a_list_of_second_values_in_table_view() {
+    let mut app = drop_downs(0);
+    let li = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[li];
+    l.objects.retain(|o| matches!(o.id, 101 | 102));
+    let mut h = as_table(app);
+    let pdf = h.state_mut().pdf_bytes_as(None, &Default::default());
+    let text = fmstore::pdf::text::text(&pdf.unwrap());
+    assert_eq!(text, "Ville Id\rRed B1\rV1 B2");
+    click_cell(&mut h, Role::TextInput, "B1");
+    assert_eq!(editor(&h).as_deref(), Some("1"));
+    typed(&mut h, "b2");
+    key(&mut h, Key::Enter);
+    assert_eq!(values(&h, "Bills", "Id"), ["2", "2"]);
+}
+
+/// New Record enters the tab order's first field, a picture's too, as in
+/// FileMaker Pro 26. Tab goes on from it.
+#[test]
+fn a_new_record_enters_a_picture() {
+    for first in [true, false] {
+        let mut app = no_portal(bills(2, 0, 1));
+        let li = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        let t = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+        let photo = FieldSpec::new("Photo", DataType::Container);
+        let photo = d.db.add_field(&mut d.file, t, &photo).unwrap();
+        let l = &mut d.layouts[li];
+        let mut o = l.objects.iter().find(|o| o.id == 103).unwrap().clone();
+        o.id = 200;
+        o.field.as_mut().unwrap().1 = u64::from(photo);
+        l.objects.retain(|o| o.id != 103);
+        l.objects.push(o);
+        l.tab_order = match first {
+            true => vec![200, 100, 101, 102],
+            false => vec![100, 200, 101, 102],
+        };
+        let mut h = run(app);
+        h.state_mut().new_record();
+        h.run_steps(4);
+        let cell = Some((t, 2, photo, 1));
+        assert_eq!(container::active(&h.ctx), cell.filter(|_| first));
+        if first {
+            key(&mut h, Key::Tab);
+            assert_eq!(container::active(&h.ctx), None);
+        }
+        typed(&mut h, "x");
+        assert_eq!(values(&h, "Bills", "Nom")[2], "x");
+    }
+}
+
+/// Insert › Picture and Export Field Contents work on a container of the
+/// current record: once a key or the toolbar makes another one current, on
+/// its container, as in FileMaker 26, not on the one last clicked. In
+/// another mode or layout, on none until one is clicked.
+#[test]
+fn insert_goes_on_with_the_current_record() {
+    let next: [fn(&mut Harness<'_, App>); 3] = [
+        |h| ctrl(h, Key::ArrowDown),
+        |h| ctrl(h, Key::N),
+        |h| real_click(h, tr("Next record")),
+    ];
+    for (view, next) in [View::Form, View::List, View::Table]
+        .iter()
+        .flat_map(|v| next.map(|n| (*v, n)))
+    {
+        let mut app = no_portal(bills(2, 0, 1));
+        let li = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+        let photo = FieldSpec::new("Photo", DataType::Container);
+        let photo = d.db.add_field(&mut d.file, b, &photo).unwrap();
+        let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 100);
+        o.unwrap().field.as_mut().unwrap().1 = u64::from(photo);
+        let other = d.layouts[li].clone();
+        d.layouts.push(other);
+        let mut h = run(app);
+        h.state_mut().set_view(view);
+        h.run_steps(4);
+        let first = container::shown(&h.ctx)[0];
+        press(&mut h, first.0.center());
+        h.run_steps(4);
+        assert_eq!(container::active(&h.ctx), Some(first.1), "{view:?}");
+        next(&mut h);
+        h.run_steps(4);
+        let r = h.state_mut().current_record().unwrap();
+        assert_ne!(r, first.1.1, "{view:?}");
+        let own = (b, r, photo, 1);
+        assert_eq!(container::active(&h.ctx), Some(own), "{view:?}");
+        // Clicked in the record left, which is current again then.
+        let shown = container::shown(&h.ctx);
+        if let Some(c) = shown.iter().find(|c| c.1 == first.1) {
+            press(&mut h, c.0.center());
+            h.run_steps(4);
+            assert_eq!(container::active(&h.ctx), Some(first.1), "{view:?}");
+        }
+
+        h.state_mut().mode = Some(Mode::Preview);
+        h.run_steps(4);
+        h.state_mut().mode = None;
+        h.run_steps(4);
+        assert_eq!(container::active(&h.ctx), None, "{view:?}");
+        let last = *container::shown(&h.ctx).last().unwrap();
+        press(&mut h, last.0.center());
+        h.run_steps(4);
+        assert_eq!(container::active(&h.ctx), Some(last.1), "{view:?}");
+        h.state_mut().layout += 1;
+        h.run_steps(4);
+        assert_eq!(container::active(&h.ctx), None, "{view:?}");
+    }
+}
+
+/// A container in a portal row belongs to a related record: Insert fills it
+/// once it is clicked, also when that click makes its row's record the
+/// current one, and no longer when a key has left that record.
+#[test]
+fn insert_fills_a_container_in_a_portal_row() {
+    let clicks: [fn(&mut Harness<'_, App>, egui::Pos2); 2] = [press, real_click_at];
+    for (view, click) in [View::Form, View::List]
+        .iter()
+        .flat_map(|v| clicks.map(|c| (*v, c)))
+    {
+        let mut app = bills(2, 2, 2);
+        let li = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        let lines = d.db.tables.iter().find(|t| t.name == "Lines").unwrap().id;
+        let photo = FieldSpec::new("Photo", DataType::Container);
+        let photo = d.db.add_field(&mut d.file, lines, &photo).unwrap();
+        let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 111);
+        o.unwrap().field.as_mut().unwrap().1 = u64::from(photo);
+        let mut h = run(app);
+        h.state_mut().set_view(view);
+        h.run_steps(4);
+        if view == View::List {
+            ctrl(&mut h, Key::ArrowDown);
+            assert_eq!(h.state_mut().current_record(), Some(1));
+        }
+        let (r, target) = container::shown(&h.ctx)[1];
+        assert_eq!(target, (lines, 1, photo, 1), "{view:?}");
+        click(&mut h, r.center());
+        h.run_steps(4);
+        assert_eq!(h.state_mut().current_record(), Some(0), "{view:?}");
+        assert_eq!(container::active(&h.ctx), Some(target), "{view:?}");
+        ctrl(&mut h, Key::ArrowDown);
+        assert_eq!(h.state_mut().current_record(), Some(1), "{view:?}");
+        assert_eq!(container::active(&h.ctx), None, "{view:?}");
+    }
+}
+
+/// A container's cell in Table view shows what it holds, as a form does:
+/// nothing typed takes its place, Tab goes on from it, no longer the one
+/// Insert fills, and a file dropped on it goes into that row's record.
+#[test]
+fn a_container_in_table_view_keeps_its_file() {
+    let mut app = no_portal(bills(2, 0, 1));
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+    let photo = FieldSpec::new("Photo", DataType::Container);
+    let photo = d.db.add_field(&mut d.file, b, &photo).unwrap();
+    let png = include_bytes!("../../../assets/icon/basecraft-16.png");
+    d.db.insert_file(b, 0, photo, 1, "p.png", png.to_vec());
+    let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 100);
+    o.unwrap().field.as_mut().unwrap().1 = u64::from(photo);
+    let mut h = as_table(app);
+    let cells = container::shown(&h.ctx);
+    let targets: Vec<_> = cells.iter().map(|c| c.1).collect();
+    assert_eq!(targets, [(b, 0, photo, 1), (b, 1, photo, 1)]);
+    let held = |h: &Harness<'_, App>, r| {
+        let v = h.state().doc.as_ref().unwrap().db.value(b, r, photo);
+        match v {
+            calc::Value::Container(c) => (c.name, c.data.len()),
+            v => (v.to_text(), 0),
+        }
+    };
+    press(&mut h, cells[1].0.center());
+    h.run_steps(4);
+    assert_eq!(shown(&mut h).1, "B2", "the row's record is the current one");
+    press(&mut h, cells[0].0.center());
+    ctrl(&mut h, Key::ArrowDown);
+    assert_eq!(
+        shown(&mut h).1,
+        "B2",
+        "the entered cell brings its row back"
+    );
+    press(&mut h, cells[0].0.center());
+    typed(&mut h, "x");
+    assert_eq!(container::active(&h.ctx), Some(targets[0]));
+    key(&mut h, Key::Tab);
+    assert_eq!(held(&h, 0), ("p.png".into(), png.len()));
+    assert_eq!(h.state().editing, None, "no record opened");
+    assert_eq!(cell_entered(&h), (0, "Ville".into()));
+    assert_eq!(container::active(&h.ctx), None);
+    h.hover_at(cells[1].0.center());
+    h.run_steps(1);
+    let file = ui_tests::Dropped("note.txt".into(), b"hello".to_vec());
+    h.input_mut().dropped_files.push(std::sync::Arc::new(file));
+    h.run_steps(3);
+    assert_eq!(held(&h, 1), ("note.txt".into(), 5));
+    // The row is too low for the name under the icon: it stands beside it.
+    let seen = |s: &str| {
+        let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text() == s => {
+                Some((t.visual_bounding_rect(), c.clip_rect))
+            }
+            _ => None,
+        };
+        h.output().shapes.iter().find_map(text).unwrap()
+    };
+    let ((icon, _), (name, clip)) = (seen("📄"), seen("note.txt"));
+    assert!(icon.right() <= name.left(), "{icon} {name}");
+    assert!(clip.contains_rect(name), "{name} cut by {clip}");
+    press(&mut h, cells[1].0.center());
+    ctrl(&mut h, Key::N);
+    assert_eq!(h.state_mut().current_record(), Some(2), "the new record");
+}
+
+/// Table view's cell of a field not modifiable shows its list, checkboxes
+/// or calendar and refuses a pick, once.
+#[test]
+fn a_table_views_list_not_modifiable() {
+    let mut app = locked();
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 103);
+    let o = o.unwrap();
+    o.display = 6;
+    let day = o.field.unwrap().1 as u32;
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+    d.db.set_values(b, 0, &[(day, "4/3/2026".into())]);
+    let mut h = as_table(app);
+    click_cell(&mut h, Role::TextInput, "4/3/2026");
+    h.get_by_label("5").click();
+    h.run_steps(4);
+    told(&mut h, 1);
+    assert_eq!(values(&h, "Bills", "Day")[0], "4/3/2026");
+    for display in [1, 2, 3] {
+        let mut app = locked();
+        let li = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        let colours = fmp12::valuelists::Source::Custom("Red\rBlue".into());
+        let vl = (d.db.add_value_list(&mut d.file, "Colours", &colours)).unwrap();
+        let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 101);
+        let o = o.unwrap();
+        (o.display, o.value_list) = (display, Some(vl));
+        let mut h = as_table(app);
+        if display == 3 {
+            let at = buttons(&h, Role::CheckBox, "Red")[0].0;
+            press(&mut h, at);
+            h.run_steps(4);
+        } else {
+            let role = [Role::TextInput, Role::ComboBox][display as usize - 1];
+            click_cell(&mut h, role, "abc");
+            told(&mut h, 0);
+            click_row(&mut h, "Red");
+        }
+        told(&mut h, 1);
+        assert_eq!(values(&h, "Bills", "Lock")[0], "abc");
+    }
+}
+
 /// A field that shows a formatted value (Qty), or its list's second one
 /// (Id), is left as another: its triggers run each time, and Tab goes on
 /// from it when it is entered again.
@@ -4249,8 +4894,8 @@ fn a_summary_in_a_portal_is_the_records_own() {
     h.state_mut().found.insert(on, vec![0]);
     h.state_mut().mode = Some(Mode::Preview);
     h.run_steps(3);
-    // (The toolbar's page number is a "1" too.)
-    assert_eq!(["1", "2", "T4"].map(|s| painted(&h, s)), [4, 0, 3]);
+    // (The toolbar's page number and number of pages are a "1" too.)
+    assert_eq!(["1", "2", "T4"].map(|s| painted(&h, s)), [5, 0, 3]);
 }
 
 /// 🔸 A portal on the layout's own occurrence lists the found set: each
@@ -4955,6 +5600,7 @@ fn a_merged_date_is_in_the_active_form() {
             records: &[0],
             sort: &[],
         };
+        let found = (found, &[][..], None);
         merge_fields(d, &Globals::new(), "on <<Ne>>", true, to, Some(0), found)
     };
     calc::functions::set_use_system_formats(true);
@@ -4963,6 +5609,56 @@ fn a_merged_date_is_in_the_active_form() {
     calc::functions::set_use_system_formats(false);
     assert_eq!(merged(false, "4/3/2026"), "on 4/3/2026");
     assert_eq!(merged(true, "03/04/2026"), "on 03/04/2026");
+}
+
+/// An empty merge field that is by itself on its line leaves no blank line
+/// in Browse and Preview, in a plain text and in one with styles; filled in,
+/// it has its line. A line left blank in the layout stays.
+#[test]
+fn an_empty_merge_field_leaves_no_blank_line() {
+    use fmstore::styled::{ParaStyle, align, encode_runs};
+    // How far under a label's first line its last one is drawn.
+    let last = |text: &str, second: &str, styled: bool, mode: Mode| {
+        let mut app = no_portal(bills(1, 0, 1));
+        let i = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+        let [f1, f2] = ["F1", "F2"].map(|n| b.field_by_name(n).unwrap().id);
+        let b = b.id;
+        d.db.set_values(b, 0, &[(f1, second.into()), (f2, "last".into())]);
+        let l = &mut d.layouts[i];
+        l.parts.iter_mut().find(|p| p.kind == 4).unwrap().height = 120.0;
+        let o = &mut l.objects[0];
+        (o.kind, o.field, o.text) = (K::TEXT, None, Some(text.into()));
+        o.bounds.bottom = o.bounds.top + 90.0;
+        if styled {
+            let mut middle = ParaStyle::new(0, 1.0, align::LEFT);
+            middle.set_align(align::CENTER);
+            o.text_runs = vec![(2, encode_runs(&[(0, middle.0)]))];
+        }
+        let mut h = run(app);
+        h.state_mut().mode = Some(mode);
+        h.run_steps(3);
+        let y = |s: &str| {
+            let mut shapes = h.output().shapes.iter();
+            let y = shapes.find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == s => Some(t.pos.y),
+                _ => None,
+            });
+            y.unwrap_or_else(|| panic!("{s} in {text:?}"))
+        };
+        y("last") - y("B1")
+    };
+    let (three, two) = ("<<Nom>>\r<<F1>>\r<<F2>>", "<<Nom>>\r<<F2>>");
+    for mode in [Mode::Browse, Mode::Preview] {
+        for styled in [false, true] {
+            let (one, full) = (last(two, "", styled, mode), last(three, "x", styled, mode));
+            assert!(full > one * 1.5, "{mode:?} {styled}: {full} and {one}");
+            assert_eq!(last(three, "", styled, mode), one, "{mode:?} {styled}");
+            let blank = last("<<Nom>>\r\r<<F2>>", "", styled, mode);
+            assert_eq!(blank, full, "{mode:?} {styled}");
+        }
+    }
 }
 
 /// A French file's formats.
@@ -5216,6 +5912,10 @@ fn every_kind() -> App {
 fn real_click(h: &mut Harness<'_, App>, label: &str) {
     let at = h.query_all_by_label(label).last();
     let at = at.unwrap_or_else(|| panic!("no {label}")).rect().center();
+    real_click_at(h, at);
+}
+
+fn real_click_at(h: &mut Harness<'_, App>, at: egui::Pos2) {
     h.event(egui::Event::PointerMoved(at));
     for pressed in [true, false] {
         h.event(egui::Event::PointerButton {
@@ -5840,3 +6540,5 @@ fn accents_and_a_paste_left_by_the_toolbar() {
         assert_eq!(h.state_mut().current_record(), Some(1));
     }
 }
+
+mod u03;
