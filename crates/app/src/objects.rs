@@ -755,9 +755,8 @@ pub fn segment_highlight(painter: &egui::Painter, l: &Layout, o: &LayoutObject, 
 /// calculation true, LAY-06 §2.2) or that cannot be entered, as
 /// `fmstore::runtime::Runtime::user_tab` does.
 /// LAY-02 v1.13 §2.11: only with the focused field's *Tabulation*; its
-/// *Retour* moves on with Return too, while it has the keyboard focus.
-/// egui has one Enter key: the keypad's *Entrée* (`FO_NEXT_ENTER`) is not
-/// told apart, so that option has no effect here.
+/// *Retour* moves on with Return too, while it has the keyboard focus, and
+/// its *Entrée* with the keypad's Enter ([`crate::editing::keypad_enter`]).
 /// LAY-15 §2.4: a value picked in the drop-down list of the editor `leave`
 /// goes on as Tab does, whatever these options; out of the field when there
 /// is no other one.
@@ -785,6 +784,11 @@ pub fn tab_navigation(
     };
     let (tab, back) = (tab || leave.is_some(), back && leave.is_none());
     let flags = |id| by_id(l, id).map_or(ff::FO_DEFAULT, |o| o.field_flags);
+    let go_on = if crate::editing::keypad_enter() {
+        ff::FO_NEXT_ENTER
+    } else {
+        ff::FO_NEXT_RETURN
+    };
     let editing = || {
         let ctx = ui.ctx();
         crate::toolbar::last_focus(ctx).is_some_and(|f| ctx.memory(|m| m.has_focus(f.id)))
@@ -792,10 +796,7 @@ pub fn tab_navigation(
     let Some(cur) = st.focus.filter(|&c| {
         leave.is_some()
             || tab && flags(c) & ff::FO_NEXT_TAB != 0
-            || ret
-                && flags(c) & ff::FO_NEXT_RETURN != 0
-                && editing()
-                && !crate::controls::drop_shown(ui.ctx())
+            || ret && flags(c) & go_on != 0 && editing() && !crate::controls::drop_shown(ui.ctx())
     }) else {
         return out();
     };

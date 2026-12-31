@@ -9,8 +9,9 @@
 //! its first window.
 //!
 //! And the menus, in the Mac's menu bar ([`menus`]), its spelling checker
-//! ([`Spelling`]) and its print dialog ([`print`]), and where the pointer is
-//! while another app drags a file here ([`pointer`]).
+//! ([`Spelling`]) and its print dialog ([`print`]), where the pointer is
+//! while another app drags a file here ([`pointer`]), and which of its two
+//! Enter keys was pressed ([`keypad_enter`]).
 
 use crate::menus::{Act, Menu, Node};
 
@@ -22,7 +23,7 @@ use objc2::runtime::{AnyObject, Imp, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationTerminateReply as Reply,
-    NSApplicationWillFinishLaunchingNotification, NSControlStateValueOn, NSEvent,
+    NSApplicationWillFinishLaunchingNotification, NSControlStateValueOn, NSEvent, NSEventMask,
     NSEventModifierFlags as Held, NSMenu, NSMenuDelegate, NSMenuItem, NSScreen, NSSpellChecker,
 };
 use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSRange, NSString, NSURL};
@@ -42,6 +43,8 @@ struct Known {
     printed: Option<bool>,
     /// Something is not saved yet.
     unsaved: bool,
+    /// The Enter key last pressed was the keypad's.
+    keypad: bool,
     /// The window in front and its menus, as of its last frame.
     front: Option<ViewportId>,
     bar: Vec<Menu>,
@@ -58,6 +61,38 @@ thread_local! {
 /// The app runs.
 pub(crate) fn started(ctx: &egui::Context) {
     KNOWN.with_borrow_mut(|k| k.ctx = Some(ctx.clone()));
+    watch_enter();
+}
+
+/// Whether the Enter key last pressed was the keypad's; Fn and Return are
+/// that key on a keyboard without a keypad. winit tells it from Return, but
+/// egui passes both on as Enter.
+pub(crate) fn keypad_enter() -> bool {
+    KNOWN.with_borrow(|k| k.keypad)
+}
+
+/// As if the keypad's Enter, or Return, were the one pressed next.
+#[cfg(test)]
+pub(crate) fn enter_is_keypads(yes: bool) {
+    KNOWN.with_borrow_mut(|k| k.keypad = yes);
+}
+
+/// Has AppKit show each key pressed in the app here first, for
+/// [`keypad_enter`]; the app then gets it as before.
+fn watch_enter() {
+    // `kVK_Return` and `kVK_ANSI_KeypadEnter`.
+    const RETURN: u16 = 0x24;
+    const KEYPAD: u16 = 0x4C;
+    let seen = RcBlock::new(|event: NonNull<NSEvent>| {
+        // SAFETY: AppKit lends the block a valid event while it runs.
+        let key = unsafe { event.as_ref() }.keyCode();
+        if matches!(key, RETURN | KEYPAD) {
+            KNOWN.with_borrow_mut(|k| k.keypad = key == KEYPAD);
+        }
+        event.as_ptr()
+    });
+    // SAFETY: the block returns the valid event it was given.
+    unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &seen) };
 }
 
 /// Whether something is not saved yet, at the end of a frame.
