@@ -1,6 +1,6 @@
 //! Pages of [`fmstore::paginate`]: columns (LAY-11 §2.2, §2.4.1), a cut
-//! raised to a line's top whose rest is discarded (PRN-01 PR09, PR14), and
-//! headers that restart the page numbers (§2.6).
+//! raised to a line's top whose rest is discarded (PRN-01 PR09, PR14),
+//! headers that restart the page numbers (§2.6), and title pages.
 #![allow(clippy::panic)]
 
 use fmfind::sort::FoundSet;
@@ -71,16 +71,16 @@ fn bodies_fill_columns() {
         (6, 2, 15.0),
     ];
     assert_eq!(cells(&across[0]), want);
-    // The next part goes below the lowest body, not below the last one.
-    let short = report(&parts, 3, setup(true), &[]);
-    let last = short.last().and_then(|p| p.parts.last());
-    assert!(
-        last.is_some_and(|p| (p.placed.clone(), p.y) == (Placed::GrandSummary, 5.0)),
-        "{short:?}"
-    );
-    assert_eq!(short.len(), 2);
-    let short = report(&parts, 2, setup(false), &[]);
-    assert_eq!(short[0].parts.last().map(|p| p.y), Some(15.0));
+    // The next part goes below the last body in its column, across below the
+    // lowest one.
+    let last = |n, down| {
+        let pages = report(&parts, n, setup(down), &[]);
+        assert_eq!(pages.len(), 1);
+        let last = pages[0].parts.last();
+        last.map(|p| (p.placed.clone(), p.column, p.y))
+    };
+    assert_eq!(last(3, true), Some((Placed::GrandSummary, 1, 15.0)));
+    assert_eq!(last(2, false), Some((Placed::GrandSummary, 0, 15.0)));
     // One too tall for any page is cut as in one column; nothing is lost.
     let tall = [ReportPart::new(PartKind::Body, 50.0)];
     let tall = report(&tall, 2, setup(true), &[]);
@@ -119,4 +119,66 @@ fn title_parts_restart_the_page_numbers() {
         let printed: Vec<usize> = pages.iter().map(|p| p.printed).collect();
         assert_eq!(printed, [1, 1, 2]);
     }
+}
+
+/// A title header that leaves no room makes page 1 a title page: the parts
+/// start on page 2, under its header, also when the title footer takes the
+/// room, or both do. Where a little room is left, the first part starts there
+/// and is cut (all of it as FileMaker Pro 26.0.1 prints it).
+#[test]
+fn a_title_page_holds_no_records() {
+    let title = |header, footer| {
+        [
+            ReportPart::new(PartKind::TitleHeader, header),
+            ReportPart::new(PartKind::Header, 10.0),
+            ReportPart::new(PartKind::LeadingGrandSummary, 20.0),
+            ReportPart::new(PartKind::Body, 30.0),
+            ReportPart::new(PartKind::Footer, 10.0),
+            ReportPart::new(PartKind::TitleFooter, footer),
+        ]
+    };
+    for (header, footer) in [
+        // The page's height, more than it, and what the title footer leaves.
+        (100.0, 0.0),
+        (120.0, 0.0),
+        (60.0, 40.0),
+        (60.0, 60.0),
+        (0.0, 100.0),
+    ] {
+        let pages = report(&title(header, footer), 3, page(100.0), &[]);
+        let records: Vec<_> = pages.iter().map(Page::records).collect();
+        assert_eq!(records, [vec![], vec![1, 2], vec![3]], "{header} {footer}");
+        let tops: Vec<_> = pages[1].parts.iter().map(|p| (p.y, p.height)).collect();
+        let want = [
+            (0.0, 10.0),
+            (10.0, 20.0),
+            (30.0, 30.0),
+            (60.0, 30.0),
+            (90.0, 10.0),
+        ];
+        assert_eq!(tops, want, "{header} {footer}");
+    }
+    for (header, footer) in [(85.0, 0.0), (40.0, 45.0)] {
+        let pages = report(&title(header, footer), 3, page(100.0), &[]);
+        let parts = pages.iter().flat_map(|p| &p.parts);
+        let summary = parts.filter(|p| p.placed == Placed::LeadingGrandSummary);
+        let cut: Vec<_> = summary.map(|p| (p.from, p.height)).collect();
+        assert_eq!(cut, [(0.0, 15.0), (15.0, 5.0)], "{header} {footer}");
+    }
+    // In columns too.
+    let columns = PageSetup {
+        columns: 2,
+        down: true,
+        ..page(100.0)
+    };
+    let pages = report(&title(100.0, 0.0), 3, columns, &[]);
+    assert_eq!(cells(&pages[1]), [(1, 0, 30.0), (2, 0, 60.0), (3, 1, 10.0)]);
+    // A header that leaves no room on any page: a record on each, over it.
+    let full = [
+        ReportPart::new(PartKind::Header, 100.0),
+        ReportPart::new(PartKind::Body, 30.0),
+    ];
+    let pages = report(&full, 2, page(100.0), &[]);
+    let records: Vec<_> = pages.iter().map(Page::records).collect();
+    assert_eq!(records, [vec![1], vec![2]]);
 }

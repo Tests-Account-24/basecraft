@@ -197,7 +197,7 @@ pub struct Band {
     /// The height of its clip (`fmstore::paginate::PlacedPart::clip`):
     /// past `height` when the cut was raised to a line's top (v1.7).
     pub clip: f64,
-    /// The column of a body, from 0 ([`cell_width`]).
+    /// Its column, from 0 ([`cell_width`]).
     pub column: usize,
     /// Record whose fields the part shows (index into the table).
     pub record: Option<usize>,
@@ -239,8 +239,8 @@ pub struct Page {
     pub bands: Vec<Band>,
 }
 
-/// LAY-11 §2.2, §2.4: how wide the cell of a body is when `layout` prints
-/// in columns, which start at the left margin; `None`: it does not. The
+/// LAY-11 §2.2, §2.4: how wide a column is when `layout` prints in columns,
+/// which start at the left margin; `None`: it does not. The
 /// width stored (a label's, the gap after it included), else, as FileMaker
 /// computes it when columns are turned on, an equal share of the page's.
 fn cell_width(layout: &Layout, paper: &Paper) -> Option<f64> {
@@ -2471,8 +2471,16 @@ fn draw_band(
     // PRN-01 v1.6 §2.7 (PR13): a cut band draws the whole part
     // moved up by `from`, in a group clipped to the piece (its
     // shapes from the group's top).
-    // LAY-11 §2.2: a body in columns, likewise clipped to its cell.
-    let cell = cell_width(layout, paper).filter(|_| body);
+    // LAY-11 §2.2: in columns, likewise clipped to its column: a body, and
+    // down first every part but the headers and footers.
+    let ends = [
+        part::TITLE_HEADER,
+        part::HEADER,
+        part::FOOTER,
+        part::TITLE_FOOTER,
+    ];
+    let down = layout.options & fmstore::labels::F1_VERTICAL != 0;
+    let cell = cell_width(layout, paper).filter(|_| body || (down && !ends.contains(&p.kind)));
     let grouped = band.cut(p) || cell.is_some();
     let ox = cell.map_or(0.0, |w| ml + band.column as f64 * w);
     let oy = if grouped { mt + band.y } else { 0.0 };

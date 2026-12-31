@@ -4117,6 +4117,46 @@ fn bodies_print_in_columns() {
     assert_eq!(cells(&db), at(across));
 }
 
+/// Down first, a summary prints in its column too, clipped to it; the footer
+/// keeps the page's width.
+#[test]
+fn summaries_print_in_their_column() {
+    let mut db = db(&PEOPLE);
+    let text = |id, top, says: &str| {
+        let mut o = obj(id, top, 10.0, None, Some(says));
+        o.bounds.right = 400.0;
+        o
+    };
+    // Two records of 300 points a column, on a page of 720 with a footer.
+    body_only(&mut db, 300.0, vec![obj(1, 0.0, 10.0, Some(NAME), None)]);
+    let l = &mut db.layouts[0];
+    l.parts
+        .push(part(part::TRAILING_GRAND_SUMMARY, 300.0, 50.0));
+    l.parts.push(part(part::FOOTER, 350.0, 40.0));
+    l.objects.push(text(2, 300.0, "total"));
+    l.objects.push(text(3, 350.0, "foot"));
+    l.columns = 3;
+    l.options |= fmstore::labels::F1_COLUMNS | fmstore::labels::F1_VERTICAL;
+    let (out, _) = print_records(&db, &[0, 1, 2]);
+    assert_eq!(out.pages.len(), 1);
+    let place = |says: &str| {
+        let holds =
+            |s: &Shape| matches!(s, Shape::Block(b) if b.runs.iter().any(|r| r.text == says));
+        let group = out.pages[0]
+            .groups
+            .iter()
+            .find(|g| g.shapes.iter().any(holds));
+        group.map(|g| (g.bounds.left, g.bounds.top, g.bounds.right - g.bounds.left))
+    };
+    assert_eq!(place("Cy"), Some((216.0, 36.0, 180.0)));
+    assert_eq!(place("total"), Some((216.0, 336.0, 180.0)));
+    assert!(
+        place("foot").is_none_or(|p| p.2 > 180.0),
+        "{:?}",
+        place("foot")
+    );
+}
+
 /// LAY-09 §2.2, §4: merge variables print; a `<<` typed before a merge field,
 /// an unknown name and, in a file's text, an English symbol name stay as they
 /// are; what a placeholder shows is not searched for others.
