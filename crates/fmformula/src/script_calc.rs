@@ -129,7 +129,7 @@ use fmstore::merge::{self, SYM_DATE, SYM_PAGE, SYM_RECORD, SYM_TIME};
 use fmstore::occurrences::{read_occurrences, read_sources};
 use fmstore::record::read_record;
 use fmstore::records::{mod_count, read_global_rep, record_ids, record_path};
-use fmstore::relations::{Op, read_relationships, resolve, routes, table_data};
+use fmstore::relations::{Op, current_year, read_relationships, resolve, routes, table_data};
 use fmstore::runtime::{Calc, Runtime};
 use fmstore::scripts;
 use fmstore::tables::{TABLES, read_catalog};
@@ -786,12 +786,6 @@ pub fn formula_condition(
         effects: Effects::new(style, 0).encode(),
         ..Condition::default()
     })
-}
-
-/// The current year (UTC, 🔸 365.2425-day years), for two-digit years.
-fn current_year() -> i32 {
-    let secs = fmlocale::unix_now().as_secs();
-    1970 + i32::try_from(secs / 31_556_952).unwrap_or(0)
 }
 
 /// cal01's view of the runtime during one evaluation.

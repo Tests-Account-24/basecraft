@@ -11,9 +11,6 @@ repository.workspace = true
 fmformula = { path = "../fmformula" }
 cal01 = { path = "../cal01" }
 fmlocale = { path = "../locale" }
-# `std::time::SystemTime::now` panics in the browser; web-time reads the
-# JavaScript clock there and is std on native (already in the tree via eframe).
-web-time = "1.1.0"
 # NFD of account and encryption passwords (already in the tree via url/idna).
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 # Word index: UAX #29 word boundaries, as FileMaker splits words.

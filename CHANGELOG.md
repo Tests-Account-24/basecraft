@@ -30,6 +30,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - Spelling: Check Record and Check All read every repetition. Corrections keep the text's styles, and are refused with a message in a record that you may not change or that is open in another window.
 - Spelling: more suggestions for longer words, and all of them can be chosen. Without a word list, the menu no longer offers corrections for every word.
 - Preferences show the texts that were missing in the Memory and Plug-ins tabs.
+- A date typed without its year, or with two digits, is indexed with the year of the computer's own clock. Before, it could be the wrong year for a few hours around New Year.
 
 ## [0.1.6] - 2026-12-31
 
