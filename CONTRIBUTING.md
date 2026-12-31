@@ -46,6 +46,8 @@ before the solution you have in mind.
 Issues are public: remove private data from texts, screenshots and files.
 A small file with invented data that shows the problem helps a lot.
 
+**A security problem** doesn't belong in an issue: [report it privately](SECURITY.md).
+
 ## Rules
 
 * **Be kind.** Discuss the work, not the person.
