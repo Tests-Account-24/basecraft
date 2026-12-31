@@ -22,6 +22,7 @@ fn field_text(
         sums: &Default::default(),
         row: None,
         print: &Default::default(),
+        slid: None,
     };
     let body = layout.parts[band.part].kind == part::BODY;
     let group = &found[band.group.clone()];
@@ -3275,27 +3276,282 @@ fn a_web_viewer_does_not_print_its_address() {
     assert!(blocks(&out).is_empty(), "{:?}", blocks(&out));
 }
 
-/// « Sliding up » with « also resize enclosing part » (Inspector): a
-/// record whose first line is empty takes less height in Preview and PDF,
-/// so the next record starts higher than a whole part below.
+/// Sliding up, with « Also resize enclosing part ».
+const UP: u64 = fmp12::layouts::SLIDE_UP | fmp12::layouts::RESIZE_PART;
+
+/// [`obj`] that slides up, its part with it, its text at its top.
+fn slider(id: u64, top: f64, f: Option<u32>, text: Option<&str>) -> LayoutObject {
+    let mut o = obj(id, top, 0.0, f, text);
+    o.options = UP;
+    let kind = if f.is_some() { 61 } else { 70 };
+    o.style_raw = fmp12::theme::with_object_type(&[], kind);
+    o
+}
+
+/// [`db`] with a theme that says nothing.
+fn themed(rows: &[(&str, &str, &str)]) -> Database {
+    let mut db = db(rows);
+    db.themes = vec![Default::default()];
+    db
+}
+
+/// « Sliding up » with « also resize enclosing part » (Inspector): records
+/// whose first line is empty print closer together, so more of them fit on
+/// the page: the second line takes the first one's place, 2 points below its
+/// end, and the record ends 22 points below, as in the layout.
 #[test]
-#[ignore = "sliding up is not applied: PRN-01 §5 does not say how"]
 fn sliding_up_closes_an_empty_line() {
-    use fmp12::layouts::{RESIZE_PART, SLIDE_UP};
-    let mut db = db(&[("", "Rome", ""), ("", "Oslo", "")]);
-    let mut name = obj(1, 0.0, 0.0, Some(NAME), None);
-    let mut city = obj(2, 20.0, 0.0, Some(CITY), None);
-    name.options = SLIDE_UP | RESIZE_PART;
-    city.options = SLIDE_UP | RESIZE_PART;
+    let mut db = themed(&[("", "Rome", ""); 14]);
+    let name = slider(1, 0.0, Some(NAME), None);
+    let city = slider(2, 20.0, Some(CITY), None);
     body_only(&mut db, 60.0, vec![name, city]);
-    let (out, _) = print_records(&db, &[0, 1]);
-    let b = blocks(&out);
-    let top = |s: &str| b.iter().find(|b| b.0 == s).map(|b| b.1.top).expect(s);
-    let step = top("Oslo") - top("Rome");
-    assert!(
-        step < 60.0,
-        "the second record is {step} pt below the first"
+    let found: Vec<usize> = (0..14).collect();
+    let (out, _) = print_records(&db, &found);
+    assert_eq!(
+        out.pages.len(),
+        1,
+        "14 times 60 points are more than a page"
     );
+    let tops: Vec<f64> = blocks(&out).iter().map(|b| b.1.top).collect();
+    assert_eq!(tops.len(), 14);
+    let steps: Vec<f64> = tops.windows(2).map(|w| w[1] - w[0]).collect();
+    assert_eq!(steps, [42.0; 13]);
+}
+
+/// The height that the objects at the top of a record have once slid up:
+/// they take 4 to 64 points, "after" follows 8 points below them, and the
+/// record ends 10 points below "after". All of these gaps stay.
+fn height_slid(db: &mut Database, mut objects: Vec<LayoutObject>) -> f64 {
+    objects.push(slider(90, 72.0, None, Some("after")));
+    body_only(db, 100.0, objects);
+    let tops = |db: &Database| {
+        let b = blocks(&print_records(db, &[0, 0]).0).into_iter();
+        let tops = b.filter(|b| b.0 == "after").map(|b| b.1.top);
+        tops.collect::<Vec<f64>>()
+    };
+    let slid = tops(db);
+    let height = slid[1] - slid[0] - 40.0;
+    let options: Vec<u64> = db.layouts[0].objects.iter().map(|o| o.options).collect();
+    db.layouts[0].objects.iter_mut().for_each(|o| o.options = 0);
+    let up = tops(db)[0] - slid[0];
+    assert!((up - (60.0 - height)).abs() < 1e-6, "{up} {height}");
+    for (o, options) in db.layouts[0].objects.iter_mut().zip(options) {
+        o.options = options;
+    }
+    height
+}
+
+/// docs/SLIDING.md, "What shrinks": how tall an object of 60 points prints
+/// once it slides up, one of BaseCraft's lines being 15 points high.
+#[test]
+fn what_slides_up_is_as_tall_as_its_content() {
+    use fmp12::theme::{INNER_BORDER, NORMAL, SELF, Value, prop, with_local_prop};
+    use fmp12::theme::{Length, Rgba, Unit};
+    let filled = |lines: &str| {
+        let mut db = themed(&[(lines, "Rome", "")]);
+        db.value_lists.push(fmp12::valuelists::ValueList {
+            id: 1,
+            name: "sizes".into(),
+            source: fmp12::valuelists::Source::Custom("small\rlarge".into()),
+            raw: Vec::new(),
+        });
+        db
+    };
+    let tall = |f: Option<u32>, text: Option<&str>| {
+        let mut o = slider(1, 4.0, f, text);
+        o.bounds.bottom = 64.0;
+        o
+    };
+    let style = |o: &mut LayoutObject, element, p, v: Value| {
+        o.style_raw = with_local_prop(&o.style_raw, element, NORMAL, p, Some(&v));
+    };
+    let pt = |value| {
+        Value::Length(Length {
+            value,
+            unit: Unit::Pt,
+        })
+    };
+    let height = |lines: &str, o: LayoutObject| height_slid(&mut filled(lines), vec![o]);
+
+    // A field: its lines, its padding (2 above and below), and a point.
+    let box_ = || tall(Some(NAME), None);
+    for (lines, high) in [
+        ("", 0.0),
+        ("1", 21.0),
+        ("1\r2\r3", 51.0),
+        ("1\r2\r3\r4\r5", 60.0),
+    ] {
+        assert_eq!(height(lines, box_()), high, "{lines:?}");
+        let mut list = box_();
+        (list.display, list.value_list) = (1, Some(1));
+        assert_eq!(height(lines, list), high, "a list with {lines:?}");
+    }
+    let mut framed = box_();
+    for side in 0..4 {
+        style(&mut framed, INNER_BORDER, prop::PADDING + side, pt(8.0));
+        style(&mut framed, SELF, prop::BORDER_WIDTH + side, pt(3.0));
+        style(&mut framed, SELF, prop::BORDER_STYLE + side, Value::Enum(5));
+        let black = Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
+        style(
+            &mut framed,
+            SELF,
+            prop::BORDER_COLOR + side,
+            Value::Color(black),
+        );
+    }
+    assert_eq!(height("1", framed.clone()), 15.0 + 16.0 + 6.0);
+    assert_eq!(height("", framed), 0.0, "with its border");
+    // Turned a quarter: its longest line, however many they are.
+    let mut turned = box_();
+    turned.style_raw = fmstore::themes::with_rotation(&turned.style_raw, 900);
+    let one = height("long", turned.clone());
+    assert!((15.0..45.0).contains(&one), "{one}");
+    assert_eq!(height("long\r1\r2", turned), one);
+
+    // Neither text at the middle or bottom, nor a set, nor a plain text.
+    for align in [1, 2] {
+        let mut o = box_();
+        style(&mut o, SELF, prop::VERTICAL_ALIGN, Value::Enum(align));
+        assert_eq!((height("", o.clone()), height("1", o)), (60.0, 60.0));
+    }
+    let mut set = box_();
+    (set.display, set.value_list) = (3, Some(1));
+    assert_eq!(height("", set), 60.0);
+    assert_eq!(height("", tall(None, Some("plain"))), 60.0);
+
+    // A text's merge fields: a line with none filled goes, but the line end
+    // before the last one stays.
+    for (text, lines, high) in [
+        ("<<Name>>\r<<City>>", "1", 32.0),
+        ("<<Name>>\r<<City>>", "", 17.0),
+        ("<<City>>\r<<Name>>", "", 32.0),
+        ("<<Name>>\r<<Amount>>", "", 2.0),
+    ] {
+        assert_eq!(height(lines, tall(None, Some(text))), high, "{text:?}");
+    }
+
+    // A portal: its filled rows, here one for each record found.
+    for (first, high) in [(1, 40.0), (2, 20.0), (3, 0.0)] {
+        let mut portal = tall(None, None);
+        (portal.kind, portal.portal) = (9, Some((T as u64, 3, first)));
+        let mut row = obj(2, 0.0, 0.0, Some(CITY), None);
+        row.parent = Some(1);
+        let objects = vec![portal, row];
+        assert_eq!(height_slid(&mut filled(""), objects), high, "from {first}");
+    }
+
+    // Repetitions, each in its own third: the third follows the first.
+    let mut db = filled("1");
+    repeating(&mut db, NAME, 3);
+    db.set_values(T, 0, &[(engine::rep_key(NAME, 3), "3".into())]);
+    let mut o = box_();
+    o.repetitions = 3;
+    assert_eq!(height_slid(&mut db, vec![o]), 40.0);
+    let b = blocks(&print_records(&db, &[0]).0);
+    let top = |s: &str| b.iter().find(|b| b.0 == s).map(|b| b.1.top);
+    assert_eq!(top("3").unwrap() - top("1").unwrap(), 20.0);
+
+    // Hidden, it is as tall as an empty one, and nothing of it prints.
+    let mut hidden = box_();
+    hidden.hide = Some(fmp12::calc::compile("1", 0, &NoNames).unwrap().tokens);
+    let mut db = filled("1");
+    assert_eq!(height_slid(&mut db, vec![hidden]), 0.0);
+    assert_eq!(blocks(&print_records(&db, &[0]).0).len(), 1, "\"after\"");
+}
+
+/// docs/SLIDING.md, "What is in the way": a hidden object is not, a group's
+/// members are each for themselves, and a tab control moves with what it
+/// holds.
+#[test]
+fn what_is_in_the_way_of_sliding_up() {
+    let mut db = themed(&[("", "Rome", "")]);
+    let empty = || slider(1, 4.0, Some(NAME), None);
+    // The empty field takes 18 points, and 42 follow to the end of what
+    // "after" keeps its distance from.
+    let mut still = obj(2, 46.0, 0.0, None, Some("still"));
+    assert_eq!(height_slid(&mut db, vec![empty(), still.clone()]), 60.0);
+    still.hide = Some(fmp12::calc::compile("1", 0, &NoNames).unwrap().tokens);
+    assert_eq!(height_slid(&mut db, vec![empty(), still]), 42.0);
+
+    // The group's own option does nothing, its members' do.
+    let group = |own, members| {
+        let mut g = obj(1, 4.0, 0.0, None, None);
+        (g.kind, g.options, g.bounds.bottom) = (fmstore::layouts::OBJ_GROUP, own, 64.0);
+        let mut name = slider(2, 0.0, Some(NAME), None);
+        let mut city = slider(3, 42.0, Some(CITY), None);
+        for o in [&mut name, &mut city] {
+            (o.parent, o.options) = (Some(1), members);
+        }
+        vec![g, name, city]
+    };
+    assert_eq!(height_slid(&mut db, group(UP, 0)), 60.0);
+    assert_eq!(height_slid(&mut db, group(0, UP)), 42.0);
+
+    // A tab control's members stay at their places in it, whatever their
+    // options.
+    let mut tabs = obj(2, 24.0, 0.0, None, None);
+    (tabs.kind, tabs.options, tabs.bounds.bottom) = (fmp12::layouts::kind::TAB_CONTROL, UP, 64.0);
+    let mut panel = obj(3, 0.0, 0.0, None, None);
+    (panel.kind, panel.parent, panel.bounds.bottom) =
+        (fmp12::layouts::kind::TAB_PANEL, Some(2), 40.0);
+    let mut inside = slider(4, 20.0, Some(CITY), None);
+    inside.parent = Some(3);
+    assert_eq!(
+        height_slid(&mut db, vec![empty(), tabs, panel, inside]),
+        42.0
+    );
+    let rome = |db: &Database| {
+        let b = blocks(&print_records(db, &[0]).0);
+        b.iter().find(|b| b.0 == "Rome").unwrap().1.top
+    };
+    let slid = rome(&db);
+    db.layouts[0].objects.iter_mut().for_each(|o| o.options = 0);
+    assert_eq!(rome(&db) - slid, 18.0, "as far as its control");
+}
+
+/// A header keeps its height, and records in columns start a new row below
+/// the tallest one of the row before.
+#[test]
+fn parts_with_objects_slid_up() {
+    let names = ["1\r2\r3", "1", "", "1\r2"];
+    let mut db = themed(&names.map(|name| (name, "", "")));
+    let field = |top: f64| {
+        let mut o = slider(top as u64, top, Some(NAME), None);
+        o.bounds.bottom = top + 60.0;
+        o
+    };
+    body_only(&mut db, 80.0, vec![field(100.0), field(10.0)]);
+    let l = &mut db.layouts[0];
+    l.parts = vec![part(part::HEADER, 0.0, 90.0), part(part::BODY, 90.0, 80.0)];
+    let bands = |db: &Database| {
+        let pages = paginate(db, &db.layouts[0], &[0, 1, 2, 3], &[], &Paper::letter());
+        let bands = pages[0].bands.iter().map(|b| (b.y, b.height, b.column));
+        bands.collect::<Vec<_>>()
+    };
+    // 51 points for three lines, and 10 above and below.
+    let header = (0.0, 90.0, 0);
+    let rows = [
+        (90.0, 71.0, 0),
+        (161.0, 41.0, 0),
+        (202.0, 20.0, 0),
+        (222.0, 56.0, 0),
+    ];
+    assert_eq!(bands(&db)[..], [&[header][..], &rows].concat());
+    let l = &mut db.layouts[0];
+    l.columns = 2;
+    l.options |= fmstore::labels::F1_COLUMNS;
+    let rows = [
+        (90.0, 71.0, 0),
+        (90.0, 41.0, 1),
+        (161.0, 20.0, 0),
+        (161.0, 56.0, 1),
+    ];
+    assert_eq!(bands(&db)[..], [&[header][..], &rows].concat());
 }
 
 /// Makes field `f` a repeating one of `n` repetitions.

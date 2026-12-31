@@ -162,6 +162,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - An imported theme keeps its fonts.
 - Save as New Style works with FileMaker's themes, keeps the whole look (hover and pressed too), and waits for Save Changes to Theme.
 - Change Theme lists the file's own themes first. Rename Theme is greyed for a theme supplied with the application.
+- Objects with « Sliding up » move up in Preview, printing and PDF, and « Also resize enclosing part » makes the record shorter. Thank you to [@rhaksw](https://github.com/rhaksw) (#91).
 - Undo, inserting and typing in a global field no longer open or stamp the current record, in Table View too.
 - Omit Multiple that empties a sorted found set leaves it unsorted.
 - The Paste script step reads the system clipboard on Windows.

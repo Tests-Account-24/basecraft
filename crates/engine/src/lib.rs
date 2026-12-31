@@ -52,7 +52,7 @@ pub use fmp12::schema::{rep_key, split_rep_key};
 pub use joins::JoinIndexes;
 use joins::{joins, key_lines};
 pub use stored::{FROM_FILE, Recalc};
-pub use summary::{Summaries, groups, paginate, summarize, summarize_sorted, summary_at};
+pub use summary::{Measures, Summaries, groups, paginate, summarize, summarize_sorted, summary_at};
 pub use tracked::{Tracked, work};
 
 #[derive(Debug, Clone)]

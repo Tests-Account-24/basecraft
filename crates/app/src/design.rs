@@ -1215,6 +1215,7 @@ impl Designer {
                 o.options &= !sel;
             }
         }
+        mark_resized(&mut self.layout, &self.saved);
         let to = (self.layout.table_occurrence & 0xFFF) as u32;
         for id in std::mem::take(&mut self.typed) {
             if let Some(o) = self.layout.objects.iter_mut().find(|o| o.id == id)
@@ -7156,6 +7157,26 @@ impl Designer {
                 });
                 self.place_inside(id);
             }
+        }
+    }
+}
+
+/// Marks each part of `l` that holds an object with “Also resize enclosing
+/// part”, for FileMaker (`fmstore::layouts::PART_RESIZED`). The other marks
+/// go when the layout `was` before had such an object, which has left.
+fn mark_resized(l: &mut Layout, was: &Layout) {
+    use fmp12::layouts::{RESIZE_PART, SLIDE_UP};
+    let tops = |l: &Layout| -> Vec<f64> {
+        let resizes = |o: &&LayoutObject| !o.options & (SLIDE_UP | RESIZE_PART) == 0;
+        let objects = l.objects.iter().filter(resizes);
+        objects.map(|o| l.absolute(o).top).collect()
+    };
+    let (tops, had) = (tops(l), !tops(was).is_empty());
+    for p in &mut l.parts {
+        if tops.iter().any(|y| (p.top..p.top + p.height).contains(y)) {
+            p.options |= fmstore::layouts::PART_RESIZED;
+        } else if had {
+            p.options &= !fmstore::layouts::PART_RESIZED;
         }
     }
 }
