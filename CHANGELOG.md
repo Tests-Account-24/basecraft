@@ -18,7 +18,7 @@ All notable changes to BaseCraft are listed here. The format follows
 ### Fixed
 
 - A new file made with BaseCraft shows its tabs, lines and slide control's dots in FileMaker too, and the text of its fields begins at the same place. Thank you to [@rhaksw](https://github.com/rhaksw) (#136).
-- On a Mac, checkbox and radio button sets have as many rows as in FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#137).
+- On a Mac, checkbox and radio button sets have as many rows as in FileMaker, boxes as large as the text, and columns as far apart. Thank you to [@rhaksw](https://github.com/rhaksw) (#137, #144).
 - An open pop-up menu shows both fields of its value list, as the closed one does. Thank you to [@rhaksw](https://github.com/rhaksw) (#139).
 - On a Mac, fonts that a file names by their PostScript name, such as Arial-BoldMT, show and print with their own face. Thank you to [@rhaksw](https://github.com/rhaksw) (#140).
 - A long label on a popover button or in a button bar wraps, on screen and on paper. Thank you to [@rhaksw](https://github.com/rhaksw) (#141).
