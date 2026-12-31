@@ -337,9 +337,9 @@ Windows' 48 basic colours). Presentation only, with these notes:
   written). « Définir un Raccourci » has *Effacer* (clears the keys).
   The item type is a drop-down (*Commande*, *Sous-menu*, *Séparateur*),
   its *Définir...* the command or the sub-menu.
-- The About box shows BaseCraft's name where FileMaker has its logo, then
-  BaseCraft's name, version, system and « Licence : MIT » (the licence
-  itself behind *Contrat de licence*).
+- The About box shows BaseCraft's logo and name where FileMaker has its
+  logo, then the version, system and « Licence : MIT » (the licence itself
+  behind *Contrat de licence*) and the main contributors.
 - Left: VIS-84's layout count (fixture data), VIS-89's command list
   (BaseCraft knows 37 commands' ids), VIS-91's file name (vis.fmp12).
 

@@ -176,7 +176,7 @@ Bugs the journey found, fixed with it:
 | Preferences | ✅ | Edit › Preferences… | |
 | French or English interface | ✅ | Edit › Preferences… › Language | |
 | Add-ons: install, create | ✅ | Tools › Add-ons…, Tools › Create Add-on… | |
-| Help pages, About box | 🟡 | Help menu, F1 | BaseCraft Help (F1), Product Documentation and Send Feedback open BaseCraft's repository pages; About BaseCraft shows the name, version, system and licence (closed with Escape or a click outside: it has no close button); Keyboard Shortcuts, Learning Resources and Check for Updates stay greyed (no page, no update check) |
+| Help pages, About box | 🟡 | Help menu, F1 | BaseCraft Help (F1), Product Documentation and Send Feedback open BaseCraft's repository pages; About BaseCraft shows the logo, name, version, system, licence and main contributors (closed with Escape or a click outside: it has no close button); Keyboard Shortcuts, Learning Resources and Check for Updates stay greyed (no page, no update check) |
 | Web version | 🟡 | the browser build | Save downloads the file; web viewers are sandboxed iframes |
 
 ## QA 2026-12-15

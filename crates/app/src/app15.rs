@@ -25,6 +25,52 @@ const LICENSE_URL: &str = "https://github.com/ripleyXLR8/basecraft/blob/main/LIC
 #[cfg(target_arch = "wasm32")]
 const LICENSE_URL: &str = "LICENSE.txt";
 const THANKS_URL: &str = "https://github.com/ripleyXLR8/basecraft/blob/main/ATTRIBUTION.md";
+const RELEASES_URL: &str = "https://github.com/ripleyXLR8/basecraft/releases";
+
+/// The main contributors, by their GitHub name, and what they do (French,
+/// English), as in the README's Credits.
+const CONTRIBUTORS: [(&str, &str, &str); 3] = [
+    (
+        "ripleyXLR8",
+        "création et direction du projet",
+        "creator and lead",
+    ),
+    (
+        "rhaksw",
+        "tableaux, impression, version Mac",
+        "Table View, printing, Mac version",
+    ),
+    (
+        "GuenterBorg",
+        "essais et rapports de défauts",
+        "testing and bug reports",
+    ),
+];
+
+/// BaseCraft's logo in `r`, from the picture at least as large as `r` is on
+/// the screen (at a scale of 200 % too).
+fn logo(ui: &egui::Ui, r: egui::Rect) {
+    let large = r.width() * ui.ctx().pixels_per_point() > 128.0;
+    let id = egui::Id::NULL.with(("basecraft_logo", large));
+    let tex = ui.data(|d| d.get_temp::<egui::TextureHandle>(id));
+    let tex = tex.or_else(|| {
+        let png: &[u8] = match large {
+            true => include_bytes!("../../../assets/icon/basecraft-256.png"),
+            false => include_bytes!("../../../assets/icon/basecraft-128.png"),
+        };
+        let i = eframe::icon_data::from_png_bytes(png).ok()?;
+        let size = [i.width as usize, i.height as usize];
+        let img = egui::ColorImage::from_rgba_unmultiplied(size, &i.rgba);
+        let t = ui
+            .ctx()
+            .load_texture("basecraft_logo", img, egui::TextureOptions::LINEAR);
+        ui.data_mut(|d| d.insert_temp(id, t.clone()));
+        Some(t)
+    });
+    if let Some(t) = tex {
+        egui::Image::new(&t).alt_text("Logo").paint_at(ui, r);
+    }
+}
 
 fn l(fr: &'static str, en: &'static str) -> &'static str {
     if i18n::french() { fr } else { en }
@@ -943,14 +989,13 @@ impl App {
     }
 
     /// Help › About BaseCraft… (§2.2): a box with no title, BaseCraft's
-    /// name, version, system and licence; *Notes de publication* stays
-    /// greyed (no release yet).
+    /// logo, name, version, system and licence, and its main contributors.
     fn about_ui(&mut self, ctx: &egui::Context) {
         if !self.app15.about {
             return;
         }
-        // VIS-92: a white box with no title; BaseCraft's own name where
-        // FileMaker has its logo, its lines below, three flat buttons.
+        // VIS-92: a white box with no title; BaseCraft's own logo and name
+        // where FileMaker has its, its lines below, three flat buttons.
         let mut esc = false;
         let shut = crate::wpf::dialog(ctx, "app15_about", "", [485.0, 383.0], |ui| {
             use crate::wpf::at;
@@ -958,9 +1003,9 @@ impl App {
             let o = crate::wpf::origin(ui);
             ui.painter()
                 .rect_filled(ui.max_rect(), 0.0, egui::Color32::WHITE);
-            let logo = at(o, [56.0, 71.0, 352.0, 76.0]);
+            logo(ui, at(o, [42.0, 43.0, 96.0, 96.0]));
             ui.painter().text(
-                logo.left_center(),
+                at(o, [158.0, 43.0, 285.0, 60.0]).left_center(),
                 egui::Align2::LEFT_CENTER,
                 "BaseCraft",
                 crate::chrome::font(40.0),
@@ -973,34 +1018,39 @@ impl App {
                 o => o,
             };
             let lines = [
-                "BaseCraft".to_string(),
                 format!("Version {}", env!("CARGO_PKG_VERSION")),
                 format!("{} {os} {}", l("Système", "System"), std::env::consts::ARCH),
-                String::new(),
                 l("Licence : MIT", "License: MIT").to_string(),
             ];
             for (i, line) in lines.iter().enumerate() {
-                let y = 167.0 + 15.0 * i as f32;
-                crate::wpf::text(ui, o, 109.0, y, line, crate::wpf::INK);
+                let y = 103.0 + 17.0 * i as f32;
+                crate::wpf::text(ui, o, 160.0, y, line, crate::wpf::INK);
             }
-            let b = |x: f32, w: f32, s: &str, on: bool| {
-                crate::wpf::button(ui, at(o, [x, 367.0, w, 17.0]), s, on, false).clicked()
+            let ink = crate::wpf::INK;
+            let head = l("Contributeurs principaux", "Main contributors");
+            crate::wpf::text(ui, o, 160.0, 190.0, head, ink);
+            let rule = at(o, [160.0, 209.0, 283.0, 1.0]);
+            ui.painter()
+                .rect_filled(rule, 0.0, crate::chrome::rgb(0xD0D0D0));
+            for (i, (name, fr, en)) in CONTRIBUTORS.iter().enumerate() {
+                let y = 219.0 + 36.0 * i as f32;
+                let link = crate::chrome::rgb(0x0066CC);
+                let r = crate::wpf::text(ui, o, 160.0, y, name, link);
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    crate::script_ui::open_url(&format!("https://github.com/{name}"));
+                }
+                crate::wpf::text(ui, o, 160.0, y + 15.0, l(fr, en), ink);
+            }
+            let b = |x: f32, w: f32, s: &str| {
+                crate::wpf::button(ui, at(o, [x, 367.0, w, 17.0]), s, true, false).clicked()
             };
-            b(
-                42.0,
-                148.0,
-                l("Notes de publication", "Release Notes"),
-                false,
-            );
-            if b(196.0, 120.0, l("Remerciements", "Acknowledgments"), true) {
+            if b(42.0, 148.0, l("Notes de publication", "Release Notes")) {
+                crate::script_ui::open_url(RELEASES_URL);
+            }
+            if b(196.0, 120.0, l("Remerciements", "Acknowledgments")) {
                 crate::script_ui::open_url(THANKS_URL);
             }
-            if b(
-                322.0,
-                134.0,
-                l("Contrat de licence", "License Agreement"),
-                true,
-            ) {
+            if b(322.0, 134.0, l("Contrat de licence", "License Agreement")) {
                 crate::script_ui::open_url(LICENSE_URL);
             }
         });
@@ -1514,7 +1564,10 @@ mod tests {
         h.run_steps(3);
         let v = format!("Version {}", env!("CARGO_PKG_VERSION"));
         assert!(h.query_by_label(&v).is_some());
-        assert!(h.query_by_label("BaseCraft").is_some());
+        for (name, ..) in CONTRIBUTORS {
+            assert!(h.query_by_label(name).is_some(), "{name}");
+        }
+        crate::ui_tests::shot(&mut h, "about");
     }
 
     /// One mail per record: nothing opens before « Create »; Cancel goes

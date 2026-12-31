@@ -666,7 +666,9 @@ The sector and byte-code layer is based on the public notes of
 A big thank you to [@rhaksw](https://github.com/rhaksw), BaseCraft's first code
 contributor: Table View, sliding and precise printing, report totals, the Mac
 version (menu bar, print dialog, spelling, Finder, shortcuts), and careful bug
-reports measured in FileMaker.
+reports measured in FileMaker. Thank you to
+[@GuenterBorg](https://github.com/GuenterBorg) for testing BaseCraft with real files
+and reporting what differs.
 
 ## License
 
