@@ -831,12 +831,13 @@ fn an_option_leaves_the_other_fields_alone() {
     assert_eq!(field(&file(ed), t, c).options, def);
 }
 
-/// STO-04 §2.4: a font's name stored as a node is read.
+/// STO-04 §2.4: a font's name stored as a node is read, and its face.
 #[test]
 fn a_font_name_stored_as_a_node_is_read() {
     let mut b = file(new()).bytes().to_vec();
     let name = "ヒラギノ角ゴ";
-    fmstore::themes::ensure_font(&mut b, name, None, Default::default()).unwrap();
+    let face = Some("HiraKakuProN-W3");
+    let id = fmstore::themes::ensure_font(&mut b, name, face, Default::default()).unwrap();
     let f = File::from_bytes(b).unwrap();
     let fonts = fmp12::theme::fonts(&f).unwrap();
     assert!(fonts.values().any(|n| n == name), "{fonts:?}");
@@ -846,6 +847,9 @@ fn a_font_name_stored_as_a_node_is_read() {
             .iter()
             .all(|t| *t.fonts == fonts && !t.name.is_empty())
     );
+    let named =
+        |t: &fmp12::theme::Theme| t.faces.get(&(u32::from(id) + 128)).map(String::as_str) == face;
+    assert!(!themes.is_empty() && themes.iter().all(named));
 }
 
 /// STO-04 §2.4: a user name that is not Latin is a node, in the layouts a

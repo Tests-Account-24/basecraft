@@ -2192,6 +2192,42 @@ fn a_macs_line_spacing() {
     }
 }
 
+/// Two texts of one family, the second in a face of its own: the PDF holds
+/// both faces, each by its name.
+#[test]
+fn a_pdf_holds_the_face_a_font_names() {
+    use fmp12::theme::{NORMAL, SELF, Value, prop};
+    let find = |bold| fonts::find("sans-serif", bold, false);
+    let (Some(regular), Some(bold)) = (find(false), find(true).filter(|f| !f.fake_bold)) else {
+        return;
+    };
+    let face = fonts::postscript_name(&bold).unwrap();
+    let theme = fmp12::theme::Theme {
+        fonts: std::sync::Arc::new([128, 129].map(|id| (id, regular.family.clone())).into()),
+        faces: std::sync::Arc::new([(129, face.clone())].into()),
+        ..Default::default()
+    };
+    let mut out = Out::default();
+    out.page(&Paper::letter());
+    for id in [0, 1] {
+        let mut own = fmp12::theme::ObjectStyle::default();
+        let own_props = own.local.entry((SELF, NORMAL)).or_default();
+        own_props.insert(prop::FONT_FAMILY, Value::Enum(id));
+        let lk = look::resolve(Some(&theme), &own);
+        out.text(&lk, (50.0, 99.0, 250.0, 120.0), "Text");
+    }
+    let shapes = out.pages[0].groups.iter().flat_map(|g| &g.shapes);
+    let used: Vec<_> = shapes
+        .filter_map(|s| match s {
+            Shape::Block(b) => Some(&out.fonts[b.runs[0].font]),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(used.len(), 2);
+    assert!(used[0].data != used[1].data);
+    assert_eq!(used[1].name, face);
+}
+
 /// LAY-08 §2.3: a field too low for its lines shows the first of them,
 /// centred or aligned at the bottom too, and draws nothing above its box.
 #[test]

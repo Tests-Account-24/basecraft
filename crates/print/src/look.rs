@@ -141,6 +141,8 @@ pub struct Look {
     pub family: Option<String>,
     /// The file's font catalog, for the fonts of styled-text runs.
     pub fonts: std::sync::Arc<std::collections::BTreeMap<u32, String>>,
+    /// The faces they name.
+    pub font_faces: std::sync::Arc<std::collections::BTreeMap<u32, String>>,
     /// 0 left, 1 centre, 2 right.
     pub align: u8,
     /// Its lines should fill the width. 🔸 They are drawn from the left.
@@ -178,6 +180,7 @@ impl Default for Look {
             pitch: None,
             family: None,
             fonts: Default::default(),
+            font_faces: Default::default(),
             align: 0,
             justify: false,
             valign: 1,
@@ -317,8 +320,9 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
     l.fx.highlight = highlight(&p, &text).unwrap_or(YELLOW);
     l.spacing = line_spacing(&p, &text, font_size, fmstore::pdf::LEADING);
     l.pitch = line_pitch(&p, &text);
-    l.family = text_family(&th.fonts, &p, &text);
+    l.family = text_family(th, &p, &text);
     l.fonts = th.fonts.clone();
+    l.font_faces = th.faces.clone();
     l.align = match p.enum_value(prop::TEXT_ALIGN) {
         Some(2) => 1,
         Some(3) => 2,
@@ -511,28 +515,34 @@ fn title_case(s: &str) -> String {
 }
 
 /// The family list a text is drawn in: the one its own properties (`text`,
-/// `p`) name, else the file's first font, as FileMaker Pro 26 does on a Mac.
-/// 🔸 `None`, the default font, where that one is not installed.
-pub fn text_family(
-    fonts: &std::collections::BTreeMap<u32, String>,
-    p: &Props,
-    text: &Props,
-) -> Option<String> {
+/// `p`) name, else the file's first font, as FileMaker Pro 26 does on a Mac,
+/// and Helvetica where that one is not installed.
+/// 🔸 `None`, the default font, for the latter on the other systems.
+pub fn text_family(th: &Theme, p: &Props, text: &Props) -> Option<String> {
     let named = [text, p]
         .iter()
         .find_map(|x| x.enum_value(prop::FONT_FAMILY));
     match named {
-        Some(i) => family(fonts, i + 128),
-        None => family(fonts, 128).filter(|f| crate::fonts::installed(f)),
+        Some(i) => family(&th.fonts, &th.faces, i + 128),
+        None => family(&th.fonts, &th.faces, 128)
+            .filter(|f| cfg!(target_os = "macos") || crate::fonts::installed(f)),
     }
 }
 
-/// The family list of font catalog id `id`.
-pub fn family(fonts: &std::collections::BTreeMap<u32, String>, id: i64) -> Option<String> {
-    fonts
-        .get(&u32::try_from(id).ok()?)
-        .filter(|f| !f.is_empty())
-        .cloned()
+/// The family list of font catalog id `id`, after the face it names where
+/// that one is installed and not the family's regular one (FileMaker Pro 26
+/// on a Mac; 🔸 the other systems).
+pub fn family(
+    fonts: &std::collections::BTreeMap<u32, String>,
+    faces: &std::collections::BTreeMap<u32, String>,
+    id: i64,
+) -> Option<String> {
+    let id = u32::try_from(id).ok()?;
+    let list = fonts.get(&id).filter(|f| !f.is_empty())?;
+    Some(match faces.get(&id) {
+        Some(f) if crate::fonts::other_face(list, f) => format!("{f},{list}"),
+        _ => list.clone(),
+    })
 }
 
 /// An RGB colour (bytes) as a paint colour.
@@ -569,12 +579,85 @@ mod tests {
         let l = resolve(Some(&theme), &style);
         assert_eq!(l.family.as_deref(), Some("arial,sans-serif"));
         assert!(l.italic);
-        assert_eq!(family(&l.fonts, 128).as_deref(), Some("Helvetica Neue"));
-        assert_eq!(family(&l.fonts, -1), None);
+        let of = |id| family(&l.fonts, &l.font_faces, id);
+        assert_eq!(of(128).as_deref(), Some("Helvetica Neue"));
+        assert_eq!(of(-1), None);
+    }
+
+    /// The face FileMaker Pro 26.0.1 on a Mac shows for a font's entry
+    /// (family / face) and the text's own bold or italic, seen on 48 texts.
+    /// One this computer does not have is left out.
+    #[test]
+    fn a_fonts_entry_names_its_face() {
+        const SEEN: &str = "\
+Helvetica Neue / HelveticaNeue = HelveticaNeue
+Helvetica Neue / HelveticaNeue, bold = HelveticaNeue-Bold
+Helvetica Neue / HelveticaNeue-Bold = HelveticaNeue-Bold
+Helvetica Neue / HelveticaNeue-Bold, bold = HelveticaNeue-Bold
+Helvetica Neue / HelveticaNeue-Bold, italic = HelveticaNeue-Italic
+Helvetica Neue / HelveticaNeue-Light = HelveticaNeue-Light
+Helvetica Neue / HelveticaNeue-Light, bold = HelveticaNeue-Bold
+Helvetica Neue / HelveticaNeue-Light, italic = HelveticaNeue-Italic
+Helvetica Neue / HelveticaNeue-LightItalic = HelveticaNeue-LightItalic
+Helvetica Neue / HelveticaNeue-LightItalic, bold = HelveticaNeue-Bold
+Helvetica Neue / HelveticaNeue-LightItalic, italic = HelveticaNeue-LightItalic
+Helvetica Neue / HelveticaNeue-Medium = HelveticaNeue-Medium
+Helvetica Neue / HelveticaNeue-MediumItalic, italic = HelveticaNeue-MediumItalic
+Helvetica Neue / HelveticaNeue-CondensedBold, bold = HelveticaNeue-CondensedBold
+Helvetica Neue / HelveticaNeue-CondensedBlack = HelveticaNeue-CondensedBlack
+Helvetica Neue Light / HelveticaNeue-Light = HelveticaNeue-Light
+HelveticaNeue / HelveticaNeue-Bold = HelveticaNeue-Bold
+HelveticaNeue-Light / HelveticaNeue-Light, bold = HelveticaNeue-Bold
+HelveticaNeue-Light / HelveticaNeue-Light, italic = HelveticaNeue-Italic
+HelveticaNeue-Medium / HelveticaNeue-Medium, bold = HelveticaNeue-Bold
+HelveticaNeue-Medium / HelveticaNeue-Medium, italic = HelveticaNeue-Italic
+HelveticaNeue-Bold / HelveticaNeue-Bold = HelveticaNeue-Bold
+HelveticaNeue-Bold / HelveticaNeue-Bold, bold = HelveticaNeue-Bold
+HelveticaNeue-Bold / HelveticaNeue-Bold, italic = HelveticaNeue-Italic
+HelveticaNeue-Italic / HelveticaNeue-Italic = HelveticaNeue-Italic
+HelveticaNeue-Italic / HelveticaNeue-Italic, bold = HelveticaNeue-Bold
+HelveticaNeue-Italic / HelveticaNeue-Italic, italic = HelveticaNeue-Italic
+HelveticaNeue-CondensedBold / HelveticaNeue-CondensedBold = HelveticaNeue-CondensedBold
+HelveticaNeue-CondensedBold / HelveticaNeue-CondensedBold, italic = HelveticaNeue-Italic
+HelveticaNeue-Bold / Georgia = Georgia
+Georgia / HelveticaNeue-Bold = HelveticaNeue-Bold
+Georgia / NoSuchFont-Bold = Georgia
+Georgia / Georgia-BoldItalic, bold = Georgia-BoldItalic
+Georgia / Georgia-BoldItalic, italic = Georgia-BoldItalic
+Georgia-Bold / Georgia-Bold, bold = Georgia-Bold
+Georgia-BoldItalic / Georgia-BoldItalic = Georgia-BoldItalic
+georgia-bold / georgia-bold = Georgia-Bold
+NoSuchFont / Georgia-Bold = Georgia-Bold
+NoSuchFont / Georgia-Bold, italic = Georgia-Italic
+Avenir Next / AvenirNext-Regular, bold = AvenirNext-Bold
+Avenir Next / AvenirNext-DemiBold = AvenirNext-DemiBold
+Avenir Next / AvenirNext-DemiBold, bold = AvenirNext-DemiBold
+Avenir Next / AvenirNext-Heavy, bold = AvenirNext-Heavy
+Avenir Next / AvenirNext-UltraLight, bold = AvenirNext-Bold
+AvenirNext-DemiBold / AvenirNext-DemiBold, bold = AvenirNext-DemiBold
+ArialMT / ArialMT, bold = Arial-BoldMT
+Courier New / CourierNewPS-BoldMT = CourierNewPS-BoldMT
+HiraKakuProN-W3 / HiraKakuProN-W3 = HiraKakuProN-W3";
+        let name = |f: &crate::fonts::Face| crate::fonts::postscript_name(f);
+        for row in SEEN.lines() {
+            let (entry, want) = row.split_once(" = ").unwrap();
+            let there = crate::fonts::find(want, false, false);
+            if there.and_then(|f| name(&f)).as_deref() != Some(want) {
+                continue;
+            }
+            let (entry, style) = entry.split_once(", ").unwrap_or((entry, ""));
+            let (font, face) = entry.split_once(" / ").unwrap();
+            let of = |s: &str| [(128, s.to_string())].into();
+            let list = family(&of(font), &of(face), 128).unwrap();
+            let f = crate::fonts::find(&list, style == "bold", style == "italic").unwrap();
+            assert_eq!(name(&f).as_deref(), Some(want), "{row}");
+            assert!(!f.fake_bold && !f.fake_italic, "{row}");
+        }
     }
 
     /// An object that names no font takes the file's first, if this computer
-    /// has it.
+    /// has it. Else, on a Mac, the screen and the PDF alike take Helvetica, as
+    /// FileMaker Pro 26 does.
     #[test]
     fn no_font_named_takes_the_files_first() {
         let first = |name: &str| {
@@ -585,7 +668,13 @@ mod tests {
             };
             resolve(Some(&theme), &ObjectStyle::default()).family
         };
-        assert_eq!(first("No Such Font"), None);
+        let none = first("No Such Font");
+        if cfg!(target_os = "macos") {
+            let f = crate::fonts::find(&none.unwrap(), false, false).unwrap();
+            assert_eq!(f.family, "Helvetica");
+        } else {
+            assert_eq!(none, None);
+        }
         // Any font there is.
         if let Some(f) = crate::fonts::find("sans-serif", false, false) {
             assert_eq!(first(&f.family), Some(f.family));

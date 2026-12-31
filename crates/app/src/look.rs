@@ -65,6 +65,8 @@ pub struct Look {
     pub family: Option<String>,
     /// The file's font catalog, for the fonts of styled-text runs.
     pub fonts: std::sync::Arc<std::collections::BTreeMap<u32, String>>,
+    /// The faces they name.
+    pub font_faces: std::sync::Arc<std::collections::BTreeMap<u32, String>>,
     /// `-fm-icon-color` of the `.icon` element (buttons' icons); `None`:
     /// the text colour.
     pub icon_color: Option<Color32>,
@@ -98,6 +100,7 @@ impl Default for Look {
             pitch: None,
             family: None,
             fonts: Default::default(),
+            font_faces: Default::default(),
             icon_color: None,
             dot: 9.0,
             placeholder: None,
@@ -251,8 +254,9 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
     l.fx.highlight = print::look::highlight(&p, &text).unwrap_or(print::look::YELLOW);
     l.spacing = print::look::line_spacing(&p, &text, font_size, LEADING);
     l.pitch = print::look::line_pitch(&p, &text);
-    l.family = print::look::text_family(&th.fonts, &p, &text);
+    l.family = print::look::text_family(th, &p, &text);
     l.fonts = th.fonts.clone();
+    l.font_faces = th.faces.clone();
     l.valign = p
         .enum_value(prop::VERTICAL_ALIGN)
         .map_or(print::look::default_valign(style.object_type), |v| {
@@ -691,7 +695,7 @@ impl Look {
             let on = |bit: u16| f & bit != 0;
             let family = st
                 .font
-                .and_then(|id| print::look::family(&self.fonts, id as i64))
+                .and_then(|id| print::look::family(&self.fonts, &self.font_faces, id as i64))
                 .or_else(|| self.family.clone());
             let size = st.size.map_or(self.font_size, f32::from).max(4.0);
             let faces = (on(face::BOLD), on(face::ITALIC));
