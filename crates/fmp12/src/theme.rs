@@ -91,6 +91,8 @@ pub mod prop {
     /// `width` and `height` (a slide control's dot size, on `.dot`).
     pub const WIDTH: u32 = 109;
     pub const HEIGHT: u32 = 110;
+    /// `left` (where a checkbox and its label stand, on `.icon` and `.text`).
+    pub const LEFT: u32 = 120;
 }
 
 /// CSS name of a property id, as found in FileMaker's theme files.

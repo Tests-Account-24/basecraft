@@ -878,40 +878,84 @@ impl Ctx<'_> {
     }
 }
 
-/// LAY-08 v1.2 §2.7: a checkbox or radio set item's box with the space
-/// before its text. 🔸 Not measured: chosen with [`SET_GAP`] so the ten
-/// vectors of §2.7 hold with 16 pt Helvetica widths.
-pub const SET_BOX: f64 = 22.0;
-/// LAY-08 v1.2 §2.7: the gap after a column's widest item (🔸 as
-/// [`SET_BOX`]).
-pub const SET_GAP: f64 = 8.0;
+/// How the items of a checkbox or radio button set stand, in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetItem {
+    /// Where the first one stands inside the border and padding.
+    pub at: (f64, f64),
+    /// How far apart the rows are.
+    pub pitch: f64,
+    /// The side of the box, at its column's left edge. `None`: not measured.
+    pub side: Option<f64>,
+    /// Where the text starts in its column.
+    pub text: f64,
+    /// The gap after a column's widest text.
+    pub gap: f64,
+}
 
-/// How far apart the rows of a set in `size` pt text are: as its lines,
-/// where their rule is known ([`fp::line`]; measured in FileMaker Pro 26.0.1
-/// on a Mac, six fonts in five sizes). Else LAY-08 v1.2 §2.7: 24 pt at 16 pt.
-/// 🔸 There other sizes: in proportion.
-pub fn set_pitch(size: f64, line: Option<fp::Line>) -> f64 {
-    line.map_or(size * 1.5, |l| l.height())
+impl SetItem {
+    /// The items of a set in `size` pt text whose lines are `line`, where the
+    /// theme puts them (`item`, [`look::item`]), inside `border` (its widths:
+    /// top, right, bottom, left).
+    pub fn new(
+        size: f64,
+        line: Option<fp::Line>,
+        item: Option<(f32, f32)>,
+        border: [f32; 4],
+    ) -> Self {
+        // As the text's lines, where their rule is known: on a Mac
+        // ([`fp::line`]). Else LAY-08 v1.2 §2.7: 24 pt at 16 pt. 🔸 There
+        // other sizes: in proportion.
+        let pitch = line.map_or(size * 1.5, |l| l.height());
+        let Some((left, text)) = item.filter(|_| line.is_some()) else {
+            // 🔸 Not measured: chosen so the ten vectors of §2.7 hold with
+            // 16 pt Helvetica widths.
+            return SetItem {
+                at: (0.0, 0.0),
+                pitch,
+                side: None,
+                text: 22.0,
+                gap: 8.0,
+            };
+        };
+        // FileMaker Pro 26.0.1 on a Mac, six sizes from 9 to 24 pt. Without a
+        // border a point stays free, as in an edit box.
+        let free = |side: usize| f64::from((1.0 - border[side]).max(0.0));
+        SetItem {
+            at: (free(3) + f64::from(left), free(0)),
+            pitch,
+            side: Some(size),
+            text: f64::from(text),
+            gap: size * 2.0,
+        }
+    }
+
+    /// The box as paper and Layout mode draw it in `size` pt text: how far it
+    /// stands from its column's left edge, and its side.
+    pub fn drawn(&self, size: f64) -> (f64, f64) {
+        self.side
+            .map_or((2.0, (size * 0.75).round()), |side| (0.0, side))
+    }
 }
 
 /// LAY-08 v1.2 §2.7: where the items of a set `w` × `h` points go, given
 /// their text widths: (item, x, y) from the object's top-left corner. As
-/// many rows as the height holds at `pitch` (at least one; the last one may
-/// lack a point, FileMaker Pro 26.0.1 on a Mac), down the
-/// columns first, each column as wide as its widest item ([`SET_BOX`] +
-/// text) plus [`SET_GAP`]; a column starting at or past `w` is left out.
-/// The caller clips the rest at the object's right edge (no wrapping).
-pub fn set_cells(w: f64, h: f64, pitch: f64, text_widths: &[f64]) -> Vec<(usize, f64, f64)> {
+/// many rows as the height holds (at least one; the last one may lack a
+/// point, FileMaker Pro 26.0.1 on a Mac), down the columns first, each column
+/// as wide as its widest item plus the gap; a column starting at or past `w`
+/// is left out, and on a Mac also one whose box doesn't fit. The caller clips
+/// the rest at the object's right edge (no wrapping).
+pub fn set_cells(w: f64, h: f64, it: &SetItem, text_widths: &[f64]) -> Vec<(usize, f64, f64)> {
     // The point, and what a place loses as an `f32`.
-    let rows = (((h + 1.01) / pitch).floor() as usize).max(1);
+    let rows = (((h + 1.01) / it.pitch).floor() as usize).max(1);
     let mut out = Vec::new();
-    let mut x = 0.0;
+    let mut x = it.at.0;
     for (c, col) in text_widths.chunks(rows).enumerate() {
-        if x >= w {
+        if x >= w || (c > 0 && it.side.is_some_and(|side| x + side > w)) {
             break;
         }
-        out.extend((0..col.len()).map(|r| (c * rows + r, x, r as f64 * pitch)));
-        x += SET_BOX + col.iter().copied().fold(0.0, f64::max) + SET_GAP;
+        out.extend((0..col.len()).map(|r| (c * rows + r, x, it.at.1 + r as f64 * it.pitch)));
+        x += it.text + col.iter().copied().fold(0.0, f64::max) + it.gap;
     }
     out
 }
@@ -2063,7 +2107,7 @@ fn paint_sides(
 fn paint_set(out: &mut Out, lk: &Look, r: Rect, radio: bool, items: &[(String, bool)]) {
     let (x0, y0, w, h) = r;
     let size = f64::from(lk.font_size.max(4.0));
-    let pitch = set_pitch(size, out.empty_line(lk, size));
+    let it = SetItem::new(size, out.empty_line(lk, size), lk.item, lk.insets());
     let tw = |s: &str| f64::from(chart::text_width(s, size as f32, lk.bold));
     let widths: Vec<f64> = items.iter().map(|i| tw(&i.0)).collect();
     let mut plain = lk.clone();
@@ -2072,15 +2116,15 @@ fn paint_set(out: &mut Out, lk: &Look, r: Rect, radio: bool, items: &[(String, b
     plain.padding = [0.0; 4];
     plain.align = 0;
     plain.valign = 1;
-    let side = (size * 0.75).round();
+    let (inset, side) = it.drawn(size);
     let ink = Some(Stroke {
         width: 1.0,
         rgb: rgb(lk.color),
     });
-    for (i, x, y) in set_cells(w, h, pitch, &widths) {
+    for (i, x, y) in set_cells(w, h, &it, &widths) {
         let (v, on) = &items[i];
-        let (bx, by) = (x0 + x + 2.0, y0 + y + (pitch - side) / 2.0);
-        if x + 2.0 + side <= w {
+        let (bx, by) = (x0 + x + inset, y0 + y + (it.pitch - side) / 2.0);
+        if x + inset + side <= w {
             out.shape(Shape::Path {
                 bounds: bounds((bx, by, side, side)),
                 geometry: if radio {
@@ -2112,7 +2156,7 @@ fn paint_set(out: &mut Out, lk: &Look, r: Rect, radio: bool, items: &[(String, b
                 }
             }
         }
-        let tx = x + SET_BOX;
+        let tx = x + it.text;
         let room = w - tx;
         if room <= 0.0 {
             continue;
@@ -2126,7 +2170,7 @@ fn paint_set(out: &mut Out, lk: &Look, r: Rect, radio: bool, items: &[(String, b
                 break;
             }
         }
-        out.text(&plain, (x0 + tx, y0 + y, room, pitch), &shown);
+        out.text(&plain, (x0 + tx, y0 + y, room, it.pitch), &shown);
     }
 }
 

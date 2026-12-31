@@ -156,6 +156,8 @@ pub struct Look {
     /// `-fm-icon-color` of the `.icon` element (buttons' icons); `None`:
     /// the text colour.
     pub icon_color: Option<Color>,
+    /// Where a checkbox's or radio button's box and text stand ([`item`]).
+    pub item: Option<(f32, f32)>,
     /// LAY-14 §2.2: corner radii, properties 32–35: top-right,
     /// bottom-right, bottom-left, top-left (the app's `look.rs` rule).
     pub radii: [f32; 4],
@@ -189,6 +191,7 @@ impl Default for Look {
             padding: PADDING,
             least: 0.0,
             icon_color: None,
+            item: None,
             radii: [0.0; 4],
             unboxed: false,
             dot: 9.0,
@@ -284,6 +287,7 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
     }
     let font_size = p.length(prop::FONT_SIZE).map_or(12.0, |x| x.pt(12.0, 12.0));
     l.font_size = font_size as f32;
+    l.item = item(th, style, font_size);
     l.background = p
         .color(prop::BACKGROUND_COLOR)
         .map(color)
@@ -370,6 +374,20 @@ pub fn default_padding(object_type: u32) -> [f32; 4] {
         70 => [0.0; 4],
         _ => PADDING,
     }
+}
+
+/// Where a theme's `.icon` and `.text` put a checkbox or radio button: how far
+/// in its box stands, and how far from the box's left edge its text starts.
+/// `None`: the theme doesn't say, or the style is another object's.
+pub fn item(th: &Theme, style: &ObjectStyle, font_size: f64) -> Option<(f32, f32)> {
+    if !matches!(style.object_type, 64 | 65) {
+        return None;
+    }
+    let [icon, text] = [fmp12::theme::ICON, TEXT].map(|e| th.resolve(style, e, NORMAL));
+    let pt = |p: &Props, id| p.length(id).map(|l| l.pt(font_size, 0.0) as f32);
+    let left = pt(&icon, prop::LEFT).unwrap_or(0.0);
+    let margin = pt(&text, prop::MARGIN + 3).unwrap_or(0.0);
+    Some((left, pt(&text, prop::LEFT)? + margin - left))
 }
 
 /// What stays free inside an object's edge when no border is wider: 1 point
@@ -570,6 +588,41 @@ pub fn rgb(c: [u8; 3]) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A checkbox and its text stand where the theme puts them, whichever way
+    /// it says it.
+    #[test]
+    fn a_checkbox_stands_where_the_theme_has_it() {
+        use fmp12::theme::{ICON, Length, Unit};
+        let len = |value, unit| Value::Length(Length { value, unit });
+        let place = |object_type: u32, [left, margin, icon]: [Value; 3]| {
+            let mut style = ObjectStyle {
+                object_type,
+                ..Default::default()
+            };
+            let text = [(prop::LEFT, left), (prop::MARGIN + 3, margin)];
+            style.local.insert((TEXT, NORMAL), text.into());
+            style
+                .local
+                .insert((ICON, NORMAL), [(prop::LEFT, icon)].into());
+            resolve(Some(&Theme::default()), &style).item
+        };
+        // The box at the edge, its text an em and 3 points further.
+        let (em, pt) = (len(1.0, Unit::Em), len(3.0, Unit::Pt));
+        let first = [em, pt, len(0.0, Unit::Pt)];
+        assert_eq!(place(64, first.clone()), Some((0.0, 15.0)));
+        // Both 6 points in, the text a margin further.
+        let six = || len(6.0, Unit::Pt);
+        let second = [six(), len(1.5, Unit::Em), six()];
+        assert_eq!(place(65, second), Some((6.0, 18.0)));
+        // Not a drop-down list's text, nor without a word of the theme.
+        assert_eq!(place(62, first), None);
+        let style = ObjectStyle {
+            object_type: 64,
+            ..Default::default()
+        };
+        assert_eq!(resolve(Some(&Theme::default()), &style).item, None);
+    }
 
     /// font-family 64 = catalog id − 128, font-style 67 = 2 italic.
     #[test]
