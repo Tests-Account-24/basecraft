@@ -8,8 +8,8 @@
 //! before the app has launched: a file that starts BaseCraft comes before
 //! its first window.
 //!
-//! And the menus, in the Mac's menu bar ([`menus`]), and its spelling checker
-//! ([`Spelling`]).
+//! And the menus, in the Mac's menu bar ([`menus`]), its spelling checker
+//! ([`Spelling`]) and its print dialog ([`print`]).
 
 use crate::menus::{Act, Menu, Node};
 
@@ -37,6 +37,8 @@ struct Known {
     files: Vec<PathBuf>,
     /// The app's, once it runs.
     ctx: Option<egui::Context>,
+    /// What the tests' print dialog answers.
+    printed: Option<bool>,
     /// Something is not saved yet.
     unsaved: bool,
     /// The window in front and its menus, as of its last frame.
@@ -60,6 +62,68 @@ pub(crate) fn started(ctx: &egui::Context) {
 /// Whether something is not saved yet, at the end of a frame.
 pub(crate) fn unsaved(yes: bool) {
     KNOWN.with_borrow_mut(|k| k.unsaved = yes);
+}
+
+// Where the class `PDFDocument` is.
+#[link(name = "PDFKit", kind = "framework")]
+unsafe extern "C" {}
+
+/// Shows the Mac's own print dialog for the pages of `pdf`, on paper of their
+/// size, for a job named `title`. True once the job is done, in print or as
+/// the PDF that the dialog can save; false if it was canceled, or failed, as
+/// macOS then says. `None`: there is no dialog.
+///
+/// The app waits in here until the dialog has gone, as it does for the Mac's
+/// file dialogs: winit allows that, and keeps what happens meanwhile for later.
+pub(crate) fn print(pdf: &[u8], title: &str) -> Option<bool> {
+    use objc2::{class, msg_send, rc::Allocated};
+    use objc2_app_kit::{NSPrintInfo, NSPrintOperation};
+    use objc2_foundation::{NSCopying, NSData, NSRect};
+    /// `kPDFDisplayBoxMediaBox`: the whole page.
+    const PAGE: isize = 0;
+    /// `kPDFPrintPageScaleNone`: at 100 %.
+    const FULL_SIZE: isize = 0;
+    if cfg!(test) {
+        return KNOWN.with_borrow_mut(|k| k.printed.take());
+    }
+    MainThreadMarker::new()?;
+    let data = NSData::with_bytes(pdf);
+    // The user's printer, as the system has it.
+    let info = NSPrintInfo::sharedPrintInfo().copy();
+    // SAFETY: the class and its methods are PDFKit's, in every macOS that
+    // BaseCraft runs on, and the types are those of its headers: an object
+    // that may be nil is an `Option`, NSUInteger is `usize`, and both enums
+    // are NSInteger. The page asked for exists. NSPrintOperation is for the
+    // main thread, which this is.
+    let print = unsafe {
+        let doc: Allocated<AnyObject> = msg_send![class!(PDFDocument), alloc];
+        let doc: Option<Retained<AnyObject>> = msg_send![doc, initWithData: &*data];
+        let doc = doc?;
+        let pages: usize = msg_send![&*doc, pageCount];
+        if pages == 0 {
+            return None;
+        }
+        let first: Option<Retained<AnyObject>> = msg_send![&*doc, pageAtIndex: 0_usize];
+        let paper: NSRect = msg_send![&*first?, boundsForBox: PAGE];
+        // (Wider than high, it turns the paper too.)
+        info.setPaperSize(paper.size);
+        let print: Option<Retained<NSPrintOperation>> = msg_send![
+            &*doc,
+            printOperationForPrintInfo: &*info,
+            scalingMode: FULL_SIZE,
+            autoRotate: false,
+        ];
+        print?
+    };
+    print.setJobTitle(Some(&NSString::from_str(title)));
+    Some(print.runOperation())
+}
+
+/// What the next print dialog answers in the tests, which show none. What was
+/// set before and not asked for.
+#[cfg(test)]
+pub(crate) fn answer_print(answer: Option<bool>) -> Option<bool> {
+    KNOWN.with_borrow_mut(|k| std::mem::replace(&mut k.printed, answer))
 }
 
 /// The files macOS asked to open since the last call.
