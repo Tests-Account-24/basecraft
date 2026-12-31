@@ -7286,7 +7286,8 @@ fn paint_object(
                         Some(show::Sample::Text(s, _)) => s,
                         _ => "",
                     };
-                    crate::controls::paint_set(painter, lk, r, o.display, &values, on);
+                    let set = (&values[..], &doc.list_texts(vl, None));
+                    crate::controls::paint_set(painter, lk, r, o.display, set, on);
                     return;
                 }
             }

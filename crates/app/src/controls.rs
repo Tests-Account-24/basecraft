@@ -7,6 +7,7 @@ use eframe::egui::{self, Rect, RichText, Vec2};
 use calc::collate::{Language, primary};
 
 use crate::look::Look;
+use crate::memo::Texts;
 
 pub(crate) use print::objects::{bullets, concealed};
 
@@ -602,18 +603,18 @@ pub(crate) fn pop_open(ctx: &egui::Context, id: egui::Id) -> bool {
 }
 
 /// LAY-15 §2.7: the pop-up menu `id` in `r` on value `s`, with its arrow
-/// (`arrow`): its button, and what was picked in its menu, whose first row
-/// lies over the field. `list` is read only while it is open ([`pop_open`],
-/// `open`).
+/// (`arrow`): its button, which shows the value as `texts` has it, and what
+/// was picked in its menu, whose first row lies over the field. `list` is
+/// read only while it is open ([`pop_open`], `open`).
 pub(crate) fn pop_up(
     ui: &mut egui::Ui,
     lk: &Look,
     (id, r, arrow, open): (egui::Id, Rect, bool, bool),
-    (list, s): (&crate::memo::Items, &str),
+    (list, texts, s): (&crate::memo::Items, &Texts, &str),
     more: &[Ask],
 ) -> (egui::Response, Option<Pick>) {
     let label = |v: &String| list.1.get(v).unwrap_or(v).clone();
-    let shown = label(&s.to_string());
+    let shown = shown(texts, s);
     let b = pop_button(id);
     let back = b.with("back");
     if ui.data(|d| d.get_temp::<bool>(back)).is_some() {
@@ -643,7 +644,7 @@ pub(crate) fn pop_up(
     resp.widget_info(|| {
         let mut info = egui::WidgetInfo::new(egui::Role::ComboBox);
         info.enabled = ui.is_enabled();
-        info.current_text_value = Some(shown.clone());
+        info.current_text_value = Some(shown.to_string());
         info
     });
     let margin = egui::Frame::popup(ui.style()).total_margin();
@@ -820,9 +821,9 @@ fn set_ui(ui: &mut egui::Ui, r: Rect) -> egui::Ui {
     c
 }
 
-/// A checkbox set (`display` 3) or radio button set (4) of `values` in
-/// `r`, laid out as LAY-08 v1.2 §2.7 has it ([`set_places`]). Returns the
-/// field's new text when the user clicks one. With `other`
+/// A checkbox set (`display` 3) or radio button set (4) of `values`, shown
+/// as `texts`, in `r`, laid out as LAY-08 v1.2 §2.7 has it ([`set_places`]).
+/// Returns the field's new text when the user clicks one. With `other`
 /// (`field_flags::OTHER`) an "Other…" item comes last, on when the field
 /// holds values that are not in the list; it opens the [`Ask::Other`]
 /// dialog of `other`'s id.
@@ -831,14 +832,14 @@ pub(crate) fn value_set(
     lk: &Look,
     r: Rect,
     display: u64,
-    values: &[String],
+    (values, texts): (&[String], &Texts),
     current: &str,
     other: Option<egui::Id>,
 ) -> Option<String> {
     if values.is_empty() && other.is_none() {
         return None;
     }
-    let mut items: Vec<&str> = values.iter().map(String::as_str).collect();
+    let mut items: Vec<&str> = values.iter().map(|v| shown(texts, v)).collect();
     if other.is_some() {
         items.push(item(Ask::Other));
     }
@@ -876,22 +877,23 @@ pub(crate) fn value_set(
     picked
 }
 
-/// LAY-08 v1.2 §2.7: a set drawn, not entered (Layout mode, Preview):
-/// the boxes of `values` with those in `current` marked, clipped at `r`.
+/// LAY-08 v1.2 §2.7: a set drawn, not entered (Layout mode, no entry):
+/// the boxes of `values`, shown as `texts`, with those in `current` marked,
+/// clipped at `r`.
 pub(crate) fn paint_set(
     painter: &egui::Painter,
     lk: &Look,
     r: Rect,
     display: u64,
-    values: &[String],
+    (values, texts): (&[String], &Texts),
     current: &str,
 ) {
-    let items: Vec<&str> = values.iter().map(String::as_str).collect();
+    let items: Vec<&str> = values.iter().map(|v| shown(texts, v)).collect();
     let p = painter.with_clip_rect(r.intersect(painter.clip_rect()));
     let side = (lk.font().size * 0.75).round();
     let ink = egui::Stroke::new(1.0, lk.color);
     for (i, cell) in set_places(&p, lk, r, &items) {
-        let on = current.split('\r').any(|x| x == items[i]);
+        let on = current.split('\r').any(|x| x == values[i]);
         let b = Rect::from_min_size(
             cell.min + Vec2::new(2.0, ((cell.height() - side) / 2.0).round()),
             Vec2::splat(side),
@@ -922,6 +924,11 @@ pub(crate) fn paint_set(
         );
         p.galley(at, g, lk.color);
     }
+}
+
+/// What a pop-up menu or a set shows for the value `v`.
+pub(crate) fn shown<'a>(texts: &'a Texts, v: &'a str) -> &'a str {
+    texts.get(v).map_or(v, String::as_str)
 }
 
 /// The checked values once `v` is toggled: value-list order first, then

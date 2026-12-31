@@ -6498,10 +6498,11 @@ fn draw_field(
             // Checkbox and radio button sets stay sets in a find request.
             if let (3 | 4, Some(vl)) = (o.display, o.value_list) {
                 let values = typed_items(&doc.db, (t, plain), doc.list_items(vl, None));
-                let values = &values.0;
+                let texts = typed_texts(&doc.db, (t, plain), doc.list_texts(vl, None));
+                let items = (&values.0[..], &texts);
                 if let Some(v) = ui
                     .push_id(id, |ui| {
-                        controls::value_set(ui, lk, inner, o.display, values, s, None)
+                        controls::value_set(ui, lk, inner, o.display, items, s, None)
                     })
                     .inner
                 {
@@ -6512,12 +6513,13 @@ fn draw_field(
                 // LAY-15 §2.7: a pop-up menu stays one too.
                 let more = list_more(ui.ctx(), doc, o, id, dirty);
                 let open = controls::pop_open(ui.ctx(), id);
-                let list = match open || doc.db.shows_second_only(vl) {
+                let list = match open {
                     true => typed_items(&doc.db, (t, plain), doc.list_items(vl, None)),
                     false => Default::default(),
                 };
+                let texts = typed_texts(&doc.db, (t, plain), doc.list_texts(vl, None));
                 if entry == FieldEntry::Selectable {
-                    text(painter, list.1.get(&*s).unwrap_or(s), lk);
+                    text(painter, controls::shown(&texts, s), lk);
                     return;
                 }
                 if take_find_focus(ui.ctx(), o.id) {
@@ -6525,7 +6527,7 @@ fn draw_field(
                 }
                 let arrow = o.field_flags & ff::ARROW != 0;
                 let at = (id, inner, arrow, open);
-                let (_, pick) = controls::pop_up(ui, lk, at, (&list, s), &more);
+                let (_, pick) = controls::pop_up(ui, lk, at, (&list, &texts, s), &more);
                 let picked = match pick {
                     Some(controls::Pick::Value(v)) => Some(v),
                     Some(controls::Pick::Ask(a)) => {
@@ -6744,6 +6746,19 @@ fn draw_field(
                 text(painter, controls::bullets(&value.to_text()), lk);
                 return;
             }
+            // Its list shows as in a field that can be entered (FileMaker
+            // Pro 26).
+            if let (2..=4, Some(vl)) = (o.display, o.value_list) {
+                let seen_from = c.at.2.map(|r| (c.at.1, r));
+                let (s, texts) = (doc.db.plain_text(&value), doc.list_texts(vl, seen_from));
+                if o.display > 2 {
+                    let set = (&doc.list_items(vl, seen_from).0[..], &texts);
+                    return controls::paint_set(painter, lk, inner, o.display, set, &s);
+                }
+                if let Some(s) = texts.get(&*s) {
+                    return text(painter, s, lk);
+                }
+            }
             match objects::formatted(doc, o, &value, doc.db.stored_rep(t, rec, field, rep)) {
                 Some((s, color)) => {
                     let mut l2 = lk.clone();
@@ -6797,8 +6812,8 @@ fn draw_field(
             }
             // Pop-up menus and drop-down lists offer their value list.
             // So do checkbox sets and radio button sets.
-            // A closed list needs them only when it shows other texts than the
-            // values: they are read again after each change of the data.
+            // A closed list does not need them: they are read again after
+            // each change of the data.
             let button = controls::pop_button(edit_id);
             // LAY-15: a drop-down list is typed in, its list under it.
             let drops = o.display == 1 && o.value_list.is_some();
@@ -6812,15 +6827,15 @@ fn draw_field(
                     auto = on && entry != FieldEntry::Selectable;
                     Some(list)
                 }
-                (2, Some(vl)) if !open && !doc.db.shows_second_only(vl) => Some(Default::default()),
+                (2, Some(_)) if !open => Some(Default::default()),
                 (1..=4, Some(vl)) => Some(doc.list_items(vl, seen_from)),
                 _ => None,
             };
-            // Lists showing only their second field's values show those.
-            let labels = choices.clone().filter(|_| o.display <= 2);
-            let label = |v: &String| {
-                let l = labels.as_ref().and_then(|l| l.1.get(v));
-                l.cloned().unwrap_or_else(|| v.clone())
+            // Those with a second field show it. (FileMaker Pro 26: not a
+            // drop-down list, which shows the value it holds.)
+            let texts = match (o.display, o.value_list) {
+                (2..=4, Some(vl)) => doc.list_texts(vl, seen_from),
+                _ => Default::default(),
             };
             // A drop-down calendar writes the day in the file's date format.
             let calendar = (o.display == 6).then(|| doc.db.locale.clone());
@@ -6879,14 +6894,16 @@ fn draw_field(
                     Some(list) => {
                         let list = &list;
                         let values = &list.0;
+                        let texts = &texts;
                         let mut picked = typed
                             .as_deref()
                             .map(|v| controls::with_other(o.display, s, values, v));
                         if o.display >= 3 {
                             let other = allow_other.then_some(ask_id);
+                            let items = (&values[..], texts);
                             if let Some(v) = ui
                                 .push_id(edit_id, |ui| {
-                                    controls::value_set(ui, lk, inner, o.display, values, s, other)
+                                    controls::value_set(ui, lk, inner, o.display, items, s, other)
                                 })
                                 .inner
                             {
@@ -6896,7 +6913,7 @@ fn draw_field(
                             // LAY-02 v1.17 §2.11.2: a selectable-only pop-up
                             // menu is entered by a click (focus ring), no
                             // menu opens.
-                            text(painter, &label(s), lk);
+                            text(painter, controls::shown(texts, s), lk);
                             let r = ui.interact(inner, edit_id, egui::Sense::click());
                             if r.clicked() {
                                 r.request_focus();
@@ -6917,7 +6934,7 @@ fn draw_field(
                         } else {
                             let arrow = o.field_flags & ff::ARROW != 0;
                             let at = (edit_id, inner, arrow, open);
-                            let (r, pick) = controls::pop_up(ui, lk, at, (list, s), &more);
+                            let (r, pick) = controls::pop_up(ui, lk, at, (list, texts, s), &more);
                             match pick {
                                 Some(controls::Pick::Value(v)) => picked = Some(v),
                                 Some(controls::Pick::Ask(a)) => ask(ui.ctx(), ask_id, a, s),
@@ -6946,11 +6963,6 @@ fn draw_field(
                     None => {
                         let focused = ui.memory(|m| m.has_focus(edit_id));
                         let keys = controls::drop_keys(ui, edit_id);
-                        // Showing only its second field, a list names the
-                        // value there while the field is not entered.
-                        let named = (dropped.as_ref().filter(|_| !focused && entered.is_none()))
-                            .and_then(|l| Some((l.1.get(&*s)?.clone(), None)));
-                        let shown = named.or(shown);
                         let held = system_edit(ui, edit_id, s, sys_loc.as_ref());
                         // The edit box's text, before what is typed now.
                         let boxed = s.clone();
@@ -7336,6 +7348,15 @@ fn typed_items(db: &Database, (table, field): (u32, u32), items: memo::Items) ->
     let labels = items.1.iter().map(|(v, l)| (form(v), l.clone()));
     let values = items.0.iter().map(form).collect();
     Rc::new((values, labels.collect(), items.2.clone()))
+}
+
+/// [`typed_items`] for what a field shows for them.
+fn typed_texts(db: &Database, (table, field): (u32, u32), texts: memo::Texts) -> memo::Texts {
+    let Some(ty) = system_type(db, table, field) else {
+        return texts;
+    };
+    let form = |v: &String| system_form(v, ty, &db.locale);
+    Rc::new(texts.iter().map(|(v, l)| (form(v), l.clone())).collect())
 }
 
 /// The record's date, time or timestamp being edited in the system's form
