@@ -24,6 +24,9 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- A tab control, slide control or group with "Hide when printing" prints nothing of what it holds, and groups in a portal's rows print. Thank you to [@rhaksw](https://github.com/rhaksw) (#127, #128).
+- Pop-up menus, checkbox sets and radio button sets print what their lists show, and drop-down lists print the value itself. Thank you to [@rhaksw](https://github.com/rhaksw) (#129, #130).
+- An object that names no font shows and prints in the first font of the file's list, where it is installed. Thank you to [@rhaksw](https://github.com/rhaksw) (#131).
 - When a title page leaves no room, the first record prints on page 2, not over the title page. Thank you to [@rhaksw](https://github.com/rhaksw) (#122).
 - Page breaks before and after a part work for every kind of part, and a page that a part starts itself is page 1 when the part restarts the numbers. Thank you to [@rhaksw](https://github.com/rhaksw) (#123, #124).
 - In a layout printed in columns down first, summaries stay in the columns with their records. Thank you to [@rhaksw](https://github.com/rhaksw) (#125).
