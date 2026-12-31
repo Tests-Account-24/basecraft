@@ -27,7 +27,7 @@ use std::sync::Arc;
 use engine::{Database, Order};
 use fmp12::layouts::{HIDE_WHEN_PRINTING, Layout, LayoutObject, SLIDE_UP, part};
 use fmp12::schema::{DataType, FieldKind};
-use fmp12::theme::ObjectStyle;
+use fmp12::theme::{self, ObjectStyle};
 
 use fmstore::layouts::Bounds as PdfBounds;
 use fmstore::pdf::{self as fp, Align, Dash, Geometry, IconPath, PdfPage, Run, Seg, Shape, Stroke};
@@ -2741,6 +2741,12 @@ fn draw(
         return;
     }
     paint_shape(out, lk, r, o.kind == 7);
+    if o.kind == fmp12::layouts::kind::TAB_CONTROL {
+        return paint_tabs(out, ctx, o, lk, r);
+    }
+    if o.kind == fmp12::layouts::kind::SLIDE_CONTROL {
+        return paint_dots(out, ctx, o, lk, r);
+    }
     if reps.is_empty() {
         return content(
             out,
@@ -2764,6 +2770,62 @@ fn draw(
         if let Some(Ok(v)) = ctx.object(o, record, group, kind) {
             content(out, ctx, o, lk, r, v.as_ref(), wrap, record, group, kind);
         }
+    }
+}
+
+/// The tabs of tab control `o`, with their names, as on screen (FileMaker Pro
+/// 26 prints them), but those whose name the theme gives no place (`.text`).
+/// (FileMaker's Classic theme has no `.tab`, and its tabs print.)
+fn paint_tabs(out: &mut Out, ctx: &Ctx, o: &LayoutObject, lk: &Look, r: Rect) {
+    let front = ctx.front(o);
+    for (p, left, width) in objects::tabs(ctx.layout, o) {
+        if !look::given(ctx.theme, &ObjectStyle::parse(&p.style_raw), theme::TEXT) {
+            continue;
+        }
+        let gray = objects::tab_grays(front == Some(p.id)).map(|g| [f32::from(g) / 255.0; 3]);
+        let [fill, edge, ink] = gray.map(|[r, g, b]| [r, g, b, 1.0]);
+        let tab = (r.0 + left, r.1, width, objects::TAB_HEIGHT);
+        let lk = Look {
+            background: Some(fill),
+            borders: [(1.0, edge); 4],
+            color: ink,
+            align: 1,
+            valign: 1,
+            font_size: lk.font_size,
+            bold: lk.bold,
+            italic: lk.italic,
+            faces: lk.faces,
+            family: lk.family.clone(),
+            padding: [0.0; 4],
+            ..Default::default()
+        };
+        paint_box(out, &lk, tab);
+        let name = p.text.as_deref().unwrap_or_default();
+        out.text_wrapped(&lk, tab, name, Wrap::No);
+    }
+}
+
+/// The navigation dots of slide control `o`, as on screen (FileMaker Pro 26
+/// prints them), unless the theme gives them no look.
+fn paint_dots(out: &mut Out, ctx: &Ctx, o: &LayoutObject, lk: &Look, r: Rect) {
+    let panels = fmp12::layouts::panels(ctx.layout, o.id);
+    let shown = look::given(ctx.theme, &ObjectStyle::parse(&o.style_raw), theme::DOT);
+    if !shown || o.flags & fmp12::layouts::slide::NO_DOTS != 0 || panels.len() < 2 {
+        return;
+    }
+    let front = ctx.front(o);
+    let size = f64::from(lk.dot.clamp(2.0, 40.0));
+    let places = objects::dots(r.2, r.3, size, panels.len());
+    for ((x, y), p) in places.zip(panels) {
+        let gray = f32::from(objects::dot_gray(front == Some(p))) / 255.0;
+        let corner = (r.0 + x - size / 2.0, r.1 + y - size / 2.0);
+        out.shape(Shape::Path {
+            bounds: bounds((corner.0, corner.1, size, size)),
+            geometry: Geometry::Ellipse,
+            fill: Some(rgb([gray, gray, gray, 1.0])),
+            stroke: None,
+            dash: Dash::Solid,
+        });
     }
 }
 

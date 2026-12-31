@@ -162,6 +162,8 @@ pub struct Look {
     /// The border keeps its place but is not drawn, and only a condition's
     /// fill is: a field where "Delineate fields on current row only" is on.
     pub unboxed: bool,
+    /// Navigation dot size of a slide control (`.dot` width).
+    pub dot: f32,
 }
 
 impl Default for Look {
@@ -189,6 +191,7 @@ impl Default for Look {
             icon_color: None,
             radii: [0.0; 4],
             unboxed: false,
+            dot: 9.0,
         }
     }
 }
@@ -252,6 +255,11 @@ pub fn portal_row(theme: Option<&Theme>, style: &ObjectStyle, n: usize) -> Optio
     Some(resolve_box(theme?, style, e))
 }
 
+/// Whether `theme` or the style itself says something of `element`.
+pub fn given(theme: Option<&Theme>, style: &ObjectStyle, element: u32) -> bool {
+    theme.is_some_and(|t| !t.resolve(style, element, NORMAL).is_empty())
+}
+
 /// [`resolve`] with `element` as the box; another than `.self` has no
 /// `.inner_border` nor `.text` of its own.
 fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
@@ -270,6 +278,10 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
         least: least_inset(style.object_type),
         ..Look::default()
     };
+    let dot = th.resolve(style, fmp12::theme::DOT, NORMAL);
+    if let Some(d) = dot.length(prop::WIDTH) {
+        l.dot = d.pt(12.0, 0.0) as f32;
+    }
     let font_size = p.length(prop::FONT_SIZE).map_or(12.0, |x| x.pt(12.0, 12.0));
     l.font_size = font_size as f32;
     l.background = p

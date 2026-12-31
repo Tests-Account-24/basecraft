@@ -3789,6 +3789,73 @@ fn what_hides_when_printing_prints_nothing_it_holds() {
     }
 }
 
+/// A tab control's tabs print with their names, the front one white, and a
+/// slide control's dots, the front one dark, unless it has none. A theme that
+/// gives them no look prints neither.
+#[test]
+fn tabs_and_dots_print() {
+    use fmp12::layouts::{kind, slide::NO_DOTS};
+    use fmp12::theme::{DOT, NORMAL, Props, TEXT, Theme, Value, prop};
+    let mut db = db(&PEOPLE[..1]);
+    let holder = |id, kind, top, front| {
+        let mut o = obj(id, top, 20.0, None, None);
+        (o.kind, o.active_child) = (kind, Some(front));
+        (o.bounds.right, o.bounds.bottom) = (220.0, top + 100.0);
+        o
+    };
+    let panel = |id, kind, parent, name: Option<&str>| {
+        let mut o = obj(id, 0.0, 0.0, None, name);
+        (o.kind, o.parent) = (kind, Some(parent));
+        o
+    };
+    let mut objects = vec![
+        holder(1, kind::TAB_CONTROL, 0.0, 3),
+        // (The second has its place in the file, the first has none.)
+        panel(2, kind::TAB_PANEL, 1, Some("Plants")),
+        panel(3, kind::TAB_PANEL, 1, Some("Visits")),
+        holder(4, kind::SLIDE_CONTROL, 120.0, 6),
+    ];
+    objects[2].tab = Some((0, 90));
+    objects.extend([5, 6, 7].map(|id| panel(id, kind::SLIDE_PANEL, 4, None)));
+    body_only(&mut db, 240.0, objects);
+    let printed = |db: &Database| {
+        let out = print_records(db, &[0]).0;
+        let texts: Vec<_> = blocks(&out).into_iter().map(|b| b.0).collect();
+        // The boxes and the dots: left edge, width and fill.
+        let (mut boxes, mut dots) = (vec![], vec![]);
+        for s in out.pages[0].groups.iter().flat_map(|g| &g.shapes) {
+            if let Shape::Path {
+                bounds: b,
+                geometry,
+                fill: Some(f),
+                ..
+            } = s
+            {
+                let one = (b.left, b.right - b.left, f.map(|c| (c * 255.0).round()));
+                if matches!(geometry, Geometry::Ellipse) {
+                    dots.push(one);
+                } else {
+                    boxes.push(one);
+                }
+            }
+        }
+        (texts, boxes, dots)
+    };
+    db.themes = vec![Theme::default()];
+    assert_eq!(printed(&db), (vec![], vec![], vec![]));
+    let look = Props::from([(prop::BORDER_STYLE, Value::Enum(5))]);
+    let looks = [TEXT, DOT].map(|part| ((part, NORMAL), look.clone()));
+    db.themes[0].styles = [((0, String::new()), looks.into())].into();
+    let (texts, tabs, dots) = printed(&db);
+    assert_eq!(texts, ["Visits", "Plants"]);
+    let widths: Vec<_> = tabs.iter().map(|t| (t.0 - tabs[0].0, t.1, t.2)).collect();
+    assert_eq!(widths, [(0.0, 90.0, [255.0; 3]), (90.0, 80.0, [232.0; 3])]);
+    let grays: Vec<_> = dots.iter().map(|d| d.2[0]).collect();
+    assert_eq!(grays, [190.0, 60.0, 190.0]);
+    db.layouts[0].objects[3].flags |= NO_DOTS;
+    assert!(printed(&db).2.is_empty());
+}
+
 /// A JPEG of no size, or of a number of colours a PDF does not have, is not
 /// put in the PDF.
 #[test]

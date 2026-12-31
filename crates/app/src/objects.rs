@@ -612,13 +612,13 @@ pub fn slide_control(
 /// current one; returns their centres.
 pub fn dots(painter: &egui::Painter, lk: &Look, r: Rect, n: usize, at: usize) -> Vec<egui::Pos2> {
     let size = lk.dot.clamp(2.0, 40.0);
-    let gap = size * 1.6;
-    let x0 = r.center().x - gap * (n as f32 - 1.0) / 2.0;
-    (0..n)
-        .map(|i| {
-            let c = egui::pos2(x0 + gap * i as f32, r.bottom() - size.max(8.0));
-            let grey = if i == at { 60 } else { 190 };
-            painter.circle_filled(c, size / 2.0, Color32::from_gray(grey));
+    let (w, h) = (f64::from(r.width()), f64::from(r.height()));
+    print::objects::dots(w, h, f64::from(size), n)
+        .enumerate()
+        .map(|(i, (x, y))| {
+            let c = r.min + egui::vec2(x as f32, y as f32);
+            let gray = print::objects::dot_gray(i == at);
+            painter.circle_filled(c, size / 2.0, Color32::from_gray(gray));
             c
         })
         .collect()

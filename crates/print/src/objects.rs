@@ -1,13 +1,56 @@
 //! Per-record state of a layout object, shared by Browse mode, Preview mode
 //! and PDF output: "hide object when", conditional formatting and data
-//! formatting.
+//! formatting. Also where a tab control's tabs and a slide control's dots
+//! are.
 
 use calc::Value;
 use engine::Database;
-use fmp12::layouts::{Condition, LayoutObject, op};
+use fmp12::layouts::{Condition, Layout, LayoutObject, op};
 use fmp12::schema::{DataType, FieldKind};
 use fmp12::theme::{self, prop};
 use fmstore::layouts::{CondStyle, Effects};
+
+/// The height of a tab, at the top of its control.
+pub const TAB_HEIGHT: f64 = 30.0;
+
+/// The tabs of tab control `o` of `layout`: each one's panel, its left edge
+/// from the control's and its width. In the order and at the place of their
+/// tabs (offset, width); a panel without them after the others.
+pub fn tabs<'a>(layout: &'a Layout, o: &LayoutObject) -> Vec<(&'a LayoutObject, f64, f64)> {
+    let of = |p: &&LayoutObject| p.parent == Some(o.id);
+    let mut panels: Vec<_> = layout.objects.iter().filter(of).collect();
+    panels.sort_by_key(|p| (p.tab.is_none(), p.tab.map(|t| t.0), p.id));
+    let mut next = 0.0;
+    let place = |p: &'a LayoutObject| {
+        let name = p.text.as_deref().unwrap_or_default();
+        let (left, width) = match p.tab {
+            Some((left, width)) if width > 0 => (left as f64, width as f64),
+            _ => (next, (name.chars().count() as f64 * 8.0 + 32.0).max(60.0)),
+        };
+        next = left + width;
+        (p, left, width)
+    };
+    panels.into_iter().map(place).collect()
+}
+
+/// The grays of a tab, the front one (`on`) or another: its fill, its edge
+/// and its name.
+pub fn tab_grays(on: bool) -> [u8; 3] {
+    if on { [255, 200, 20] } else { [232, 200, 110] }
+}
+
+/// The centres of `n` navigation dots of size `size` along the bottom of a
+/// slide control `width` × `height`, from its top left corner.
+pub fn dots(width: f64, height: f64, size: f64, n: usize) -> impl Iterator<Item = (f64, f64)> {
+    let gap = size * 1.6;
+    let first = (width - gap * (n as f64 - 1.0)) / 2.0;
+    (0..n).map(move |i| (first + gap * i as f64, height - size.max(8.0)))
+}
+
+/// The gray of a navigation dot, the front panel's (`on`) or another's.
+pub fn dot_gray(on: bool) -> u8 {
+    if on { 60 } else { 190 }
+}
 
 /// A concealed edit box: an edit box that shows bullets, not its text.
 pub fn concealed(o: &LayoutObject) -> bool {
