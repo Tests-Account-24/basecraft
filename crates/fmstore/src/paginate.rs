@@ -420,6 +420,15 @@ impl Pages<'_> {
         })
     }
 
+    /// Whether page 1 is a title page: its title header and title footer
+    /// leave no room, and page 2 has some. FileMaker Pro 26.0.1 then starts
+    /// the first part on page 2; it cuts the part where a little room is left.
+    fn title_page(&self) -> bool {
+        let room =
+            |n| self.limit(n) - self.setup.top() - self.header(n).map_or(0.0, |h| h.1.height);
+        self.pages.len() == 1 && self.alone() && room(1) <= 0.0 && room(2) > 0.0
+    }
+
     /// Places a body, part `i`, in the next cell of the columns.
     fn place_in_columns(&mut self, placed: Placed, i: usize) {
         let h = self.height(&placed, i);
@@ -445,7 +454,7 @@ impl Pages<'_> {
             if c.y + h <= limit {
                 break c;
             }
-            if self.alone() {
+            if self.alone() && !self.title_page() {
                 // 🔸 Too tall for any page: cut across pages, in one column.
                 return self.place(placed, i, false);
             }
@@ -507,7 +516,7 @@ impl Pages<'_> {
                 return;
             };
             let alone = self.alone();
-            if std::mem::take(&mut brk) && !alone {
+            if self.title_page() || (std::mem::take(&mut brk) && !alone) {
                 self.new_page();
                 continue;
             }
