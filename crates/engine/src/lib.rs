@@ -192,9 +192,25 @@ impl Same {
     }
 }
 
+/// What a value list's items allow: each item and each of its lines, in
+/// lower case (ASCII).
+fn members(items: &[String]) -> HashSet<String> {
+    let lines = items.iter().flat_map(|s| s.split('\r'));
+    let all = lines.chain(items.iter().map(String::as_str));
+    all.map(str::to_ascii_lowercase).collect()
+}
+
+/// Whether `text` is in a list of these [`members`]: each of its lines
+/// (check boxes), but for a return at the end (SCH-D2 R6b).
+fn is_member(members: &HashSet<String>, text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    let lines = text.strip_suffix('\r').unwrap_or(&text);
+    let mut lines = lines.split('\r');
+    members.contains(&text) || lines.all(|l| !l.is_empty() && members.contains(l))
+}
+
 /// [`Database::known`]: by unique or existing-value field, how many records
-/// hold each value ([`Same::key`]); by value list, its items, in lower case
-/// (ASCII).
+/// hold each value ([`Same::key`]); by value list, its [`members`].
 #[derive(Default)]
 pub(crate) struct Known {
     values: HashMap<u32, (Same, HashMap<Vec<u8>, usize>)>,
@@ -4334,8 +4350,7 @@ impl Database {
             };
             if let Some(vl) = f.def.validation_value_list().filter(fixed) {
                 let items = self.value_list_values_from(vl, None);
-                let lower = items.iter().map(|s| s.to_ascii_lowercase()).collect();
-                k.lists.insert(vl, lower);
+                k.lists.insert(vl, members(&items));
             }
         }
         k
@@ -4439,11 +4454,11 @@ impl Database {
             Rule::Existing => v.existing && !elsewhere(),
             Rule::ValueList => f.def.validation_value_list().is_some_and(|vl| {
                 match known.and_then(|k| k.lists.get(&vl)) {
-                    Some(items) => !items.contains(&text.to_ascii_lowercase()),
-                    None => !self
-                        .list_to_validate(vl, t.id, record)
-                        .iter()
-                        .any(|x| x.eq_ignore_ascii_case(text)),
+                    Some(items) => !is_member(items, text),
+                    None => {
+                        let items = self.list_to_validate(vl, t.id, record);
+                        !is_member(&members(&items), text)
+                    }
                 }
             }),
             Rule::Range => !self.in_range(f, &typed),

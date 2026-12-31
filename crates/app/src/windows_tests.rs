@@ -989,6 +989,48 @@ fn the_close_box_of_a_window_behind_asks_about_its_layout() {
     }
 }
 
+/// SCR-D7 R29: a script that closes a window behind in Layout mode asks
+/// about its layout, with error capture on too. Cancel: 1, it stays.
+#[test]
+fn a_script_closing_a_window_asks_about_its_layout() {
+    for (answer, windows, by) in [("Cancel", 2, 0.0), ("No", 1, 0.0), ("Save", 1, 5.0)] {
+        let mut app = shop_app();
+        app.enter_layout();
+        let ds = app.designer.as_mut().unwrap();
+        let object = ds.layout.objects[0].id;
+        ds.select([object]);
+        ds.nudge(5.0, 0.0);
+        let was = ds.layout.objects[0].bounds.left - 5.0;
+        app.win.name = "First".into();
+        let layout = app.layout;
+        app.new_window();
+        let (name, error) = (calc(&app, "\"First\""), calc(&app, "Get ( LastError )"));
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        let mut capture = Step::new(id::SET_ERROR_CAPTURE);
+        capture.params = StepParams::Switch(true);
+        let mut close = Step::new(id::CLOSE_WINDOW);
+        (close.options, close.arg) = (0x4002, 1);
+        close.raw_params.kv.insert((vec![128, 5], 5), name.0);
+        let mut seen = Step::new(id::SET_VARIABLE);
+        seen.params = StepParams::SetVariable {
+            name: "$$error".into(),
+            value: Some(error),
+            repetition: None,
+        };
+        run(&mut h, vec![capture, close, seen]);
+        h.get_by_label(crate::i18n::save_layout_question());
+        assert_eq!(h.state().window_names().len(), 2);
+        h.get_by_label(tr(answer)).click();
+        h.run_steps(4);
+        let a = h.state();
+        assert_eq!(a.window_names().len(), windows, "{answer}");
+        let l = &a.doc.as_ref().unwrap().layouts[layout];
+        assert_eq!(l.objects[0].bounds.left, was + by, "{answer}");
+        assert_eq!(global(&h, "$$error"), if windows == 2 { "1" } else { "0" });
+    }
+}
+
 /// Two windows of one name on one layout: a change in the front one is
 /// refused while the one behind has unsaved changes, which stay.
 #[test]

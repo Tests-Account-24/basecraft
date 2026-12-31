@@ -415,6 +415,8 @@ pub struct Workspace {
     /// A script of the file has the full-access flag: the list of scripts
     /// cannot change. Read when the workspace opens.
     full_access: Option<bool>,
+    /// The scripts with that flag.
+    full_scripts: BTreeSet<u32>,
     /// What was refused, shown until OK.
     notice: Option<String>,
     /// Run (or Debug: `true`) asked with unsaved changes: the question.
@@ -495,6 +497,32 @@ impl Workspace {
             self.notice = Some(tw(FULL_ACCESS_REFUSED).to_string());
         }
         locked
+    }
+
+    /// The scripts shown read-only, as they are, and the changes there are
+    /// to save.
+    fn read_only(&self, doc: &Doc) -> (Vec<Script>, bool, BTreeSet<u32>) {
+        let kept = |s: &&Script| self.full_scripts.contains(&s.id);
+        let scripts = match doc.db.own_full_access() {
+            true => Vec::new(),
+            false => self.scripts.iter().filter(kept).cloned().collect(),
+        };
+        (scripts, self.dirty, self.edited.clone())
+    }
+
+    /// Undoes what this frame changed in one of them, and says so.
+    fn put_back(&mut self, (kept, dirty, edited): (Vec<Script>, bool, BTreeSet<u32>)) {
+        for was in kept {
+            if let Some(s) = self.scripts.iter_mut().find(|s| s.id == was.id)
+                && *s != was
+            {
+                *s = was;
+                (self.dirty, self.edited) = (dirty, edited.clone());
+                self.ed.reset();
+                self.save = false;
+                self.notice = Some(crate::security_ui::denied().into());
+            }
+        }
     }
 
     /// Runs script `id`, in the Script Debugger when `debug`; with unsaved
@@ -1281,9 +1309,14 @@ impl Workspace {
             return;
         }
         let mut open = true;
-        self.full_access.get_or_insert_with(|| {
-            fmstore::scripts::any_full_access(doc.file.bytes()).unwrap_or(false)
-        });
+        if self.full_access.is_none() {
+            let b = doc.file.bytes();
+            self.full_access = Some(fmstore::scripts::any_full_access(b).unwrap_or(false));
+            // Not read: any of them may have the flag.
+            let all = |_| self.scripts.iter().map(|s| s.id).collect();
+            self.full_scripts = fmstore::scripts::full_access_scripts(b).unwrap_or_else(all);
+        }
+        let kept = self.read_only(doc);
         let title = format!("{} ({})", tr("Script Workspace"), doc.name);
         crate::wpf::tool_window(ctx, KEY, &title, [1044.0, 641.0], &mut open, |ui| {
             // Ctrl+S in the workspace's own window saves the scripts.
@@ -1307,6 +1340,7 @@ impl Workspace {
             self.run_question(ui.ctx());
             self.notice_dialog(ui.ctx());
         });
+        self.put_back(kept);
         if !open {
             if self.dirty {
                 self.ask_close = true;
@@ -6031,6 +6065,38 @@ mod kittests {
         let mut ids: Vec<u32> = app.workspace.scripts.iter().map(|s| s.id).collect();
         ids.sort_unstable();
         assert_eq!(ids, [11, 13, 14, 15]);
+    }
+
+    /// A script shown read-only stays as it is, whatever is done to it.
+    #[test]
+    fn a_read_only_script_stays_as_it_is() {
+        use fmp12::security::{MODIFIABLE, SCRIPTS};
+        for limited in [true, false] {
+            let mut h = synthetic(vec![Step::new(id::BEEP)], true);
+            if limited {
+                crate::ui_tests::restrict(h.state_mut(), |s| {
+                    s.set_item(SCRIPTS, None, MODIFIABLE, 0);
+                });
+            }
+            let edits: [fn(&mut Workspace); 3] = [
+                |w| w.add_step(id::COMMENT),
+                |w| w.delete_step(0),
+                |w| {
+                    w.scripts[0].name = "Other".into();
+                    w.changed();
+                },
+            ];
+            h.run_steps(1);
+            let app = h.state_mut();
+            let (w, doc) = (&mut app.workspace, app.doc.as_ref().unwrap());
+            for edit in edits {
+                let was = w.scripts.clone();
+                let kept = w.read_only(doc);
+                edit(w);
+                w.put_back(kept);
+                assert_eq!((w.scripts == was, w.dirty), (limited, !limited));
+            }
+        }
     }
 
     /// The script made last is deleted, then New Script: the new script

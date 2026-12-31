@@ -12,7 +12,7 @@ const CONTROLS: &str = include_str!("../../../docs/reference/control_styles.txt"
 const ERRORS: &str = include_str!("../../../docs/reference/error_codes.txt");
 
 /// Error codes of `ERRORS` some crate raises ([`error_code_coverage`]).
-const RAISED: usize = 96;
+const RAISED: usize = 99;
 
 /// The figures README.md and PROGRESS.md publish, counted in the documents
 /// and data they come from.
@@ -326,9 +326,6 @@ fn error_code_coverage() {
             raised.insert(n);
         }
     }
-    // Import's 727 is only in fmstore's own interpreter, which the
-    // application does not run.
-    raised.remove(&727);
     let codes: Vec<i64> = ERRORS
         .lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())

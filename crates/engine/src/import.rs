@@ -426,19 +426,36 @@ pub struct Report {
     pub updated: Vec<u32>,
     /// Rows not imported (no match, no room, or failed validation).
     pub skipped: usize,
-    /// Records that failed validation and were not updated ([`NOT_UPDATED`]).
-    pub not_updated: usize,
     pub errors: Vec<RowError>,
+    /// Replace: [`SOURCE_LONGER`], [`SOURCE_SHORTER`], or 0.
+    pub length: u32,
     /// The required serial fields left empty with their auto-enter options
     /// off (record id, field), which did not refuse the record.
     pub unnumbered: Vec<(u32, u32)>,
-    /// Indexes of the imported records: the found set FileMaker shows after an import.
+    /// The found set FileMaker shows after an import: the imported records;
+    /// after Replace, the one there was and the records added (IO-04 §2.2).
     pub found: Vec<usize>,
 }
 
-/// `Get ( LastError )` after an import that left records as they were:
-/// they failed validation (SCH-03 v1.6.1 §2.10, O67; 🔸 the code's meaning).
-pub const NOT_UPDATED: u32 = 729;
+impl Report {
+    /// `Get ( LastError )` after the import (ERR-D1 R24); `last`: what it
+    /// was when the import began.
+    pub fn code(&self, last: u32) -> u32 {
+        match self.errors.iter().any(|e| e.skipped) {
+            _ if last == 0 && self.length != 0 => self.length,
+            true => REFUSED,
+            false => 0,
+        }
+    }
+}
+
+/// `Get ( LastError )` after an import that refused records: they failed
+/// validation (SCH-03 v1.6.1 §2.10, O67).
+pub const REFUSED: u32 = 729;
+/// Replace: the source has more records than the found set, and the rest is
+/// not added; it has fewer, by two or more (IOX-D1 R21).
+pub const SOURCE_LONGER: u32 = 726;
+pub const SOURCE_SHORTER: u32 = 727;
 
 /// The refusal of a source value the file has no key for.
 pub const TOO_MANY_REPETITIONS: &str = "A source value has more than 32000 repetitions, more than a file can store: nothing is imported.";
@@ -613,6 +630,15 @@ fn import_rows(
     let own = db.locale.clone();
     let loc = from.unwrap_or(&own).clone();
     let mut report = Report::default();
+    if let Mode::Replace { add_remaining } = opts.mode {
+        report.length = match rows.len() {
+            n if n > found.len() && !add_remaining => SOURCE_LONGER,
+            n if n + 1 < found.len() => SOURCE_SHORTER,
+            _ => 0,
+        };
+        // Records with no row, or that refuse theirs, stay in it.
+        report.found = found.to_vec();
+    }
     let mut known = db.known(table);
     // IO-01 v1.3 §2.6.1: a text match field is compared as its index has
     // it, in the field's language (French: case and accents ignored; 🔸 the
@@ -648,7 +674,7 @@ fn import_rows(
     // a row with no cell at all, leave them as they are).
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     let columns = columns.max(header.as_ref().map_or(0, Vec::len));
-    let mut found_now = HashSet::new();
+    let mut found_now: HashSet<usize> = report.found.iter().copied().collect();
     for (k, row) in rows.iter().enumerate() {
         let line = lines[k];
         let short = opts.format == Format::Xlsx && !row.is_empty();
@@ -821,7 +847,6 @@ fn import_rows(
                         db.tables[ti].restore_serials(next, &used);
                     }
                 } else {
-                    report.not_updated += 1;
                     db.tables[ti].records[r].values = before;
                 }
                 continue;
@@ -1019,6 +1044,24 @@ mod tests {
         assert_eq!(r.updated, vec![4, 5]);
         assert_eq!(db.tables[0].records[3].values[&NAME], "ada");
         assert_eq!(db.tables[0].records[4].values[&CITY], "Nice");
+    }
+
+    /// ERR-D1 R24, IOX-D1 R16: a source longer or shorter than the found
+    /// set, which keeps the records it did not reach.
+    #[test]
+    fn replace_keeps_the_found_set() {
+        let run = |n: usize, found: &[usize], add_remaining, last| {
+            let rows = vec![vec!["x".to_string()]; n];
+            let mut o = opts(Format::Csv, Mode::Replace { add_remaining });
+            (o.first_row_names, o.mapping) = (false, Mapping::ByOrder(vec!["Name".into()]));
+            let r = import(&mut sample(), T, found, rows, &o).unwrap();
+            (r.code(last), r.found)
+        };
+        assert_eq!(run(1, &[4, 2, 0], false, 0), (727, vec![4, 2, 0]));
+        assert_eq!(run(1, &[4, 2, 0], false, 9), (0, vec![4, 2, 0]));
+        assert_eq!(run(2, &[4, 2, 0], false, 0), (0, vec![4, 2, 0]));
+        assert_eq!(run(3, &[4, 2], false, 0), (726, vec![4, 2]));
+        assert_eq!(run(3, &[4, 2], true, 0), (0, vec![4, 2, 5]));
     }
 
     /// IO-01 v1.3 §2.6.1: a text match field in a French index.

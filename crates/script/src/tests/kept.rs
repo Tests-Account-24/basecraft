@@ -816,9 +816,10 @@ fn import_keeps_fields_the_source_cannot_give() {
     // Echu and Photo after)
     for (i, (bytes, action, codes, from, code, date, file)) in [
         (&bytes, 2, [2, 0, 0], gone, 0, now, new),
-        (&bytes, 1, [0, 0, 0], total, 0, now, new),
+        // Replace, the source two records shorter or more: 727 (IOX-D1 R21).
+        (&bytes, 1, [0, 0, 0], total, 727, now, new),
         (&outside, 2, [2, 0, 0], total, 0, now, old),
-        (&outside, 1, [0, 0, 0], gone, 0, now, old),
+        (&outside, 1, [0, 0, 0], gone, 727, now, old),
         (&bytes, 2, [2, 0, 2], gone, 102, was, old),
         (&bytes, 2, [2, 0, 2], total, 102, was, old),
         (&bytes, 2, [2, 2, 0], gone, 102, was, old),
@@ -1428,6 +1429,49 @@ fn import_update_matching_performs_auto_enter() {
     let (first, last) = ("1,10,W1,WC1,1,100,200", "2,99,W4,WC4,,,");
     let rows = [first, kept[0], kept[1], last].map(String::from).to_vec();
     assert_eq!(update(true, 0, false), (0, vec![0, 3], rows));
+}
+
+/// ERR-D1 R24, IOX-D1 R16, R21: 729 when a row is not added, 726 and 727
+/// when Replace has too many or too few; the found set keeps its records.
+#[test]
+fn import_codes() {
+    use crate::io::import_opt::ADD_REMAINING;
+    for (rows, how, code, found, ones) in [
+        (1, (0, 0), 729, vec![], 0),
+        (1, (1, 0), 727, vec![0, 1, 2], 1),
+        (4, (1, 0), 726, vec![0, 1, 2], 3),
+        (4, (1, ADD_REMAINING), 0, vec![0, 1, 2, 3], 4),
+    ] {
+        let (mut h, t, to, f) = factures(&format!("codes-{rows}-{}-{}", how.0, how.1));
+        if how.0 == 0 {
+            // Montant, which the source does not give: not empty, as sA.
+            let t = h.h.db.tables.iter_mut().find(|x| x.id == t).unwrap();
+            let sa = t.field(f[7]).unwrap().def.options[14..16].to_vec();
+            let montant = t.fields.iter_mut().find(|x| x.id == f[1]).unwrap();
+            montant.def.options[14..16].copy_from_slice(&sa);
+        } else {
+            for _ in 0..3 {
+                let r = h.h.db.new_record(t).unwrap();
+                h.h.db.set_values(t, r, &[(f[0], "9".into())]);
+                h.h.db.assign_serials(t, r, engine::When::Commit);
+            }
+            h.h.win.found = vec![0, 1, 2].into();
+        }
+        let dir = h.disk.folder.clone().unwrap();
+        std::fs::write(
+            dir.join("in.csv"),
+            "1
+"
+            .repeat(rows),
+        )
+        .unwrap();
+        let s = import_order("file:in.csv", CSV, to, how, &[(f[0], 0)], None);
+        let got = run(&mut Engine::new(Vec::new()), &mut h, s);
+        let first = found_rows(&h, t, &[f[0]]);
+        let now = first.iter().filter(|v| *v == "1").count();
+        let found_now = h.h.win.found.to_vec();
+        assert_eq!((got, found_now, now), (code, found, ones), "{rows} {how:?}");
+    }
 }
 
 /// REC-06 v1.5 §2.1b (S50): a serial on commit is given before validation,

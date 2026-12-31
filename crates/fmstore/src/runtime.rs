@@ -414,7 +414,7 @@ use crate::editing::{
 use crate::fields::{DataType, Field, Kind as FieldKind, read_fields};
 use crate::file_options::{FileOptions, read_file_options};
 use crate::found::StoreTable;
-use crate::layouts::{LayoutObjects, Object, PORTAL_SCROLL_BAR, read_objects};
+use crate::layouts::{LayoutObjects, Object, PORTAL_SCROLL_BAR, read_objects, shown_repetitions};
 use crate::occurrences::{SourcePath, read_occurrences, read_sources};
 use crate::record::{Record, read_record};
 use crate::records::{
@@ -4351,7 +4351,7 @@ impl Runtime {
     fn enter_field(&mut self, objs: &LayoutObjects, o: &Object, rep: Option<u16>) -> bool {
         let Some(fo) = o.field else { return false };
         let first = u16::try_from(fo.repetition.max(1)).unwrap_or(1);
-        let count = u16::try_from(fo.repetitions.unwrap_or(1).max(1)).unwrap_or(1);
+        let count = shown_repetitions(fo.repetitions.unwrap_or(1)).0;
         let Some(rep) = navsteps::shown_repetition(rep, first, count) else {
             return false;
         };
@@ -4401,7 +4401,7 @@ impl Runtime {
         let shows = |o: &Object, r: u16| {
             o.field.is_some_and(|fo| {
                 let first = u16::try_from(fo.repetition.max(1)).unwrap_or(1);
-                let n = u16::try_from(fo.repetitions.unwrap_or(1).max(1)).unwrap_or(1);
+                let n = shown_repetitions(fo.repetitions.unwrap_or(1)).0;
                 navsteps::shown_repetition(Some(r), first, n).is_some()
             })
         };
@@ -4714,7 +4714,7 @@ impl Runtime {
             // SCR-11 v1.4 §2.9: the repetition given, or the object's
             // first shown one; otherwise 102 and nothing active (N24).
             let first = u16::try_from(fo.repetition.max(1)).unwrap_or(1);
-            let n = u16::try_from(fo.repetitions.unwrap_or(1).max(1)).unwrap_or(1);
+            let n = shown_repetitions(fo.repetitions.unwrap_or(1)).0;
             let count = self.field_repetitions(fo.field);
             let Some(rep) = navsteps::object_repetition(rep, count, first, n) else {
                 self.front().active = Active::default();
@@ -5013,7 +5013,7 @@ impl Runtime {
             }
             let Some(fo) = o.field else { continue };
             let rep = u16::try_from(fo.repetition.max(1)).unwrap_or(1);
-            let n = u16::try_from(fo.repetitions.unwrap_or(1).max(1)).unwrap_or(1);
+            let n = shown_repetitions(fo.repetitions.unwrap_or(1)).0;
             if let Some(p) = Self::portal_of(&objs, o).and_then(|p| objs.get(p)) {
                 if let (Some(pb), Some(b)) = (at(p.id), at(o.id)) {
                     columns.push(((pb.top, b.left), self.portal_column(p, fo.field, rep, n)));

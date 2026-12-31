@@ -1765,3 +1765,239 @@ fn prefixed_variables_without_a_value() {
     assert_eq!(paths("file:$$none"), ["file:$$none"]);
     assert_eq!(paths("image:$$p"), ["file:a.txt"]);
 }
+
+/// ERR-D1 R18, SCR-D1 R33: Rename File never writes over what has the new
+/// name, and a file step's error does not revert the open transaction.
+#[test]
+fn rename_file_keeps_what_has_the_name() {
+    let mut h = host("ren-taken");
+    let dir = h.disk.folder.clone().unwrap();
+    for (n, text) in [("a.txt", "a"), ("b.txt", "b")] {
+        std::fs::write(dir.join(n), text).unwrap();
+    }
+    std::fs::create_dir(dir.join("sub")).unwrap();
+    let mut e = Engine::new(Vec::new());
+    let mut rename = |h: &mut FileHost, from: &str, to: &str| {
+        let s = st(RENAME_FILE, 0x4000, 0, Some(from), None, &[to]);
+        run(&mut e, h, s)
+    };
+    assert_eq!(rename(&mut h, "file:a.txt", "\"b.txt\""), 300);
+    assert_eq!(rename(&mut h, "file:a.txt", "\"sub\""), 300);
+    assert_eq!(rename(&mut h, "file:a.txt", "\"\""), 300);
+    assert_eq!(rename(&mut h, "file:none.txt", "\"\""), 100);
+    if cfg!(windows) {
+        assert_eq!(rename(&mut h, "file:a.txt", "\"a?b.txt\""), 5);
+    }
+    let read = |n: &str| std::fs::read_to_string(dir.join(n)).unwrap_or_default();
+    assert_eq!((read("a.txt"), read("b.txt")), ("a".into(), "b".into()));
+    assert_eq!(rename(&mut h, "file:a.txt", "\"c.txt\""), 0);
+    assert_eq!((read("a.txt"), read("c.txt")), (String::new(), "a".into()));
+
+    let taken = st(
+        RENAME_FILE,
+        0x4000,
+        0,
+        Some("file:c.txt"),
+        None,
+        &["\"b.txt\""],
+    );
+    let steps = vec![
+        step(id::OPEN_TRANSACTION, StepParams::None),
+        set_field(NAME, "\"Zoe\""),
+        taken,
+        step(id::COMMIT_TRANSACTION, StepParams::None),
+    ];
+    let o = Engine::new(vec![script(1, steps)]).perform(&mut h, 1, None);
+    assert_eq!((o.last_error, h.h.names()[0].as_str()), (0, "Zoe"));
+}
+
+/// SCR-D3: Export Field Contents of an empty container: 10, and the file
+/// there stays; an empty text writes its two bytes.
+#[test]
+fn an_empty_container_is_not_exported() {
+    const DOC: u32 = 90;
+    let mut h = host("efc-empty");
+    let db = &mut h.h.db;
+    let mut f = db.tables[0].fields.last().unwrap().clone();
+    (f.id, f.name, f.data_type) = (DOC, "Doc".into(), fmp12::schema::DataType::Container);
+    db.tables[0].fields.push(f);
+    let dir = h.disk.folder.clone().unwrap();
+    std::fs::write(dir.join("out.bin"), "kept").unwrap();
+    for (field, path, code, there) in [
+        (DOC, Some("file:out.bin"), 10, &b"kept"[..]),
+        // Without a path no file is asked for.
+        (DOC, None, 10, b"kept"),
+        (CITY, Some("file:out.bin"), 0, b"\xFF\xFE"),
+    ] {
+        h.h.db.tables[0].records[0].values.remove(&CITY);
+        let mut ef = st(132, 0, 0, path, None, &[]);
+        ef.raw[6..11].copy_from_slice(&[4, 3, 0xD0, 0, (T - 128) as u8]);
+        ef.raw[12..15].copy_from_slice(&[2, 1, field as u8]);
+        ef.raw[18..20].copy_from_slice(&[0, 1]);
+        assert_eq!(run(&mut Engine::new(Vec::new()), &mut h, ef), code);
+        assert!(h.ui.is_empty(), "{:?}", h.ui);
+        assert_eq!(std::fs::read(dir.join("out.bin")).unwrap(), there);
+    }
+}
+
+/// IOX-D1 R28: a DBF's names are no record, whatever the step stores.
+/// IOX-D1 R7, ERR-D1 R25: a grouped export of records that are not
+/// sorted has them all; one without a field left writes nothing.
+#[test]
+fn dbf_names_and_unsorted_groups() {
+    let mut h = host("dbf-groups");
+    let dir = h.disk.folder.clone().unwrap();
+    let mut e = Engine::new(Vec::new());
+    let to = [4, 3, 0xD0, 0, (T - 128) as u8];
+    let export = |by: bool, path: &str| {
+        let mut s = st(36, 0x80, 0, Some(path), None, &[]);
+        let mut b = vec![0, 1];
+        b.extend(to);
+        b.extend([2, 1, NAME as u8, 0, 1]);
+        match by {
+            true => b.extend([&to[..], &[2, 1, CITY as u8, 0, 1]].concat()),
+            false => b.extend([2, 1, 0, 2, 1, 0, 0, 1]),
+        }
+        // Group by City, ticked.
+        b.extend([0, 1]);
+        b.extend(to);
+        b.extend([2, 1, CITY as u8, 0, 1, 1, 0, 4, 1]);
+        s.raw_params.kv.insert((vec![], 133), b);
+        s
+    };
+    let r = &mut h.h.db.tables[0].records;
+    for r in r.iter_mut() {
+        r.values.insert(CITY, "Nice".into());
+    }
+    assert_eq!(run(&mut e, &mut h, export(false, "file:out.dbf")), 0);
+    assert_eq!(run(&mut e, &mut h, export(true, "file:out.dbf")), 410);
+    let dbf = std::fs::read(dir.join("out.dbf")).unwrap();
+    let o = engine::import::Options {
+        format: engine::export::Format::Dbf,
+        ..Default::default()
+    };
+    let rows = engine::import::read_source(&o, &dbf).unwrap();
+    assert_eq!(rows, [["NAME"], ["Ann"], ["Bob"], ["Cid"], ["Dee"]]);
+    // Key 135: FFFF, no names row.
+    let mut imp = st(35, 0x80, 1, Some("file:out.dbf"), None, &[]);
+    let mut b = to.to_vec();
+    b.extend([0, 2, 5, 0, 1, 2, 1, NAME as u8, 0]);
+    imp.raw_params.kv.insert((vec![], 132), b);
+    let names = vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1, 0x53];
+    for names in [names, vec![0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 1, 0x53]] {
+        let mut s = imp.clone();
+        s.raw_params.kv.insert((vec![], 135), names);
+        assert_eq!(run(&mut e, &mut h, s), 0);
+        assert_eq!(h.h.names(), ["Ann", "Bob", "Cid", "Dee"]);
+    }
+}
+
+/// SCR-D7 R8 to R10: ranges, JSON and the layout of Go to List of Records.
+#[test]
+fn go_to_list_reads_ranges_json_and_layouts() {
+    let mut h = host("list-ranges");
+    // Records 1 to 10; another occurrence of the table, with its layout.
+    for _ in 4..10 {
+        h.h.db.tables[0].new_record();
+    }
+    for (i, r) in h.h.db.tables[0].records.iter_mut().enumerate() {
+        r.id = i as u32 + 1;
+    }
+    let mut o = h.h.db.occurrences[0].clone();
+    (o.id, o.name) = (T + 7, "Others".into());
+    h.h.db.occurrences.push(o);
+    let mut l = h.h.db.layouts[0].clone();
+    (l.id, l.name, l.table_occurrence) = (77, "Others".into(), u64::from(T + 7));
+    h.h.db.layouts.push(l);
+    let first = h.h.win.layout;
+    let mut e = Engine::new(Vec::new());
+    let mut go = |h: &mut FileHost, list: &str, layout: &str, options: u32, arg: u16| {
+        let calcs = ["", "", "", "", "", layout, "", list];
+        let s = st(GO_TO_LIST_OF_RECORDS, options, arg, None, None, &calcs);
+        let code = run(&mut e, h, s);
+        (
+            code,
+            h.h.win.found.iter().map(|r| r + 1).collect::<Vec<_>>(),
+        )
+    };
+    for (list, code, found) in [
+        ("1-4", 0, &[1, 2, 3, 4][..]),
+        ("3¶1¶3¶5-6", 0, &[3, 1, 5, 6]),
+        (" 3 - 5 ¶", 0, &[3, 4, 5]),
+        ("2abc", 0, &[2]),
+        ("9-4000000000", 101, &[9, 10]),
+        ("2¶¶3", 101, &[2, 3]),
+        ("-2", 101, &[1, 2]),
+        ("1--5¶2", 0, &[2]),
+        ("5-3¶2", 0, &[2]),
+        ("[1,\\\"3-4\\\",{\\\"recordId\\\":6}]", 0, &[1, 3, 4, 6]),
+        ("[2,3.0,-1,\\\"abc\\\",true]", 101, &[2]),
+        ("[2,{\\\"id\\\":1}]", 0, &[2]),
+        ("[1¶2", 0, &[1, 2]),
+        ("[]", 401, &[]),
+        ("4-3", 401, &[]),
+    ] {
+        let got = go(&mut h, &format!("\"{list}\""), "", 0x4002, 1);
+        assert_eq!(got, (code, found.to_vec()), "{list}");
+    }
+    // The record shown stays the current one when it is in the list.
+    go(&mut h, "\"1-9\"", "", 0x4002, 1);
+    h.h.win.current = 4;
+    go(&mut h, "\"2¶5\"", "", 0x4002, 1);
+    assert_eq!(h.h.win.current, 1);
+    // A layout that is not there, or no record: all stays as it was.
+    let kept = vec![2, 5];
+    let zz = go(&mut h, "\"1\"", "\"zz\"", 0x400A, 3);
+    assert_eq!(zz, (105, kept.clone()));
+    let none = go(&mut h, "\"99\"", "\"Others\"", 0x400A, 3);
+    assert_eq!((none, h.h.win.layout), ((401, kept.clone()), first));
+    let none = go(&mut h, "\"99\"", "\"Others\"", 0x2_400A, 3);
+    assert_eq!((none, h.h.win.layout), ((401, kept), first));
+    // By name, then by number, in a new window.
+    let there = go(&mut h, "\"7¶6\"", "\"Others\"", 0x400A, 3);
+    assert_eq!((there, h.h.win.layout), ((0, vec![7, 6]), 77));
+    let id = h.h.win.id;
+    let there = go(&mut h, "\"3\"", "1", 0x2_400A, 4);
+    assert_eq!((there, h.h.win.layout), ((0, vec![3]), first));
+    assert_ne!(h.h.win.id, id);
+    assert_eq!((e.windows.len(), e.windows[0].layout), (1, 77));
+    assert_eq!(*e.windows[0].found, [6, 5]);
+}
+
+/// SCR-D1 R21 to R25: the variables of a path.
+#[test]
+fn variables_anywhere_in_a_path() {
+    let mut e = Engine::new(Vec::new());
+    for (name, rep, v) in [
+        ("$$dir", 1, "out"),
+        ("$$name", 1, "a.txt"),
+        ("$$name", 2, "b.txt"),
+        ("$$name.txt", 1, "long"),
+        ("$$empty", 1, ""),
+        ("$$two", 1, "a.txt\rfile:b.txt"),
+    ] {
+        e.session.globals.insert((name.into(), rep), Value::text(v));
+    }
+    let f = crate::bare_frame(1);
+    let paths = |p: &str| expand(&e.session.globals, &f, p);
+    for (p, want) in [
+        ("file:$$dir/$$name", &["file:out/a.txt"][..]),
+        ("file:/C:/data/$$NAME", &["file:/C:/data/a.txt"]),
+        ("file:$$name[2]", &["file:b.txt"]),
+        ("file:$$name[9]", &["file:$$name[9]"]),
+        ("file:$$name.txt", &["file:long"]),
+        ("file:ab$$name", &["file:ab$$name"]),
+        ("file:$$dir/$$zz", &["file:out/$$zz"]),
+        ("file:$$dir$$empty/$$empty", &["file:$$dir$$empty/"]),
+        ("file:$$empty", &["file:"]),
+        ("$$empty", &[]),
+        ("$$zz", &["$$zz"]),
+        ("file:$$two", &["file:a.txt", "file:b.txt"]),
+        ("file: a.txt", &["file: a.txt"]),
+    ] {
+        assert_eq!(paths(p), want, "{p}");
+    }
+    // As the step stores it.
+    let s = st(132, 0, 0, Some("file:$$dir/$$name"), None, &[]);
+    assert_eq!(e.paths(&f, &s), ["file:out/a.txt"]);
+}

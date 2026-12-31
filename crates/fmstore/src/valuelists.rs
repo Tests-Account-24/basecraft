@@ -603,23 +603,22 @@ fn field_items(f: &dyn ValueListFile, d: &VlDef) -> Vec<String> {
     } else {
         f.records(d.first.occurrence)
     };
-    // (sort key, first-field text) per record with a sort value, in
-    // creation order; a stable sort keeps the first created first.
-    let mut rows: Vec<(Val, String)> = recs
-        .iter()
-        .filter_map(|&r| {
-            let s = f.value(sort.occurrence, r, sort.field);
-            if s.is_empty() {
-                return None;
-            }
+    // (sort key, first-field text) per line of a record's sort value
+    // (SCH-D5 R11), in creation order; a stable sort keeps the first
+    // created first.
+    let mut rows: Vec<(Val, String)> = Vec::new();
+    for &r in &recs {
+        let s = f.value(sort.occurrence, r, sort.field);
+        for line in s.split(['\r', '\n']).filter(|l| !l.is_empty()) {
+            // The other field is not split.
             let shown = if d.by_second() {
                 f.value(d.first.occurrence, r, d.first.field)
             } else {
-                s.clone()
+                line.to_string()
             };
-            Some((val(&s, sty, slang, locale), shown))
-        })
-        .collect();
+            rows.push((val(line, sty, slang, locale), shown));
+        }
+    }
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     rows.dedup_by(|b, a| a.0.cmp(&b.0).is_eq());
     let mut out: Vec<String> = rows

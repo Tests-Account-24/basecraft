@@ -23,6 +23,20 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- Delete All Records does nothing in Find mode or when no record is found.
+- Rename File never replaces a file that already has the new name.
+- Set Field without a formula leaves the field as it is.
+- Export Field Contents no longer writes a file for an empty container.
+- When a script closes another window whose layout has unsaved changes, BaseCraft asks whether to save them.
+- Import Records reports refused rows, and a source longer or shorter than the found set. Replace keeps the whole found set.
+- The column names of a DBF file are no longer imported as a record.
+- Exports to DBF, HTML and FileMaker files have a row for each related record.
+- Grouped exports follow the sort order and can include subtotals.
+- Go to Object and Go to Field show the tab or slide panel they go to.
+- Go to List of Records accepts ranges, JSON lists, a layout by name or number, and a new window.
+- Variables work anywhere in a file path.
+- A value list made from a field shows each line of its values as a separate choice.
+- Copy Record no longer hangs on fields whose repetitions are side by side.
 - What BaseCraft doesn't understand in a script step is kept when another step is changed.
 - New script steps have FileMaker's default values, and long formulas are stored as FileMaker does.
 - Many more script steps have an editor, and the repetition of Set Field, Go to Field and Go to Object can be typed.

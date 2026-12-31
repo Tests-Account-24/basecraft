@@ -1778,7 +1778,11 @@ impl App {
         &mut self,
         f: impl FnOnce(&mut script::Engine, &mut AppHost) -> R,
     ) -> Option<R> {
-        let window = self.whole_window()?;
+        let mut window = self.whole_window()?;
+        window.panels = match self.designer {
+            None => self.tabs.clone(),
+            Some(_) => BTreeMap::new(),
+        };
         self.publish_made();
         let other_windows = self.other_windows();
         let open_files = self.busy_paths();
@@ -1787,8 +1791,12 @@ impl App {
         self.external.own = self.own_file();
         let open = self.open_ids();
         let triggers_off = self.triggers_off();
+        let unsaved = self.wins.unsaved_layouts();
         let d = self.doc.as_mut()?;
         let mut engine = self.engine.take()?;
+        for w in &mut engine.windows {
+            w.panels = self.wins.panels(w.id);
+        }
         let before = d.related_cache.fingerprint(&d.db);
         let typed = self.edits.typed_text(&d.db);
         let mut disk = std::mem::take(&mut self.steps_ui.disk);
@@ -1821,6 +1829,7 @@ impl App {
             lent: lent.and_then(|_| open[1]),
             refused: false,
             copied: None,
+            unsaved,
         };
         // Step 45 works on the field history the user's typing fills.
         engine.edits = std::mem::take(&mut self.edits.undo);
@@ -1877,6 +1886,7 @@ impl App {
         if let Some((id, same_layout)) = other {
             self.enter_front(id, same_layout);
         }
+        self.take_panels(&window);
         // The find form shows the script's requests; out of Find mode, they
         // are those of the last find.
         if window.mode == script::Mode::Find {
@@ -2402,6 +2412,7 @@ impl App {
             lent: None,
             refused: false,
             copied: None,
+            unsaved: Vec::new(),
         };
         let values = (self.watches.iter())
             .map(|w| watch_value(e, &mut host, &fr_names::english(w)))
@@ -4683,43 +4694,53 @@ impl App {
             }
             return;
         }
-        // VIS-58: 511 × 131 px, Non on the left, the check box above.
-        let silent = egui::Id::NULL.with("save_layout_silently");
-        let mut on = ctx.data(|x| x.get_temp(silent)).unwrap_or(false);
-        let hit = wpf::alert(
-            ctx,
-            "save_layout",
-            [511.0, 131.0],
-            (i18n::save_layout_question(), [61.0, 39.0]),
-            Some((
-                tr("Save layout changes automatically (do not ask)"),
-                [62.0, 73.0, 447.0, 16.0],
-                &mut on,
-            )),
-            &[
-                (tr("No"), [59.0, 99.0, 75.0, 22.0]),
-                (tr("Save"), [347.0, 99.0, 75.0, 22.0]),
-                (tr("Cancel"), [428.0, 99.0, 75.0, 22.0]),
-            ],
-        );
-        ctx.data_mut(|x| x.insert_temp(silent, on));
-        let Some(i) = hit else { return };
-        ctx.data_mut(|x| x.remove_temp::<bool>(silent));
-        ds.ask = None;
-        if i > 1 {
+        let Some(save) = ask_save_layout(ctx) else {
             return;
-        }
-        if i == 1 {
-            ds.apply(d);
-            self.dirty = true;
-            if on {
-                let mut p = prefs::get();
-                p.extra.insert(SAVE_LAYOUTS_SILENTLY.into(), "true".into());
-                prefs::set(p);
+        };
+        ds.ask = None;
+        match save {
+            None => return,
+            Some(true) => {
+                ds.apply(d);
+                self.dirty = true;
             }
+            Some(false) => {}
         }
         self.finish_layout(then);
     }
+}
+
+/// The question about a layout's unsaved changes: whether to save them,
+/// `None` inside for Cancel; `None` until it is answered.
+pub(crate) fn ask_save_layout(ctx: &egui::Context) -> Option<Option<bool>> {
+    // VIS-58: 511 × 131 px, Non on the left, the check box above.
+    let silent = egui::Id::NULL.with("save_layout_silently");
+    let mut on = ctx.data(|x| x.get_temp(silent)).unwrap_or(false);
+    let hit = wpf::alert(
+        ctx,
+        "save_layout",
+        [511.0, 131.0],
+        (i18n::save_layout_question(), [61.0, 39.0]),
+        Some((
+            tr("Save layout changes automatically (do not ask)"),
+            [62.0, 73.0, 447.0, 16.0],
+            &mut on,
+        )),
+        &[
+            (tr("No"), [59.0, 99.0, 75.0, 22.0]),
+            (tr("Save"), [347.0, 99.0, 75.0, 22.0]),
+            (tr("Cancel"), [428.0, 99.0, 75.0, 22.0]),
+        ],
+    );
+    ctx.data_mut(|x| x.insert_temp(silent, on));
+    let i = hit?;
+    ctx.data_mut(|x| x.remove_temp::<bool>(silent));
+    if i == 1 && on {
+        let mut p = prefs::get();
+        p.extra.insert(SAVE_LAYOUTS_SILENTLY.into(), "true".into());
+        prefs::set(p);
+    }
+    Some((i < 2).then_some(i == 1))
 }
 
 /// A text object, its text passed through `f`: from LAY-08's display
@@ -5005,6 +5026,8 @@ struct AppHost<'a> {
     refused: bool,
     /// The run copied a text: whether the system clipboard has it already.
     copied: Option<bool>,
+    /// The windows behind with layout changes to ask about.
+    unsaved: Vec<u32>,
 }
 
 #[cfg(test)]
@@ -5112,6 +5135,9 @@ impl script::Host for AppHost<'_> {
             return vec![script_ui::alert(security_ui::denied(), &["OK"])];
         }
         script_ui::step_alerts(s, code)
+    }
+    fn layout_unsaved(&self, window: u32) -> bool {
+        self.unsaved.contains(&window)
     }
     fn other_windows(&mut self) -> Vec<(String, String, u64)> {
         self.other_windows.clone()
@@ -5438,7 +5464,8 @@ fn draw_object(
     let reps = def.map_or(1, engine::repetitions);
     // As many of the field's repetitions as the object shows (field 8.3).
     let first = (first as u32).clamp(1, reps);
-    let shown = u32::try_from(o.repetitions).unwrap_or(reps);
+    // ponytail: stacked even when it says side by side (LAY-D10 R16).
+    let shown = u32::from(fmstore::layouts::shown_repetitions(o.repetitions).0);
     let shown = shown.clamp(1, reps - first + 1);
     let h = r.height() / shown as f32;
     for rep in first..first + shown {

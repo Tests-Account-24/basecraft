@@ -293,7 +293,20 @@ impl Engine {
                     (Some(to), _) => to,
                     (None, Some(c)) => {
                         let name = self.eval(host, frame, &c)?.to_text();
-                        renamed(&from, name.trim())
+                        let name = name.trim();
+                        // SCR-D1 R33: the file first (100), then its name.
+                        let bad = match name {
+                            "" => Some(crate::files::NAME_TAKEN),
+                            n if cfg!(windows) && n.contains(['*', '?', '"', '<', '>', '|']) => {
+                                Some(err::COMMAND_INVALID)
+                            }
+                            _ => None,
+                        };
+                        if let Some(code) = bad {
+                            host.file_stat(&from)?.ok_or(FILE_MISSING)?;
+                            return Err(code);
+                        }
+                        renamed(&from, name)
                     }
                     (None, None) => return Err(err::COMMAND_INVALID),
                 };
@@ -419,38 +432,16 @@ impl Engine {
         }
     }
 
-    /// The step's path list, variables (`$path`) replaced by their value;
-    /// one entry per line. 🔸 A variable after a prefix (`file:$path`) too,
-    /// when it has a value, whose own prefix wins; without one the text is
-    /// the file's name.
+    /// The step's path list, its variables replaced ([`expand`]); one entry
+    /// per line.
     pub(crate) fn paths(&self, frame: &Frame, s: &Step) -> Vec<String> {
         let list = s
             .raw_params
             .get(&[128], 130)
             .map(|b| decode_path_list(&b))
             .unwrap_or_default();
-        list.into_iter()
-            .flat_map(|p| {
-                let p = if p.starts_with('$') {
-                    variable(&self.session.globals, frame, &p).to_text()
-                } else if let Some((kind, name)) =
-                    crate::files::prefixed(&p).filter(|x| x.1.starts_with('$'))
-                {
-                    let v = variable(&self.session.globals, frame, name).to_text();
-                    let lines = crate::files::candidates(&v).map(|l| {
-                        let own = crate::files::prefixed(l).is_some();
-                        if own { l.into() } else { format!("{kind}:{l}") }
-                    });
-                    let v = lines.collect::<Vec<String>>().join("\r");
-                    if v.is_empty() { p } else { v }
-                } else {
-                    p
-                };
-                crate::files::candidates(&p)
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+        let lines = |p: String| expand(&self.session.globals, frame, &p);
+        list.into_iter().flat_map(lines).collect()
     }
 
     /// A step whose file the host writes itself: its request with the first
@@ -576,48 +567,63 @@ impl Engine {
         }
     }
 
-    /// Go to List of Records: the record ids of parameter 7, in their
-    /// order, on the inline layout (bytes 22–23 = 5) or the current one.
-    /// Ids that match no record: 101 (the others are shown); none: 401.
+    /// Go to List of Records (SCR-D7 R7 to R10): the records of the list,
+    /// parameter 7, in its order, on the layout given, in a new window with
+    /// option `0x2_0000`. Some that do not exist: 101. None that does: 401,
+    /// the found set is empty; on another layout nothing changes.
     fn go_to_list(
         &mut self,
         host: &mut dyn Host,
         frame: &mut Frame,
         s: &Step,
     ) -> Result<Flow, u32> {
-        self.commit(host)?;
+        let layout = self.layout_dest(host, frame, &list_layout(s))?;
+        let (_, table) = crate::layout_table(host.db(), layout).ok_or(error::LAYOUT_MISSING)?;
+        let table = table.id;
+        // 🔸 The code (SEC-02 §4), as Go to Layout.
+        let stays = layout == host.window().layout;
+        if !stays && host.db().layout_access(layout) == fmp12::security::NO_ACCESS {
+            return Err(engine::PRIVILEGES);
+        }
+        let window = s.options & crate::steps::bit::NEW_WINDOW != 0;
+        if !window {
+            self.commit(host)?;
+        }
         let list = match s.raw_params.calc(7) {
             Some(c) => self.eval(host, frame, &c)?.to_text(),
             None => String::new(),
         };
-        if let Some(l) = s.inline_id().filter(|_| s.arg == 5) {
-            self.go_to_layout(host, l)?;
-        }
-        let (table, _, _) = Self::context(host);
-        let ids: Vec<u32> = list
-            .split(['\r', '\n'])
-            .filter_map(|v| v.trim().parse().ok())
+        let (ranges, mut missing) = record_list(host.db(), &list);
+        let records = host.db().table(table).map_or(&[][..], |t| &t.records);
+        let at: BTreeMap<u64, usize> = (records.iter().enumerate())
+            .map(|(i, r)| (u64::from(r.id), i))
             .collect();
-        let db = host.db();
-        let records = db.table(table).map(|t| t.records.as_slice()).unwrap_or(&[]);
-        let mut found: Vec<usize> = Vec::new();
-        let mut missing = list.split(['\r', '\n']).any(|v| {
-            let v = v.trim();
-            !v.is_empty() && v.parse::<u32>().is_err()
-        });
-        let at: HashMap<u32, usize> = records.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
         let mut listed = HashSet::new();
-        for id in ids {
-            match at.get(&id) {
-                Some(&i) if listed.insert(i) => found.push(i),
-                Some(_) => {}
-                None => missing = true,
+        let mut found: Vec<usize> = Vec::new();
+        for (from, to) in ranges {
+            let mut there = 0;
+            for (_, &i) in at.range(from..=to) {
+                there += 1;
+                if listed.insert(i) {
+                    found.push(i);
+                }
             }
+            missing |= to - from >= there;
+        }
+        if found.is_empty() && (window || !stays) {
+            return Err(error::NO_MATCH);
+        }
+        match window {
+            true => {
+                self.new_window(host, frame, s, Some(layout))?;
+            }
+            false => self.enter_layout(host, layout)?,
         }
         let w = host.window();
+        let current = w.record();
         w.mode = Mode::Browse;
+        w.current = (found.iter().position(|r| Some(*r) == current)).unwrap_or(0);
         w.found = found.into();
-        w.current = 0;
         w.sorted = false;
         w.sort.clear();
         match (w.found.is_empty(), missing) {
@@ -626,6 +632,74 @@ impl Engine {
             _ => Ok(Flow::Next),
         }
     }
+}
+
+/// The layout Go to List of Records goes to (SCR-D7 R7).
+pub(crate) fn list_layout(s: &Step) -> LayoutDest {
+    match (s.arg, s.raw_params.calc(5)) {
+        (3, Some(c)) => LayoutDest::NameByCalc(c),
+        (4, Some(c)) => LayoutDest::NumberByCalc(c),
+        (3 | 4, None) => LayoutDest::Layout(0),
+        (5, _) => s
+            .inline_id()
+            .map_or(LayoutDest::Current, LayoutDest::Layout),
+        _ => LayoutDest::Current,
+    }
+}
+
+/// The record ids of a list, both ends of each range included, and whether
+/// a value of it can be no record's (SCR-D7 R8): a JSON array, or a text
+/// of one id or range (`3-5`) per line.
+fn record_list(db: &Database, list: &str) -> (Vec<(u64, u64)>, bool) {
+    let mut ranges = Vec::new();
+    let mut missing = false;
+    if let Ok(serde_json::Value::Array(values)) = serde_json::from_str(list) {
+        let id = |s: &str| s.trim().parse::<u64>().ok();
+        for v in values {
+            let inside = v.is_object();
+            let v = match &v {
+                serde_json::Value::Object(o) => match o.get("recordId") {
+                    Some(v) => v,
+                    None => continue,
+                },
+                v => v,
+            };
+            // 🔸 A text that is no number nor range: a missing record.
+            let range = match (v.as_u64(), v.as_str()) {
+                (Some(n), _) => Some((n, n)),
+                (_, Some(s)) => match s.split_once('-') {
+                    Some((a, b)) if !inside => id(a).zip(id(b)),
+                    _ => id(s).map(|n| (n, n)),
+                },
+                _ => None,
+            };
+            missing |= range.is_none();
+            ranges.extend(range);
+        }
+    } else {
+        // One return at the end is no line of its own.
+        let text = list.replace("\r\n", "\r").replace('\n', "\r");
+        let text = text.strip_suffix('\r').unwrap_or(&text);
+        let number = |s: &str| crate::number(db, &Value::text(s)).map(|n| n.abs() as u64);
+        for v in text.split('\r').filter(|_| !text.is_empty()) {
+            let range = match v.split_once('-') {
+                // 🔸 `1--5` adds nothing.
+                Some((_, b)) if b.trim_start().starts_with('-') => continue,
+                // A side without a digit is 0: 🔸 `-5` is 0 to 5.
+                Some((a, b)) if v.contains(|c: char| c.is_ascii_digit()) => {
+                    let b = b.replace('-', "");
+                    Some((number(a).unwrap_or(0), number(&b).unwrap_or(0)))
+                }
+                Some(_) => None,
+                None => number(v).map(|n| (n, n)),
+            };
+            missing |= range.is_none();
+            ranges.extend(range);
+        }
+    }
+    // Written backwards, a range has no record.
+    ranges.retain(|r| r.0 <= r.1);
+    (ranges, missing)
 }
 
 impl Engine {
@@ -659,6 +733,46 @@ impl Engine {
         }
         ui_done(UiRequest::ShowFile { path })
     }
+}
+
+/// The paths of `p`, a step's stored path (SCR-D1 R21 to R25). A `$` at its
+/// start or after `/`, `:` or a line break begins a variable, whose name
+/// goes to the next of these; `$v[2]` is its repetition 2. An unknown one
+/// stays as it is. Several lines are several paths. 🔸 A value's own prefix
+/// wins over the one before it.
+pub(crate) fn expand(globals: &Vars, frame: &Frame, p: &str) -> Vec<String> {
+    const ENDS: [char; 4] = ['/', ':', '\r', '\n'];
+    let paths = |p: &str| crate::files::candidates(p).map(String::from).collect();
+    if !p.contains('$') {
+        return paths(p);
+    }
+    let mut out = String::new();
+    for piece in p.split_inclusive(ENDS) {
+        let name = piece.trim_end_matches(ENDS);
+        let (var, rep) = (name.strip_suffix(']').and_then(|n| n.rsplit_once('[')))
+            .and_then(|(n, rep)| Some((n, rep.parse().ok()?)))
+            .unwrap_or((name, 1));
+        let value = (name.starts_with('$'))
+            .then(|| callstack::variable(globals, Some(&frame.locals), var, rep))
+            .flatten();
+        match value {
+            Some(v) => out += &v.to_text(),
+            None => out += name,
+        }
+        out += &piece[name.len()..];
+    }
+    let Some((kind, _)) = crate::files::prefixed(p) else {
+        return paths(&out);
+    };
+    let rest: Vec<String> = paths(&out[kind.len() + 1..]);
+    if rest.is_empty() {
+        return vec![format!("{kind}:")];
+    }
+    let line = |l: String| match crate::files::prefixed(&l) {
+        Some(_) => l,
+        None => format!("{kind}:{l}"),
+    };
+    rest.into_iter().map(line).collect()
 }
 
 /// A variable's value (`$local` in the frame, `$$global` in the engine).

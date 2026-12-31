@@ -1911,6 +1911,29 @@ pub fn in_order(kind: u64) -> bool {
     )
 }
 
+/// Front panel of a tab or slide control: the user's choice, else the
+/// default one, else its first panel. A panel it no longer has is not one.
+pub fn front_panel(l: &Layout, tc: &LayoutObject, chosen: &BTreeMap<u64, u64>) -> Option<u64> {
+    let ps = panels(l, tc.id);
+    let known = [chosen.get(&tc.id).copied(), tc.active_child];
+    let mut known = known.into_iter().flatten();
+    known
+        .find(|p| ps.contains(p))
+        .or_else(|| ps.first().copied())
+}
+
+/// The panels of tab or slide control `tc`, in their order.
+pub fn panels(l: &Layout, tc: u64) -> Vec<u64> {
+    let mut v: Vec<u64> = l
+        .objects
+        .iter()
+        .filter(|x| x.parent == Some(tc) && matches!(x.kind, kind::TAB_PANEL | kind::SLIDE_PANEL))
+        .map(|x| x.id)
+        .collect();
+    v.sort_unstable();
+    v
+}
+
 /// Field-object message (object field 8): `{2 {1 TO, 2 field, 3 repetition},
 /// 3 repetitions shown, 5 display, 6 value list}`.
 fn field_msg(old: MsgBuf, o: &LayoutObject) -> MsgBuf {

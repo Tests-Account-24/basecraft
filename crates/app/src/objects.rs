@@ -8,7 +8,8 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, Vec2};
-use fmp12::layouts::{Layout, LayoutObject, WEB_VIEWER, kind, slide};
+pub use fmp12::layouts::front_panel;
+use fmp12::layouts::{Layout, LayoutObject, WEB_VIEWER, kind, panels, slide};
 
 use crate::Doc;
 use crate::i18n::tr;
@@ -121,28 +122,6 @@ pub fn popover_of(l: &Layout, o: &LayoutObject) -> Option<u64> {
         cur = x.parent.and_then(|p| by_id(l, p));
     }
     None
-}
-
-/// Front panel of a tab or slide control: the user's choice, else the
-/// default one, else its first panel. A panel it no longer has is not one.
-pub fn front_panel(l: &Layout, tc: &LayoutObject, chosen: &BTreeMap<u64, u64>) -> Option<u64> {
-    let ps = panels(l, tc.id);
-    let known = [chosen.get(&tc.id).copied(), tc.active_child];
-    let mut known = known.into_iter().flatten();
-    known
-        .find(|p| ps.contains(p))
-        .or_else(|| ps.first().copied())
-}
-
-fn panels(l: &Layout, tc: u64) -> Vec<u64> {
-    let mut v: Vec<u64> = l
-        .objects
-        .iter()
-        .filter(|x| x.parent == Some(tc) && matches!(x.kind, kind::TAB_PANEL | kind::SLIDE_PANEL))
-        .map(|x| x.id)
-        .collect();
-    v.sort_unstable();
-    v
 }
 
 /// Not drawn in Browse mode: inside a closed popover, on a slide panel

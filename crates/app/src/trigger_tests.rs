@@ -1393,3 +1393,74 @@ fn a_background_click_leaves_the_field_then_commits() {
         assert_eq!(invoice(&h, "ClientId"), "2");
     }
 }
+
+/// SCR-D4 R4: Go to Object and Go to Field bring a hidden panel to the
+/// front, once OnPanelSwitch let it; refused: 20, nothing active.
+#[test]
+fn steps_show_a_hidden_panel() {
+    let mut app = shop_app();
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let objs = &mut d.layouts[i].objects;
+    // Size (102) on the second panel.
+    objs[2].parent = Some(202);
+    let (to, size, _) = objs[2].field.unwrap();
+    for (n, kind, parent, name) in [
+        (200, 11, None, ""),
+        (201, 12, Some(200), "One"),
+        (202, 12, Some(200), "Two"),
+    ] {
+        objs.push(fmp12::layouts::LayoutObject {
+            id: n,
+            kind,
+            parent,
+            name: name.into(),
+            ..Default::default()
+        });
+    }
+    d.db.layouts = d.layouts.clone();
+    let panels = "Get ( TriggerCurrentPanel ) & \"|\" & Get ( TriggerTargetPanel )";
+    script(&mut app, 90, "panels", panels, Some("$$allow"));
+    on_object(&mut app, 200, trigger(event::PANEL_SWITCH, 90));
+    let mut object = Step::new(id::GO_TO_OBJECT);
+    object.params = StepParams::GoToObject {
+        name: Some(calc(&app, "\"Two\"")),
+        repetition: None,
+    };
+    let mut field = Step::new(id::GO_TO_FIELD);
+    field.params = StepParams::GoToField {
+        field: Some(fmp12::scripts::FieldRef {
+            to: (to & 0xFFF) as u32,
+            field: size as u32,
+            repetition: 1,
+        }),
+        select: false,
+    };
+    for step in [object, field] {
+        for (allow, code) in [(0, 20), (1, 0)] {
+            app.tabs.clear();
+            app.win.field = None;
+            app.win.object.clear();
+            let e = app.engine.as_mut().unwrap();
+            let g = &mut e.session.globals;
+            g.remove(&("$$panels".into(), 1));
+            g.insert(("$$allow".into(), 1), calc::Value::int(allow));
+            let run = [step.clone()];
+            let error = app.with_host(|e, h| e.run_step(h, &run[0]).last_error);
+            assert_eq!(error, Some(code));
+            let g = &app.engine.as_ref().unwrap().session.globals;
+            assert_eq!(g[&("$$panels".into(), 1)].to_text(), "1\rOne|2\rTwo");
+            assert_eq!(app.tabs.get(&200).copied(), (allow == 1).then_some(202));
+            assert_eq!(
+                app.win.field.is_some() || !app.win.object.is_empty(),
+                allow == 1
+            );
+        }
+        // In front already: no event.
+        let e = app.engine.as_mut().unwrap();
+        e.session.globals.remove(&("$$panels".into(), 1));
+        app.with_host(|e, h| e.run_step(h, &step).last_error);
+        let g = &app.engine.as_ref().unwrap().session.globals;
+        assert!(!g.contains_key(&("$$panels".into(), 1)));
+    }
+}

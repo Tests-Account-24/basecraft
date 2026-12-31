@@ -1758,7 +1758,7 @@ impl Ctx<'_> {
         x.el(
             "FieldObj",
             at![
-                "numOfReps" => f.repetitions.unwrap_or(1),
+                "numOfReps" => layouts::shown_repetitions(f.repetitions.unwrap_or(1)).0,
                 "flags" => flags,
                 "inputMode" => f.input_method.unwrap_or(0),
                 "keyboardType" => f.keyboard.unwrap_or(1),
@@ -1970,7 +1970,7 @@ impl Ctx<'_> {
                     "Display",
                     at![
                         "Style" => f.display.unwrap_or(0),
-                        "show" => f.repetitions.unwrap_or(1),
+                        "show" => layouts::shown_repetitions(f.repetitions.unwrap_or(1)).0,
                     ],
                 );
                 x.empty("Usage", at!["inputMode" => "", "type" => ""]);

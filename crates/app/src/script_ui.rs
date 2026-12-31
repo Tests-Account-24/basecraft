@@ -499,6 +499,7 @@ impl App {
                 Some(Answer::Continue)
             }
             UiRequest::ConfirmFile { path } => self.confirm_file(ctx, path),
+            UiRequest::SaveLayout { window } => self.ask_layout_of(ctx, *window),
             UiRequest::ClosePopover => {
                 self.objs.popover = None;
                 Some(Answer::Continue)
@@ -1314,6 +1315,7 @@ impl App {
                     }
                 },
                 data_type: fd.data_type,
+                by: None,
             });
         }
         let file_name = format!("{}.fmp12", d.name);

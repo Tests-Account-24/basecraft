@@ -12,6 +12,8 @@
 //! chosen character set (UTF-8 by default). A container exports as its file
 //! name (embedded) or its path (stored by reference).
 
+use std::ops::Range;
+
 use calc::Value;
 use fmp12::layouts::LayoutObject;
 use fmp12::schema::{DataType, FieldKind};
@@ -78,6 +80,20 @@ pub struct Column {
     /// `Field`, or `Occurrence::Field` for a related field.
     pub name: String,
     pub data_type: DataType,
+    /// A summary field's « by G » column: the sort field G.
+    pub by: Option<u32>,
+}
+
+/// `Get ( LastError )` of an export with no field.
+pub const NO_FIELD: u32 = 410;
+
+/// The name of a summary field's column « by G » of table `t`. 🔸 As IOX-D1
+/// R8 recommends in English.
+pub fn name_by(t: &crate::Table, name: String, by: Option<u32>) -> String {
+    match by.and_then(|g| t.field(g)) {
+        Some(g) => format!("{name} by {}", g.name),
+        None => name,
+    }
 }
 
 /// Resolves `Field` and `Occurrence::Field` names from occurrence `to`.
@@ -96,6 +112,7 @@ pub fn columns(db: &Database, to: u32, names: &[String]) -> Result<Vec<Column>, 
                 field: f.id,
                 name: f.name.clone(),
                 data_type: f.data_type,
+                by: None,
             })
             .collect());
     }
@@ -135,6 +152,7 @@ pub fn columns(db: &Database, to: u32, names: &[String]) -> Result<Vec<Column>, 
                 field: f.id,
                 name,
                 data_type: f.data_type,
+                by: None,
             })
         })
         .collect()
@@ -285,8 +303,7 @@ pub struct Export<'a> {
     pub formatted: bool,
     /// File name for FMPXMLRESULT's `DATABASE NAME`.
     pub file_name: &'a str,
-    /// "Group by" fields (the sort fields, outermost first): a grouped
-    /// field's value is written in the first record of its group only.
+    /// The ticked "Group by" fields: a row per group ([`Self::rows`]).
     pub group_by: &'a [u32],
     /// The fields `found` is sorted by, outermost first; empty when it is
     /// not: where running totals restart and a subtotaled fraction's group
@@ -305,16 +322,31 @@ impl Export<'_> {
         self.cells_with(false)
     }
 
+    /// The groups of `found` by sort field `by`: a new one where it or a
+    /// field before it in the sort changes, ticked or not (IOX-D1 R6).
+    /// `None`: `found` is not sorted by it.
+    fn groups_of(&self, by: u32) -> Option<Vec<Range<usize>>> {
+        let last = self.sort.iter().position(|&f| f == by)?;
+        let table = self.db.table_of(self.to).map_or(0, |t| t.id);
+        let fields = &self.sort[..=last];
+        Some(crate::groups(self.db, table, self.found, fields))
+    }
+
+    /// Where each row's record is in `found`: a row per record, or per
+    /// group of the ticked field that comes last in the sort. A ticked
+    /// field that is not in the sort does not count (R7).
+    fn rows(&self) -> (Vec<usize>, bool) {
+        let place = |f: &u32| self.sort.iter().position(|s| s == f);
+        let finest = self.group_by.iter().filter_map(place).max();
+        match finest.and_then(|i| self.groups_of(self.sort[i])) {
+            Some(g) => (g.iter().map(|g| g.start).collect(), true),
+            None => ((0..self.found.len()).collect(), false),
+        }
+    }
+
     /// Record exported on each row (a group's first record when grouped).
     fn row_records(&self) -> Vec<usize> {
-        if self.group_by.is_empty() {
-            return self.found.to_vec();
-        }
-        let table = self.db.table_of(self.to).map_or(0, |t| t.id);
-        crate::groups(self.db, table, self.found, self.group_by)
-            .iter()
-            .map(|g| self.found[g.start])
-            .collect()
+        self.rows().0.iter().map(|&i| self.found[i]).collect()
     }
 
     /// `all_reps`: every repetition of a repeating field, empty ones included.
@@ -326,49 +358,49 @@ impl Export<'_> {
                 .map(|c| self.texts(r, c, all_reps, &sums))
                 .collect()
         };
-        if self.group_by.is_empty() {
-            return self.found.iter().map(|&r| row(r)).collect();
-        }
+        let (rows, grouped) = self.rows();
         // Grouped: one row per group, with the values of its first record;
-        // summary fields hold the grand total on the first row only.
-        let table = self.db.table_of(self.to).map_or(0, |t| t.id);
-        let groups = crate::groups(self.db, table, self.found, self.group_by);
-        groups
-            .iter()
-            .enumerate()
-            .map(|(i, g)| {
-                let mut cells = row(self.found[g.start]);
-                for (ci, c) in self.columns.iter().enumerate() {
-                    let summary = c.to == self.to
-                        && self
-                            .db
-                            .table(c.table)
-                            .and_then(|t| t.field(c.field))
-                            .is_some_and(|f| f.kind == FieldKind::Summary);
-                    if summary {
-                        cells[ci] = vec![if i == 0 {
-                            let v =
-                                crate::summarize(self.db, c.table, c.field, self.found, self.found);
-                            stored_text(&v, &self.db.locale)
-                        } else {
-                            String::new()
-                        }];
-                    }
+        // summary fields hold the grand total on the first row only, or
+        // their group's value on its first row (« summary by G »).
+        let by: Vec<_> = (self.columns.iter())
+            .map(|c| c.by.map(|g| self.groups_of(g).unwrap_or_default()))
+            .collect();
+        let cells = rows.iter().enumerate().map(|(i, &at)| {
+            let mut cells = row(self.found[at]);
+            for ((c, by), cell) in self.columns.iter().zip(&by).zip(&mut cells) {
+                let group = match by {
+                    Some(groups) => (groups.binary_search_by_key(&at, |g| g.start).ok())
+                        .map(|i| groups[i].clone()),
+                    None if grouped => (i == 0).then_some(0..self.found.len()),
+                    None => continue,
+                };
+                if !self.summary(c) || !self.db.can_see(c.table, self.found[at], c.field) {
+                    continue;
                 }
-                cells
-            })
-            .collect()
+                *cell = vec![group.map_or(String::new(), |g| {
+                    let (group, sort) = match by {
+                        Some(_) => (&self.found[g], self.sort),
+                        None => (self.found, &[][..]),
+                    };
+                    let at = (c.table, c.field);
+                    let v = crate::summarize_sorted(self.db, at.0, at.1, group, self.found, sort);
+                    stored_text(&v, &self.db.locale)
+                })];
+            }
+            cells
+        });
+        cells.collect()
+    }
+
+    /// Whether a column is a summary field of the context table.
+    fn summary(&self, c: &Column) -> bool {
+        let t = self.db.table(c.table).filter(|_| c.to == self.to);
+        (t.and_then(|t| t.field(c.field))).is_some_and(|f| f.kind == FieldKind::Summary)
     }
 
     /// [`values_through`] for a column, its summaries kept in `sums`.
     fn through(&self, record: usize, c: &Column, sums: &crate::Summaries) -> Vec<Value> {
-        let summary = c.to == self.to
-            && self
-                .db
-                .table(c.table)
-                .and_then(|t| t.field(c.field))
-                .is_some_and(|f| f.kind == FieldKind::Summary);
-        if summary {
+        if self.summary(c) {
             return vec![sums.at(self.db, (c.table, c.field), record, self.found, self.sort)];
         }
         let set = (self.found, self.sort);
@@ -474,26 +506,18 @@ impl Export<'_> {
         })
     }
 
-    /// dBASE DBF: the first repetition of each field, never formatted
-    /// (FileMaker dims "Apply current layout's data formatting" for it).
+    /// dBASE DBF: the first repetition of each field, a row more per related
+    /// record after the first ([`Self::lines`]), never formatted (FileMaker
+    /// dims "Apply current layout's data formatting" for it).
     fn dbf(&self) -> Result<Vec<u8>, String> {
-        let plain = Export {
-            formatted: false,
-            ..self.clone()
-        };
         let cols: Vec<(String, DataType)> = self
             .columns
             .iter()
             .map(|c| (c.name.clone(), c.data_type))
             .collect();
-        let rows: Vec<Vec<String>> = plain
-            .cells()
-            .into_iter()
-            .map(|r| {
-                r.into_iter()
-                    .map(|v| v.into_iter().next().unwrap_or_default())
-                    .collect()
-            })
+        let rows = self.lines(first).into_iter();
+        let rows: Vec<Vec<String>> = rows
+            .map(|r| r.into_iter().map(Option::unwrap_or_default).collect())
             .collect();
         crate::dbf::write(&cols, &rows, &self.db.locale, self.charset)
     }
@@ -501,7 +525,9 @@ impl Export<'_> {
     /// A new FileMaker Pro file: one table named after the context table,
     /// one field per column (its type; a repeating field keeps its
     /// repetitions; a related field named `Occurrence_Field`), one record
-    /// per row. Global fields become normal fields, as FileMaker documents.
+    /// per row, a related record after the first having its own, as in
+    /// [`Self::lines`]. Global fields become normal fields, as FileMaker
+    /// documents.
     // ponytail: the new file's layout shows no field objects (the file
     // builder does not place them); they can be added in Layout mode.
     fn fmp12(&self) -> Result<Vec<u8>, String> {
@@ -534,40 +560,57 @@ impl Export<'_> {
             .iter()
             .position(|t| t.id == table)
             .ok_or("the new file has no table")?;
-        let plain = Export {
-            formatted: false,
-            ..self.clone()
-        };
-        for (&r, row) in self.row_records().iter().zip(plain.cells_with(true)) {
-            let nr = out.tables[ti].new_record();
-            for ((c, &id), texts) in self.columns.iter().zip(&ids).zip(row) {
-                let reps = if self.repeating(c) { texts.len() } else { 1 };
-                for (i, s) in texts.iter().take(reps).enumerate() {
-                    let rep = i as u32 + 1;
-                    let v = match (c.data_type, c.to == self.to) {
-                        (DataType::Container, true) => self
-                            .db
-                            .shown_value(c.table, r, c.field, rep, None)
-                            .unwrap_or_else(Value::empty),
-                        (DataType::Container, false) => {
-                            let set = (self.found, self.sort);
-                            values_through(self.db, self.to, r, c.to, c.field, set)
-                                .into_iter()
-                                .next()
-                                .unwrap_or_else(Value::empty)
-                        }
-                        _ => {
-                            let loc = &self.db.locale;
-                            crate::with_text(crate::typed_in(s, c.data_type, loc), s, loc)
-                        }
-                    };
-                    if v.is_empty() {
-                        continue;
+        let grouped = self.rows().1;
+        let set = (self.found, self.sort);
+        for (&r, row) in self.row_records().iter().zip(self.plain().cells_with(true)) {
+            let own = |c: &Column| c.to == self.to;
+            let columns = self.columns.iter().zip(&ids).zip(&row);
+            let related = columns.clone().filter(|((c, _), _)| !own(c));
+            let lines = match related.map(|(_, texts)| texts.len()).max() {
+                Some(n) if !grouped => n.max(1),
+                _ => 1,
+            };
+            // The files of the related containers, read once.
+            let files: Vec<Vec<Value>> = (self.columns.iter())
+                .map(|c| match c.data_type {
+                    DataType::Container if !own(c) => {
+                        values_through(self.db, self.to, r, c.to, c.field, set)
                     }
-                    let text = out.store_value(table, id, &v);
-                    out.tables[ti].records[nr]
-                        .values
-                        .insert(rep_key(id, rep), text);
+                    _ => Vec::new(),
+                })
+                .collect();
+            for line in 0..lines {
+                let nr = out.tables[ti].new_record();
+                for (((c, &id), texts), files) in columns.clone().zip(&files) {
+                    // Own fields on the first line only, all repetitions.
+                    let values = match own(c) {
+                        true if line > 0 => 0..0,
+                        true => 0..if self.repeating(c) { texts.len() } else { 1 },
+                        false => line..line + 1,
+                    };
+                    for (rep, i) in (1..).zip(values) {
+                        let Some(s) = texts.get(i) else { continue };
+                        let v = match (c.data_type, own(c)) {
+                            (DataType::Container, true) => self
+                                .db
+                                .shown_value(c.table, r, c.field, rep, None)
+                                .unwrap_or_else(Value::empty),
+                            (DataType::Container, false) => {
+                                files.get(i).cloned().unwrap_or_else(Value::empty)
+                            }
+                            _ => {
+                                let loc = &self.db.locale;
+                                crate::with_text(crate::typed_in(s, c.data_type, loc), s, loc)
+                            }
+                        };
+                        if v.is_empty() {
+                            continue;
+                        }
+                        let text = out.store_value(table, id, &v);
+                        out.tables[ti].records[nr]
+                            .values
+                            .insert(rep_key(id, rep), text);
+                    }
                 }
             }
         }
@@ -575,7 +618,8 @@ impl Export<'_> {
     }
 
     /// HTML table as FileMaker writes it (ISO-8859-1, CR LF): a row of
-    /// field names, one row per record; returns become `<BR>` and an empty
+    /// field names, one row per record and per related record after the
+    /// first; returns become `<BR>` and an empty
     /// value is `<BR>`. Characters outside Latin-1 become `&#n;`.
     fn html(&self) -> Vec<u8> {
         let cell = |s: &str| {
@@ -600,18 +644,23 @@ impl Export<'_> {
             out.push_str(&format!("<TH>{}</TH>\r\n", cell(&c.name)));
         }
         out.push_str("</TR>\r\n");
-        for row in self.cells() {
+        // A repeating field: a nested table, one column per value.
+        let own = |v: Vec<String>| match v.as_slice() {
+            [one] => one.clone(),
+            v => {
+                let tds: String = v.iter().map(|x| format!("<TD>{x}</TD>")).collect();
+                format!("<TABLE><TR>{tds}</TR></TABLE>")
+            }
+        };
+        let mut cells = self.cells();
+        for v in cells.iter_mut().flatten().flatten() {
+            *v = cell(v);
+        }
+        for row in self.expand(cells, own) {
             out.push_str("<TR>\r\n");
-            for (c, v) in self.columns.iter().zip(row) {
-                // A repeating field: a nested table, one column per value.
-                if self.repeating(c) && v.len() > 1 {
-                    let tds: String = v.iter().map(|x| format!("<TD>{}</TD>", cell(x))).collect();
-                    out.push_str(&format!("<TD><TABLE><TR>{tds}</TR></TABLE></TD>\r\n"));
-                    continue;
-                }
-                let v = cell(&v.join("\r"));
-                let v = if v.is_empty() { "<BR>".to_string() } else { v };
-                out.push_str(&format!("<TD>{v}</TD>\r\n"));
+            for v in row {
+                let v = v.filter(|v| !v.is_empty());
+                out.push_str(&format!("<TD>{}</TD>\r\n", v.as_deref().unwrap_or("<BR>")));
             }
             out.push_str("</TR>\r\n");
         }
@@ -650,12 +699,24 @@ impl Export<'_> {
     /// v1.4 §2.2.1): each record's, `own` making one text of a field's
     /// repetitions, then one more per related record after the first.
     fn lines(&self, own: impl Fn(Vec<String>) -> String) -> Vec<Vec<Option<String>>> {
+        self.expand(self.plain().cells(), own)
+    }
+
+    /// The lines of `cells`. Grouped, a related field gives its first value
+    /// only (IOX-D1 R6).
+    fn expand(
+        &self,
+        cells: Vec<Vec<Vec<String>>>,
+        own: impl Fn(Vec<String>) -> String,
+    ) -> Vec<Vec<Option<String>>> {
+        let grouped = self.rows().1;
         let line = |r: Vec<Vec<String>>| {
             let mut related = Vec::new();
             let cells = self.columns.iter().zip(r).enumerate();
-            let cells = cells.map(|(i, (c, v))| match c.to == self.to {
+            let cells = cells.map(|(i, (c, mut v))| match c.to == self.to {
                 true => own(v),
                 false => {
+                    v.truncate(if grouped { 1 } else { usize::MAX });
                     related.push((i, v));
                     String::new()
                 }
@@ -663,7 +724,7 @@ impl Export<'_> {
             let cells = cells.collect();
             fmstore::textio::related_rows(cells, related)
         };
-        self.plain().cells().into_iter().flat_map(line).collect()
+        cells.into_iter().flat_map(line).collect()
     }
 
     /// FMPXMLRESULT through fmstore's writer (IO-03): values unformatted,
@@ -1311,12 +1372,14 @@ pub(crate) mod tests {
         let rows = &tables.iter().find(|t| t.name == "People").unwrap().rows;
         let col = |n: &str| rows[0].iter().position(|x| x == n).unwrap();
         let (n, a, note, pet) = (col("Name"), col("Amount"), col("Note"), col("Pets_Pet"));
-        assert_eq!(rows.len(), 3);
+        // Ada's second pet has a record of its own (IOX-D1 R2).
+        assert_eq!(rows.len(), 4);
+        assert_eq!([&rows[2][n], &rows[2][pet]], ["", "Dog"]);
         assert_eq!(
             [&rows[1][n], &rows[1][a], &rows[1][note], &rows[1][pet]],
             ["Ada", "10", "line 1\rline 2\u{1d}\u{1d}third", "Cat"]
         );
-        assert_eq!([&rows[2][n], &rows[2][note]], ["Cy", "a,b"]);
+        assert_eq!([&rows[3][n], &rows[3][note]], ["Cy", "a,b"]);
     }
 
     /// IO-02: the *Options Excel* and §2.3.1's row per related record.
@@ -1397,6 +1460,97 @@ pub(crate) mod tests {
                 let cell = |i: usize| row.get(i).map_or("", String::as_str);
                 assert_eq!([cell(0), cell(1), cell(2)], *want, "{format:?}");
             }
+        }
+    }
+
+    /// IOX-D1 R2: HTML, DBF and FileMaker files have the same lines.
+    #[test]
+    fn related_lines_in_every_format() {
+        let db = sample();
+        let cols = columns(&db, T, &["Name".into(), "Pets::Pet".into()]).unwrap();
+        for grouped in [false, true] {
+            let e = Export {
+                db: &db,
+                to: T,
+                found: &[0, 1, 2],
+                columns: &cols,
+                formatted: false,
+                file_name: "",
+                group_by: if grouped { &[crate::tests::NAME] } else { &[] },
+                sort: &[crate::tests::NAME],
+                charset: Default::default(),
+                layout: None,
+            };
+            let html = String::from_utf8(e.write(Format::Html).unwrap()).unwrap();
+            let dog = "<TR>\r\n<TD><BR></TD>\r\n<TD>Dog</TD>\r\n</TR>";
+            assert_eq!(html.contains(dog), !grouped, "{html}");
+            let dbf = e.write(Format::Dbf).unwrap();
+            let dbf = crate::dbf::read(&dbf, Charset::Utf8).unwrap();
+            let out = e.write(Format::Fmp12).unwrap();
+            let out = crate::import::fmp12_source(&out, &db.locale).unwrap();
+            let mut want = vec![
+                ["Ada", "Cat"],
+                ["", "Dog"],
+                ["Bob \"B\"", ""],
+                ["Cy", "Fish"],
+            ];
+            if grouped {
+                want.remove(1);
+            }
+            assert_eq!(dbf[1..], want);
+            assert_eq!(out[0].rows[1..], want);
+        }
+    }
+
+    /// IOX-D1 V4, V22, V23: the rows and the « summary by G » columns of a
+    /// grouped export; sort fields before the ticked one count, ticked or
+    /// not, and one the records are not sorted by does not.
+    #[test]
+    fn groups_follow_the_sort() {
+        use crate::tests::CITY;
+        let mut db = sample();
+        // City, Note, Amount.
+        let rows = [
+            ("A", "p", "1"),
+            ("A", "q", "2"),
+            ("B", "p", "5"),
+            ("B", "p", "7"),
+        ];
+        for (r, (city, note, n)) in db.tables[0].records.iter_mut().zip(rows) {
+            r.values = [(CITY, city), (5, note), (AMOUNT, n)]
+                .map(|(f, v)| (f, v.into()))
+                .into();
+        }
+        crate::tests::summary_field(&mut db, fmp12::schema::SummaryOp::Total, AMOUNT);
+        let names = ["City", "Note", "Total", "Total", "Total"].map(String::from);
+        let mut cols = columns(&db, T, &names).unwrap();
+        (cols[2].by, cols[3].by) = (Some(CITY), Some(5));
+        let csv = |found: &[usize], group_by: &[u32], sort: &[u32]| {
+            let e = Export {
+                db: &db,
+                to: T,
+                found,
+                columns: &cols,
+                formatted: false,
+                file_name: "",
+                group_by,
+                sort,
+                charset: Default::default(),
+                layout: None,
+            };
+            let csv = String::from_utf8(e.write(Format::Csv).unwrap()).unwrap();
+            csv.replace('"', "").replace("\r\n", "|")
+        };
+        let all = [0, 1, 2, 3];
+        let both = "A,p,3,1,15|A,q,,2,|B,p,12,12,|";
+        assert_eq!(csv(&all, &[CITY, 5], &[CITY, 5]), both);
+        assert_eq!(csv(&all, &[5], &[CITY, 5]), both, "City is not ticked");
+        assert_eq!(csv(&all, &[CITY], &[CITY, 5]), "A,p,3,1,15|B,p,12,12,|");
+        // (A, p) then (B, p): two groups of Note.
+        assert_eq!(csv(&[0, 2], &[5], &[CITY, 5]), "A,p,1,1,6|B,p,5,5,|");
+        for sort in [&[][..], &[AMOUNT]] {
+            let every = csv(&all, &[CITY], sort);
+            assert_eq!(every, "A,p,,,15|A,q,,,15|B,p,,,15|B,p,,,15|");
         }
     }
 

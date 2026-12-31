@@ -1960,6 +1960,16 @@ pub fn clockwise_quarters(tenths: u64) -> Option<u8> {
     t.is_multiple_of(900).then(|| ((3600 - t) / 900 % 4) as u8)
 }
 
+/// The repetitions a field object shows, as field 8.3 says (LAY-D10 R15,
+/// signed): how many, and whether they are side by side. The number as
+/// written stays in the object, to be saved.
+pub fn shown_repetitions(raw: u64) -> (u16, bool) {
+    // A negative number of 32 bits, or of 64.
+    let n = raw as u32 as i32;
+    let count = u16::try_from(n.unsigned_abs().max(1)).unwrap_or(u16::MAX);
+    (count, n < 0)
+}
+
 /// A field object's field 8 (§2.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FieldObject {

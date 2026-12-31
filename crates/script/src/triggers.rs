@@ -23,8 +23,10 @@
 //! scripts. ponytail: not one whose script still runs for the same event
 //! on the same layout (🔸 FileMaker may loop there; not observed).
 
+use fmp12::layouts::{LayoutObject, front_panel, kind, panels};
 use fmp12::scripts::{Calc, LayoutDest, Step, StepParams, id};
 use fmp12::triggers::event;
+use fmstore::runtime::navsteps;
 
 use crate::steps::sid;
 use crate::{Engine, Frame, Host, Mode, Run, View, Window};
@@ -97,6 +99,71 @@ fn focus(host: &mut dyn Host) -> Option<u64> {
                 .is_some_and(|(to, fd, _)| (to & 0xFFF) as u32 == f.to && fd as u32 == f.field)
         })
         .map(|o| o.id)
+}
+
+/// Whether `o` shows field `f` (its repetition, when one is given).
+pub(crate) fn shows_field(f: crate::FieldRef) -> impl Fn(&LayoutObject) -> bool {
+    move |o| {
+        o.field.is_some_and(|(to, fd, first)| {
+            (to & 0xFFF) as u32 == f.to
+                && fd as u32 == f.field
+                && (f.repetition == 0 || crate::object_shows(first, o.repetitions, f.repetition))
+        })
+    }
+}
+
+/// The panels to bring to the front, (control, panel) from the innermost,
+/// to see the object a step goes to, or that panel itself (SCR-D4 R4).
+/// None when one of the objects it may be is in sight.
+fn hidden_panels(host: &mut dyn Host, target: impl Fn(&LayoutObject) -> bool) -> Vec<(u64, u64)> {
+    let w = host.window();
+    let (layout, fronts) = (w.layout, w.panels.clone());
+    let Some(l) = crate::seen_layout(host.db(), layout) else {
+        return Vec::new();
+    };
+    let object = |id: Option<u64>| l.objects.iter().find(|o| Some(o.id) == id);
+    let behind = |o: &LayoutObject| {
+        let mut v = Vec::new();
+        let mut at = Some(o);
+        // A layout's groups are not deeper; one that turns in circles ends.
+        for _ in 0..l.objects.len() {
+            let Some(o) = at else { break };
+            at = object(o.parent);
+            if let Some(control) =
+                at.filter(|_| matches!(o.kind, kind::TAB_PANEL | kind::SLIDE_PANEL))
+                && front_panel(l, control, &fronts) != Some(o.id)
+            {
+                v.push((control.id, o.id));
+            }
+        }
+        v
+    };
+    let all = l.objects.iter().filter(|o| target(o)).map(behind);
+    all.min_by_key(Vec::len).unwrap_or_default()
+}
+
+/// Brings them to the front.
+pub(crate) fn show_panels(host: &mut dyn Host, target: impl Fn(&LayoutObject) -> bool) {
+    let hidden = hidden_panels(host, target);
+    host.window().panels.extend(hidden);
+}
+
+/// OnPanelSwitch of a control whose panel ([`hidden_panels`]) comes.
+fn switch(&(control, _): &(u64, u64)) -> Ev {
+    (event::PANEL_SWITCH, Some(control))
+}
+
+/// Whether a control of the layout has an OnPanelSwitch.
+fn switches(host: &mut dyn Host) -> bool {
+    let layout = host.window().layout;
+    let controls: Vec<u64> = crate::seen_layout(host.db(), layout)
+        .into_iter()
+        .flat_map(|l| &l.objects)
+        .filter(|o| matches!(o.kind, kind::TAB_CONTROL | kind::SLIDE_CONTROL))
+        .map(|o| o.id)
+        .collect();
+    let mut controls = controls.into_iter();
+    controls.any(|o| host.trigger(event::PANEL_SWITCH, Some(o)).is_some())
 }
 
 /// The events of a Revert Record, which the values are back for: nothing
@@ -173,6 +240,24 @@ impl Engine {
             {
                 top.body.left = Some(host.window().clone());
                 host.window().leave_field();
+            }
+            // Get ( TriggerCurrentPanel ) and TriggerTargetPanel.
+            let to = top.body.panels.iter().find(|p| Some(p.0) == ev.1);
+            if let Some(&(control, to)) = to.filter(|_| ev.0 == event::PANEL_SWITCH) {
+                let w = host.window();
+                let (layout, fronts) = (w.layout, w.panels.clone());
+                if let Some(l) = crate::seen_layout(host.db(), layout) {
+                    let text = |id: Option<u64>| {
+                        let ids = panels(l, control);
+                        let i = ids.iter().position(|p| Some(*p) == id)?;
+                        let o = l.objects.iter().find(|o| Some(o.id) == id)?;
+                        Some(format!("{}\r{}", i + 1, o.name))
+                    };
+                    let o = l.objects.iter().find(|o| o.id == control);
+                    let from = o.and_then(|o| front_panel(l, o, &fronts));
+                    self.trigger.current_panel = text(from).unwrap_or_default();
+                    self.trigger.target_panel = text(Some(to)).unwrap_or_default();
+                }
             }
             if self.push_trigger(run, host, ev, Kind::Pre) {
                 return true;
@@ -319,10 +404,18 @@ impl Engine {
                 }
             }
             (_, crate::datafiles::GO_TO_LIST_OF_RECORDS) => {
+                // A new window: the one left behind keeps its layout.
+                if s.options & crate::steps::bit::NEW_WINDOW != 0 {
+                    return v;
+                }
                 leave(&mut v);
                 commit(&mut v);
-                let to = s.inline_id().filter(|_| s.arg == 5);
-                if to.is_some_and(|l| {
+                // Its calculation is worked out here only for the trigger.
+                if host.trigger(event::LAYOUT_EXIT, None).is_none() {
+                    return v;
+                }
+                let to = self.layout_dest(host, frame, &crate::datafiles::list_layout(s));
+                if to.is_ok_and(|l| {
                     other_layout(host, l)
                         && host.db().layout_access(l) != fmp12::security::NO_ACCESS
                 }) {
@@ -343,8 +436,24 @@ impl Engine {
                 if *field != at || !(named.is_empty() || at.is_some_and(own)) {
                     leave(&mut v);
                 }
+                if let Some(f) = field.filter(|_| switches(host)) {
+                    frame.body.panels = hidden_panels(host, shows_field(f));
+                    v.extend(frame.body.panels.iter().map(switch));
+                }
             }
-            (StepParams::GoToObject { .. }, _) => leave(&mut v),
+            (StepParams::GoToObject { name, .. }, _) => {
+                leave(&mut v);
+                // Its calculation is worked out here only for a trigger.
+                if switches(host)
+                    && let Ok(Some(n)) = self.eval_opt(host, frame, name)
+                {
+                    let n = n.to_text();
+                    frame.body.panels = hidden_panels(host, |o| {
+                        navsteps::object_named([((), Some(&o.name))], &n).is_ok()
+                    });
+                    v.extend(frame.body.panels.iter().map(switch));
+                }
+            }
             (_, sid::NEXT_FIELD | sid::PREVIOUS_FIELD) => leave(&mut v),
             (_, sid::CLOSE_WINDOW) => {
                 // SCR-16 §2.3: no such window (112), nothing closes.

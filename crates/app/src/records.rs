@@ -652,8 +652,9 @@ pub(crate) struct Export {
     format: Format,
     /// The *Options Excel*.
     excel: engine::export::Excel,
-    /// Export order: (table occurrence, field).
-    fields: Vec<(u32, u32)>,
+    /// Export order: (table occurrence, field, the sort field G of a
+    /// « summary by G »).
+    fields: Vec<(u32, u32, Option<u32>)>,
     /// Field selected in the left list.
     pick: Option<(u32, u32)>,
     /// The layout's occurrence.
@@ -2812,14 +2813,21 @@ impl App {
         self.elevated(ex.elevated, |app| app.export_file(ex))
     }
 
+    /// The sort fields ticked under « Group by ».
+    fn ticked(&self, ex: &Export) -> Vec<u32> {
+        let ticked = self.current_sort().iter().zip(&ex.group);
+        ticked.filter(|x| *x.1).map(|x| x.0.0).collect()
+    }
+
     fn export_file(&mut self, ex: &Export) -> Option<(String, Vec<u8>)> {
         let o = self.occ()?;
         let found = self.found(o).clone();
+        let sort: Vec<u32> = self.current_sort().iter().map(|k| k.0).collect();
         let d = self.doc.as_ref()?;
         let columns: Vec<engine::export::Column> = ex
             .fields
             .iter()
-            .filter_map(|&(to, f)| {
+            .filter_map(|&(to, f, by)| {
                 let tbl = d.db.table_of(to)?;
                 let fd = tbl.field(f)?;
                 let name = if to == ex.to {
@@ -2832,19 +2840,13 @@ impl App {
                     to,
                     table: tbl.id,
                     field: f,
-                    name,
+                    name: engine::export::name_by(tbl, name, by),
                     data_type: fd.data_type,
+                    by,
                 })
             })
             .collect();
-        let group: Vec<u32> = self
-            .current_sort()
-            .iter()
-            .zip(&ex.group)
-            .filter(|(_, g)| **g)
-            .map(|((f, _), _)| *f)
-            .collect();
-        let sort: Vec<u32> = self.current_sort().iter().map(|k| k.0).collect();
+        let group = self.ticked(ex);
         let file_name = format!("{}.fmp12", d.name);
         let out = engine::export::Export {
             db: &d.db,
@@ -4522,6 +4524,17 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 .and_then(|t| t.field(f))
                 .is_some_and(|f| f.data_type != fmp12::schema::DataType::Container)
         });
+        // Ticked « Group by » fields, a summary field comes with its
+        // subtotals: « summary by G ».
+        let sort: Vec<u32> = self.current_sort().iter().map(|k| k.0).collect();
+        let entries = |ex: &Export, (to, f): (u32, u32)| -> Vec<(u32, u32, Option<u32>)> {
+            let field = d.db.table_of(to).and_then(|t| t.field(f));
+            let summary = to == to0 && field.is_some_and(|f| f.kind == FieldKind::Summary);
+            let by = sort.iter().zip(&ex.group).filter(|g| summary && *g.1);
+            let by = by.map(|g| (to, f, Some(*g.0)));
+            let all = by.chain([(to, f, None)]);
+            all.filter(|e| !ex.fields.contains(e)).collect()
+        };
         let sort_names: Vec<String> = self
             .current_sort()
             .iter()
@@ -4576,25 +4589,21 @@ définitivement le contenu de la rubrique \"{name}\"?"
                         if row.clicked() || name.clicked() {
                             ex.pick = Some(k);
                         }
-                        if (row.double_clicked() || name.double_clicked())
-                            && !ex.fields.contains(&k)
-                        {
-                            ex.fields.push(k);
+                        if row.double_clicked() || name.double_clicked() {
+                            let add = entries(&ex, k);
+                            ex.fields.extend(add);
                         }
                     }
                 });
             let b = |y: f32| at(o, [215.0, y, 90.0, 22.0]);
-            let can_move = ex.pick.is_some_and(|k| !ex.fields.contains(&k));
-            if wpf::button(ui, b(189.0), t("Move"), can_move, false).clicked()
-                && let Some(k) = ex.pick
-            {
-                ex.fields.push(k);
+            let add = ex.pick.map_or(Vec::new(), |k| entries(&ex, k));
+            if wpf::button(ui, b(189.0), t("Move"), !add.is_empty(), false).clicked() {
+                ex.fields.extend(add);
             }
             if wpf::button(ui, b(216.0), t("Move All"), true, false).clicked() {
                 for &k in &available {
-                    if !ex.fields.contains(&k) {
-                        ex.fields.push(k);
-                    }
+                    let add = entries(&ex, k);
+                    ex.fields.extend(add);
                 }
             }
             let any = !ex.fields.is_empty();
@@ -4639,7 +4648,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
             list(ui, er, "exp_order", &mut |ui| {
                 ui.add_space(1.0);
                 let top = ui.cursor().top();
-                for (i, &(to, f)) in ex.fields.iter().enumerate() {
+                for (i, &(to, f, by)) in ex.fields.iter().enumerate() {
                     let size = egui::vec2(ui.available_width(), 20.0);
                     let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                     let hr = at(r.min, [2.0, 2.0, 16.0, 16.0]);
@@ -4652,7 +4661,10 @@ définitivement le contenu de la rubrique \"{name}\"?"
                         let j = ((p.y - top) / 20.0).floor().max(0.0) as usize;
                         moved = Some((i, j.min(ex.fields.len() - 1)));
                     }
-                    let s = label(to, f);
+                    let mut s = label(to, f);
+                    if let Some(t) = d.db.table_of(to) {
+                        s = engine::export::name_by(t, s, by);
+                    }
                     let name = wpf::text(ui, r.min, 22.0, 2.0, &s, ROW_INK);
                     // Double-click takes a field out, as in FileMaker.
                     if wpf::row(ui, r, ("exp_row", i)).double_clicked() || name.double_clicked() {
@@ -6030,7 +6042,7 @@ mod tests {
             app.sorted.insert(o, sorted);
             app.open_export();
             let ex = app.m8.export.as_mut().unwrap();
-            ex.fields = vec![(o.0, size), (o.0, run)];
+            ex.fields = vec![(o.0, size, None), (o.0, run, None)];
             let out = app.export_now().unwrap();
             assert_eq!(out, want, "{sorted} {}", String::from_utf8_lossy(&out));
             assert!(app.messages.is_empty());
@@ -6043,11 +6055,25 @@ mod tests {
             app.messages.clear();
             app.open_export();
             let ex = app.m8.export.as_mut().unwrap();
-            (ex.fields, ex.charset) = (vec![(o.0, size)], charset);
+            (ex.fields, ex.charset) = (vec![(o.0, size, None)], charset);
             let out = app.export_now().unwrap();
             assert_eq!(out.contains(&b'?'), said == 1);
             assert_eq!(app.messages.len(), said);
         }
+        // Grouped, a summary field comes with « by Size » (IOX-D1 R8).
+        app.sorted.insert(o, true);
+        crate::i18n::set_french(Some(false));
+        app.open_export();
+        let ex = app.m8.export.as_mut().unwrap();
+        // Run is not on the layout: the table's fields.
+        (ex.group, ex.browse) = (vec![true], o.0);
+        let mut h = crate::ui_tests::harness_for(app);
+        h.run_steps(3);
+        h.get_by_label(crate::browse::t("Move All")).click();
+        h.run_steps(3);
+        let fields = &h.state().m8.export.as_ref().unwrap().fields;
+        let at = |by| fields.iter().position(|f| *f == (o.0, run, by)).unwrap();
+        assert_eq!(at(Some(size)) + 1, at(None));
     }
 
     /// IO-04 §2.1: the preview counts records, not the field names; a
@@ -6307,7 +6333,7 @@ mod tests {
             let ex = app.m8.export.as_mut().unwrap();
             let db = &app.doc.as_ref().unwrap().db;
             let f = db.table_of(ex.to).unwrap().field_by_name("ClientName");
-            ex.fields = vec![(ex.to, f.unwrap().id)];
+            ex.fields = vec![(ex.to, f.unwrap().id, None)];
             let out = String::from_utf8(app.export_now().unwrap()).unwrap();
             assert_eq!(out.contains("Ada"), full, "{out}");
             let had = invoices(&app, "Size").len();
@@ -6339,12 +6365,12 @@ mod tests {
         let mut app = crate::ui_tests::shop_app();
         app.open_export();
         let mut ex = app.m8.export.take().unwrap();
-        let fields: Vec<(u32, u32)> = {
+        let fields: Vec<_> = {
             let db = &app.doc.as_ref().unwrap().db;
             let t = db.table_of(ex.to).unwrap();
             ["ClientId", "Size"]
                 .iter()
-                .map(|n| (ex.to, t.field_by_name(n).unwrap().id))
+                .map(|n| (ex.to, t.field_by_name(n).unwrap().id, None))
                 .collect()
         };
         ex.fields = fields;

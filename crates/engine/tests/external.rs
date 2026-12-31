@@ -1110,7 +1110,8 @@ fn bulk_changes_write_what_the_file_itself_would() {
         assert!(save(&mut x, &o).bytes() == want, "change {i}");
     }
     // Import « replace », in the found set's order, then « update »: a row
-    // whose Code is taken is left out, the rest added at the end.
+    // whose Code is taken is left out, its record stays in the found set, the
+    // rest is added at the end.
     let run = |db: &mut Database, t: u32| {
         let opts = |mode, map: &[&str]| Options {
             mapping: by(map),
@@ -1136,7 +1137,7 @@ fn bulk_changes_write_what_the_file_itself_would() {
     let want = run(&mut own, t);
     let mut x = writable(&o, Database::load(&o).unwrap());
     assert_eq!(run(&mut x.db, x.ext), want);
-    assert_eq!((&*want.0.found, want.0.skipped), (&[3, 1, 4][..], 1));
+    assert_eq!((&*want.0.found, want.0.skipped), (&[3, 1, 0, 4][..], 1));
     let o2 = save(&mut x, &o);
     let own = Database::load(&o.replaced(own.save(&o).unwrap()).unwrap()).unwrap();
     let got = Database::load(&o2).unwrap();

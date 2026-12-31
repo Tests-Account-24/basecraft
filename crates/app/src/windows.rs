@@ -406,6 +406,21 @@ impl State {
         }
     }
 
+    /// The front panels of window `id`, behind.
+    pub(crate) fn panels(&self, id: u32) -> BTreeMap<u64, u64> {
+        let x = self.extras.get(&id);
+        x.map_or_else(BTreeMap::new, |x| x.tabs.clone())
+    }
+
+    /// The windows behind with layout changes, unless they are saved
+    /// without asking.
+    pub(crate) fn unsaved_layouts(&self) -> Vec<u32> {
+        let ask = !crate::prefs::get().flag(crate::SAVE_LAYOUTS_SILENTLY);
+        let changed = |x: &Extras| x.designer.as_ref().is_some_and(|ds| ds.changed());
+        let all = self.extras.iter().filter(|(_, x)| ask && changed(x));
+        all.map(|(id, _)| *id).collect()
+    }
+
     /// Layout Mode in the windows behind.
     pub(crate) fn designers(&mut self) -> impl Iterator<Item = &mut design::Designer> {
         self.extras.values_mut().filter_map(|x| x.designer.as_mut())
@@ -627,6 +642,16 @@ impl App {
         }
         self.last_sort = std::mem::take(&mut x.last_sort);
         self.kept_sorts = std::mem::take(&mut x.kept_sorts);
+    }
+
+    /// The front panels a script leaves in each window.
+    pub(crate) fn take_panels(&mut self, front: &script::Window) {
+        self.tabs.clone_from(&front.panels);
+        for w in self.engine.iter().flat_map(|e| &e.windows) {
+            if let Some(x) = self.wins.extras.get_mut(&w.id) {
+                x.tabs.clone_from(&w.panels);
+            }
+        }
     }
 
     /// What a copy of the front window starts with: not its Layout mode.
@@ -1187,6 +1212,21 @@ impl App {
                 self.dirty = true;
             }
         }
+    }
+
+    /// A script closes window `id`, behind, whose layout has unsaved
+    /// changes (SCR-D7 R29, with error capture on too).
+    pub(crate) fn ask_layout_of(&mut self, ctx: &egui::Context, id: u32) -> Option<script::Answer> {
+        let save = crate::ask_save_layout(ctx)?;
+        let Some(save) = save else {
+            return Some(script::Answer::Cancel);
+        };
+        let ds = (self.wins.extras.get_mut(&id)).and_then(|x| x.designer.take());
+        if let (true, Some(mut ds), Some(d)) = (save, ds, self.doc.as_mut()) {
+            ds.apply(d);
+            self.dirty = true;
+        }
+        Some(script::Answer::Continue)
     }
 
     /// Outer size a window's script state asks for.

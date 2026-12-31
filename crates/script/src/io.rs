@@ -86,6 +86,8 @@ pub struct ImportSpec {
 pub struct ExportSpec {
     /// (occurrence, field) in export order.
     pub fields: Vec<(u32, u32)>,
+    /// Beside each of them, the field G of a « summary by G » column.
+    pub by: Vec<Option<(u32, u32)>>,
     /// Group-by fields (occurrence, field), with whether each is ticked.
     pub group_by: Vec<(u32, u32, bool)>,
     /// "Apply current layout's data formatting".
@@ -337,10 +339,12 @@ pub fn export_spec(p: &RawParams) -> Option<ExportSpec> {
     for _ in 0..r.u16()? {
         let (to, f) = (r.to()?, r.field()?);
         r.u16()?;
-        r.field()?;
-        r.field()?;
+        // IOX-D1 R34: `02 01 00` twice when there is no G.
+        let by = fmp12::graph::to_ref(r.chunk()?);
+        let g = r.field()?;
         r.u16()?;
         s.fields.push((to, f));
+        s.by.push(by.map(|to| (to, g)));
     }
     for _ in 0..r.u16()? {
         let (to, f) = (r.to()?, r.field()?);
@@ -494,13 +498,15 @@ impl Engine {
                 }
                 _ => engine::import::read_source(&o, &bytes).map_err(|_| 100u32)?,
             };
-            // Rows before the field names row are excluded too.
-            let before = spec.field_name_row.unwrap_or(0) as usize;
+            // Rows before the field names row are excluded too. A DBF's
+            // names are no row of its own: its reader puts them first.
+            let dbf = format == Format::Dbf;
+            let before = spec.field_name_row.filter(|_| !dbf).unwrap_or(0) as usize;
             rows.drain(..before.min(rows.len()));
             files.text_cells = (files.text_cells.into_iter())
                 .filter_map(|(line, col)| Some((line.checked_sub(before)?, col)))
                 .collect();
-            let names = spec.field_name_row.is_some();
+            let names = dbf || spec.field_name_row.is_some();
             let src = (format, false);
             self.import_rows(host, Some(&spec), rows, src, names, files)
         })())
@@ -587,12 +593,7 @@ impl Engine {
                 Some(Loc::File(paths)) => Some(
                     paths
                         .iter()
-                        .map(|p| match p.starts_with('$') {
-                            true => {
-                                crate::datafiles::variable(&e.session.globals, frame, p).to_text()
-                            }
-                            false => p.clone(),
-                        })
+                        .flat_map(|p| crate::datafiles::expand(&e.session.globals, frame, p))
                         .collect::<Vec<_>>()
                         .join("\r"),
                 ),
@@ -822,6 +823,7 @@ impl Engine {
         } else {
             import(host, &found)?;
         }
+        let code = rep.code(self.last_error());
         if tid == table {
             let w = host.window();
             w.found = rep.found.into();
@@ -829,12 +831,10 @@ impl Engine {
             w.sorted = false;
             w.sort.clear();
         }
-        // 🔸 Observed for *Update matching* only.
-        let matching = matches!(opts.mode, engine::import::Mode::Update { .. });
-        if matching && rep.not_updated > 0 {
-            return Err(engine::import::NOT_UPDATED);
+        match code {
+            0 => Ok(Flow::Next),
+            e => Err(e),
         }
-        Ok(Flow::Next)
     }
 
     /// The *Options Excel* of an export step (IO-02 §2.1): parameter 0's
@@ -899,19 +899,28 @@ impl Engine {
             let layout = Some(host.window().layout);
             let db = host.db();
             let mut columns = Vec::new();
-            for &(fto, f) in &spec.fields {
+            for (&(fto, f), by) in spec.fields.iter().zip(&spec.by) {
                 let Some(t) = db.table_of(fto) else { continue };
                 let Some(fd) = t.field(f) else { continue };
+                // IOX-D1 R7: such a column goes when the found set is not
+                // sorted by its field.
+                let sorted = |g: &(u32, u32)| g.0 == to && sort.contains(&g.1);
+                if by.is_some_and(|g| !sorted(&g)) {
+                    continue;
+                }
+                let by = by.map(|g| g.1);
                 let name = match db.occurrences.iter().find(|o| o.id == fto) {
                     Some(o) if fto != to => format!("{}::{}", o.name, fd.name),
                     _ => fd.name.clone(),
                 };
+                let name = engine::export::name_by(t, name, by);
                 columns.push(engine::export::Column {
                     to: fto,
                     table: t.id,
                     field: f,
                     name,
                     data_type: fd.data_type,
+                    by,
                 });
             }
             // IO-02 v1.0 §2.1 (X11): these type codes are unknown to
@@ -923,7 +932,12 @@ impl Engine {
             {
                 return Err(fmstore::runtime::UNKNOWN_FILE_TYPE.into());
             }
-            let group: Vec<u32> = spec.group_by.iter().filter(|g| g.2).map(|g| g.1).collect();
+            // ERR-D1 R25: nothing to export, no file written over.
+            if columns.is_empty() {
+                return Err(engine::export::NO_FIELD);
+            }
+            let group = spec.group_by.iter().filter(|g| g.2 && g.0 == to);
+            let group: Vec<u32> = group.map(|g| g.1).collect();
             let file_name = format!("{file}.fmp12");
             let out = engine::export::Export {
                 db,
@@ -974,7 +988,7 @@ impl Engine {
             }
             // Kept outside the database, and its file was not read there.
             Value::Container(c) if c.data.is_empty() && !c.name.is_empty() => {
-                return Some(Err(crate::files::FILE_MISSING));
+                return Some(Err(error::DATA_MISSING));
             }
             Value::Container(c) => c.data,
             _ => utf16_text(&text),
@@ -1221,6 +1235,21 @@ mod tests {
         assert_eq!(s.fields, vec![(130, 1), (130, 3)]);
         assert!(s.group_by.is_empty());
         assert_eq!((s.formatted, s.charset), (true, 4));
+    }
+
+    /// IOX-D1 V25: a field, then « summary by G ».
+    #[test]
+    fn a_summary_by_its_sort_field() {
+        let p = raw(
+            133,
+            "00020403d00002020101000102010002010000010403d000020201020001\
+             0403d00002020106000100010403d00002020106000101000401",
+        );
+        let s = export_spec(&p).unwrap();
+        assert_eq!(s.fields, vec![(130, 1), (130, 2)]);
+        assert_eq!(s.by, vec![None, Some((130, 6))]);
+        assert_eq!(s.group_by, vec![(130, 6, true)]);
+        assert_eq!((s.formatted, s.charset), (false, 4));
     }
 
     /// Root key 134 as FileMaker Pro 26 wrote it for XML and ODBC sources

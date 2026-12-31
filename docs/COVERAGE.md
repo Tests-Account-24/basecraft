@@ -19,7 +19,7 @@ test until this page and the test are updated together.
 | Script triggers | [script_triggers.txt](reference/script_triggers.txt) | 26 | 22 | 0 | 4 | `cargo test -p basecraft trigger_coverage -- --nocapture` |
 | Layout object kinds | [layout_objects.txt](reference/layout_objects.txt) | 19 | 15 | 4 | 0 | `cargo test -p basecraft layout_object_coverage -- --nocapture` |
 | Field control styles | [control_styles.txt](reference/control_styles.txt) | 7 | 5 | 2 | 0 | `cargo test -p basecraft control_style_coverage -- --nocapture` |
-| Error codes | [error_codes.txt](reference/error_codes.txt) | 300 | 96 raised | — | 204 never raised | `cargo test -p basecraft error_code_coverage -- --nocapture` |
+| Error codes | [error_codes.txt](reference/error_codes.txt) | 300 | 99 raised | — | 201 never raised | `cargo test -p basecraft error_code_coverage -- --nocapture` |
 
 Not inventoried: script step options (each step's parameters are covered step by step in
 FORMAT.md §8 and PROGRESS.md M5), and File Options / Preferences (FileMaker 26 draws those
@@ -328,9 +328,9 @@ empty field (seen in FileMaker 26), and one for each character while typing (�
 there, or any `u32` constant of the calc, engine, script and app crates. It is a heuristic: a
 `u32` constant that happens to equal a code counts too.
 
-Raised (96): 0, 1, 3–6, 9, 10, 12, 14, 15, 17, 20, 100–106, 110–112, 116, 200, 201, 204, 206, 208–212, 217, 300, 301, 400, 401, 406, 414, 500–507, 509, 511, 700, 708, 717, 718, 720, 729, 735, 800, 802, 805, 807, 808, 825, 829, 830, 833, 905, 1200–1209, 1211, 1212, 1214–1216, 1218, 1223–1225, 1400, 1408, 1550, 1551, 1627, 1629–1631, 1708, 1710.
+Raised (99): 0, 1, 3–6, 9, 10, 12, 14, 15, 17, 20, 100–106, 110–112, 116, 200, 201, 204, 206, 208–212, 217, 300, 301, 400, 401, 406, 410, 414, 500–507, 509, 511, 700, 708, 717, 718, 720, 726, 727, 729, 735, 800, 802, 805, 807, 808, 825, 829, 830, 833, 905, 1200–1209, 1211, 1212, 1214–1216, 1218, 1223–1225, 1400, 1408, 1550, 1551, 1627, 1629–1631, 1708, 1710.
 
-Never raised (204): -1, 2, 7, 11, 13, 16, 18, 19, 21, 107–109, 113–115, 117–119, 130, 131, 202, 203, 205, 207, 214–216, 218, 219, 302–308, 310, 402, 404, 405, 407–410, 412, 413, 415–418, 508, 510, 512, 513, 600–608, 706, 707, 711, 714–716, 719, 721–727, 730–734, 736, 738, 801, 803, 804, 806, 809–817, 819–824, 826, 827, 831, 832, 850–853, 870–872, 875–879, 882, 883, 885–887, 892, 900, 901, 903, 906, 920–923, 951–960, 1210, 1213, 1217, 1219–1222, 1300, 1301, 1401–1407, 1409, 1413–1415, 1450, 1451, 1501–1507, 1541–1543, 1552–1559, 1626, 1628, 1632–1635, 1638, 1700–1707, 1709, 1711–1715. Most belong to features
+Never raised (201): -1, 2, 7, 11, 13, 16, 18, 19, 21, 107–109, 113–115, 117–119, 130, 131, 202, 203, 205, 207, 214–216, 218, 219, 302–308, 310, 402, 404, 405, 407–409, 412, 413, 415–418, 508, 510, 512, 513, 600–608, 706, 707, 711, 714–716, 719, 721–725, 730–734, 736, 738, 801, 803, 804, 806, 809–817, 819–824, 826, 827, 831, 832, 850–853, 870–872, 875–879, 882, 883, 885–887, 892, 900, 901, 903, 906, 920–923, 951–960, 1210, 1213, 1217, 1219–1222, 1300, 1301, 1401–1407, 1409, 1413–1415, 1450, 1451, 1501–1507, 1541–1543, 1552–1559, 1626, 1628, 1632–1635, 1638, 1700–1707, 1709, 1711–1715. Most belong to features
 BaseCraft does not have (hosting, ODBC, plug-ins, email, web, AI, Data API); the ranges that
 matter most for local files are 103–119, 202–207, 302–310, 402–418 and 508–513.
 

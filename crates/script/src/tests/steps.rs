@@ -1038,7 +1038,10 @@ fn file_and_misc_steps() {
     let mut gf = rawp(sid::GET_FOLDER_PATH, &[], 0x4104, 0);
     let name: Vec<u8> = b"$folder".iter().map(|b| b ^ 0x5A).collect();
     gf.raw_params.kv.insert((vec![128], 1), name);
-    let mut e = Engine::new(vec![script(1, vec![gf, exit("$folder")])]);
+    // SCR-D5 R24: into its repetition 2.
+    let two = calc(&h, "2");
+    gf.raw_params.set_calc(2, Some(&two));
+    let mut e = Engine::new(vec![script(1, vec![gf, exit("$folder & $folder[2]")])]);
     let mut run = e.start(&mut h, 1, None);
     run.resume(&mut e, &mut h, Answer::Start);
     let Status::Finished(o) = run.resume(&mut e, &mut h, Answer::Text("/C:/x/".into())) else {
@@ -2095,4 +2098,44 @@ fn steps_for_the_app_are_no_success_without_a_screen() {
         }
     }
     assert!(wrong.is_empty(), "error 0 for steps {wrong:?}");
+}
+
+/// DEL-D1 R13: Delete All Records outside Browse mode, or with no record
+/// found: 3, nothing asked, nothing deleted.
+#[test]
+fn delete_all_needs_browse_mode_and_records() {
+    let (mut h, mut e) = (TestHost::new(PEOPLE), Engine::new(vec![]));
+    let mut ask = delete_all();
+    ask.params = StepParams::Records {
+        dialog: true,
+        count: None,
+    };
+    for mode in [Mode::Find, Mode::Preview] {
+        h.win.mode = mode;
+        assert_eq!(e.run_step(&mut h, &delete_all()).last_error, 3);
+        assert_eq!(e.run_step(&mut h, &ask).last_error, 3);
+    }
+    h.win.mode = Mode::Browse;
+    let found = std::mem::take(&mut h.win.found);
+    assert_eq!(e.run_step(&mut h, &ask).last_error, 3);
+    assert!(h.dialogs.is_empty());
+    assert_eq!(h.db.tables[0].records.len(), 4);
+    h.win.found = found;
+    assert_eq!(e.run_step(&mut h, &delete_all()).last_error, 0);
+    assert!(h.db.tables[0].records.is_empty());
+}
+
+/// Set Field and Set Field By Name without a value: 5, the field keeps its
+/// own; a calculation that gives nothing empties it.
+#[test]
+fn set_field_without_a_value_changes_nothing() {
+    let (mut h, mut e) = (TestHost::new(PEOPLE), Engine::new(vec![]));
+    let mut s = set_field(NAME, "\"x\"");
+    if let StepParams::SetField { value, .. } = &mut s.params {
+        *value = None;
+    }
+    assert_eq!(e.run_step(&mut h, &s).last_error, 5);
+    assert_eq!(h.names()[0], "Ann");
+    assert_eq!(e.run_step(&mut h, &set_field(NAME, "\"\"")).last_error, 0);
+    assert_eq!(h.names()[0], "");
 }

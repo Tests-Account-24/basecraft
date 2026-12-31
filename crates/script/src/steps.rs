@@ -474,6 +474,18 @@ impl Engine {
             // 🔸 Which right governs it: printing, as `print-pdf`.
             SAVE_AS_PDF | PRINT if !host.db().can_print() => Err(engine::PRIVILEGES),
             EXPORT_FIELD => (|| {
+                // ERR-D1 R20: an empty container is 10, before any file is
+                // written over.
+                if let Some(f) = s.inline_field()
+                    && crate::is_container(host, f)
+                    && let Ok((t, r)) = Self::field_record(host, f)
+                {
+                    let rep = f.repetition.max(1).into();
+                    let v = host.db().shown_value(t, r, f.field, rep, None);
+                    if v.is_none_or(|v| v.is_empty()) {
+                        return Err(error::DATA_MISSING);
+                    }
+                }
                 if let Some(r) = self.export_field_stored(host, frame, s) {
                     return r;
                 }
@@ -663,6 +675,14 @@ impl Engine {
                 if let Some(name) = self.window_name(host, frame, s)?
                     && let Some(i) = self.window_at(host, &name)?
                 {
+                    // SCR-D7 R29: Save, No, or Cancel (1, the window stays).
+                    let id = self.windows[i].id;
+                    if host.layout_unsaved(id) {
+                        return Ok(Flow::Suspend(
+                            Suspend::Ui(UiRequest::SaveLayout { window: id }),
+                            Pending::Ui(UiPending::Rerun),
+                        ));
+                    }
                     let w = self.windows.remove(i);
                     self.locks.close_window(w.id);
                     self.removed.retain(|x| x.0 != w.id);
@@ -989,6 +1009,8 @@ impl Engine {
             })(),
             GET_FOLDER_PATH => (|| {
                 let name = p.text(0).ok_or(err::COMMAND_INVALID)?;
+                // SCR-D5 R24: `$v[2]`, its repetition at [130].
+                let rep = self.repetition(host, frame, &p.calc(2))?.max(1);
                 // [131] dialog title, [132] default location.
                 let title = match p.calc(3) {
                     Some(c) => self.eval(host, frame, &c)?.to_text(),
@@ -1000,7 +1022,7 @@ impl Engine {
                 };
                 Ok(Flow::Suspend(
                     Suspend::Ui(UiRequest::FolderPath { title, default }),
-                    Pending::Ui(UiPending::Variable(name)),
+                    Pending::Ui(UiPending::Variable(name, rep)),
                 ))
             })(),
             // Set Web Viewer ([128] object name, [129] URL) and Perform
@@ -1878,6 +1900,7 @@ impl Engine {
                     continue;
                 };
                 let (occ, f, rep) = ((t & 0xFFF) as u32, f as u32, rep.max(1) as u32);
+                let n = u32::from(fmstore::layouts::shown_repetitions(o.repetitions).0);
                 let portal = o
                     .parent
                     .and_then(|p| l.objects.iter().find(|x| x.id == p))
@@ -1885,7 +1908,6 @@ impl Engine {
                 if let Some((p, (pto, rows, first))) = portal {
                     let related = Self::rows_of(db, &w, to, Some(r), p).rows;
                     let (a, b) = navsteps::reachable(first, rows, related.len());
-                    let n = o.repetitions.max(1) as u32;
                     let mut vals: Vec<String> = (a..=b)
                         .filter_map(|i| related.get(i as usize - 1))
                         .map(|&rr| {
@@ -1904,7 +1926,6 @@ impl Engine {
                     columns.push(((l.absolute(p).top, l.absolute(o).left), vals));
                 } else {
                     let from = source(occ, r);
-                    let n = o.repetitions.max(1) as u32;
                     let shown: Vec<String> = (rep..rep + n)
                         .map(|i| value((r, None), occ, f, i, from))
                         .collect();
@@ -2050,7 +2071,7 @@ impl Engine {
 
     /// New Window (and Go to Related Record in a new window): name at
     /// `[128]`, geometry at `[129…132]`, style in `[128]` key 3.
-    fn new_window(
+    pub(crate) fn new_window(
         &mut self,
         host: &mut dyn Host,
         frame: &mut Frame,

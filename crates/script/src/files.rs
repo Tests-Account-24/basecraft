@@ -15,6 +15,8 @@ pub const CONFIRM: u32 = u32::MAX;
 pub const FILE_MISSING: u32 = 100;
 /// FileMaker's "File cannot be created on disk" / unable to write.
 pub const FILE_WRITE: u32 = 800;
+/// Rename File: something has the new name already.
+pub const NAME_TAKEN: u32 = 300;
 
 /// The platform path of a FileMaker path, and whether it stays inside
 /// `folder`. `None` for a path of the other platform or an empty one.
@@ -312,6 +314,13 @@ impl Disk {
         let b = self.writable(to)?;
         if !a.exists() {
             return Err(FILE_MISSING);
+        }
+        // SCR-D1 R32: never over another file or folder; on a disk that
+        // ignores case, `a.txt` to `A.txt` is refused too.
+        // ponytail: a file made between this look and the rename is still
+        // replaced; std has no rename that refuses.
+        if b.symlink_metadata().is_ok() {
+            return Err(NAME_TAKEN);
         }
         std::fs::rename(a, b).map_err(|_| FILE_WRITE)
     }

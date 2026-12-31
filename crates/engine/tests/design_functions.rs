@@ -128,10 +128,74 @@ fn scripts_and_layout_objects_are_described() {
     ] {
         assert_eq!(eval(&db, src), want, "{src}");
     }
+    // Side by side (LAY-D10 R15).
+    let shown = db.layouts.iter_mut().flat_map(|l| &mut l.objects);
+    for o in shown.filter(|o| o.repetitions == 3) {
+        o.repetitions = -3i64 as u64;
+    }
+    let src = "FieldRepetitions ( \"\" ; \"P\" ; \"P::t\" )";
+    assert_eq!(eval(&db, src), "3 horizontal");
     assert!(eval(&db, "GetFieldsOnLayout ( \"P\" )").contains("\"P::n\""));
     // A schema edit keeps the scripts, edited since the file was read too.
     db.set_scripts(&[script(1, "S2", 0)]);
     db.add_field(&mut file, t, &FieldSpec::new("z", DataType::Text))
         .unwrap();
     assert_eq!(eval(&db, "ScriptNames ( \"\" )"), "S2");
+}
+
+/// SCH-D5 R11, D24, SCH-D2 R6b: each line of a field's value is an entry
+/// of a list of its values, and each line of a value is looked up alone.
+#[test]
+fn value_lists_of_values_of_several_lines() {
+    use fmp12::valuelists::Source;
+    let mut file = fmp12::File::from_bytes(fmp12::schema_edit::new_file("T").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let t = db.tables[0].id;
+    let to = db.occurrences[0].id;
+    let mut add = |n: &str, list| {
+        let mut f = FieldSpec::new(n, DataType::Text);
+        f.validation.value_list = list;
+        f.validation.always = true;
+        f.validation.allow_override = false;
+        db.add_field(&mut file, t, &f).unwrap()
+    };
+    let (a, b) = (add("a", None), add("b", None));
+    let source = |second: bool| Source::Field {
+        to,
+        field: a,
+        second: Some((to, b)),
+        second_only: false,
+        sort_by_second: second,
+        related_from: None,
+        resort: None,
+    };
+    let first = db
+        .add_value_list(&mut file, "First", &source(false))
+        .unwrap();
+    let second = db
+        .add_value_list(&mut file, "Second", &source(true))
+        .unwrap();
+    let mut f = FieldSpec::new("c", DataType::Text);
+    f.validation.value_list = Some(first);
+    f.validation.always = true;
+    f.validation.allow_override = false;
+    let c = db.add_field(&mut file, t, &f).unwrap();
+    for (va, vb) in [("Rouge\rBleu", "q\r\rp"), ("Bleu", "r")] {
+        let r = db.new_record(t).unwrap();
+        db.set_values(t, r, &[(a, va.into()), (b, vb.into())]);
+    }
+    let items = |l| db.value_list_values_from(l, None);
+    assert_eq!(items(first), ["Bleu", "Rouge"]);
+    assert_eq!(items(second), ["Rouge\rBleu", "Rouge\rBleu", "Bleu"]);
+    for (value, ok) in [
+        ("Rouge", true),
+        ("Rouge\rBleu", true),
+        ("Bleu\rrouge\r", true),
+        ("Rouge\rVert", false),
+        ("Rouge\r\rBleu", false),
+        ("Vert", false),
+    ] {
+        db.set_values(t, 0, &[(c, value.into())]);
+        assert_eq!(db.validate(t, 0).is_empty(), ok, "{value:?}");
+    }
 }

@@ -7,6 +7,7 @@ use calc::schema as cs;
 use fmp12::layouts::{Layout, LayoutObject, field_flags, kind};
 use fmp12::schema::{DataType, FieldKind};
 use fmp12::valuelists::Source;
+use fmstore::layouts::shown_repetitions;
 
 use crate::Database;
 
@@ -93,10 +94,8 @@ impl Database {
             value_list: list
                 .and_then(|id| self.value_lists.iter().find(|v| v.id == id))
                 .map_or(String::new(), |v| v.name.clone()),
-            repetitions_shown: o.repetitions.max(1) as u32,
-            // 🔸 Where FileMaker stores « horizontal » is not known: the
-            // default, as BaseCraft draws them.
-            vertical: true,
+            repetitions_shown: u32::from(shown_repetitions(o.repetitions).0),
+            vertical: !shown_repetitions(o.repetitions).1,
             is_group: matches!(
                 o.kind,
                 8 | kind::PORTAL

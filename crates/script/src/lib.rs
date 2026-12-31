@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use fmstore::layouts::shown_repetitions;
 use fmstore::runtime::callstack::{self, Session, Stack};
 use fmstore::runtime::foundsteps::{self, Dest};
 use fmstore::runtime::navsteps::{self, take_back};
@@ -75,6 +76,10 @@ const EXPORT_FIELD_CONTENTS: u16 = 132;
 pub mod error {
     pub const USER_CANCELED: u32 = 1;
     pub const UNAVAILABLE: u32 = 3;
+    /// The step lacks what it needs to run.
+    pub const COMMAND_INVALID: u32 = 5;
+    /// Export Field Contents: the container holds no file.
+    pub const DATA_MISSING: u32 = 10;
     pub const RECORD_MISSING: u32 = 101;
     pub const FIELD_MISSING: u32 = 102;
     pub const SCRIPT_MISSING: u32 = 104;
@@ -140,6 +145,9 @@ pub struct Window {
     pub found: engine::Tracked<Vec<usize>>,
     /// Current record: index into `found`.
     pub current: usize,
+    /// The layout's tab and slide controls whose front panel was chosen:
+    /// control → panel ([`fmp12::layouts::front_panel`]).
+    pub panels: BTreeMap<u64, u64>,
     pub sorted: bool,
     /// A sort key of a record was changed and the found set not sorted
     /// again since: `Get ( SortState )` is 2 (FND-04 §2.8, M07).
@@ -550,6 +558,7 @@ impl Default for Window {
             mode: Mode::Browse,
             found: Default::default(),
             current: 0,
+            panels: BTreeMap::new(),
             sorted: false,
             sort_stale: false,
             sort_kept: false,
@@ -730,6 +739,12 @@ pub trait Host {
     fn go_to_object(&mut self, name: &str, repetition: u32) -> bool {
         let _ = (name, repetition);
         true
+    }
+    /// Whether the window behind of that [`Window::id`] is in Layout mode
+    /// with changes to ask about ([`UiRequest::SaveLayout`]).
+    fn layout_unsaved(&self, window: u32) -> bool {
+        let _ = window;
+        false
     }
     /// Text on the clipboard, for Paste (`None`: nothing to paste).
     fn clipboard(&mut self) -> Option<String> {
@@ -1062,6 +1077,12 @@ pub enum UiRequest {
     CloseFile,
     /// Close Window on the file's last window.
     CloseLast,
+    /// Close Window on a window behind whose layout has unsaved changes
+    /// ([`Host::layout_unsaved`]): asks what becomes of them.
+    /// [`Answer::Continue`]: saved or dropped, the step closes the window.
+    SaveLayout {
+        window: u32,
+    },
     /// Exit Application.
     Quit,
     /// SCH-05 v1.2 (X10): Open File on a data source without « masqué »
@@ -1285,7 +1306,7 @@ enum UiPending {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Rerun,
     /// Store the text in a variable (Get Folder Path).
-    Variable(String),
+    Variable(String, i64),
     /// Insert the text into a field (Insert from Index).
     Insert(FieldRef, bool),
     /// The last window closed: the script stops.
@@ -1335,6 +1356,8 @@ struct Body {
     /// Pre triggers of the current step still to run (`None`: not
     /// looked at yet).
     pres: Option<Vec<(u16, Option<u64>)>>,
+    /// The panels the current step brings to the front: (control, panel).
+    panels: Vec<(u64, u64)>,
     /// The current step leaves the active field (OnObjectExit is one of
     /// its pre triggers).
     leaves: bool,
@@ -1363,6 +1386,7 @@ fn bare_frame(layout: u32) -> Frame {
         code: Code::new(Vec::new()),
         kind: Default::default(),
         pres: None,
+        panels: Vec::new(),
         leaves: false,
         left: None,
         fired: None,
@@ -1822,7 +1846,7 @@ impl Links {
 }
 
 /// (table occurrence, base table) of a layout.
-fn layout_table(db: &Database, layout: u32) -> Option<(u32, &engine::Table)> {
+pub(crate) fn layout_table(db: &Database, layout: u32) -> Option<(u32, &engine::Table)> {
     let l = db.layouts.iter().find(|l| l.id == layout)?;
     let to = (l.table_occurrence & 0xFFF) as u32;
     Some((to, db.table_of(to)?))
@@ -1910,7 +1934,7 @@ impl engine::Env for ScriptEnv<'_> {
 /// `first` (8.2.3) shows repetition `r` (SCR-11 v1.3 §2.2).
 fn object_shows(first: u64, count: u64, r: u16) -> bool {
     let first = u16::try_from(first.max(1)).unwrap_or(1);
-    let count = u16::try_from(count.max(1)).unwrap_or(u16::MAX);
+    let count = shown_repetitions(count).0;
     navsteps::shown_repetition(Some(r), first, count).is_some()
 }
 
@@ -2355,6 +2379,7 @@ impl Engine {
             code,
             kind: Default::default(),
             pres: None,
+            panels: Vec::new(),
             leaves: false,
             left: None,
             fired: None,
@@ -2525,7 +2550,9 @@ impl Engine {
             // reverts an open transaction, unless revert on error is off
             // (`fmstore::transactions::reverts_on_error`); the detail names
             // the step.
+            // Not Rename File's refusal of a name (ERR-D1 R8): no data.
             if reverts_on_error(err as u16)
+                && s.id != datafiles::RENAME_FILE
                 && self.revert_on_error
                 && let Some(opener) = self.revert_transaction(host)
             {
@@ -3046,9 +3073,9 @@ impl Engine {
                 host.file_confirm(&path);
                 run.resumed = true;
             }
-            (Pending::Ui(UiPending::Variable(name)), Answer::Text(t)) => {
+            (Pending::Ui(UiPending::Variable(name, rep)), Answer::Text(t)) => {
                 if let Some(f) = run.stack.top_mut() {
-                    self.put_var(f, &name, 1, Value::text(t));
+                    self.put_var(f, &name, rep, Value::text(t));
                 }
                 self.complete(run, host, Flow::Next, 0);
             }
@@ -3056,7 +3083,7 @@ impl Engine {
                 let err = self.insert(host, f, &t, select).err().unwrap_or(0);
                 self.complete(run, host, Flow::Next, err);
             }
-            (Pending::Ui(UiPending::Variable(_) | UiPending::Insert(..)), _) => {
+            (Pending::Ui(UiPending::Variable(..) | UiPending::Insert(..)), _) => {
                 self.complete(run, host, Flow::Next, error::USER_CANCELED)
             }
             (Pending::Ui(UiPending::Done), _) => self.complete(run, host, Flow::Next, 0),
@@ -3898,10 +3925,9 @@ impl Engine {
                         _ => return Err(error::REPETITION_MISSING),
                     };
                 }
-                let v = self
-                    .eval_opt(host, frame, value)?
-                    .unwrap_or_else(Value::empty);
-                self.set_field(host, f, v)?;
+                // ERR-D1 R9: no calculation, nothing written.
+                let v = self.eval_opt(host, frame, value)?;
+                self.set_field(host, f, v.ok_or(error::COMMAND_INVALID)?)?;
             }
             (
                 StepParams::InsertText {
@@ -3984,14 +4010,10 @@ impl Engine {
                 // ponytail: target name at position 0, value at 1, by
                 // analogy with Set Variable; not checked in FileMaker.
                 let mut c = calcs(s).into_iter();
-                let (Some(name), value) = (c.next(), c.next()) else {
-                    return Err(error::FIELD_MISSING);
-                };
+                let name = c.next().ok_or(error::FIELD_MISSING)?;
+                let value = c.next().ok_or(error::COMMAND_INVALID)?;
                 let name = self.eval(host, frame, &name)?.to_text();
-                let v = match value {
-                    Some(v) => self.eval(host, frame, &v)?,
-                    None => Value::empty(),
-                };
+                let v = self.eval(host, frame, &value)?;
                 let f = rs::field_named(&mut ByName { host }, &name)
                     .unwrap_or(Err(fmstore::runtime::FIELD_MISSING))
                     .map_err(u32::from)?;
@@ -4304,6 +4326,9 @@ impl Engine {
                 if !host.go_to_field(field, *select) {
                     return Err(error::FIELD_MISSING);
                 }
+                if let Some(f) = field {
+                    triggers::show_panels(host, triggers::shows_field(f));
+                }
                 host.window().field = field;
                 host.window().object.clear();
                 steps::leave_portal(host);
@@ -4354,7 +4379,7 @@ impl Engine {
                         .and_then(|t| t.field(f as u32))
                         .map_or(1, |d| d.def.max_repetitions());
                     let first = u16::try_from(first.max(1)).unwrap_or(1);
-                    let shown = u16::try_from(shown.max(1)).unwrap_or(u16::MAX);
+                    let shown = shown_repetitions(shown).0;
                     let Some(r) = navsteps::object_repetition(r, count, first, shown) else {
                         let w = host.window();
                         w.field = None;
@@ -4367,6 +4392,7 @@ impl Engine {
                 if !host.go_to_object(&n, u32::from(rep)) {
                     return Err(error::OBJECT_MISSING);
                 }
+                triggers::show_panels(host, |o| o.name == n);
                 host.window().object.clone_from(&n);
                 // A field object becomes the active field.
                 if let Some((t, f, _)) = field {
@@ -4513,7 +4539,13 @@ impl Engine {
             }
             (StepParams::Records { dialog, .. }, id::DELETE_ALL_RECORDS) => {
                 let (table, _, _) = Self::context(host);
-                let found = host.window().found.clone();
+                // DEL-D1 R13, before the question: in Find mode the window
+                // still holds the found set of before the find.
+                let w = host.window();
+                if w.mode != Mode::Browse || w.found.is_empty() {
+                    return Err(error::UNAVAILABLE);
+                }
+                let found = w.found.clone();
                 if *dialog {
                     return Ok(confirm_delete(
                         "Permanently delete ALL records in the found set?",
@@ -4785,7 +4817,7 @@ impl Engine {
         Ok(self.eval_opt(host, frame, c)?.is_some_and(|v| v.truth()))
     }
 
-    fn repetition(
+    pub(crate) fn repetition(
         &mut self,
         host: &mut dyn Host,
         frame: &mut Frame,
@@ -4818,7 +4850,7 @@ impl Engine {
     }
 
     /// The layout Go to Layout goes to; 0 when none is meant.
-    fn layout_dest(
+    pub(crate) fn layout_dest(
         &mut self,
         host: &mut dyn Host,
         frame: &mut Frame,
@@ -4851,16 +4883,9 @@ impl Engine {
         })
     }
 
-    fn go_to_layout(&mut self, host: &mut dyn Host, layout: u32) -> Result<(), u32> {
-        // 🔸 The code (SEC-02 §4): as a script with no access.
-        if host.db().layout_access(layout) == fmp12::security::NO_ACCESS {
-            return Err(engine::PRIVILEGES);
-        }
-        self.enter_layout(host, layout)
-    }
-
-    /// [`Self::go_to_layout`], whatever the account's access to it.
-    fn enter_layout(&mut self, host: &mut dyn Host, layout: u32) -> Result<(), u32> {
+    /// The front window shows `layout`, whatever the account's access to it:
+    /// the step looks at that first.
+    pub(crate) fn enter_layout(&mut self, host: &mut dyn Host, layout: u32) -> Result<(), u32> {
         self.commit(host)?;
         let current = host.window().layout;
         let db = host.db();
@@ -4872,6 +4897,7 @@ impl Engine {
         }
         let w = host.window();
         w.layout = layout;
+        w.panels.clear();
         w.menu_set = None;
         // Its pages are counted when asked for (0); the first one shows.
         (w.page, w.pages) = (0, 0);
@@ -4974,7 +5000,7 @@ impl Engine {
                     Err(error::USER_CANCELED)
                 }
             }
-            _ => Ok(()),
+            _ => Err(error::DATA_MISSING),
         }
     }
 

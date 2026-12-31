@@ -24,7 +24,7 @@ counts asserted by tests), implemented / partial / missing:
 
 | Functions | `Get()` flags | Script steps | Triggers | Layout objects | Control styles | Error codes raised |
 |----------:|--------------:|-------------:|---------:|---------------:|---------------:|-------------------:|
-| 221 / 15 / 0 of 236 | 135 / 3 / 0 of 138 | 162 / 15 / 0 (+45 desktop error) of 222 | 22 / 0 / 4 of 26 | 15 / 4 / 0 of 19 | 5 / 2 / 0 of 7 | 96 of 300 |
+| 221 / 15 / 0 of 236 | 135 / 3 / 0 of 138 | 162 / 15 / 0 (+45 desktop error) of 222 | 22 / 0 / 4 of 26 | 15 / 4 / 0 of 19 | 5 / 2 / 0 of 7 | 99 of 300 |
 
 ## M1 — Reading `.fmp12`
 
