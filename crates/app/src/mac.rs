@@ -11,8 +11,8 @@
 //! And the menus, in the Mac's menu bar ([`menus`]), its spelling checker
 //! ([`Spelling`]) and its print dialog ([`print`]), where the pointer is
 //! while another app drags a file here ([`pointer`]), which of its two Enter
-//! keys was pressed ([`keypad_enter`]), and the text it gives a field without
-//! any key ([`text`]).
+//! keys was pressed ([`keypad_enter`]), the text it gives a field without any
+//! key ([`text`]), and the photos that only it can read ([`photo`]).
 
 mod text;
 
@@ -66,6 +66,29 @@ pub(crate) fn started(ctx: &egui::Context) {
     KNOWN.with_borrow_mut(|k| k.ctx = Some(ctx.clone()));
     watch_enter();
     text::watch(ctx);
+    // Each photo's pixels go at once: a folder of them comes in one go.
+    engine::set_previews(|data| objc2::rc::autoreleasepool(|_| photo(data)));
+}
+
+/// An upright JPEG in sRGB of the HEIC or TIFF `data`, which every system
+/// can draw. `None`: macOS cannot read it either.
+fn photo(data: &[u8]) -> Option<Vec<u8>> {
+    use objc2_app_kit::{
+        NSBitmapImageFileType, NSBitmapImageRep, NSColorRenderingIntent, NSColorSpace,
+    };
+    use objc2_foundation::{NSData, NSDictionary};
+    let photo = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(data))?;
+    // An iPhone's colors are Display P3's, which look dull where no one reads
+    // the profile that says so, as in BaseCraft.
+    let photo = photo.bitmapImageRepByConvertingToColorSpace_renderingIntent(
+        &NSColorSpace::sRGBColorSpace(),
+        NSColorRenderingIntent::Default,
+    )?;
+    // SAFETY: there are no options, so none of them has a wrong type.
+    let jpeg = unsafe {
+        photo.representationUsingType_properties(NSBitmapImageFileType::JPEG, &NSDictionary::new())
+    };
+    Some(jpeg?.to_vec())
 }
 
 /// Whether the Enter key last pressed was the keypad's; Fn and Return are
@@ -604,9 +627,84 @@ impl fmstore::spelling::Dictionary for Spelling {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use objc2::runtime::NSObject;
+
+    /// A photo of 16 × 32 pixels as an iPhone writes it: lying on its side,
+    /// with a note to turn it, in Display P3's colors. An orange (204, 102,
+    /// 51) above a blue (51, 102, 204), encoded by macOS.
+    pub(crate) fn heic() -> Vec<u8> {
+        let hex = "000000246674797068656963000000006d6966314d6950726d6961664d69484268656963000001866d657461\
+000000000000002168646c72000000000000000070696374000000000000000000000000000000002464696e\
+660000001c6472656600000000000000010000000c75726c20000000010000000e7069746d00000000000100\
+00002369696e6600000000000100000015696e666502000000000100006876633100000000e6697072700000\
+00c56970636f00000013636f6c726e636c78000c000d0006800000000c636c6c6900cb004000000014697370\
+650000000000000020000000100000000969726f740300000010706978690000000003080808000000716876\
+6343010370000000b000000000001ef000fcfdf8f800000b03a00001001740010c01ffff037000000300b000\
+0003000003001e7024a100010023420101037000000300b0000003000003001ea0142041c0830ce21ee45954\
+dc08081802a2000100094401c06084b21014c90000001969706d610000000000000001000106810203058684\
+0000001e696c6f630000000044000001000100000001000001ba00000045000000016d646174000000000000\
+0055000000412801afa3533bd587a7fff631fa1ec883116f7c5f4bec667ffd06ee3fff9b750706fcfbffffcc\
+9405f9e316ff3571fa476e753e19dd7e4a7ffeac07cb6dcb8465fc";
+        let byte = |i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap();
+        (0..hex.len()).step_by(2).map(byte).collect()
+    }
+
+    /// A TIFF of 8 × 4 grey pixels, in either order of its bytes.
+    fn tiff(big: bool) -> Vec<u8> {
+        let two = |n: u16| {
+            if big {
+                n.to_be_bytes()
+            } else {
+                n.to_le_bytes()
+            }
+        };
+        let head: &[u8; 8] = if big {
+            b"MM\0*\0\0\0\x08"
+        } else {
+            b"II*\0\x08\0\0\0"
+        };
+        // Its size, 8 bits a pixel, not compressed, black is 0, and where
+        // the pixels are: in 4 rows of 32 bytes in all.
+        let tags = [(256, 8), (257, 4), (258, 8), (259, 1), (262, 1)];
+        let tags = [&tags[..], &[(273, 110), (278, 4), (279, 32)]].concat();
+        let mut t = [&head[..], &two(8)].concat();
+        for (tag, value) in tags {
+            // One number of two bytes.
+            let one = if big { [0, 0, 0, 1] } else { [1, 0, 0, 0] };
+            t.extend([&two(tag)[..], &two(3), &one, &two(value), &[0; 2]].concat());
+        }
+        t.extend([&[0; 4][..], &[200; 32]].concat());
+        t
+    }
+
+    /// What macOS makes of a photo every system can draw: upright, in the
+    /// colors a screen without Display P3 has for them.
+    #[test]
+    fn a_photo_becomes_an_upright_jpeg() {
+        let drawn = |photo: &[u8]| {
+            let jpeg = super::photo(photo).unwrap();
+            assert!(jpeg.starts_with(&[0xFF, 0xD8, 0xFF]), "a JPEG");
+            print::picture::decode(&jpeg).unwrap()
+        };
+        let near = |p: &image::Rgba<u8>, want: [u8; 3]| {
+            let far = p.0.iter().zip(want).map(|(a, b)| a.abs_diff(b)).max();
+            assert!(far <= Some(4), "{p:?}, not {want:?}");
+        };
+        let photo = drawn(&heic());
+        assert_eq!(photo.dimensions(), (16, 32));
+        near(photo.get_pixel(8, 3), [221, 94, 31]);
+        near(photo.get_pixel(8, 28), [24, 102, 208]);
+        for big in [false, true] {
+            let scan = drawn(&tiff(big));
+            assert_eq!(scan.dimensions(), (8, 4), "{big}");
+            near(scan.get_pixel(4, 2), [200, 200, 200]);
+        }
+        for broken in [&heic()[..200], b"II*\0 a scan", b"", b"text"] {
+            assert_eq!(super::photo(broken), None);
+        }
+    }
 
     /// The Mac knows the words of the language asked for, and only those, and
     /// has others to offer for a misspelt one.

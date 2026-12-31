@@ -110,6 +110,18 @@ pub struct Record {
 
 pub use fmstore::styled::Styled;
 
+/// Makes the JPEG that shows a HEIC or a TIFF, which BaseCraft cannot draw.
+type MakePreview = fn(&[u8]) -> Option<Vec<u8>>;
+static PREVIEWS: std::sync::OnceLock<MakePreview> = std::sync::OnceLock::new();
+
+/// Who makes the JPEG kept beside a HEIC or a TIFF put into a container
+/// ([`Database::store_value`]): the application's system, if it can read
+/// them. Without it, and in external storage, they are kept as files. The
+/// first call wins.
+pub fn set_previews(make: fn(&[u8]) -> Option<Vec<u8>>) {
+    let _ = PREVIEWS.set(make);
+}
+
 #[derive(Debug, Clone)]
 pub struct Table {
     pub id: u32,
@@ -2553,11 +2565,21 @@ impl Database {
                 } else {
                     Stored::new(&c.name, c.data.clone())
                 };
+                let inside = |o: &Stored| !o.streams.contains_key(b"REMO");
+                let s = if inside(&s) && fmstore::containers::shown_by_jpeg(&c.data).is_some() {
+                    // A copy brings its JPEG along.
+                    let jpeg = match &c.preview[..] {
+                        [] => PREVIEWS.get().and_then(|make| make(&c.data)),
+                        kept => Some(kept.to_vec()),
+                    };
+                    s.with_preview(&jpeg.unwrap_or_default())
+                } else {
+                    s
+                };
                 // Hashing them all for each new file took minutes: only one
                 // of the same name and bytes can be the same.
                 // ponytail: still looks at each entry's name and size; an
                 // index by hash if tables of 100,000 files get slow.
-                let inside = |o: &Stored| !o.streams.contains_key(b"REMO");
                 let same = |o: &Stored| {
                     o.streams.get(b"FNAM") == s.streams.get(b"FNAM")
                         && o.data() == s.data()

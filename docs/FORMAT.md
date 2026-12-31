@@ -1927,7 +1927,9 @@ once:
   (u32 1, the kind as length byte + XOR-ed text, `image` or `file`, u16
   length + XOR-ed file name), the data (`PNGf`, `JPEG`, `GIFf`, `FILE` for
   anything else), and for pictures `SIZE` (u16 width, u16 height) and
-  `DPI_` (u16 ×2, only when the picture says its resolution). A stream
+  `DPI_` (u16 ×2, only when the picture says its resolution). A HEIC
+  (`HEIC`) or a TIFF (`TIFF`) has a `JPEG` beside it that shows it; `SIZE` is
+  then that JPEG's, and a HEIC has none (CNT-D2 R4). A stream
   over 1000 bytes moves to `[id].[tag]`: key 0 = u32 length, keys 1…n =
   1000-byte chunks. Key 2 = directory: u16 stream count, then tag + u32
   length per stream, in tag order. Key 4 = MD5 over each stream's tag and

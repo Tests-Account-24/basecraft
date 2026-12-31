@@ -627,6 +627,43 @@ pub fn streams_of(name: &str, bytes: &[u8], external: Option<(&str, &str)>) -> O
     Some(s)
 }
 
+/// The tag of a picture that a JPEG beside it shows (CNT-D2 R4), by its
+/// signature: a HEIC, as an iPhone takes them, or a TIFF.
+pub fn shown_by_jpeg(bytes: &[u8]) -> Option<[u8; 4]> {
+    if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        return Some(*b"TIFF");
+    }
+    // An ISO media file starts with the kinds it is: the main one, a
+    // version, and more.
+    let size = u32::from_be_bytes(*bytes.first_chunk()?) as usize;
+    let (kinds, _) = bytes.get(8..size)?.as_chunks::<4>();
+    let heic = bytes.get(4..8)? == b"ftyp"
+        && kinds
+            .iter()
+            .any(|k| [b"heic", b"heix", b"heim", b"heis"].contains(&k));
+    heic.then_some(*b"HEIC")
+}
+
+/// Puts the JPEG `jpeg` beside the picture `bytes`, named `name`, in its
+/// `streams` ([`streams_of`], which has it as a file): `HEIC` + `JPEG`, or
+/// `TIFF` + `JPEG` + `SIZE` (CNT-D2 R4). `None`, with the streams as they
+/// were, for any other content and in external storage, whose form for the
+/// two is not known.
+pub fn add_preview(streams: &mut Streams, name: &str, bytes: &[u8], jpeg: &[u8]) -> Option<()> {
+    let tag = shown_by_jpeg(bytes).filter(|_| !streams.contains_key(&REMO))?;
+    let size = image_info(jpeg).filter(|i| i.tag == JPEG)?.size;
+    let fnam = encode_fnam("image", name)?;
+    let content = content_key(streams)?;
+    let picture = streams.remove(&content)?;
+    streams.insert(tag, picture);
+    streams.insert(FNAM, fnam);
+    streams.insert(JPEG, jpeg.to_vec());
+    if tag == *b"TIFF" {
+        streams.insert(SIZE, [size.0.to_be_bytes(), size.1.to_be_bytes()].concat());
+    }
+    Some(())
+}
+
 /// Key `04` of an entry (v1.3 §2.3): the MD5 of its streams in tag
 /// order, each its tag then its bytes. An external entry's content
 /// stream counts in its embedded form, the upper-case tag followed by
