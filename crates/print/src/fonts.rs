@@ -55,6 +55,17 @@ pub fn find(families: &str, bold: bool, italic: bool) -> Option<Face> {
     face
 }
 
+/// Whether one of the family list `families` is installed, by its name.
+pub fn installed(families: &str) -> bool {
+    let named = |f: &Face| {
+        let mut names = families
+            .split(',')
+            .map(|n| n.trim().trim_matches(['"', '\'']));
+        names.any(|n| n.eq_ignore_ascii_case(&f.family))
+    };
+    find(families, false, false).is_some_and(|f| named(&f))
+}
+
 /// The installed family that draws `c` where a text's own font has no
 /// such character: a TrueType one ([`pdf_font`]), so that the screen and
 /// the PDF show the same. `None`: no installed font has it, the text's

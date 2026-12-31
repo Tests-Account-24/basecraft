@@ -512,6 +512,7 @@ fn title_case(s: &str) -> String {
 
 /// The family list a text is drawn in: the one its own properties (`text`,
 /// `p`) name, else the file's first font, as FileMaker Pro 26 does on a Mac.
+/// 🔸 `None`, the default font, where that one is not installed.
 pub fn text_family(
     fonts: &std::collections::BTreeMap<u32, String>,
     p: &Props,
@@ -520,7 +521,10 @@ pub fn text_family(
     let named = [text, p]
         .iter()
         .find_map(|x| x.enum_value(prop::FONT_FAMILY));
-    family(fonts, named.unwrap_or(0) + 128)
+    match named {
+        Some(i) => family(fonts, i + 128),
+        None => family(fonts, 128).filter(|f| crate::fonts::installed(f)),
+    }
 }
 
 /// The family list of font catalog id `id`.
@@ -567,8 +571,24 @@ mod tests {
         assert!(l.italic);
         assert_eq!(family(&l.fonts, 128).as_deref(), Some("Helvetica Neue"));
         assert_eq!(family(&l.fonts, -1), None);
-        // An object that names no font takes the file's first.
-        let l = resolve(Some(&theme), &ObjectStyle::default());
-        assert_eq!(l.family.as_deref(), Some("Helvetica Neue"));
+    }
+
+    /// An object that names no font takes the file's first, if this computer
+    /// has it.
+    #[test]
+    fn no_font_named_takes_the_files_first() {
+        let first = |name: &str| {
+            let fonts = [(128, name.to_string()), (129, "Other".into())];
+            let theme = Theme {
+                fonts: std::sync::Arc::new(fonts.into()),
+                ..Default::default()
+            };
+            resolve(Some(&theme), &ObjectStyle::default()).family
+        };
+        assert_eq!(first("No Such Font"), None);
+        // Any font there is.
+        if let Some(f) = crate::fonts::find("sans-serif", false, false) {
+            assert_eq!(first(&f.family), Some(f.family));
+        }
     }
 }

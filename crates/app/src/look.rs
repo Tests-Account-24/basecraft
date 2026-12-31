@@ -915,14 +915,19 @@ mod tests {
     /// first of the file's.
     #[test]
     fn an_object_without_a_font_takes_the_files_first() {
-        let fonts = [(128, "Georgia".into()), (129, "arial,sans-serif".into())];
+        // Any font this computer has.
+        let Some(first) = print::fonts::find("sans-serif", false, false) else {
+            return;
+        };
+        let first = first.family;
+        let fonts = [(128, first.clone()), (129, "arial,sans-serif".into())];
         let theme = Theme {
             fonts: std::sync::Arc::new(fonts.into()),
             ..Default::default()
         };
         let mut style = ObjectStyle::default();
         let l = resolve(Some(&theme), &style);
-        assert_eq!(l.family.as_deref(), Some("Georgia"));
+        assert_eq!(l.family, Some(first));
         let own = style.local.entry((SELF, NORMAL)).or_default();
         own.insert(prop::FONT_FAMILY, Value::Enum(1));
         let l = resolve(Some(&theme), &style);
