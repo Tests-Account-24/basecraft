@@ -3169,12 +3169,26 @@ impl Database {
         id: u32,
         record: Option<(u32, usize)>,
     ) -> Option<BTreeMap<String, String>> {
+        self.shows_second_only(id)
+            .then(|| self.value_list_texts(id, record))?
+    }
+
+    /// What a pop-up menu, a checkbox set or a radio button set of value
+    /// list `id` prints for each of its values, when the list has a second
+    /// field: that field's value, after the value itself and a space unless
+    /// the list shows only its second field (FileMaker Pro 26). `None` for a
+    /// list without one. `record`: as [`Database::value_list_labels`].
+    pub fn value_list_texts(
+        &self,
+        id: u32,
+        record: Option<(u32, usize)>,
+    ) -> Option<BTreeMap<String, String>> {
         let vl = self.value_lists.iter().find(|v| v.id == id)?;
         let fmp12::valuelists::Source::Field {
             to,
             field,
             second: Some((_, second)),
-            second_only: true,
+            second_only,
             related_from,
             ..
         } = &vl.source
@@ -3204,9 +3218,18 @@ impl Database {
             }
             let text = |f| stored_text(&self.value(t.id, r, f), &locale);
             let v = text(*field);
-            if !v.is_empty() {
-                out.entry(v).or_insert_with(|| text(*second));
+            if v.is_empty() || out.contains_key(&v) {
+                continue;
             }
+            let label = text(*second);
+            let shown = if *second_only {
+                label
+            } else if label.is_empty() {
+                v.clone()
+            } else {
+                format!("{v} {label}")
+            };
+            out.insert(v, shown);
         }
         Some(out)
     }
