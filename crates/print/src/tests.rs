@@ -226,7 +226,7 @@ fn parts_follow_preview_order() {
             (b, Some(0)),
             (b, Some(2)),
             (b, Some(4)),
-            (part::TRAILING_GRAND_SUMMARY, Some(3)),
+            (part::TRAILING_GRAND_SUMMARY, Some(4)),
             (part::FOOTER, Some(4)),
         ]
     );
@@ -2686,6 +2686,38 @@ fn print_records(db: &Database, found: &[usize]) -> (Out, String) {
     let (out, _, _) = drawn(db, &Charts::new(), 1, found, &[], &paper, &o).unwrap();
     let (bytes, _) = pdf(db, &Charts::new(), 1, found, &[], &paper, None).unwrap();
     (out, view(&bytes))
+}
+
+/// A field in a leading grand summary prints the found set's first record,
+/// in a trailing one its last.
+#[test]
+fn grand_summaries_show_the_first_and_last_record() {
+    let mut db = db(&[
+        ("Ada", "", "1"),
+        ("Ben", "", "2"),
+        ("Cora", "", "3"),
+        ("Dan", "", "4"),
+    ]);
+    let l = &mut db.layouts[0];
+    l.parts = vec![
+        part(part::LEADING_GRAND_SUMMARY, 0.0, 20.0),
+        part(part::BODY, 20.0, 20.0),
+        part(part::TRAILING_GRAND_SUMMARY, 40.0, 20.0),
+    ];
+    l.objects = vec![
+        obj(1, 1.0, 0.0, Some(NAME), None),
+        obj(2, 21.0, 0.0, Some(AMOUNT), None),
+        obj(3, 41.0, 130.0, Some(TOTAL), None),
+        obj(4, 41.0, 0.0, Some(NAME), None),
+    ];
+    // (Dan, the table's last record, isn't found.)
+    let texts = |found: &[usize]| {
+        let (out, _) = print_records(&db, found);
+        blocks(&out).into_iter().map(|b| b.0).collect::<Vec<_>>()
+    };
+    assert_eq!(texts(&[1, 0, 2]), ["Ben", "2", "1", "3", "Cora", "6"]);
+    // One record is both.
+    assert_eq!(texts(&[3]), ["Dan", "4", "Dan", "4"]);
 }
 
 /// PRN-02 §2.8.5: a field's value wraps to its text box, a word longer than

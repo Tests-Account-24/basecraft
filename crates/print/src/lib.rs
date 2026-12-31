@@ -258,7 +258,8 @@ fn layout_to(l: &Layout) -> u32 {
 /// the clean-room `fmstore::paginate` (PRN-01) on the printable area, and
 /// maps the placed parts back onto the layout's parts and records: a
 /// leading sub-summary shows its group's first record, a trailing one its
-/// last, the grand summaries the found set's first.
+/// last, and the grand summaries do so for the found set (observed in Preview
+/// of FileMaker Pro 26.0.1).
 pub fn paginate(
     db: &Database,
     layout: &Layout,
@@ -330,6 +331,7 @@ pub fn paginate(
         })
         .collect();
     let first = |r: &Range<usize>| found.get(r.start).copied();
+    let last = |r: &Range<usize>| found.get(r.clone()).and_then(|f| f.last()).copied();
     let rec = |r: Option<&u64>| r.map(|r| *r as usize);
     // The layout part, record and summary group of a placed part; `recs`
     // the records of its page's bodies.
@@ -355,7 +357,7 @@ pub fn paginate(
                 first(&all),
                 all.clone(),
             ),
-            Placed::GrandSummary => (index(&PartKind::GrandSummary)?, first(&all), all.clone()),
+            Placed::GrandSummary => (index(&PartKind::GrandSummary)?, last(&all), all.clone()),
             // Headers and footers show the page's first and last record.
             Placed::Header => (index(&PartKind::Header)?, rec(recs.first()), all.clone()),
             Placed::TitleHeader => (
