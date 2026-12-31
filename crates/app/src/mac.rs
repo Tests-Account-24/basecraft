@@ -10,8 +10,11 @@
 //!
 //! And the menus, in the Mac's menu bar ([`menus`]), its spelling checker
 //! ([`Spelling`]) and its print dialog ([`print`]), where the pointer is
-//! while another app drags a file here ([`pointer`]), and which of its two
-//! Enter keys was pressed ([`keypad_enter`]).
+//! while another app drags a file here ([`pointer`]), which of its two Enter
+//! keys was pressed ([`keypad_enter`]), and the text it gives a field without
+//! any key ([`text`]).
+
+mod text;
 
 use crate::menus::{Act, Menu, Node};
 
@@ -62,6 +65,7 @@ thread_local! {
 pub(crate) fn started(ctx: &egui::Context) {
     KNOWN.with_borrow_mut(|k| k.ctx = Some(ctx.clone()));
     watch_enter();
+    text::watch(ctx);
 }
 
 /// Whether the Enter key last pressed was the keypad's; Fn and Return are
@@ -244,6 +248,9 @@ fn set_titles(titles: &[String], mtm: MainThreadMarker) {
 /// among that menu's items.
 const TAG: usize = 1 << 16;
 
+/// The tag of the one item that the window does not know: the emoji picker.
+const PICKER: isize = -2;
+
 define_class!(
     /// One of the menus in the menu bar: its own delegate, and its items'
     /// target.
@@ -267,16 +274,24 @@ define_class!(
     // SAFETY: the first method is NSMenu's of that name, with its types. The
     // second takes its sender, as an item's action does.
     impl BarMenu {
-        /// It shows the shortcuts and takes none: the keys go to the window,
-        /// which knows them all, and what has the keyboard there. Its items
-        /// would take them once it was opened, on or off as they were then.
+        /// It shows the shortcuts and takes none but the emoji picker's: the
+        /// others go to the window, which knows them all, and what has the
+        /// keyboard there. Its items would take them once it was opened, on
+        /// or off as they were then.
         #[unsafe(method(performKeyEquivalent:))]
-        fn takes_key(&self, _: &NSEvent) -> bool {
-            false
+        fn takes_key(&self, key: &NSEvent) -> bool {
+            let picker = text::opens_picker(key);
+            if picker {
+                self.open_picker();
+            }
+            picker
         }
 
         #[unsafe(method(pick:))]
         fn pick(&self, item: &NSMenuItem) {
+            if item.tag() == PICKER {
+                return self.open_picker();
+            }
             KNOWN.with_borrow_mut(|k| {
                 let tag = usize::try_from(item.tag()).unwrap_or(usize::MAX);
                 let acts = k.acts.get(tag / TAG);
@@ -292,6 +307,10 @@ define_class!(
 );
 
 impl BarMenu {
+    fn open_picker(&self) {
+        NSApplication::sharedApplication(self.mtm()).orderFrontCharacterPalette(None);
+    }
+
     fn new(title: &str, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(());
         let title = NSString::from_str(title);
@@ -317,6 +336,9 @@ impl BarMenu {
         let mut acts = Vec::new();
         self.removeAllItems();
         self.add(self, &nodes, n * TAG, &mut acts, (&mut false, &mut false));
+        if acts.iter().any(|a| matches!(a, Act::Paste)) {
+            self.add_picker();
+        }
         KNOWN.with_borrow_mut(|k| {
             k.bar[n].items = nodes;
             k.acts.resize_with(k.acts.len().max(n + 1), Vec::new);
@@ -356,12 +378,7 @@ impl BarMenu {
                     if i.checked {
                         item.setState(NSControlStateValueOn);
                     }
-                    item.setTag(isize::try_from(tag + acts.len()).unwrap_or(-1));
-                    // SAFETY: `pick:` is this class's, and takes the item.
-                    unsafe {
-                        item.setTarget(Some(self));
-                        item.setAction(Some(sel!(pick:)));
-                    }
+                    self.aim(&item, isize::try_from(tag + acts.len()).unwrap_or(-1));
                     acts.push(i.act.clone());
                     item
                 }
@@ -379,6 +396,32 @@ impl BarMenu {
             }
             *any = true;
             menu.addItem(&item);
+        }
+    }
+
+    /// *Edit*: the emoji picker, last, where every Mac app has it. macOS adds
+    /// it to a menu that is named so, and [`Self::fill`] takes it out again.
+    fn add_picker(&self) {
+        let label = if crate::i18n::french() {
+            "Emoji et symboles"
+        } else {
+            "Emoji & Symbols"
+        };
+        let item = self.item(label, true);
+        item.setKeyEquivalent(&NSString::from_str(" "));
+        item.setKeyEquivalentModifierMask(Held::Control | Held::Command);
+        self.aim(&item, PICKER);
+        self.addItem(&NSMenuItem::separatorItem(self.mtm()));
+        self.addItem(&item);
+    }
+
+    /// Has `item` call [`Self::pick`].
+    fn aim(&self, item: &NSMenuItem, tag: isize) {
+        item.setTag(tag);
+        // SAFETY: `pick:` is this class's, and takes the item.
+        unsafe {
+            item.setTarget(Some(self));
+            item.setAction(Some(sel!(pick:)));
         }
     }
 
