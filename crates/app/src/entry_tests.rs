@@ -4308,7 +4308,8 @@ fn a_tables_find_requests() {
 }
 
 /// In Table view too, a list showing only its second field names the value
-/// in a cell not entered, on paper as well; a pick stores the first one's.
+/// in a cell not entered; a pick stores the first one's. On paper the cell
+/// has the value itself, as FileMaker Pro 26 prints a drop-down list.
 #[test]
 fn a_list_of_second_values_in_table_view() {
     let mut app = drop_downs(0);
@@ -4318,7 +4319,7 @@ fn a_list_of_second_values_in_table_view() {
     let mut h = as_table(app);
     let pdf = h.state_mut().pdf_bytes_as(None, &Default::default());
     let text = fmstore::pdf::text::text(&pdf.unwrap());
-    assert_eq!(text, "Ville Id\rRed B1\rV1 B2");
+    assert_eq!(text, "Ville Id\rRed 1\rV1 2");
     click_cell(&mut h, Role::TextInput, "B1");
     assert_eq!(editor(&h).as_deref(), Some("1"));
     typed(&mut h, "b2");

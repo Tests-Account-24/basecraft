@@ -639,7 +639,8 @@ impl Ctx<'_> {
     }
 
     /// Hidden behind another tab or slide, a panel or popover itself (popovers
-    /// do not print), or drawn by its portal.
+    /// do not print), drawn by its portal, or in a group, tab or slide control
+    /// that hides when printing.
     fn skipped(&self, o: &LayoutObject) -> bool {
         if matches!(o.kind, 12 | 15 | 17) {
             return true;
@@ -647,7 +648,7 @@ impl Ctx<'_> {
         let mut p = o.parent;
         while let Some(id) = p {
             let Some(a) = self.find(id) else { break };
-            if matches!(a.kind, 9 | 15) {
+            if matches!(a.kind, 9 | 15) || a.options & HIDE_WHEN_PRINTING != 0 {
                 return true;
             }
             if matches!(a.kind, 12 | 17) {
@@ -1084,7 +1085,7 @@ pub struct Out {
     /// The pictures of containers stored by reference, by their paths.
     references: std::collections::HashMap<String, Option<File>>,
     /// What the value lists that depend on no record show for the values
-    /// stored ([`Database::value_list_labels`]).
+    /// stored ([`Database::value_list_texts`]).
     labels: std::collections::HashMap<u32, Option<BTreeMap<String, String>>>,
     /// While [`Out::lines_of`] asks: the lines, which are then not drawn.
     asked: Option<Lines>,
@@ -1664,23 +1665,22 @@ impl Out {
         }
     }
 
-    /// What a field with value list `list` shows for its value `stored` on
-    /// `record`, when the list shows only its second field.
-    fn label(
+    /// What a field with value list `list` shows for the values stored on
+    /// `record`, when the list shows its second field.
+    fn labels(
         &mut self,
         ctx: &Ctx,
         list: u32,
         record: Option<usize>,
-        stored: &str,
-    ) -> Option<String> {
+    ) -> Option<Cow<'_, BTreeMap<String, String>>> {
         let at = record.map(|r| (ctx.to(), r));
         let at = ctx.db.value_list_record(list, at);
-        let read = || ctx.db.value_list_labels(list, at);
+        let read = || ctx.db.value_list_texts(list, at);
         if at.is_some() {
-            return read()?.remove(stored);
+            return read().map(Cow::Owned);
         }
         let labels = self.labels.entry(list).or_insert_with(read);
-        labels.as_ref()?.get(stored).cloned()
+        labels.as_ref().map(Cow::Borrowed)
     }
 
     /// What a container field holds, as on screen: its picture at 1 point
@@ -2018,16 +2018,15 @@ fn paint_sides(
 }
 
 /// LAY-08 v1.2 §2.7: a checkbox set (circles for a radio set) of
-/// `values` in `r`, laid out by [`set_cells`], the items in `checked`
-/// (one per line) marked. What passes the right edge is cut: a box that
-/// does not fit is left out, a text loses the characters that do not fit.
-fn paint_set(out: &mut Out, lk: &Look, r: Rect, radio: bool, values: &[String], checked: &str) {
+/// `items` in `r`, their texts and whether they are marked, laid out by
+/// [`set_cells`]. What passes the right edge is cut: a box that does not
+/// fit is left out, a text loses the characters that do not fit.
+fn paint_set(out: &mut Out, lk: &Look, r: Rect, radio: bool, items: &[(String, bool)]) {
     let (x0, y0, w, h) = r;
     let size = f64::from(lk.font_size.max(4.0));
     let pitch = set_pitch(size);
     let tw = |s: &str| f64::from(chart::text_width(s, size as f32, lk.bold));
-    let widths: Vec<f64> = values.iter().map(|v| tw(v)).collect();
-    let on: Vec<&str> = checked.split(['\r', '\n']).collect();
+    let widths: Vec<f64> = items.iter().map(|i| tw(&i.0)).collect();
     let mut plain = lk.clone();
     plain.background = None;
     plain.borders = [(0.0, [0.0; 4]); 4];
@@ -2040,7 +2039,7 @@ fn paint_set(out: &mut Out, lk: &Look, r: Rect, radio: bool, values: &[String], 
         rgb: rgb(lk.color),
     });
     for (i, x, y) in set_cells(w, h, pitch, &widths) {
-        let v = &values[i];
+        let (v, on) = &items[i];
         let (bx, by) = (x0 + x + 2.0, y0 + y + (pitch - side) / 2.0);
         if x + 2.0 + side <= w {
             out.shape(Shape::Path {
@@ -2054,7 +2053,7 @@ fn paint_set(out: &mut Out, lk: &Look, r: Rect, radio: bool, values: &[String], 
                 stroke: ink,
                 dash: Dash::Solid,
             });
-            if on.contains(&v.as_str()) {
+            if *on {
                 let q = side / 4.0;
                 if radio {
                     out.shape(Shape::Path {
@@ -2774,7 +2773,15 @@ fn content(
         let at = record.map(|r| (to, r));
         let at = ctx.db.value_list_record(vl, at);
         let values = ctx.db.value_list_shown(vl, at);
-        return paint_set(out, lk, r, o.display == 4, &values, &checked);
+        let on: Vec<&str> = checked.split(['\r', '\n']).collect();
+        let labels = out.labels(ctx, vl, record);
+        let item = |v: String| {
+            let marked = on.contains(&v.as_str());
+            let shown = labels.as_ref().and_then(|l| l.get(&v).cloned());
+            (shown.unwrap_or(v), marked)
+        };
+        let items: Vec<_> = values.into_iter().map(item).collect();
+        return paint_set(out, lk, r, o.display == 4, &items);
     }
     if o.field.is_some() {
         let words = field_words(out, ctx, o, lk, value, record);
@@ -2846,14 +2853,12 @@ fn field_words<'a>(
         return words(own, objects::bullets(&ctx.text(v)).into());
     }
     let stored = ctx.field_stored(o.field, record);
-    // SCH-06 §2.3.1: a pop-up menu or drop-down list showing only its
-    // second field names the value there, as Browse mode.
-    if let (1 | 2, Some(list), Some(v)) = (o.display, o.value_list, value) {
-        let label = match stored {
-            Some(s) => out.label(ctx, list, record, s),
-            None => out.label(ctx, list, record, &ctx.text(v)),
-        };
-        if let Some(l) = label {
+    // SCH-06 §2.3.1: a pop-up menu prints what its list shows for the value,
+    // its second field too. A drop-down list prints the value itself.
+    if let (2, Some(list), Some(v)) = (o.display, o.value_list, value) {
+        let v = stored.map_or_else(|| Cow::Owned(ctx.text(v)), Cow::Borrowed);
+        let labels = out.labels(ctx, list, record);
+        if let Some(l) = labels.and_then(|l| l.get(v.as_ref()).cloned()) {
             return words(own, l);
         }
     }
@@ -2962,31 +2967,50 @@ fn portal_cells(
     let [bt, _, bb, bl] = inset.map(f64::from);
     let row_h = (o.bounds.bottom - o.bounds.top - bt - bb) / rows as f64;
     let shown = related.iter().skip(first.saturating_sub(1) as usize);
+    // A row's objects, those of its groups and button bars too, each after
+    // what holds it there. Popovers do not print (PRN-01 §2.5), nor does what
+    // hides when printing.
+    let up = |x: &&LayoutObject| {
+        let id = x.parent?;
+        layout.objects.iter().find(|p| p.id == id)
+    };
+    let in_rows = |(object, c)| {
+        let held: Vec<&LayoutObject> = (std::iter::successors(Some(c), up))
+            .take_while(|x| x.id != o.id)
+            .collect();
+        let prints = |x: &&LayoutObject| x.kind != 15 && x.options & HIDE_WHEN_PRINTING == 0;
+        let inside = held.last()?.parent == Some(o.id) && held.iter().all(prints);
+        inside.then_some((object, held))
+    };
+    let inside: Vec<_> = (layout.objects.iter().enumerate().rev())
+        .filter_map(in_rows)
+        .collect();
     let mut cells = Vec::new();
     for (row, &rr) in shown.take(rows).enumerate() {
         let drawn = &db.windows.drawn;
         drawn.set((layout_to(layout), Some(record)), (to, Some(rr)));
-        for (object, c) in layout.objects.iter().enumerate().rev() {
-            // PRN-01 §2.5, LAY-05: hidden when printing, or in this row.
+        for (object, held) in &inside {
+            // LAY-05: hidden in this row.
             let cx = objects::Context {
                 table,
                 to,
                 record: Some(rr),
                 found: None,
             };
-            if c.parent != Some(o.id)
-                || c.options & fmstore::layouts::OBJ_HIDE_WHEN_PRINTING != 0
-                || objects::hidden(db, c, cx)
-            {
+            if held.iter().any(|x| objects::hidden(db, x, cx)) {
                 continue;
             }
+            let from = |edge: fn(&fmp12::layouts::Bounds) -> f64| -> f64 {
+                held.iter().map(|x| edge(&x.bounds)).sum()
+            };
+            let own = &layout.objects[*object].bounds;
             cells.push(PortalCell {
-                object,
+                object: *object,
                 rect: (
-                    bl + c.bounds.left,
-                    bt + row as f64 * row_h + c.bounds.top,
-                    c.bounds.right - c.bounds.left,
-                    c.bounds.bottom - c.bounds.top,
+                    bl + from(|b| b.left),
+                    bt + row as f64 * row_h + from(|b| b.top),
+                    own.right - own.left,
+                    own.bottom - own.top,
                 ),
                 record: rr,
                 to,

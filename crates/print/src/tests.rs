@@ -2388,48 +2388,54 @@ fn pdf_checkbox_set_of_related_values() {
     assert!(has(&bytes, "(Ada) Tj"));
 }
 
-/// SCH-06 §2.3.1 in print: a pop-up menu whose value list shows only its
-/// second field's values prints that value, as Browse mode shows it, not
-/// the stored one.
+/// SCH-06 §2.3.1 in print, as FileMaker Pro 26 does: a pop-up menu, a
+/// checkbox set and a radio button set print what their value list shows,
+/// its second field alone or after the value. A drop-down list prints the
+/// value itself.
 #[test]
-fn pdf_pop_up_menu_prints_the_second_field() {
+fn pdf_lists_print_what_they_show() {
     let mut db = db(&PEOPLE);
     let to = db.layouts[0].table_occurrence as u32 & 0xFFF;
-    // Name as a pop-up menu: the name is stored, the city shown.
-    fn as_list(db: &mut Database, display: u64) {
-        let o = db.layouts[0].objects.iter_mut().find(|o| o.id == 4);
-        let o = o.unwrap();
-        (o.display, o.value_list) = (display, Some(1));
-    }
-    db.value_lists.push(fmp12::valuelists::ValueList {
-        id: 1,
-        name: "cities".into(),
-        source: fmp12::valuelists::Source::Field {
-            to,
-            field: NAME,
-            second: Some((to, CITY)),
-            second_only: true,
-            sort_by_second: false,
-            related_from: None,
-            resort: None,
-        },
-        raw: Vec::new(),
-    });
-    // What Browse mode shows for the stored names.
-    let labels = db.value_list_labels(1, None).unwrap_or_default();
-    assert_eq!(labels.get("Di").map(String::as_str), Some("Oslo"));
-    let found = sorted(&db);
-    let sort = [(CITY, Order::Ascending)];
-    let paper = Paper::letter();
-    // A drop-down list as well.
-    for display in [2, 1] {
-        as_list(&mut db, display);
-        let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &sort, &paper, None).unwrap();
-        assert_eq!(
-            (has(&bytes, "(Oslo) Tj"), has(&bytes, "(Di) Tj")),
-            (true, false),
-            "the PDF has the shown value, the stored value"
-        );
+    // Di's record alone: a name is stored, the list has its city.
+    db.layouts[0].parts = vec![part(part::BODY, 60.0, 120.0)];
+    db.layouts[0].objects.retain(|o| o.id == 4);
+    let o = &mut db.layouts[0].objects[0];
+    (o.bounds.bottom, o.value_list) = (o.bounds.top + 110.0, Some(1));
+    for (display, second_only, shown, others) in [
+        (1, true, "Di", vec![]),
+        (1, false, "Di", vec![]),
+        (2, true, "Oslo", vec![]),
+        (2, false, "Di Oslo", vec![]),
+        (3, true, "Oslo", vec!["Paris", "Rome"]),
+        (3, false, "Di Oslo", vec!["Bob Paris", "Ada Rome"]),
+        (4, true, "Oslo", vec!["Paris", "Rome"]),
+        (4, false, "Di Oslo", vec!["Bob Paris", "Ada Rome"]),
+    ] {
+        db.value_lists = vec![fmp12::valuelists::ValueList {
+            id: 1,
+            name: "cities".into(),
+            source: fmp12::valuelists::Source::Field {
+                to,
+                field: NAME,
+                second: Some((to, CITY)),
+                second_only,
+                sort_by_second: false,
+                related_from: None,
+                resort: None,
+            },
+            raw: Vec::new(),
+        }];
+        db.layouts[0].objects[0].display = display;
+        let paper = Paper::letter();
+        let (bytes, _) = pdf(&db, &Charts::new(), 1, &[3], &[], &paper, None).unwrap();
+        let case = format!("display {display}, second only: {second_only}");
+        for text in ["Di", "Oslo", "Di Oslo"] {
+            let there = has(&bytes, &format!("({text}) Tj"));
+            assert_eq!(there, text == shown, "{case}: {text}");
+        }
+        for text in others {
+            assert!(has(&bytes, &format!("({text}) Tj")), "{case}: {text}");
+        }
     }
 }
 
@@ -2672,6 +2678,59 @@ fn portal_prints_sorted_rows() {
     assert!(!has(&bytes, "(Delete) Tj"));
     // A row's merge fields: that record's values.
     assert!(has(&bytes, "(of Rome) Tj") && has(&bytes, "(of Oslo) Tj"));
+}
+
+/// A portal's rows print what their groups hold, at its place in the row,
+/// but not a group that hides when printing, nor a popover's objects.
+#[test]
+fn portal_rows_print_their_groups() {
+    let mut db = db(&PEOPLE);
+    let mut portal = obj(1, 10.0, 50.0, None, None);
+    (portal.kind, portal.bounds.bottom) = (9, 50.0);
+    portal.portal = Some((T as u64, 2, 1));
+    let held = |mut o: LayoutObject, by| {
+        o.parent = Some(by);
+        o
+    };
+    let group = |id, top, left, by| {
+        let mut g = held(obj(id, top, left, None, None), by);
+        g.kind = fmstore::layouts::OBJ_GROUP;
+        g
+    };
+    let mut popover = held(obj(7, 0.0, 0.0, None, None), 1);
+    popover.kind = fmp12::layouts::kind::POPOVER;
+    let objects = vec![
+        portal,
+        group(2, 1.0, 5.0, 1),
+        held(obj(3, 2.0, 10.0, Some(NAME), None), 2),
+        group(4, 0.0, 130.0, 2),
+        held(obj(5, 3.0, 20.0, None, Some("of <<City>>")), 4),
+        popover,
+        held(obj(8, 0.0, 0.0, None, Some("aside")), 7),
+    ];
+    body_only(&mut db, 100.0, objects);
+    let l = &db.layouts[0];
+    let cells = portal_cells(&db, l, &l.objects[0], [0.0; 4], 0, &[0, 1]);
+    let places = |id: u64| {
+        let of = |c: &&PortalCell| l.objects[c.object].id == id;
+        (cells.iter().filter(of).map(|c| (c.rect.0, c.rect.1))).collect::<Vec<_>>()
+    };
+    // Rows of 20 points.
+    assert_eq!(places(3), [(15.0, 3.0), (15.0, 23.0)]);
+    assert_eq!(places(5), [(155.0, 4.0), (155.0, 24.0)]);
+    assert!(places(8).is_empty(), "a popover's text");
+    let shown = |db: &Database| {
+        let texts = blocks(&print_records(db, &[0]).0).into_iter();
+        texts.map(|b| b.0).collect::<Vec<_>>()
+    };
+    let all = shown(&db);
+    assert!(all.contains(&"Ada".into()) && all.contains(&"of Rome".into()));
+    // The inner group, by its option; then the outer, by its calculation.
+    db.layouts[0].objects[3].options = HIDE_WHEN_PRINTING;
+    assert_eq!(shown(&db), ["Ada"]);
+    let hide = fmp12::calc::compile("1", 0, &NoNames).unwrap().tokens;
+    db.layouts[0].objects[1].hide = Some(hide);
+    assert!(shown(&db).is_empty());
 }
 
 /// An object style's faces other than bold and italic, and its line
@@ -3355,6 +3414,49 @@ fn what_a_hidden_object_holds_does_not_print() {
     let out = texts(&db);
     assert!(blocks(&out).is_empty(), "{:?}", blocks(&out));
     assert_eq!(shapes(&out), 0, "a chart's frame");
+}
+
+/// « Hide when printing » on a tab control, a slide control or a group hides
+/// what it holds, however deep.
+#[test]
+fn what_hides_when_printing_prints_nothing_it_holds() {
+    use fmp12::layouts::kind::{SLIDE_CONTROL, SLIDE_PANEL, TAB_CONTROL, TAB_PANEL};
+    let group = fmstore::layouts::OBJ_GROUP;
+    for (kind, panel) in [
+        (TAB_CONTROL, Some(TAB_PANEL)),
+        (SLIDE_CONTROL, Some(SLIDE_PANEL)),
+        (group, None),
+    ] {
+        let mut db = db(&PEOPLE[..1]);
+        let mut holder = obj(1, 0.0, 0.0, None, None);
+        holder.kind = kind;
+        let mut objects = vec![holder];
+        if let Some(kind) = panel {
+            let mut panel = obj(2, 0.0, 0.0, None, None);
+            (panel.kind, panel.parent) = (kind, Some(1));
+            objects.push(panel);
+        }
+        let mut name = obj(3, 0.0, 0.0, Some(NAME), None);
+        name.parent = Some(panel.map_or(1, |_| 2));
+        // A group in it, and beside it a field of its own.
+        let mut inner = obj(4, 0.0, 0.0, None, None);
+        (inner.kind, inner.parent) = (group, name.parent);
+        let mut word = obj(5, 0.0, 130.0, None, Some("deep"));
+        word.parent = Some(4);
+        let city = obj(6, 30.0, 0.0, Some(CITY), None);
+        objects.extend([name, inner, word, city]);
+        body_only(&mut db, 60.0, objects);
+        let shown = |db: &Database| {
+            let mut texts: Vec<_> = (blocks(&print_records(db, &[0]).0).into_iter())
+                .map(|b| b.0)
+                .collect();
+            texts.sort();
+            texts
+        };
+        assert_eq!(shown(&db), ["Ada", "Rome", "deep"], "kind {kind}");
+        db.layouts[0].objects[0].options = HIDE_WHEN_PRINTING;
+        assert_eq!(shown(&db), ["Rome"], "kind {kind}");
+    }
 }
 
 /// A JPEG of no size, or of a number of colours a PDF does not have, is not

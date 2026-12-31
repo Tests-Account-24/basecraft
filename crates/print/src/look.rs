@@ -317,10 +317,7 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
     l.fx.highlight = highlight(&p, &text).unwrap_or(YELLOW);
     l.spacing = line_spacing(&p, &text, font_size, fmstore::pdf::LEADING);
     l.pitch = line_pitch(&p, &text);
-    l.family = text
-        .enum_value(prop::FONT_FAMILY)
-        .or_else(|| p.enum_value(prop::FONT_FAMILY))
-        .and_then(|i| family(&th.fonts, i + 128));
+    l.family = text_family(&th.fonts, &p, &text);
     l.fonts = th.fonts.clone();
     l.align = match p.enum_value(prop::TEXT_ALIGN) {
         Some(2) => 1,
@@ -513,6 +510,23 @@ fn title_case(s: &str) -> String {
     out
 }
 
+/// The family list a text is drawn in: the one its own properties (`text`,
+/// `p`) name, else the file's first font, as FileMaker Pro 26 does on a Mac.
+/// 🔸 `None`, the default font, where that one is not installed.
+pub fn text_family(
+    fonts: &std::collections::BTreeMap<u32, String>,
+    p: &Props,
+    text: &Props,
+) -> Option<String> {
+    let named = [text, p]
+        .iter()
+        .find_map(|x| x.enum_value(prop::FONT_FAMILY));
+    match named {
+        Some(i) => family(fonts, i + 128),
+        None => family(fonts, 128).filter(|f| crate::fonts::installed(f)),
+    }
+}
+
 /// The family list of font catalog id `id`.
 pub fn family(fonts: &std::collections::BTreeMap<u32, String>, id: i64) -> Option<String> {
     fonts
@@ -557,5 +571,24 @@ mod tests {
         assert!(l.italic);
         assert_eq!(family(&l.fonts, 128).as_deref(), Some("Helvetica Neue"));
         assert_eq!(family(&l.fonts, -1), None);
+    }
+
+    /// An object that names no font takes the file's first, if this computer
+    /// has it.
+    #[test]
+    fn no_font_named_takes_the_files_first() {
+        let first = |name: &str| {
+            let fonts = [(128, name.to_string()), (129, "Other".into())];
+            let theme = Theme {
+                fonts: std::sync::Arc::new(fonts.into()),
+                ..Default::default()
+            };
+            resolve(Some(&theme), &ObjectStyle::default()).family
+        };
+        assert_eq!(first("No Such Font"), None);
+        // Any font there is.
+        if let Some(f) = crate::fonts::find("sans-serif", false, false) {
+            assert_eq!(first(&f.family), Some(f.family));
+        }
     }
 }
