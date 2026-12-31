@@ -24,6 +24,9 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Fixed
 
+- A field with several lines keeps its lines while it is edited: a click goes to its line, and Up and Down move between lines. Thank you to [@rhaksw](https://github.com/rhaksw) (#132).
+- On screen too, pop-up menus, checkbox sets and radio button sets show what their value lists show, and drop-down lists show the value itself. Thank you to [@rhaksw](https://github.com/rhaksw) (#134).
+- A value list that shows only its second field follows its own sort setting. Thank you to [@rhaksw](https://github.com/rhaksw) (#133).
 - Execute FileMaker Data API checks the whole request before it writes: a record changed since it was read is no longer overwritten, and invalid values or dates are refused.
 - Insert from URL keeps the backslashes in cURL options, and sends files that a container stores by reference.
 - Add-ons: a relationship is installed with all its criteria or not at all, and BaseCraft lists what was left out.
