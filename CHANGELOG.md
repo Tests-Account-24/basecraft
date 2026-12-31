@@ -6,6 +6,10 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- On a Mac, printing uses the Mac's own print dialog. Thank you to [@rhaksw](https://github.com/rhaksw) (#95).
+
 ### Fixed
 
 - What BaseCraft doesn't understand in a script step is kept when another step is changed.
@@ -20,6 +24,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - Scripts with three or more stored find requests are pasted correctly.
 - The debugger's lists scroll and follow the current step.
 - Objects with « Sliding left » move in Preview, printing and PDF as in FileMaker: after an empty field, the space before it closes too. Thank you to [@rhaksw](https://github.com/rhaksw) (#96).
+- A field shows its last line, cut at the end of the text box, when it fits only partly. Thank you to [@rhaksw](https://github.com/rhaksw) (#97).
 
 ## [0.1.5] - 2026-12-31
 
