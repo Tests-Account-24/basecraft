@@ -842,10 +842,23 @@ fn normalize(p: &Path) -> PathBuf {
     out
 }
 
+/// Where the full path `p` is on this computer. On a Mac, FileMaker's full
+/// paths start with the disk's name (`/Macintosh HD/Users/…`), and macOS
+/// has every disk in `/Volumes`. A path that names no disk stays as it is.
+pub fn on_disk(p: PathBuf) -> PathBuf {
+    let named = || {
+        let mut rest = p.strip_prefix("/").ok()?.components();
+        let disk = Path::new("/Volumes").join(rest.next()?);
+        Some(std::fs::canonicalize(disk).ok()?.join(rest.as_path()))
+    };
+    let found = cfg!(target_os = "macos").then(named).flatten();
+    found.unwrap_or(p)
+}
+
 /// SCH-05 §4: the local path of line `l`: `file:` from `dir`, the
-/// current file's folder (`..` allowed), `filewin:` absolute; `.fmp12`
-/// added when `ext` to a name that does not end so. `filemac:` (on
-/// Windows), `fmnet:` and others: none.
+/// current file's folder (`..` allowed), `filewin:` absolute, `filemac:`
+/// on a Mac; `.fmp12` added when `ext` to a name that does not end so.
+/// `fmnet:` and others: none.
 pub fn source_path(dir: &Path, l: &SourcePath, ext: bool) -> Option<PathBuf> {
     let mut name = l.name.clone();
     if ext && !name.to_ascii_lowercase().ends_with(".fmp12") {
@@ -853,7 +866,8 @@ pub fn source_path(dir: &Path, l: &SourcePath, ext: bool) -> Option<PathBuf> {
     }
     let folder = l.folder();
     let p = match l.scheme.to_ascii_lowercase().as_str() {
-        "file" => dir.join(folder).join(name),
+        "file" => dir.join(on_disk(folder.into())).join(name),
+        "filemac" if cfg!(target_os = "macos") => dir.join(on_disk(folder.into())).join(name),
         "filewin" => {
             let f = folder.strip_prefix('/').unwrap_or(&folder);
             PathBuf::from(format!("{f}{name}"))
