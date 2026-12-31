@@ -4480,6 +4480,51 @@ fn a_container_in_table_view_keeps_its_file() {
     assert_eq!(h.state_mut().current_record(), Some(2), "the new record");
 }
 
+/// On a Mac a photo from an iPhone shows in the container it is dropped on,
+/// which keeps the photo itself.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_photo_dropped_on_a_container_shows() {
+    let mut app = no_portal(bills(1, 0, 1));
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap().id;
+    let photo = FieldSpec::new("Photo", DataType::Container);
+    let photo = d.db.add_field(&mut d.file, b, &photo).unwrap();
+    let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 100);
+    o.unwrap().field.as_mut().unwrap().1 = u64::from(photo);
+    let mut h = run(app);
+    // Its menus leave the window: the fields move up.
+    crate::mac::started(&h.ctx);
+    h.run_steps(2);
+    let icon = |h: &Harness<'_, App>| {
+        let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+            egui::Shape::Text(t) => t.galley.text() == "📄",
+            _ => false,
+        };
+        h.output().shapes.iter().any(text)
+    };
+    let heic = crate::mac::tests::heic();
+    // (The second is cut short: no one can read it.)
+    for (name, data, shows) in [
+        ("IMG_1.HEIC", heic.clone(), true),
+        ("IMG_2.HEIC", heic[..200].to_vec(), false),
+    ] {
+        h.hover_at(container::shown(&h.ctx)[0].0.center());
+        h.run_steps(1);
+        let file = ui_tests::Dropped(name.into(), data.clone());
+        h.input_mut().dropped_files.push(std::sync::Arc::new(file));
+        h.run_steps(3);
+        let held = h.state().doc.as_ref().unwrap().db.value(b, 0, photo);
+        let calc::Value::Container(c) = held else {
+            panic!("{held:?}");
+        };
+        assert_eq!((c.name.as_str(), &c.data), (name, &data));
+        assert_eq!(c.picture() != data, shows, "{name}");
+        assert_eq!(icon(&h), !shows, "{name}");
+    }
+}
+
 /// Table view's cell of a field not modifiable shows its list, checkboxes
 /// or calendar and refuses a pick, once.
 #[test]
