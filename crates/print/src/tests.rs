@@ -3305,6 +3305,26 @@ fn grand_summaries_show_the_first_and_last_record() {
     assert_eq!(texts(&[3]), ["Dan", "4", "Dan", "4"]);
 }
 
+/// The label of a button and of a popover button wraps: between words, and
+/// inside a word wider than the button.
+#[test]
+fn button_labels_wrap() {
+    use fmp12::layouts::kind::{BUTTON, POPOVER_BUTTON};
+    for kind in [BUTTON, POPOVER_BUTTON] {
+        let mut db = db(&PEOPLE[..1]);
+        let text = "Show members Donaudampfschifffahrt";
+        let mut o = obj(1, 0.0, 0.0, None, Some(text));
+        o.kind = kind;
+        (o.bounds.right, o.bounds.bottom) = (80.0, 100.0);
+        body_only(&mut db, 120.0, vec![o]);
+        let b = blocks(&print_records(&db, &[0]).0);
+        let lines: Vec<_> = b.iter().map(|b| b.0.trim()).collect();
+        assert_eq!(lines[..2], ["Show", "members"], "kind {kind}");
+        assert!(lines.len() > 3, "kind {kind}: {lines:?}");
+        assert_eq!(lines.concat(), text.replace(' ', ""), "nothing lost");
+    }
+}
+
 /// PRN-02 §2.8.5: a field's value wraps to its text box, a word longer than
 /// the line between letters; the lines past the box are written too, under
 /// the field's clip.

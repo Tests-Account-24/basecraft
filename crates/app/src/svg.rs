@@ -77,12 +77,12 @@ pub fn paint_button(
     label: &str,
 ) {
     let Some((i, svg)) = button_icon(o, pictures) else {
-        lk.paint_text(painter, r, label);
+        lk.paint_label(painter, r, label);
         return;
     };
     let (ir, lr) = layout(r, i.size as f32 * scale, i.position);
     paint(painter, ir, svg, lk.icon_color.unwrap_or(lk.color));
     if i.position != fmp12::layouts::icon_position::ICON_ONLY {
-        lk.paint_text(painter, lr, label);
+        lk.paint_label(painter, lr, label);
     }
 }

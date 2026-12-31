@@ -3369,6 +3369,35 @@ fn portal_rows_print_their_own_records_values() {
     }
 }
 
+/// A popover button's label wraps.
+#[test]
+fn a_popover_buttons_label_wraps() {
+    let mut app = bills(1, 0, 1);
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    let text = "Show all the members";
+    l.objects = vec![LayoutObject {
+        id: 120,
+        kind: K::POPOVER_BUTTON,
+        bounds: Bounds {
+            top: 20.0,
+            left: 10.0,
+            bottom: 90.0,
+            right: 70.0,
+        },
+        text: Some(text.into()),
+        ..Default::default()
+    }];
+    l.tab_order.clear();
+    let h = run(app);
+    let rows = |c: &egui::epaint::ClippedShape| match &c.shape {
+        egui::Shape::Text(t) if t.galley.text() == text => Some(t.galley.rows.len()),
+        _ => None,
+    };
+    let rows = h.output().shapes.iter().find_map(rows).unwrap();
+    assert!(rows > 1, "{rows}");
+}
+
 /// An open popover is drawn in one piece beside its button, also where its
 /// button's anchors take it level with the place the bottom navigation part
 /// has in the layout.
