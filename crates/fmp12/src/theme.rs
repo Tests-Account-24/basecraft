@@ -11,6 +11,11 @@ use std::collections::BTreeMap;
 use crate::pb::{Field, MsgBuf};
 use crate::{Chunk, Error, File, int_path, layouts::Layout, pb::Msg, text};
 
+/// The object type of the style that all kinds of fields (61 to 68) share.
+/// The Classic theme, which layouts from before FileMaker Pro 12 have, sets
+/// their padding there: none.
+const FIELDS: u32 = 60;
+
 /// Elements (CSS pseudo-elements such as `.self`, `.text`).
 pub const SELF: u32 = 1;
 pub const INNER_BORDER: u32 = 2;
@@ -466,12 +471,15 @@ impl Theme {
         })
     }
 
-    /// Effective properties of `element` in `state`: theme default for the
-    /// object type, then the named style, then the object's local style.
-    /// Within each layer the `:normal` rule applies first, then `state`.
+    /// Effective properties of `element` in `state`: what the theme says of
+    /// every field ([`FIELDS`]) for one, its default for the object type,
+    /// then the named style, then the object's local style. Within each
+    /// layer the `:normal` rule applies first, then `state`.
     pub fn resolve(&self, style: &ObjectStyle, element: u32, state: u32) -> Props {
         let mut out = Props::new();
+        let field = matches!(style.object_type, 61..=68);
         let layers = [
+            field.then(|| self.default_rules(FIELDS)).flatten(),
             self.default_rules(style.object_type),
             self.named_rules(style.object_type, &style.name),
             Some(&style.local),
@@ -963,6 +971,58 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(theme.resolve(&plain, SELF, NORMAL).len(), 2);
+    }
+
+    /// Every kind of field has what the theme says of them all, below its
+    /// own style and the object's; a text has not. Each property counts for
+    /// itself, in every state.
+    #[test]
+    fn fields_share_a_style() {
+        const HOVER: u32 = 2;
+        let (white, black) = (rgba([1.0; 4]), rgba([0.0, 0.0, 0.0, 1.0]));
+        let pad = |x: f64| rule(2, 1, &[prop(101, 6, &len(x, 6)), prop(104, 6, &len(x, 6))]);
+        let hover = |fill: &[u8]| rule(1, 2, &[prop(7, 5, fill)]);
+        let of = |ty: u8, r: &[u8]| ld(1, &[vi(1, ty), ld(2, r)].concat());
+        let fields = [pad(0.0), hover(&white)].concat();
+        let calendar = [rule(2, 1, &[prop(104, 6, &len(5.0, 6))]), hover(&black)].concat();
+        let text = rule(1, 1, &[prop(70, 5, &black)]);
+        let theme = Theme {
+            styles: Theme::parse_styles(
+                &[
+                    of(60, &fields),
+                    of(61, &text),
+                    of(66, &calendar),
+                    of(70, &text),
+                ]
+                .concat(),
+            ),
+            ..Default::default()
+        };
+        let style = |object_type, local: &[u8]| ObjectStyle {
+            object_type,
+            local: rules(local),
+            ..Default::default()
+        };
+        let padding = |object_type, local: &[u8]| {
+            let inner = theme.resolve(&style(object_type, local), INNER_BORDER, NORMAL);
+            [prop::PADDING, prop::PADDING + 3].map(|p| inner.length(p).map(|l| l.value))
+        };
+        let fill = |object_type, state| {
+            let own = theme.resolve(&style(object_type, b""), SELF, state);
+            own.color(prop::BACKGROUND_COLOR).map(|c| c.hex())
+        };
+        for kind in 61..=68 {
+            // The calendar has a left padding and a fill of its own.
+            let (left, over) = match kind {
+                66 => (5.0, "#000000"),
+                _ => (0.0, "#ffffff"),
+            };
+            assert_eq!(padding(kind, b""), [Some(0.0), Some(left)], "{kind}");
+            assert_eq!(fill(kind, HOVER).as_deref(), Some(over), "{kind}");
+            assert_eq!(fill(kind, NORMAL), None, "{kind}");
+        }
+        assert_eq!(padding(61, &pad(4.0)), [Some(4.0); 2]);
+        assert_eq!((padding(70, b""), fill(70, HOVER)), ([None; 2], None));
     }
 
     #[test]

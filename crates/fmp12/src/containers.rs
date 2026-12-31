@@ -168,6 +168,16 @@ impl Stored {
         }
     }
 
+    /// This container with the JPEG that shows its picture, a HEIC or a TIFF
+    /// (`fmstore::containers::add_preview`); any other as it is.
+    pub fn with_preview(mut self, jpeg: &[u8]) -> Stored {
+        let data = self.data().to_vec();
+        if rec08::add_preview(&mut self.streams, &self.name, &data, jpeg).is_some() {
+            self.kind = "image".into();
+        }
+        self
+    }
+
     /// The files of open storage other than the content's: its previews
     /// kept outside, by stream key (CNT-D2 R4, 🔸 never observed).
     pub fn outside_previews(&self) -> Vec<([u8; 4], External)> {

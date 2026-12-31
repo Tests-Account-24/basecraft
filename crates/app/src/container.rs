@@ -391,7 +391,12 @@ pub fn insert(
 pub fn pick_file(picture: bool) -> Option<(String, Vec<u8>)> {
     let mut d = rfd::FileDialog::new();
     if picture {
-        d = d.add_filter(tr("Pictures"), &["png", "jpg", "jpeg", "gif", "bmp"]);
+        let mut kinds = vec!["png", "jpg", "jpeg", "gif", "bmp"];
+        if cfg!(target_os = "macos") {
+            // Shown by a JPEG that macOS makes (`mac::photo`).
+            kinds.extend(["heic", "heif", "tif", "tiff"]);
+        }
+        d = d.add_filter(tr("Pictures"), &kinds);
     }
     let p = d.pick_file()?;
     let data = std::fs::read(&p).ok()?;
