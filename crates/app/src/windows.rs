@@ -405,6 +405,11 @@ impl State {
             ..Default::default()
         }
     }
+
+    /// Layout Mode in the windows behind.
+    pub(crate) fn designers(&mut self) -> impl Iterator<Item = &mut design::Designer> {
+        self.extras.values_mut().filter_map(|x| x.designer.as_mut())
+    }
 }
 
 /// One entry of the Window menu: file, window name, OS window.
