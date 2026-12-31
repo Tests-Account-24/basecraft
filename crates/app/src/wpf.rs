@@ -113,11 +113,19 @@ fn dialog_with(
     let _ = (resizable, centred);
     #[cfg(not(target_arch = "wasm32"))]
     if !ctx.embed_viewports() {
+        let viewport = egui::ViewportId::from_hash_of(key);
         if modal {
             egui::Modal::new(id)
                 .frame(egui::Frame::NONE)
                 .backdrop_color(Color32::TRANSPARENT)
                 .show(ctx, |_| {});
+            // A Mac puts a window that is clicked in front of all others: the
+            // one behind would hide this one, which it waits for.
+            let clicked =
+                |i: &egui::InputState| i.events.contains(&egui::Event::WindowFocused(true));
+            if ctx.os().is_mac() && ctx.input(clicked) {
+                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
+            }
         }
         let mut b = egui::ViewportBuilder::default()
             .with_title(title)
@@ -136,7 +144,7 @@ fn dialog_with(
             let outer = vec2(size[0] + 2.0 * CLIENT.x, size[1] + CLIENT.y + CLIENT.x);
             b = b.with_position((w.min + (w.size() - outer) / 2.0).round());
         }
-        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(key), b, |ui, _| {
+        ctx.show_viewport_immediate(viewport, b, |ui, _| {
             closed = ui.input(|i| i.viewport().close_requested());
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(BG))
@@ -1652,4 +1660,48 @@ fn warning(p: &egui::Painter, r: Rect) {
         Stroke::new(3.0, INK),
     );
     p.circle_filled(egui::pos2(x, r.top() + 25.0), 1.7, INK);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::os::OperatingSystem;
+    use egui::{Event, RawInput, ViewportCommand, ViewportId};
+
+    /// A click on the window behind a dialog: a Mac puts that window in
+    /// front, and the dialog comes back before it.
+    #[test]
+    fn a_dialog_stays_in_front_of_its_window() {
+        egui::Context::set_immediate_viewport_renderer(|ctx, mut window| {
+            let mut input = RawInput {
+                viewport_id: window.ids.this,
+                ..Default::default()
+            };
+            input.viewports.entry(window.ids.this).or_default();
+            ctx.run_ui(input, |ui| (window.viewport_ui_cb)(ui))
+                .drop_without_applying_deltas();
+        });
+        for os in [OperatingSystem::Mac, OperatingSystem::Windows] {
+            let ctx = egui::Context::default();
+            ctx.set_os(os);
+            ctx.set_embed_viewports(false);
+            let comes_back = |focused: Option<bool>| {
+                let input = RawInput {
+                    events: focused.map(Event::WindowFocused).into_iter().collect(),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(input, |ui| {
+                    dialog(ui.ctx(), "sort", "Sort", [200.0, 100.0], |_| {});
+                });
+                let window = &out.viewport_output[&ViewportId::from_hash_of("sort")];
+                let asked = window.commands.contains(&ViewportCommand::Focus);
+                out.drop_without_applying_deltas();
+                asked
+            };
+            assert!(!comes_back(None));
+            assert!(!comes_back(Some(false)), "the dialog has just opened");
+            assert_eq!(comes_back(Some(true)), os.is_mac());
+            assert!(!comes_back(None));
+        }
+    }
 }
