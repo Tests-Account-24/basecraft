@@ -22,7 +22,9 @@
 //!   text box (a box narrower than a glyph shows a slice of it) and down
 //!   to the inside of the border. A line is shown when its line box ends
 //!   inside the border (the first line always): a one-line field shows
-//!   its first wrapped line, with no ellipsis.
+//!   its first wrapped line, with no ellipsis. A text object shows every
+//!   line that begins in its text box, cut at the text box's bottom
+//!   (FileMaker Pro 26.0.1).
 //! - **Vertical alignment** ([`VAlign`]): the lines' block (`n × p`)
 //!   starts at the text box's top, is centred in it, or ends at its
 //!   bottom. 🔸 When it does not fit, every alignment starts at the top.
@@ -487,15 +489,26 @@ fn draw_object(
     } else {
         0.0
     };
+    let text_object = o.kind == crate::layouts::OBJ_TEXT;
+    let bottom = if text_object {
+        area.bottom
+    } else {
+        b.bottom - bw
+    };
     let clip = Bounds {
         top: b.top + bw,
-        bottom: b.bottom - bw,
+        bottom,
         left: area.left - out_of_box,
         right: area.right + out_of_box,
     };
     for (i, line) in lines.iter().enumerate() {
         let fi = i as f64;
-        if i > 0 && top + (fi + 1.0) * pitch > b.bottom - bw + 1e-9 {
+        let shown = if text_object {
+            top + fi * pitch < bottom
+        } else {
+            top + (fi + 1.0) * pitch <= bottom + 1e-9
+        };
+        if i > 0 && !shown {
             break;
         }
         let base = first + fi * pitch;

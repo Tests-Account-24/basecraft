@@ -1924,9 +1924,9 @@ fn lines_that_do_not_fit_start_at_the_top() {
 
 /// LAY-09 v1.7 §2.5, P09: a text with 7.1 = 2 wraps between words
 /// inside the text box, starting at its top when it does not fit, and
-/// the lines past its bottom are not drawn; with 7.1 = 0 it is one line,
-/// clipped to the text box. A text with no 7.1 (BaseCraft's own) keeps
-/// one line per paragraph.
+/// the lines past its bottom are not drawn, the one across it is cut there;
+/// with 7.1 = 0 it is one line, clipped to the text box. A text with no 7.1
+/// (BaseCraft's own) keeps one line per paragraph.
 #[test]
 fn p09_bit_02_wraps_inside_the_object() {
     // Longer than the spec's text, so that it passes the box's bottom
@@ -1957,14 +1957,13 @@ fn p09_bit_02_wraps_inside_the_object() {
         "P09 lines past the bottom: {w2:?}"
     );
     let first = w2[0].1;
-    let lh = w2[1].1.top - first.top;
     let bottom = paper.margins[0] + 60.0 - bo;
     for (_, b, _) in &w2 {
         assert_eq!(
             (b.left, b.right, b.bottom),
             (first.left, first.right, bottom)
         );
-        assert!(b.top + lh <= bottom + 1e-6, "inside the box: {b:?}");
+        assert!(b.top < bottom, "it begins in the box: {b:?}");
     }
     for flags in [Some(0), None] {
         let w0 = rows(flags);
@@ -1975,6 +1974,95 @@ fn p09_bit_02_wraps_inside_the_object() {
             (b.right - b.left - (80.0 - r - l)).abs() < 1e-6,
             "{flags:?}: clipped to the text box {b:?}"
         );
+    }
+}
+
+/// A text object of the lines `text`, `high` points high, with a border of
+/// `border` points and a padding of `pad` (`None`: none given), printed: each
+/// line's text, left edge, top and lower edge in the object.
+fn text_lines_printed(
+    text: &str,
+    high: f64,
+    border: f64,
+    pad: Option<f64>,
+) -> Vec<(String, f64, f64, f64)> {
+    use fmp12::theme::{
+        INNER_BORDER, Length, NORMAL, Rgba, SELF, Unit, Value, prop, with_local_prop,
+        with_object_type,
+    };
+    let pt = |value| {
+        Value::Length(Length {
+            value,
+            unit: Unit::Pt,
+        })
+    };
+    let mut db = db(&[]);
+    db.themes = vec![Default::default()];
+    let mut o = obj(30, 0.0, 10.0, None, Some(text));
+    o.bounds.bottom = high;
+    o.text_flags = Some(fmstore::layouts::TEXT_WRAP);
+    o.style_raw = with_object_type(&[], 70);
+    let mut set = |element, p, v: Value| {
+        o.style_raw = with_local_prop(&o.style_raw, element, NORMAL, p, Some(&v));
+    };
+    for side in 0..4 {
+        if border > 0.0 {
+            let black = Rgba {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            };
+            set(SELF, prop::BORDER_WIDTH + side, pt(border));
+            set(SELF, prop::BORDER_STYLE + side, Value::Enum(5));
+            set(SELF, prop::BORDER_COLOR + side, Value::Color(black));
+        }
+        if let Some(pad) = pad {
+            set(INNER_BORDER, prop::PADDING + side, pt(pad));
+        }
+    }
+    body_only(&mut db, 100.0, vec![o]);
+    let (out, _) = print_records(&db, &[0]);
+    let margins = Paper::letter().margins;
+    blocks(&out)
+        .into_iter()
+        .map(|(t, b, _)| {
+            let (x, y) = (margins[3] + 10.0, margins[0]);
+            (t, b.left - x, b.top - y, b.bottom - y)
+        })
+        .collect()
+}
+
+/// A text object as high as FileMaker makes it for its lines (2 points and,
+/// for 12-point letters, 14 a line on a Mac or 15 on Windows) shows all of
+/// them; a lower one cuts the line across its lower edge. Measured in
+/// Preview of FileMaker Pro 26.0.1: the text box is the object less the
+/// padding, and less the border or, without one, 1 point.
+#[test]
+fn a_text_shows_its_last_line() {
+    let words = ["one", "two", "three", "four", "five"];
+    for (n, a_line) in [(2, 14.0), (3, 14.0), (2, 15.0), (5, 15.0)] {
+        let high = f64::from(n as u32) * a_line + 2.0;
+        let shown = text_lines_printed(&words[..n].join("\r"), high, 0.0, None);
+        assert_eq!(shown.len(), n, "{high} points: {shown:?}");
+        assert!(
+            shown.iter().all(|l| (l.1, l.3) == (1.0, high - 1.0)),
+            "{high}: {shown:?}"
+        );
+    }
+    // Two lines in a lower box: its lower edge cuts the second one, which
+    // begins about 16 points down.
+    for (high, border, pad, lines, left, cut) in [
+        (16.0, 0.0, None, 1, 1.0, 15.0),
+        (20.0, 0.0, None, 2, 1.0, 19.0),
+        (28.0, 0.0, Some(2.0), 2, 3.0, 25.0),
+        (36.0, 0.0, Some(8.0), 2, 9.0, 27.0),
+        (36.0, 4.0, Some(2.0), 2, 6.0, 30.0),
+    ] {
+        let shown = text_lines_printed("one\rtwo", high, border, pad);
+        let case = format!("{high} points, border {border}, padding {pad:?}: {shown:?}");
+        assert_eq!(shown.len(), lines, "{case}");
+        assert!(shown.iter().all(|l| (l.1, l.3) == (left, cut)), "{case}");
     }
 }
 
