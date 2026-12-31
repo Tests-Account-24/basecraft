@@ -12,7 +12,10 @@
 //! innermost first (v1.4 §2.7). A part is placed only when it fits
 //! entirely above the footer (or the bottom of the printable area); it
 //! may end exactly on that limit. A part that does not fit starts the
-//! next page, after its header, unless it may break (below). The footer
+//! next page, after its header, unless it may break (below). The leading
+//! sub-summary right before a body goes there too when the body doesn't fit
+//! under it, even a body that may break, unless nothing is printed above the
+//! sub-summary or it may break itself (v1.5 PR11). The footer
 //! sits at the bottom of every page (page 1: the title footer in its
 //! place, even an empty one).
 //!
@@ -490,7 +493,7 @@ impl Pages<'_> {
             }
             let cut = self.parts[i].allows_break() && c.column == 0 && room > 0.0;
             if (cut || self.alone()) && !self.title_page() {
-                return self.place(placed, i);
+                return self.place(placed, i, 0.0);
             }
             self.new_page();
         };
@@ -556,9 +559,10 @@ impl Pages<'_> {
     }
 
     /// Places an occurrence of part `i`, on a new page or column if it is to
-    /// start one ([`Self::breaks`]). A part allowed to break is cut at the
-    /// limit (v1.4 §2.7), raised to the top of a line crossing it (v1.7).
-    fn place(&mut self, placed: Placed, i: usize) {
+    /// start one ([`Self::breaks`]), or if the `next` points that belong under
+    /// it don't fit there. A part allowed to break is cut at the limit (v1.4
+    /// §2.7), raised to the top of a line crossing it (v1.7).
+    fn place(&mut self, placed: Placed, i: usize, next: f64) {
         let p = &self.parts[i];
         let tall = self.height(&placed, i);
         let may_break = p.allows_break() && !self.down();
@@ -579,6 +583,10 @@ impl Pages<'_> {
             let rest = tall - from;
             let y = self.next_y();
             let room = self.limit(page.number) - y;
+            if next > 0.0 && !p.allows_break() && !alone && tall + next > room {
+                self.next_column();
+                continue;
+            }
             // v1.8 PR18: a part that does not fit on a page holding only
             // its header is cut anyway, option 64 or not. A header that
             // leaves no room at all lets the part overflow instead of
@@ -734,44 +742,44 @@ pub fn paginate_slid<T: Table + ?Sized>(
     };
     pages.new_page();
     if let Some(i) = pages.part(&PartKind::LeadingGrandSummary) {
-        pages.place(Placed::LeadingGrandSummary, i);
+        pages.place(Placed::LeadingGrandSummary, i, 0.0);
     }
+    let body = pages.part(&PartKind::Body);
     // The sub-summaries on one side of record `i`.
     let place_subs = |i: usize, r: RecordId, leading: bool, pages: &mut Pages| {
-        // v1.4 §2.7: trailing ones innermost first.
-        let side = subs.iter().filter(|s| s.leading == leading);
-        let order: Vec<&Sub> = if leading {
-            side.collect()
-        } else {
-            side.rev().collect()
-        };
-        for s in order {
-            let at = |g: &Range<usize>| if leading { g.start } else { g.end - 1 };
-            if s.groups.binary_search_by_key(&i, at).is_ok() {
-                let placed = Placed::SubSummary {
-                    field: s.field.to_string(),
-                    record: r,
-                    leading,
-                };
-                pages.place(placed, s.part);
-            }
+        let at = |g: &Range<usize>| if leading { g.start } else { g.end - 1 };
+        let here = |s: &&Sub| s.leading == leading && s.groups.binary_search_by_key(&i, at).is_ok();
+        let mut order: Vec<&Sub> = subs.iter().filter(here).collect();
+        if !leading {
+            // v1.4 §2.7: trailing ones innermost first.
+            order.reverse();
+        }
+        let under = body.filter(|_| leading);
+        let under = under.map_or(0.0, |b| pages.height(&Placed::Body(r), b));
+        for (k, s) in order.iter().enumerate() {
+            let placed = Placed::SubSummary {
+                field: s.field.to_string(),
+                record: r,
+                leading,
+            };
+            let last = k + 1 == order.len();
+            pages.place(placed, s.part, if last { under } else { 0.0 });
         }
     };
-    let body = pages.part(&PartKind::Body);
     for (i, &r) in records.iter().enumerate() {
         place_subs(i, r, true, &mut pages);
         if let Some(b) = body {
             if setup.columns > 1 && !setup.down {
                 pages.place_across(Placed::Body(r), b);
             } else {
-                pages.place(Placed::Body(r), b);
+                pages.place(Placed::Body(r), b, 0.0);
             }
         }
         place_subs(i, r, false, &mut pages);
     }
     if let Some(i) = pages.part(&PartKind::GrandSummary) {
         pages.pending = false;
-        pages.place(Placed::GrandSummary, i);
+        pages.place(Placed::GrandSummary, i, 0.0);
     }
     pages.finish()
 }

@@ -337,3 +337,38 @@ fn columns_across_first() {
         ]
     );
 }
+
+/// The sub-summary right above a record goes to the next page or column with
+/// it when the whole record doesn't fit below, also a record that may break.
+/// An outer one stays, and so does one that nothing is printed above.
+#[test]
+fn headings_stay_with_their_record() {
+    let kind = || above("Kind", 40.0, 0, 0);
+    let body = |height, options| part(PartKind::Body, height, options, 0);
+    assert_eq!(
+        printed(&[kind(), body(60.0, 0)]),
+        ["+Fern f1 f2 f3 f4 f5 +Moss m1 m2 m3", "+Reed r1 r2 r3 r4"]
+    );
+    assert_eq!(
+        printed(&[kind(), body(100.0, MAY_BREAK)]),
+        [
+            "+Fern f1 f2 f3 f4 f5",
+            "+Moss m1 m2 m3 +Reed r1 r2 r3",
+            "r3 r4"
+        ]
+    );
+    assert_eq!(
+        printed(&[kind(), above("Bed", 30.0, 0, 0), body(120.0, 0)]),
+        [
+            "+Fern +A f1 f2 f3 +B f4",
+            "f5 +Moss +A m1 m2 +B m3 +Reed",
+            "+A r1 r2 r3 r4"
+        ]
+    );
+    let alone = printed(&[kind(), body(620.0, 0)]);
+    assert_eq!(alone[..3], ["+Fern", "f1", "f2"]);
+    assert_eq!(
+        down(&[kind(), body(60.0, 0)]),
+        ["+Fern f1 f2 f3 f4 f5 +Moss m1 m2 m3 | +Reed r1 r2 r3 r4"]
+    );
+}
