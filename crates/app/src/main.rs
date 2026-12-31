@@ -8217,6 +8217,7 @@ fn creator(app: App) -> eframe::AppCreator<'static> {
     Box::new(|cc| {
         // FileMaker's desktop UI is light (Preferences › Theme).
         prefs::visuals(&cc.egui_ctx);
+        menus::mac_zoom(&cc.egui_ctx);
         fonts::install_ui_font(&cc.egui_ctx);
         fonts::install(&cc.egui_ctx);
         cc.egui_ctx

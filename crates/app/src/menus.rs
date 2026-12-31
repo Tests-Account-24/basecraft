@@ -136,7 +136,8 @@ impl Keyboard {
 /// the arrow goes to an end of the text in a field, and to the record
 /// before or after with no field entered (BaseCraft's own, FileMaker
 /// scrolls the layout: macOS keeps Control and an arrow for Mission Control
-/// unless told otherwise).
+/// unless told otherwise). Command and + or - zoom with no field entered: in
+/// one, Command and - is today's date.
 fn pressed_keys(e: &egui::Event, on: Keyboard) -> Vec<String> {
     use egui::Key;
     let egui::Event::Key {
@@ -154,6 +155,8 @@ fn pressed_keys(e: &egui::Event, on: Keyboard) -> Vec<String> {
         Key::ArrowLeft => "Left",
         Key::ArrowRight => "Right",
         Key::Equals => "=",
+        Key::Plus if on.mac && on.typing => return Vec::new(),
+        Key::Minus if on.mac && !on.typing => "Minus",
         Key::Minus => "-",
         Key::Semicolon => ";",
         Key::Quote => "'",
@@ -171,7 +174,9 @@ fn pressed_keys(e: &egui::Event, on: Keyboard) -> Vec<String> {
     if !ctrl && (!function || m.command || m.ctrl) {
         return Vec::new();
     }
-    let on = [(ctrl, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")];
+    // (The numeric keypad's + needs no Shift.)
+    let shift = m.shift || on.mac && *key == Key::Plus;
+    let on = [(ctrl, "Ctrl+"), (m.alt, "Alt+"), (shift, "Shift+")];
     let mods: String = on.iter().filter(|x| x.0).map(|x| x.1).collect();
     let mut v = vec![format!("{mods}{name}")];
     if ctrl && !m.alt {
@@ -563,13 +568,15 @@ pub(crate) fn shown_keys(ctx: &egui::Context, shown: &str) -> String {
 /// The shortcut `shown` as a Mac writes it: in symbols, with Command, last,
 /// where the others have Ctrl.
 pub(crate) fn mac_keys(shown: &str) -> String {
-    const SYMBOLS: [(&str, &str); 6] = [
+    const SYMBOLS: [(&str, &str); 8] = [
         ("Up", "↑"),
         ("Down", "↓"),
         ("Left", "←"),
         ("Right", "→"),
         ("Del", "⌫"),
         ("Enter", "↩"),
+        ("Plus", "+"),
+        ("Minus", "-"),
     ];
     let mut held: Vec<&str> = shown.split('+').collect();
     let key = held.pop().unwrap_or_default();
@@ -585,6 +592,44 @@ pub(crate) fn mac_keys(shown: &str) -> String {
         false => "",
     };
     [on("Alt", "⌥"), on("Shift", "⇧"), on("Ctrl", ctrl), key].concat()
+}
+
+/// On a Mac, egui's own ⌘+ and ⌘- are off: they zoom the menus and the
+/// dialogs too, not the layout alone ([`mac_items`]).
+pub(crate) fn mac_zoom(ctx: &egui::Context) {
+    if ctx.os().is_mac() {
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+    }
+}
+
+/// On a Mac, the items of `nodes` that have another shortcut there, in
+/// Claris's list, get it: written as the rest are, with Ctrl for Command.
+/// (A custom item's own stays.)
+fn mac_items(ctx: &egui::Context, nodes: &mut [Node]) {
+    if !ctx.os().is_mac() {
+        return;
+    }
+    for n in nodes {
+        let i = match n {
+            Node::Item(i) => i,
+            Node::Sub { items, .. } | Node::Dyn(items) => {
+                mac_items(ctx, items);
+                continue;
+            }
+            Sep => continue,
+        };
+        let (elsewhere, mac) = match i.act {
+            Act::Preferences => ("", "Ctrl+,"),
+            Act::Minimize => ("", "Ctrl+M"),
+            Act::MergeField => ("Ctrl+M", "Ctrl+Alt+M"),
+            Act::Zoom(Some(true)) => ("F3", "Ctrl+Shift+Plus"),
+            Act::Zoom(Some(false)) => ("Shift+F3", "Ctrl+Minus"),
+            _ => continue,
+        };
+        if i.keys == keys(elsewhere) {
+            (i.shortcut, i.keys) = (mac, keys(mac));
+        }
+    }
 }
 
 fn item(label: String, k: &'static str, on: bool, act: Act) -> Node {
@@ -873,6 +918,7 @@ impl App {
         });
         let print = |n: &Node| matches!(n, Node::Item(i) if matches!(i.act, Act::Print));
         own.extend(self.file_menu().into_iter().filter(print));
+        mac_items(ctx, &mut own);
         // The way back to Browse stays: no menu of the set may be there in
         // this mode, the standard ones included.
         let back = |a: &Act| matches!(a, Act::Mode(Mode::Browse));
@@ -1059,7 +1105,8 @@ impl App {
         self.menu_state.custom_keys.clear();
         self.menu_state.unsure = false;
         self.menu_state.offered = None;
-        if let Some(bar) = self.custom_bar(ctx) {
+        if let Some(mut bar) = self.custom_bar(ctx) {
+            bar.iter_mut().for_each(|m| mac_items(ctx, &mut m.items));
             // 🔸 An item not known may be any command: nothing is off then.
             if !self.menu_state.unsure {
                 let mut o = Offered {
@@ -1096,6 +1143,7 @@ impl App {
         bar.push(menu("Outils", "Tools", self.tools_menu()));
         bar.push(menu("Fenêtre", "Window", self.window_menu(ctx)));
         bar.push(menu("Aide", "Help", help_menu()));
+        bar.iter_mut().for_each(|m| mac_items(ctx, &mut m.items));
         bar
     }
 
@@ -4902,6 +4950,8 @@ mod tests {
     #[test]
     fn menu_bars_match_annexes() {
         let ctx = egui::Context::default();
+        // A Mac's menus show some other keys.
+        ctx.set_os(egui::os::OperatingSystem::Windows);
         ctx.set_embed_viewports(false);
         let mut found = Vec::new();
         for (mode, text) in [
