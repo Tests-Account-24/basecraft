@@ -2496,14 +2496,14 @@ const TWELVE: [&str; 12] = [
 fn set_rows(w: f64, h: f64, values: &[&str]) -> Vec<Vec<String>> {
     let tw = |s: &str| f64::from(chart::text_width(s, 16.0, false));
     let widths: Vec<f64> = values.iter().map(|v| tw(v)).collect();
-    let pitch = set_pitch(16.0, None);
+    let it = SetItem::new(16.0, None, None, [0.0; 4]);
     let mut rows: Vec<Vec<String>> = Vec::new();
-    for (i, x, y) in set_cells(w, h, pitch, &widths) {
-        let r = (y / pitch) as usize;
+    for (i, x, y) in set_cells(w, h, &it, &widths) {
+        let r = (y / it.pitch) as usize;
         if rows.len() <= r {
             rows.resize(r + 1, Vec::new());
         }
-        let start = x + SET_BOX;
+        let start = x + it.text;
         if start >= w {
             rows[r].push("□".into());
         } else if start + widths[i] <= w {
@@ -2581,8 +2581,12 @@ fn lay08_value_set_vectors() {
 /// rows 14 points apart: the last one may lack a point.
 #[test]
 fn a_sets_last_row_may_lack_a_point() {
+    let it = SetItem {
+        pitch: 14.0,
+        ..SetItem::new(12.0, None, None, [0.0; 4])
+    };
     let rows = |h: f64| {
-        let cells = set_cells(66.0, h, 14.0, &[12.0; 6]);
+        let cells = set_cells(66.0, h, &it, &[12.0; 6]);
         cells.iter().filter(|c| c.1 == 0.0).count()
     };
     let two = [(26.0, 1), (27.0, 2), (40.0, 2)];
@@ -2590,6 +2594,45 @@ fn a_sets_last_row_may_lack_a_point() {
     for (h, n) in two.into_iter().chain(more) {
         assert_eq!(rows(h), n, "{h} points high");
     }
+}
+
+/// Where a set's items stand in FileMaker Pro 26.0.1 on a Mac, in six sizes:
+/// the boxes are as large as the text, and a column begins 3⅓ times the
+/// text's size after the one before it, plus that one's widest text.
+#[test]
+fn a_sets_columns_grow_with_the_text() {
+    let set = |size: f64, left: f32, border: f32| {
+        let line = fp::Line {
+            ascent: size,
+            ..Default::default()
+        };
+        let place = (left, (size * 4.0 / 3.0) as f32);
+        SetItem::new(size, Some(line), Some(place), [border; 4])
+    };
+    let seen = [(9.0, 30.0), (12.0, 40.0), (14.0, 46.7)];
+    let more = [(16.0, 53.3), (18.0, 60.0), (24.0, 80.0)];
+    for (size, step) in seen.into_iter().chain(more) {
+        let it = set(size, 0.0, 1.0);
+        assert_eq!(it.drawn(size), (0.0, size));
+        let left: Vec<f64> = set_cells(900.0, size, &it, &[50.0, 20.0, 70.0])
+            .iter()
+            .map(|c| c.1)
+            .collect();
+        for (x, y) in left.iter().zip([0.0, 50.0 + step, 70.0 + 2.0 * step]) {
+            assert!((x - y).abs() < 0.1, "{size} pt: {left:?}");
+        }
+    }
+    // The theme moves the set as a whole; without a border a point is free.
+    let first = |left, border| {
+        let c = set_cells(900.0, 28.0, &set(12.0, left, border), &[5.0; 3]);
+        [(c[0].1, c[0].2), (c[1].1, c[1].2), (c[2].1.round(), c[2].2)]
+    };
+    assert_eq!(first(0.0, 1.0), [(0.0, 0.0), (0.0, 12.0), (45.0, 0.0)]);
+    assert_eq!(first(6.0, 1.0), [(6.0, 0.0), (6.0, 12.0), (51.0, 0.0)]);
+    assert_eq!(first(6.0, 0.0), [(7.0, 1.0), (7.0, 13.0), (52.0, 1.0)]);
+    // A column whose box doesn't fit is left out.
+    let columns = |w| set_cells(w, 12.0, &set(12.0, 0.0, 1.0), &[5.0; 3]).len();
+    assert_eq!([columns(102.0), columns(101.0)], [3, 2]);
 }
 
 /// On paper a set's rows are as far apart as the lines of a text in the same
@@ -2602,6 +2645,7 @@ fn a_printed_sets_rows_are_lines_apart() {
         family: Some("arial,sans-serif".into()),
         padding: [0.0; 4],
         valign: 0,
+        item: Some((6.0, 16.0)),
         ..Default::default()
     };
     // Each text's left edge, and how far it is below the first one.
@@ -2613,10 +2657,10 @@ fn a_printed_sets_rows_are_lines_apart() {
     let mut text = Out::default();
     text.page(&Paper::letter());
     text.text(&lk, (0.0, 100.0, 160.0, 80.0), "one\rtwo\rthree");
-    let apart = if cfg!(target_os = "macos") {
-        places(&text)[1].1
+    let (apart, start) = if cfg!(target_os = "macos") {
+        (places(&text)[1].1, 23.0)
     } else {
-        18.0
+        (18.0, 22.0)
     };
     let mut set = Out::default();
     set.page(&Paper::letter());
@@ -2628,7 +2672,7 @@ fn a_printed_sets_rows_are_lines_apart() {
         false,
         &items,
     );
-    let below = |n: f64| (SET_BOX, n * apart);
+    let below = |n: f64| (start, n * apart);
     assert_eq!(places(&set), [below(0.0), below(1.0), below(2.0)]);
 }
 

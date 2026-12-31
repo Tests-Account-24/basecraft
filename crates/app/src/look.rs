@@ -70,6 +70,9 @@ pub struct Look {
     /// `-fm-icon-color` of the `.icon` element (buttons' icons); `None`:
     /// the text colour.
     pub icon_color: Option<Color32>,
+    /// Where a checkbox's or radio button's box and text stand
+    /// ([`print::look::item`]).
+    pub item: Option<(f32, f32)>,
     /// Navigation dot size of a slide control (`.dot` width, points).
     pub dot: f32,
     /// LAY-04 v1.2 §2.6: the text colour of the placeholder state (18),
@@ -102,6 +105,7 @@ impl Default for Look {
             fonts: Default::default(),
             font_faces: Default::default(),
             icon_color: None,
+            item: None,
             dot: 9.0,
             placeholder: None,
         }
@@ -193,6 +197,7 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
     }
     let font_size = p.length(prop::FONT_SIZE).map_or(12.0, |x| x.pt(12.0, 12.0));
     l.font_size = font_size as f32;
+    l.item = print::look::item(th, style, font_size);
     l.background = p
         .color(prop::BACKGROUND_COLOR)
         .map(color)

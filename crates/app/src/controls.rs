@@ -788,11 +788,11 @@ pub(crate) fn others(current: &str, values: &[String]) -> String {
         .join("\n")
 }
 
-/// How far apart a set's rows are ([`print::set_pitch`]).
-fn set_pitch(lk: &Look) -> f64 {
+/// How the items of a set in `lk` stand.
+fn set_item(lk: &Look) -> print::SetItem {
     let size = f64::from(lk.font().size);
     let line = crate::display::line(lk.family.as_deref(), lk.bold, lk.italic, size);
-    print::set_pitch(size, line)
+    print::SetItem::new(size, line, lk.item, lk.insets())
 }
 
 /// LAY-08 v1.2 §2.7: the places of a set's items in `r` (see
@@ -806,33 +806,32 @@ fn set_places(p: &egui::Painter, lk: &Look, r: Rect, items: &[&str]) -> Vec<(usi
             f64::from(g.size().x)
         })
         .collect();
-    let pitch = set_pitch(lk);
-    print::set_cells(f64::from(r.width()), f64::from(r.height()), pitch, &widths)
+    let it = set_item(lk);
+    print::set_cells(f64::from(r.width()), f64::from(r.height()), &it, &widths)
         .into_iter()
         .map(|(i, x, y)| {
             let at = r.min + Vec2::new(x as f32, y as f32);
-            let w = print::SET_BOX + widths[i];
-            (
-                i,
-                Rect::from_min_size(at, Vec2::new(w as f32, pitch as f32)),
-            )
+            let size = Vec2::new((it.text + widths[i]) as f32, it.pitch as f32);
+            (i, Rect::from_min_size(at, size))
         })
         .collect()
 }
 
 /// A child of `ui` clipped to `r` whose checkboxes and radio buttons put
-/// their text [`print::SET_BOX`] after the box's left edge, on one line, and
-/// fit into rows `pitch` apart, with a point above and below each box.
-fn set_ui(ui: &mut egui::Ui, r: Rect, pitch: f32) -> egui::Ui {
+/// their text where `it` has it, on one line, and fit into its rows. A box
+/// whose side isn't measured leaves a point above and below it.
+fn set_ui(ui: &mut egui::Ui, r: Rect, it: &print::SetItem) -> egui::Ui {
     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r));
     c.set_clip_rect(r.intersect(ui.clip_rect()));
     c.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     let s = c.spacing_mut();
     let inner = s.icon_width_inner / s.icon_width;
-    s.icon_width = s.icon_width.min(pitch - 2.0);
+    let pitch = it.pitch as f32;
+    let own = s.icon_width.min(pitch - 2.0);
+    s.icon_width = it.side.map_or(own, |side| side as f32);
     s.icon_width_inner = s.icon_width * inner;
     s.interact_size.y = s.interact_size.y.min(pitch);
-    s.icon_spacing = print::SET_BOX as f32 - s.icon_width;
+    s.icon_spacing = it.text as f32 - s.icon_width;
     c
 }
 
@@ -859,7 +858,7 @@ pub(crate) fn value_set(
         items.push(item(Ask::Other));
     }
     let places = set_places(ui.painter(), lk, r, &items);
-    let mut c = set_ui(ui, r, set_pitch(lk) as f32);
+    let mut c = set_ui(ui, r, &set_item(lk));
     let mut picked = None;
     for (i, cell) in places {
         let text = RichText::new(items[i]).font(lk.font()).color(lk.color);
@@ -905,12 +904,14 @@ pub(crate) fn paint_set(
 ) {
     let items: Vec<&str> = values.iter().map(|v| shown(texts, v)).collect();
     let p = painter.with_clip_rect(r.intersect(painter.clip_rect()));
-    let side = (lk.font().size * 0.75).round();
+    let it = set_item(lk);
+    let (inset, side) = it.drawn(f64::from(lk.font().size));
+    let (inset, side) = (inset as f32, side as f32);
     let ink = egui::Stroke::new(1.0, lk.color);
     for (i, cell) in set_places(&p, lk, r, &items) {
         let on = current.split('\r').any(|x| x == values[i]);
         let b = Rect::from_min_size(
-            cell.min + Vec2::new(2.0, ((cell.height() - side) / 2.0).round()),
+            cell.min + Vec2::new(inset, ((cell.height() - side) / 2.0).round()),
             Vec2::splat(side),
         );
         if display == 3 {
@@ -934,7 +935,7 @@ pub(crate) fn paint_set(
         }
         let g = p.layout_no_wrap(items[i].to_string(), lk.font(), lk.color);
         let at = egui::pos2(
-            cell.min.x + print::SET_BOX as f32,
+            cell.min.x + it.text as f32,
             cell.center().y - g.size().y / 2.0,
         );
         p.galley(at, g, lk.color);
@@ -1108,33 +1109,44 @@ mod tests {
     #[test]
     fn a_sets_boxes_stand_in_their_rows() {
         use eframe::egui::{self, Rect, Shape, pos2, vec2};
-        let lk = crate::look::Look {
-            font_size: 12.0,
-            ..Default::default()
-        };
-        let pitch = super::set_pitch(&lk) as f32;
-        let r = Rect::from_min_size(pos2(10.0, 10.0), vec2(120.0, 3.0 * pitch));
-        let values = ["Un", "Deux", "Trois"].map(String::from);
-        let mut frame = egui::Context::default().run_ui(Default::default(), |ui| {
-            let items = (&values[..], &Default::default());
-            super::value_set(ui, &lk, r, 3, items, "", None);
-        });
-        frame.textures_delta.clear();
-        let (mut boxes, mut texts) = (vec![], vec![]);
-        for s in &frame.shapes {
-            match &s.shape {
-                // (Not the frame around a box and its text.)
-                Shape::Rect(b) if b.rect.width() == b.rect.height() => boxes.push(b.rect),
-                Shape::Text(t) => texts.push(t.galley.rect.translate(t.pos.to_vec2())),
-                _ => {}
+        for item in [None, Some((6.0, 16.0))] {
+            let lk = crate::look::Look {
+                font_size: 12.0,
+                item,
+                ..Default::default()
+            };
+            let it = super::set_item(&lk);
+            let pitch = it.pitch as f32;
+            let r = Rect::from_min_size(pos2(10.0, 10.0), vec2(120.0, 3.0 * pitch));
+            let values = ["Un", "Deux", "Trois"].map(String::from);
+            let mut frame = egui::Context::default().run_ui(Default::default(), |ui| {
+                let items = (&values[..], &Default::default());
+                super::value_set(ui, &lk, r, 3, items, "", None);
+            });
+            frame.textures_delta.clear();
+            let (mut boxes, mut texts) = (vec![], vec![]);
+            for s in &frame.shapes {
+                match &s.shape {
+                    // (Not the frame around a box and its text.)
+                    Shape::Rect(b) if b.rect.width() == b.rect.height() => boxes.push(b.rect),
+                    Shape::Text(t) => texts.push(t.galley.rect.translate(t.pos.to_vec2())),
+                    _ => {}
+                }
             }
-        }
-        assert_eq!((boxes.len(), texts.len()), (3, 3));
-        assert!(boxes[0].height() < pitch, "{boxes:?}");
-        for (i, (b, t)) in boxes.iter().zip(&texts).enumerate() {
-            let middle = r.top() + (i as f32 + 0.5) * pitch;
-            for y in [b.center().y, t.center().y] {
-                assert!((y - middle).abs() <= 1.0, "row {i}: {y}, not {middle}");
+            assert_eq!((boxes.len(), texts.len()), (3, 3));
+            if item.is_some() && cfg!(target_os = "macos") {
+                // Where the theme has them, as large as the text, however low
+                // the rows are.
+                assert_eq!(boxes[0].height(), 12.0);
+                assert_eq!((boxes[0].left(), texts[0].left()), (17.0, 33.0));
+            } else {
+                assert!(boxes[0].height() < pitch, "{boxes:?}");
+            }
+            for (i, (b, t)) in boxes.iter().zip(&texts).enumerate() {
+                let middle = r.top() + it.at.1 as f32 + (i as f32 + 0.5) * pitch;
+                for y in [b.center().y, t.center().y] {
+                    assert!((y - middle).abs() <= 1.0, "row {i}: {y}, not {middle}");
+                }
             }
         }
     }
@@ -1152,7 +1164,8 @@ mod tests {
             ..Default::default()
         };
         let five = ["Un", "Deux", "Trois", "Quatre", "Cinq"];
-        let pitch = super::set_pitch(&lk) as f32;
+        let it = super::set_item(&lk);
+        let pitch = it.pitch as f32;
         if cfg!(target_os = "macos") {
             assert_eq!(f64::from(pitch), crate::display::line_height(&lk));
         } else {
@@ -1180,7 +1193,8 @@ mod tests {
             [(0, 0.0), (1, pitch), (2, 0.0), (3, pitch), (4, 0.0)]
         );
         // The second column starts after the wider of `Un`, `Deux`.
-        assert_eq!(k04[2].1, out[0][1].1.width() + print::SET_GAP as f32);
+        let second = out[0][1].1.width() + it.gap as f32;
+        assert!((k04[2].1 - second).abs() < 0.01, "{k04:?}");
         // 253 × less than a row: still one.
         assert!(at(&out[1]).iter().all(|x| x.2 == 0.0));
         // 100 × five rows: one column of five.

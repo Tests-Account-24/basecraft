@@ -4336,6 +4336,38 @@ fn checkboxes_and_radio_buttons_in_table_view() {
     }
 }
 
+/// A theme that says where the boxes stand spreads a set's columns on a form
+/// on a Mac, not in a table's cells (FileMaker Pro 26.0.1).
+#[test]
+fn a_sets_columns_in_table_view_keep_their_gap() {
+    use fmp12::theme::{ICON, Length, NORMAL, TEXT, Theme, Unit, Value, prop, with_local_prop};
+    let mut app = liste(3, 0, "Deux");
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    d.db.themes = vec![Theme {
+        number: d.layouts[li].theme,
+        ..Default::default()
+    }];
+    let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 101);
+    let o = o.unwrap();
+    o.style_raw = fmp12::theme::with_object_type(&o.style_raw, 64);
+    for (element, value) in [(ICON, 6.0), (TEXT, 22.0)] {
+        let unit = Unit::Pt;
+        let left = Value::Length(Length { value, unit });
+        o.style_raw = with_local_prop(&o.style_raw, element, NORMAL, prop::LEFT, Some(&left));
+    }
+    let gap = |h: &Harness<'_, App>| {
+        let at = |l| h.query_all_by_role_and_label(Role::CheckBox, l).next();
+        at("Deux").unwrap().rect().left() - at("Un").unwrap().rect().right()
+    };
+    let mut h = run(app);
+    let form = if cfg!(target_os = "macos") { 24.0 } else { 8.0 };
+    assert_eq!(gap(&h).round(), form);
+    h.state_mut().set_view(View::Table);
+    h.run_steps(4);
+    assert_eq!(gap(&h).round(), 8.0);
+}
+
 /// A drop-down calendar's month opens under its cell in Table view, from
 /// its icon too: the day picked goes into that row's record, in the file's
 /// form.

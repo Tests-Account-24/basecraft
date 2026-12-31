@@ -282,6 +282,8 @@ fn private_themes_look_the_same_and_are_saved_in_filemakers_form() {
         let mut l = crate::look::resolve_in(Some(t), s, state);
         // Of buttons alone (svg.rs), which have none.
         l.icon_color = None;
+        // Only FileMaker's form says where a checkbox and its text stand.
+        l.item = None;
         format!("{l:?}")
     };
     for object_type in [0, 20, 32, 34, 38, 40].into_iter().chain(50..=92) {
