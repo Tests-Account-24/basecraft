@@ -1228,6 +1228,7 @@ impl Designer {
         self.index = i;
         // Its table is changed in Table View, maybe in another window.
         self.layout.take_table(&doc.layouts[i]);
+        crate::views::follow_form(doc, &doc.layouts[i], &mut self.layout);
         doc.layouts[i] = self.layout.clone();
         doc.triggers.layouts.insert(l, self.layout.triggers.clone());
         doc.triggers.objects.retain(|k, _| k.0 != l);

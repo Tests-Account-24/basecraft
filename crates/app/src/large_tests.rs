@@ -1273,23 +1273,33 @@ fn table_view_keeps_its_columns() {
     }
 }
 
+/// Makes `change` in Layout mode, `field`'s object selected, and saves the
+/// layout.
+fn in_layout_mode(
+    h: &mut Harness<'_, App>,
+    field: u32,
+    change: impl FnOnce(&mut design::Designer),
+) {
+    let a = h.state_mut();
+    a.enter_layout();
+    let (ds, d) = (a.designer.as_mut().unwrap(), a.doc.as_mut().unwrap());
+    let is = |o: &&LayoutObject| o.field.is_some_and(|x| x.1 == u64::from(field));
+    let object = ds.layout.objects.iter().find(is).map(|o| o.id);
+    ds.select(object);
+    change(ds);
+    ds.apply(d);
+    a.dirty = true;
+    a.finish_layout(design::Then::Exit);
+    h.run_steps(3);
+}
+
 /// Layout mode, with changes made before Table view's to undo, keeps the
 /// columns as Table view left them.
 #[test]
 fn layout_mode_keeps_table_views_columns() {
-    let (bytes, _, l) = tabled();
+    let (bytes, i, l) = tabled();
     let mut h = opened_on(bytes, l);
-    let edit = |h: &mut Harness<'_, App>, change: fn(&mut design::Designer)| {
-        let a = h.state_mut();
-        a.enter_layout();
-        let (ds, d) = (a.designer.as_mut().unwrap(), a.doc.as_mut().unwrap());
-        change(ds);
-        ds.apply(d);
-        a.dirty = true;
-        a.finish_layout(design::Then::Exit);
-        h.run_steps(3);
-    };
-    edit(&mut h, |ds| ds.add_part(part::FOOTER, None));
+    in_layout_mode(&mut h, i.name, |ds| ds.add_part(part::FOOTER, None));
     let parts = |h: &Harness<'_, App>| {
         h.state().doc.as_ref().unwrap().layouts[h.state().layout]
             .parts
@@ -1297,10 +1307,109 @@ fn layout_mode_keeps_table_views_columns() {
     };
     assert_eq!(parts(&h), 2);
     let now = change_columns(&mut h);
-    edit(&mut h, |ds| ds.undo());
+    in_layout_mode(&mut h, i.name, |ds| ds.undo());
     assert_eq!((parts(&h), columns(&h)), (1, now.clone()));
     let h = opened_on(saved(&h), l);
     assert!(columns(&h) == now && own_order(&h, l));
+}
+
+/// The fields of the columns Save writes for layout `l`, left to right.
+fn written(h: &Harness<'_, App>, l: u32) -> Vec<u32> {
+    let columns = fmstore::layouts::table_columns(&saved(h), l).unwrap();
+    columns.unwrap().iter().map(|c| c.field.field).collect()
+}
+
+/// Moves what is selected from the body to a new header.
+fn to_header(ds: &mut design::Designer) {
+    let selected = ds.selection();
+    ds.add_part(part::HEADER, None);
+    ds.select(selected);
+    ds.nudge(0.0, -40.0);
+}
+
+/// A field moved out of the body takes its column out of the file's table.
+#[test]
+fn a_field_moved_to_the_header_loses_its_column() {
+    let (bytes, i, l) = tabled();
+    let mut h = opened_on(bytes, l);
+    in_layout_mode(&mut h, i.amount, to_header);
+    assert_eq!(written(&h, l), [i.name, i.total]);
+}
+
+/// So does one deleted from the form.
+#[test]
+fn a_field_deleted_from_the_form_loses_its_column() {
+    let (bytes, i, l) = tabled();
+    let mut h = opened_on(bytes, l);
+    in_layout_mode(&mut h, i.amount, |ds| ds.delete_selection());
+    assert_eq!(written(&h, l), [i.name, i.total]);
+}
+
+/// A field that comes to the body has a column in the file too: the last one
+/// where the table has an order of its own, else its place in the form's.
+#[test]
+fn a_field_that_comes_to_the_body_has_a_column() {
+    use fmp12::layouts::setup::TABLE_ORDER;
+    let (bytes, i, l) = tabled();
+    for (order, now) in [
+        (TABLE_ORDER, [i.name, i.total, i.amount]),
+        (0, [i.name, i.amount, i.total]),
+    ] {
+        let mut h = opened_on(bytes.clone(), l);
+        in_layout_mode(&mut h, i.amount, |ds| {
+            ds.layout.options |= order;
+            to_header(ds);
+        });
+        let mut h = opened_on(saved(&h), l);
+        assert_eq!(columns(&h).len(), 2);
+        in_layout_mode(&mut h, i.amount, |ds| ds.nudge(0.0, 40.0));
+        assert_eq!(written(&h, l), now);
+        let shown = |h: &Harness<'_, App>| columns(h).into_iter().map(|c| c.0).collect::<Vec<_>>();
+        let last = shown(&h);
+        assert_eq!(last, shown(&opened_on(saved(&h), l)));
+        assert_eq!(last[2], if order == 0 { "Sum" } else { "Amount" });
+    }
+}
+
+/// The columns added in *Modify Table View* have no field on the form. They
+/// stay when another field leaves the body.
+#[test]
+fn columns_added_in_modify_table_view_stay() {
+    let (bytes, i, l) = on_a_form(|i| vec![i.name, i.amount]);
+    let mut h = opened_on(bytes, l);
+    button(&mut h, "Modify...");
+    button(&mut h, "Add fields");
+    press(&mut h, Role::Label, "Sum");
+    button(&mut h, "OK");
+    button(&mut h, "OK");
+    assert_eq!(written(&h, l), [i.name, i.amount, i.total]);
+    in_layout_mode(&mut h, i.amount, to_header);
+    assert_eq!(written(&h, l), [i.name, i.total]);
+    let h = opened_on(saved(&h), l);
+    let shown: Vec<_> = columns(&h).into_iter().map(|c| c.0).collect();
+    assert_eq!(shown, ["Name", "Sum"]);
+}
+
+/// A field that a text in the body merges has a column there, as in
+/// FileMaker Pro 26.0.1's own tables. It stays when the field's object goes.
+#[test]
+fn a_merged_field_keeps_its_column() {
+    let (bytes, i, l) = tabled();
+    let mut h = opened_on(bytes, l);
+    let merged = fmp12::layouts::merge_ref_text(i.big.1, i.total, false);
+    in_layout_mode(&mut h, i.total, |ds| {
+        let text = LayoutObject {
+            id: 900,
+            kind: 2,
+            text: Some(format!("<<{merged}>>")),
+            bounds: ds.layout.objects[0].bounds.clone(),
+            ..Default::default()
+        };
+        ds.layout.objects.push(text);
+        ds.delete_selection();
+    });
+    in_layout_mode(&mut h, i.amount, |ds| ds.delete_selection());
+    assert_eq!(written(&h, l), [i.name, i.total]);
 }
 
 /// Clicks the `name` of kind `role`. (*Add Fields* is as big as the window
