@@ -667,6 +667,11 @@ fn compiled(styles: &[Style]) -> (Vec<u8>, Vec<u8>) {
     }
     for s in styles {
         let key = s.custom.as_deref().unwrap_or_default();
+        let class = if key.is_empty() {
+            s.class
+        } else {
+            named_class(s.class)
+        };
         let mut own: Vec<Value> = s.props.iter().map(|(&n, p)| style_prop(n, p)).collect();
         if key.is_empty() {
             // CSS draws no border without its line; BaseCraft a solid one.
@@ -677,9 +682,9 @@ fn compiled(styles: &[Style]) -> (Vec<u8>, Vec<u8>) {
             own.extend(sides.map(|i| int_prop(PROP_BORDER_LINE + i, 5)));
         }
         let own = rule_blocks(vec![(PART_SELF, STATE_NORMAL, own)]);
-        merge_style(&mut top, key, s.class, &own);
+        merge_style(&mut top, key, class, &own);
         let saved = Block::decode(&s.rules).unwrap_or_default();
-        merge_style(&mut top, key, s.class, &saved);
+        merge_style(&mut top, key, class, &saved);
         if let Some(n) = s.name.as_ref().filter(|_| !key.is_empty()) {
             put_pair(&mut names, NAMED_STYLES, key, &text_value(n));
         }
@@ -1452,6 +1457,14 @@ pub fn with_new_style(
     new_style(t, (styles, names), object, name)
 }
 
+/// T26: a rectangle's named style is of class 54, the shapes'.
+fn named_class(class: u64) -> u64 {
+    match class {
+        50..=53 => CLASS_SHAPES,
+        c => c,
+    }
+}
+
 fn new_style(
     mut t: Theme,
     (styles, names): (&[u8], &[u8]),
@@ -1459,11 +1472,7 @@ fn new_style(
     name: &str,
 ) -> Result<NewStyle, ScriptError> {
     let o = Block::decode(object).ok_or(malformed("object style"))?;
-    let class = match o.int(3).ok_or(malformed("object style"))? {
-        // T26: a rectangle's named style is of class 54, the shapes'.
-        50..=53 => CLASS_SHAPES,
-        c => c,
-    };
+    let class = named_class(o.int(3).ok_or(malformed("object style"))?);
     apply_changes(&mut t, styles, names)?;
     let mut rules = o
         .bytes(2)
@@ -1992,13 +2001,19 @@ fn apply_changes(t: &mut Theme, styles: &[u8], names: &[u8]) -> Result<(), Scrip
     // whatever is not changed is kept as stored.
     let mut top = Block::decode(&t.style).ok_or(malformed("theme styles"))?;
     for (key, class, rules) in style_changes(&held) {
+        // (A layout of BaseCraft 0.1.4 may name a shape's own class.)
+        let class = if key.is_empty() {
+            class
+        } else {
+            named_class(class)
+        };
         merge_style(&mut top, &key, class, &rules);
     }
     top.0.retain(|(n, v)| {
         let s = sub_block(v).filter(|_| *n == 2);
         !s.is_some_and(|s| {
             gone.iter()
-                .any(|(k, c)| is_text(&s, 1, k) && s.int(3) == Some(*c))
+                .any(|(k, c)| is_text(&s, 1, k) && s.int(3) == Some(named_class(*c)))
         })
     });
     t.style = top.encode();
@@ -2103,6 +2118,11 @@ mod tests {
             props: BTreeMap::from([(69, Prop::Int(18))]),
             rules: rule_blocks(vec![(PART_TEXT, 2, vec![int_prop(65, 2)])]).encode(),
         });
+        styles.push(Style {
+            class: CLASS_RECTANGLE,
+            custom: Some("FM-R".into()),
+            ..Style::default()
+        });
         let two = duplicate_theme(&mut f, 1, "Copy", WHO, st).unwrap();
         old_theme(&mut f, 1, &neutral_styles());
         old_theme(&mut f, two, &styles);
@@ -2134,6 +2154,7 @@ mod tests {
                 let s = sub_block(v).unwrap();
                 match n {
                     1 => assert!(s.int(1).is_some()),
+                    2 if s.bytes(1) == Some(b"FM-R") => assert_eq!(s.int(3), Some(54)),
                     2 => assert_eq!((s.bytes(1), s.int(3)), (Some(&b"FM-X"[..]), Some(61))),
                     _ => panic!("field {n}"),
                 }
