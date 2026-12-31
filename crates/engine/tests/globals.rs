@@ -126,6 +126,10 @@ fn second_field_labels() {
     assert_eq!(labels["1"], "Rome");
     assert_eq!(labels["2"], "Oslo");
     assert!(db.value_list_labels(both, None).is_none());
+    // On paper, the value goes before its label when the list shows both.
+    assert_eq!(db.value_list_texts(only, None), Some(labels));
+    let texts = db.value_list_texts(both, None).unwrap();
+    assert_eq!((&*texts["1"], &*texts["2"]), ("1 Rome", "2 Oslo"));
 }
 
 /// An unstored `Count ( Related::field )` with « do not evaluate if all

@@ -2388,47 +2388,54 @@ fn pdf_checkbox_set_of_related_values() {
     assert!(has(&bytes, "(Ada) Tj"));
 }
 
-/// SCH-06 §2.3.1 in print: a pop-up menu whose value list shows only its
-/// second field's values prints that value, not the stored one. A drop-down
-/// list prints the stored one.
+/// SCH-06 §2.3.1 in print, as FileMaker Pro 26 does: a pop-up menu, a
+/// checkbox set and a radio button set print what their value list shows,
+/// its second field alone or after the value. A drop-down list prints the
+/// value itself.
 #[test]
-fn pdf_pop_up_menu_prints_the_second_field() {
+fn pdf_lists_print_what_they_show() {
     let mut db = db(&PEOPLE);
     let to = db.layouts[0].table_occurrence as u32 & 0xFFF;
-    // Name as a pop-up menu: the name is stored, the city shown.
-    fn as_list(db: &mut Database, display: u64) {
-        let o = db.layouts[0].objects.iter_mut().find(|o| o.id == 4);
-        let o = o.unwrap();
-        (o.display, o.value_list) = (display, Some(1));
-    }
-    db.value_lists.push(fmp12::valuelists::ValueList {
-        id: 1,
-        name: "cities".into(),
-        source: fmp12::valuelists::Source::Field {
-            to,
-            field: NAME,
-            second: Some((to, CITY)),
-            second_only: true,
-            sort_by_second: false,
-            related_from: None,
-            resort: None,
-        },
-        raw: Vec::new(),
-    });
-    // What Browse mode shows for the stored names.
-    let labels = db.value_list_labels(1, None).unwrap_or_default();
-    assert_eq!(labels.get("Di").map(String::as_str), Some("Oslo"));
-    let found = sorted(&db);
-    let sort = [(CITY, Order::Ascending)];
-    let paper = Paper::letter();
-    for (display, second) in [(2, true), (1, false)] {
-        as_list(&mut db, display);
-        let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &sort, &paper, None).unwrap();
-        assert_eq!(
-            (has(&bytes, "(Oslo) Tj"), has(&bytes, "(Di) Tj")),
-            (second, !second),
-            "the PDF has the second field's value, the stored value"
-        );
+    // Di's record alone: a name is stored, the list has its city.
+    db.layouts[0].parts = vec![part(part::BODY, 60.0, 120.0)];
+    db.layouts[0].objects.retain(|o| o.id == 4);
+    let o = &mut db.layouts[0].objects[0];
+    (o.bounds.bottom, o.value_list) = (o.bounds.top + 110.0, Some(1));
+    for (display, second_only, shown, others) in [
+        (1, true, "Di", vec![]),
+        (1, false, "Di", vec![]),
+        (2, true, "Oslo", vec![]),
+        (2, false, "Di Oslo", vec![]),
+        (3, true, "Oslo", vec!["Paris", "Rome"]),
+        (3, false, "Di Oslo", vec!["Bob Paris", "Ada Rome"]),
+        (4, true, "Oslo", vec!["Paris", "Rome"]),
+        (4, false, "Di Oslo", vec!["Bob Paris", "Ada Rome"]),
+    ] {
+        db.value_lists = vec![fmp12::valuelists::ValueList {
+            id: 1,
+            name: "cities".into(),
+            source: fmp12::valuelists::Source::Field {
+                to,
+                field: NAME,
+                second: Some((to, CITY)),
+                second_only,
+                sort_by_second: false,
+                related_from: None,
+                resort: None,
+            },
+            raw: Vec::new(),
+        }];
+        db.layouts[0].objects[0].display = display;
+        let paper = Paper::letter();
+        let (bytes, _) = pdf(&db, &Charts::new(), 1, &[3], &[], &paper, None).unwrap();
+        let case = format!("display {display}, second only: {second_only}");
+        for text in ["Di", "Oslo", "Di Oslo"] {
+            let there = has(&bytes, &format!("({text}) Tj"));
+            assert_eq!(there, text == shown, "{case}: {text}");
+        }
+        for text in others {
+            assert!(has(&bytes, &format!("({text}) Tj")), "{case}: {text}");
+        }
     }
 }
 
