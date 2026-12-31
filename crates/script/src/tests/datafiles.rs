@@ -831,6 +831,51 @@ fn import_stored_excel_sheet() {
     assert_eq!(h.h.names(), ["31/01/2024"]);
     let t = &h.h.db.tables[0];
     assert_eq!(t.records[total].values[&AGE], "2,5");
+    // The key says Excel, whatever the file's name.
+    std::fs::copy(dir.join("in.xlsx"), dir.join("in.xlsm")).unwrap();
+    let mut imp = import("Résumé");
+    imp.raw_params
+        .kv
+        .insert((vec![128], 130), encode_path_list(&["file:in.xlsm"]));
+    assert_eq!(run(&mut e, &mut h, imp), 0);
+    assert_eq!(h.h.names(), ["Wrong"]);
+}
+
+/// Text files of a folder are read in the step's character set (Macintosh
+/// here), one marked UTF-8 as such.
+#[test]
+fn import_stored_folder_of_ansi_texts() {
+    let mut h = host("ansifolder");
+    let dir = h.disk.folder.clone().unwrap().join("imp");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), b"caf\x8E").unwrap();
+    std::fs::write(dir.join("b.txt"), "\u{feff}été").unwrap();
+    let mut imp = st(35, 0x80, crate::io::FOLDER, Some("file:imp/"), None, &[]);
+    // Add; Macintosh; Name ← the text.
+    let mut b = vec![4, 3, 0xD0, 0, (T - 128) as u8];
+    b.extend([0, 0, 2, 0, 1, 2, 1, NAME as u8, 0]);
+    imp.raw_params.kv.insert((vec![], 132), b);
+    imp.raw_params
+        .kv
+        .insert((vec![], 134), b"BTCH\x00\x01\x00\x00\x00".to_vec());
+    let mut e = Engine::new(Vec::new());
+    assert_eq!(run(&mut e, &mut h, imp.clone()), 0);
+    assert_eq!(h.h.names(), ["café", "été"]);
+    // With the dialog: the folder is listed, in the same characters.
+    imp.options &= !0x80;
+    assert_eq!(run(&mut e, &mut h, imp.clone()), 0);
+    let Some(UiRequest::Import {
+        stored: Some(crate::io::ImportSource::Folder { name, source }),
+        ..
+    }) = h.ui.last()
+    else {
+        panic!("{:?}", h.ui);
+    };
+    assert_eq!((name.as_str(), source.rows[1][0].as_str()), ("imp", "café"));
+    imp.raw_params
+        .kv
+        .insert((vec![128], 130), encode_path_list(&["file:none/"]));
+    assert_eq!(run(&mut e, &mut h, imp), 100);
 }
 
 /// Import Records [No dialog; folder "file:imp/"; pictures by reference,
@@ -1046,6 +1091,21 @@ fn import_stored_xml_with_style_sheet() {
             "Importer enregistrements [Avec boîte de dialogue:Non; Table: {occ}; DSN : BCNoDSN; Texte SQL : {q}; Ajouter; Windows ANSI]"
         )
     );
+    // IO-05 §2.6: the account and the password are calculations.
+    let mut asked = odbc.clone();
+    asked.options &= !0x80;
+    let (user, password) = (compile("\"u\" & 1"), compile("Upper ( \"p\" )"));
+    asked.raw_params.kv.insert((vec![129, 5], 5), user.0);
+    asked.raw_params.kv.insert((vec![130, 5], 5), password.0);
+    assert_eq!(run(&mut e, &mut h, asked), 0);
+    let Some(UiRequest::Import {
+        stored: Some(crate::io::ImportSource::Odbc { user, password, .. }),
+        ..
+    }) = h.ui.last()
+    else {
+        panic!("{:?}", h.ui.last());
+    };
+    assert_eq!((user.as_str(), password.0.as_str()), ("u1", "P"));
     let want = match engine::odbc::AVAILABLE {
         true => u32::from(fmstore::odbcimport::DSN_ERROR),
         false => crate::io::ODBC_UNAVAILABLE,
@@ -1181,6 +1241,20 @@ fn insert_by_reference() {
         };
         assert!(name == "a.bmp" || text.starts_with(start), "{name} {text}");
     }
+    // The size of a BMP (its rows going down) and of a TIFF.
+    let mut bmp = b"BM".to_vec();
+    for v in [58i32, 0, 54, 40, 3, -2, 24 << 16 | 1, 0] {
+        bmp.extend(v.to_le_bytes());
+    }
+    let mut tiff = b"MM\x00*\x00\x00\x00\x08\x00\x02".to_vec();
+    tiff.extend([1, 0, 0, 3, 0, 0, 0, 1, 0, 3, 0, 0]);
+    tiff.extend([1, 1, 0, 4, 0, 0, 0, 1, 0, 0, 0, 2]);
+    for (name, data) in [("s.bmp", bmp), ("s.tif", tiff)] {
+        std::fs::write(src.join(name), data).unwrap();
+        let (code, text) = insert(&mut h, 56, &format!("image:../{src_name}/{name}"));
+        assert_eq!(code, 0, "{name}");
+        assert!(text.starts_with("size:3,2\rimage:"), "{name} {text}");
+    }
     // Export Field Contents, no file stored: the host's dialog gets the
     // file referred to; that file gone, error 100.
     insert(&mut h, 56, &format!("image:../{src_name}/pn.png"));
@@ -1272,6 +1346,15 @@ fn stored_file_type_and_character_sets() {
         let exp = export("file:o4.csv", code, 0);
         assert_eq!(run(&mut e, &mut h, exp), 800);
         assert!(!dir.join("o4.csv").exists());
+    }
+    // IO-03 §2.1: XMLE is XML of the grammar stored after it.
+    let mut exp = export("file:o5.txt", b"XMLE", 0);
+    for (g, root) in [(1, "<FMPXMLRESULT "), (2, "<FMPDSORESULT ")] {
+        let k86 = [&b"XMLE"[..], &[0, 1, 0, g, 0, 0]].concat();
+        exp.raw_params.kv.insert((vec![], 134), k86);
+        assert_eq!(run(&mut e, &mut h, exp.clone()), 0);
+        let xml = std::fs::read_to_string(dir.join("o5.txt")).unwrap();
+        assert!(xml.contains(root) && xml.contains("Anné"), "{xml}");
     }
     // A missing folder: 800, as Close PDF and Export Field Contents.
     let exp = export("file:none/o5.csv", b"COMS", 0);

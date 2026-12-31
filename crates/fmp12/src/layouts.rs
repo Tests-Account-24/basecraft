@@ -1578,7 +1578,10 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
             src(&o.label)
         },
         portal,
-        portal_flags: r.block(15).and_then(|p| p.int(3)).unwrap_or(0),
+        // Without options stored, the rows can be deleted (🔸).
+        portal_flags: r
+            .block(15)
+            .map_or(0, |p| p.int(3).unwrap_or(portal_flags::ALLOW_DELETE)),
         portal_sort: o
             .sort
             .iter()
@@ -1984,18 +1987,14 @@ fn set_front_panel(m: &mut MsgBuf, panels: &[u64], front: Option<u64>) -> bool {
 }
 
 /// Portal message (object field 15): `{1: 0, 2 TO, 3 options, 5 first row,
-/// 6 rows (double), 7: 1}`, patched over `old`. `flags` `None` keeps the
-/// old options ([`portal_flags::NEW`] on a new message).
-fn portal_msg(old: MsgBuf, (to, rows, first): (u64, u32, u32), flags: Option<u64>) -> MsgBuf {
+/// 6 rows (double), 7: 1}`, patched over `old`.
+fn portal_msg(old: MsgBuf, (to, rows, first): (u64, u32, u32), flags: u64) -> MsgBuf {
     let mut m = old;
     if m.0.is_empty() {
         // As in the templates' portals.
         m.set(1, Field::Varint(0));
-        m.set(3, Field::Varint(portal_flags::NEW));
     }
-    if let Some(f) = flags {
-        m.set(3, Field::Varint(f));
-    }
+    m.set(3, Field::Varint(flags));
     m.set(2, Field::Varint(to));
     m.set(5, Field::Varint(first as u64));
     m.set(6, Field::F64(rows as f64));
@@ -2047,7 +2046,7 @@ pub fn patch_object(
     if (new.portal, new.portal_flags) != (old.portal, old.portal_flags)
         && let Some(p) = new.portal
     {
-        let pm = portal_msg(m.msg(15), p, Some(new.portal_flags));
+        let pm = portal_msg(m.msg(15), p, new.portal_flags);
         m.set_msg(15, &pm);
         changed = true;
     }
@@ -2334,12 +2333,7 @@ pub fn new_object(proto: Option<&[u8]>, o: &LayoutObject, children: &[u64]) -> V
         m.remove(8);
     }
     if let Some(p) = o.portal {
-        // 0: the prototype's options (or NEW).
-        let pm = portal_msg(
-            proto_portal,
-            p,
-            (o.portal_flags != 0).then_some(o.portal_flags),
-        );
+        let pm = portal_msg(proto_portal, p, o.portal_flags);
         m.set_msg(15, &pm);
     }
     if from_scratch {

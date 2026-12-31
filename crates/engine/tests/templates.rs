@@ -268,6 +268,7 @@ fn export_import_round_trip_and_summaries() {
             formatted: false,
             file_name: "Assets.fmp12",
             group_by: &[],
+            sort: &[],
             charset: Default::default(),
             layout: None,
         }
@@ -309,6 +310,7 @@ fn export_import_round_trip_and_summaries() {
         formatted: true,
         file_name: "Assets.fmp12",
         group_by: &[],
+        sort: &[],
         charset: Default::default(),
         layout: None,
     }

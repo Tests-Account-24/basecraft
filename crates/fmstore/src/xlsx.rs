@@ -371,13 +371,21 @@ const STYLES_MID: &str = "</numFmts><fonts count=\"2\"><font><sz val=\"10\"/><co
 /// Styles 0–5 (annex A).
 const XFS_FIXED: &str = "<xf borderId=\"0\" fillId=\"0\" fontId=\"0\" numFmtId=\"0\" xfId=\"0\"/><xf applyAlignment=\"1\" applyFont=\"1\" applyNumberFormat=\"1\" borderId=\"0\" fillId=\"0\" fontId=\"1\" numFmtId=\"0\" xfId=\"0\"><alignment horizontal=\"center\" vertical=\"top\"/></xf><xf applyAlignment=\"1\" applyFont=\"1\" applyNumberFormat=\"1\" borderId=\"0\" fillId=\"0\" fontId=\"0\" numFmtId=\"165\" xfId=\"0\"><alignment horizontal=\"left\" vertical=\"top\"/></xf><xf borderId=\"0\" fillId=\"0\" fontId=\"0\" numFmtId=\"0\" xfId=\"0\"/><xf applyAlignment=\"1\" applyFont=\"1\" applyNumberFormat=\"1\" borderId=\"0\" fillId=\"0\" fontId=\"0\" numFmtId=\"166\" xfId=\"0\"><alignment horizontal=\"right\" vertical=\"top\"/></xf><xf applyAlignment=\"1\" applyFont=\"1\" applyNumberFormat=\"1\" borderId=\"0\" fillId=\"0\" fontId=\"0\" numFmtId=\"167\" xfId=\"0\"><alignment horizontal=\"right\" vertical=\"top\"/></xf>";
 
-/// The format code of a column of type `ty` (§2.4); `None` is General.
-fn fmt_code(ty: DataType) -> Option<&'static str> {
+/// The format code of a column of type `ty` (§2.4), dates in the file's
+/// order (🔸 the codes of the orders other than day first); `None` is
+/// General.
+fn fmt_code(ty: DataType, order: fmlocale::DateOrder) -> Option<String> {
+    use fmlocale::DateOrder as O;
+    let date = match order {
+        O::Dmy => "dd/mm/yyyy",
+        O::Mdy => "mm/dd/yyyy",
+        O::Ymd => "yyyy/mm/dd",
+    };
     match ty {
-        DataType::Text => Some("@"),
-        DataType::Date => Some("dd/mm/yyyy"),
-        DataType::Time => Some("[hh]:mm:ss"),
-        DataType::Timestamp => Some("dd/mm/yyyy hh:mm:ss"),
+        DataType::Text => Some("@".into()),
+        DataType::Date => Some(date.into()),
+        DataType::Time => Some("[hh]:mm:ss".into()),
+        DataType::Timestamp => Some(format!("{date} hh:mm:ss")),
         _ => None,
     }
 }
@@ -385,11 +393,11 @@ fn fmt_code(ty: DataType) -> Option<&'static str> {
 /// `styles.xml` for columns of `types` (module notes): column k (from 0)
 /// has numFmtId 168 + k, written only when not General; the numFmts count
 /// is 4 + the columns.
-pub fn styles(types: &[DataType]) -> String {
+pub fn styles(types: &[DataType], order: fmlocale::DateOrder) -> String {
     let mut fmts = String::from(FMTS_FIXED);
     let mut xfs = String::new();
     for (k, &ty) in types.iter().enumerate() {
-        let id = match fmt_code(ty) {
+        let id = match fmt_code(ty, order) {
             Some(code) => {
                 fmts += &format!("<numFmt formatCode=\"{code}\" numFmtId=\"{}\"/>", 168 + k);
                 168 + k
@@ -542,8 +550,7 @@ pub fn xlsx_parts(
         xml_escape(&meta.subject),
     );
     let app = format!(
-        "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\"><Application>BaseCraft</Application><DocSecurity>0</DocSecurity><ScaleCrop>false</ScaleCrop><HeadingPairs><vt:vector baseType=\"variant\" size=\"2\"><vt:variant><vt:lpstr>Worksheets</vt:lpstr></vt:variant><vt:variant><vt:i4>1</vt:i4></vt:variant></vt:vector></HeadingPairs><TitlesOfParts><vt:vector baseType=\"lpstr\" size=\"1\"><vt:lpstr>{name}</vt:lpstr></vt:vector></TitlesOfParts><LinksUpToDate>false</LinksUpToDate><SharedDoc>false</SharedDoc><HyperlinksChanged>false</HyperlinksChanged><AppVersion>{}</AppVersion></Properties>",
-        env!("CARGO_PKG_VERSION")
+        "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\"><Application>BaseCraft</Application><DocSecurity>0</DocSecurity><ScaleCrop>false</ScaleCrop><HeadingPairs><vt:vector baseType=\"variant\" size=\"2\"><vt:variant><vt:lpstr>Worksheets</vt:lpstr></vt:variant><vt:variant><vt:i4>1</vt:i4></vt:variant></vt:vector></HeadingPairs><TitlesOfParts><vt:vector baseType=\"lpstr\" size=\"1\"><vt:lpstr>{name}</vt:lpstr></vt:vector></TitlesOfParts><LinksUpToDate>false</LinksUpToDate><SharedDoc>false</SharedDoc><HyperlinksChanged>false</HyperlinksChanged><AppVersion>12.0000</AppVersion></Properties>"
     );
     let workbook = format!(
         "<workbook xmlns=\"{MAIN}\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><workbookPr date1904=\"0\"/><sheets><sheet name=\"{name}\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
@@ -555,7 +562,7 @@ pub fn xlsx_parts(
         core,
         app,
         CONTENT_TYPES.into(),
-        styles(&types),
+        styles(&types, loc.date_order),
         WORKBOOK_RELS.into(),
         workbook,
         strings,
@@ -996,7 +1003,11 @@ type Sheets = (String, Vec<(String, String)>);
 fn sheets_of(entries: &[(String, Vec<u8>)]) -> Option<Sheets> {
     let wb_path = tokens(&part_of(entries, "[Content_Types].xml")?).find_map(|t| match t {
         Tok::Open(n, a, _) if n == "Override" => {
-            let main = attr(&a, "ContentType")?.ends_with(".sheet.main+xml");
+            let main = attr(&a, "ContentType")?.to_lowercase();
+            // A macro workbook (`.xlsm`) too: its cells are the same.
+            let main = [".sheet.main+xml", ".sheet.macroenabled.main+xml"]
+                .iter()
+                .any(|end| main.ends_with(end));
             main.then(|| attr(&a, "PartName").map(|p| p.trim_start_matches('/').to_string()))?
         }
         _ => None,
@@ -1223,7 +1234,15 @@ pub fn import_text(cell: &XCell, ty: DataType, loc: &'static LocaleElements) -> 
     };
     let day = |f: f64| (f * 86_400.0).round() as i64;
     let date = |days: i64| cal15::text::format_date(excel_epoch() + days, None, loc);
-    match (ty, v.parse::<f64>()) {
+    // `NaN`, `inf` and what falls outside FileMaker's calendar (years 1 to
+    // 4000) are no day: kept as written.
+    let calendar =
+        1.0 - excel_epoch() as f64..(cal15::cal::serial(4001, 1, 1) - excel_epoch()) as f64;
+    let number = v.parse::<f64>().ok().filter(|f| match ty {
+        DataType::Date | DataType::Timestamp => calendar.contains(f),
+        _ => f.is_finite(),
+    });
+    match (ty, number.ok_or(())) {
         (DataType::Number, _) => digits(v).replace('.', &loc.decimal_sep.to_string()),
         (DataType::Date, Ok(f)) => date(f.floor() as i64),
         (DataType::Time, Ok(f)) => short_time(day(f).rem_euclid(86_400), loc),

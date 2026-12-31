@@ -6,12 +6,14 @@
 //! ponytail: the report carries what BaseCraft reads of a file; the
 //! options FileMaker lists that the spec does not detail (field option
 //! attributes, privilege set options, layout and menu options, theme
-//! styles) are left out of it.
+//! styles) are left out of it. 🔸 The form of the script triggers, of the
+//! data sources and of the opening layout in the XML is BaseCraft's: the
+//! spec names the first two without their content.
 
 // The browser build has no file system: the files are not written there.
 #![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_imports))]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +21,7 @@ use eframe::egui;
 use engine::Database;
 use fmp12::schema::FieldKind;
 use fmp12::scripts::Script;
+use fmp12::triggers::Trigger;
 
 use crate::wpf::{self, at};
 use crate::{App, i18n};
@@ -78,7 +81,7 @@ pub struct Model<'a> {
     pub extended: Vec<fmp12::security::ExtendedPrivilege>,
     pub menus: BTreeMap<u32, fmstore::menus::Menu>,
     pub sets: BTreeMap<u32, fmstore::menus::MenuSet>,
-    pub sources: usize,
+    pub sources: BTreeMap<u32, fmstore::occurrences::DataSource>,
 }
 
 /// What the report holds, and how.
@@ -95,6 +98,19 @@ fn h(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+/// A file name in a link: percent-encoded (`#`, `?` and `%` would cut it,
+/// an apostrophe would end the frameset's JavaScript string).
+fn url(name: &str) -> String {
+    name.bytes().fold(String::new(), |mut s, b| {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            s.push(char::from(b));
+        } else {
+            let _ = write!(s, "%{b:02X}");
+        }
+        s
+    })
 }
 
 /// An XML attribute value.
@@ -210,6 +226,9 @@ impl Model<'_> {
     /// The file's default menu set (SCH-08 §2.4).
     fn default_set(&self, fr: bool) -> String {
         let id = fmstore::menus::read_default_set(&self.bytes).ok();
+        self.set_name(id, fr)
+    }
+    fn set_name(&self, id: Option<u32>, fr: bool) -> String {
         match id.and_then(|id| self.sets.get(&id)) {
             Some(s) if !s.standard => s.name.clone(),
             _ if fr => "[Menus standard]".into(),
@@ -256,6 +275,96 @@ impl Model<'_> {
             .and_then(|t| t.field(f))
             .map_or_else(|| f.to_string(), |f| f.name.clone())
     }
+    /// The file occurrence `to`'s table is in. 🔸 A data source whose path
+    /// is a variable: its name.
+    fn file_of(&self, to: u32) -> String {
+        let o = self.db.occurrences.iter().find(|o| o.id == to);
+        let source = o.map_or(0, |o| o.source());
+        if source == 0 {
+            return format!("{}.fmp12", self.name);
+        }
+        let Some(s) = self.sources.get(&source) else {
+            return String::new();
+        };
+        match s.paths.iter().find(|p| !p.is_variable()) {
+            Some(p) if p.name.to_lowercase().ends_with(".fmp12") => p.name.clone(),
+            Some(p) => format!("{}.fmp12", p.name),
+            None => s.name.clone(),
+        }
+    }
+    /// The (table, field) of each (occurrence, field) of `refs`.
+    fn used(&self, refs: Vec<(u32, u32)>) -> BTreeSet<(u32, u32)> {
+        let table = |(to, f)| Some((self.base_of(to)?, f));
+        refs.into_iter().filter_map(table).collect()
+    }
+    /// The fields on a layout: its field objects, and its texts' merge
+    /// fields and layout calculations.
+    fn layout_fields(&self, l: &fmp12::layouts::Layout) -> BTreeSet<(u32, u32)> {
+        let mut refs = Vec::new();
+        for o in &l.objects {
+            refs.extend(o.field.map(|(to, f, _)| ((to & 0xFFF) as u32, f as u32)));
+            fmstore::merge::scan(o.text.as_deref().unwrap_or_default(), |open, inner| {
+                refs.extend(fmp12::layouts::merge_ref(inner).filter(|_| open == '<'));
+                None
+            });
+            for c in &o.text_calcs {
+                refs.extend(fmp12::calc::fields(c).unwrap_or_default());
+            }
+        }
+        self.used(refs)
+    }
+    /// The fields the steps of `s` name (`stored`: the same script as
+    /// stored): targets, calculations, sorts, find requests, import and
+    /// export orders. Not those quoted in a text or a comment.
+    fn script_fields(
+        &self,
+        s: &Script,
+        stored: Option<&fmstore::scripts::ScriptEntry>,
+    ) -> BTreeSet<(u32, u32)> {
+        use fmstore::scripts::{FieldRef, ObjRef, decode_ref};
+        let mut refs = Vec::new();
+        let at = |occurrence: u32, field: u32| {
+            let f = fmp12::scripts::FieldRef::from(FieldRef { occurrence, field });
+            (f.to, f.field)
+        };
+        let target = |r: Option<ObjRef>| match r {
+            Some(ObjRef::Field(f)) => Some(at(f.occurrence, f.field)),
+            _ => None,
+        };
+        for st in stored.iter().flat_map(|s| &s.steps) {
+            refs.extend(target(st.reference));
+            for p in st.parts.values() {
+                if let Some(c) = &p.calc {
+                    refs.extend(fmp12::calc::fields(&c.source).unwrap_or_default());
+                }
+                // A custom dialog's second and third input fields.
+                let k10 = p.k10.as_deref().and_then(|b| b.first_chunk::<10>());
+                refs.extend(k10.and_then(|b| target(decode_ref(b).ok()?.0)));
+            }
+            for e in st.sort.iter().flatten() {
+                refs.push(at(e.occ, e.field));
+                refs.extend(e.summary.map(|(o, f)| at(o, f)));
+            }
+            for (f, _) in st.requests.iter().flatten().flat_map(|q| &q.criteria) {
+                refs.push(at(f.occurrence, f.field));
+            }
+        }
+        for st in &s.steps {
+            if let Some(i) = script::io::import_spec(&st.raw_params) {
+                // 1: a column that is not imported.
+                refs.extend(i.map.iter().filter(|m| m.1 != 1).map(|m| (i.to, m.0)));
+            }
+            if let Some(e) = script::io::export_spec(&st.raw_params) {
+                refs.extend(e.fields);
+                refs.extend(e.group_by.iter().map(|g| (g.0, g.1)));
+            }
+        }
+        self.used(refs)
+    }
+    fn file_options(&self) -> fmstore::file_options::FileOptions {
+        let o = fmp12::triggers::file_options(&self.bytes);
+        o.ok().flatten().unwrap_or_default()
+    }
     /// A calculation in the application's language (§2.1.3).
     fn calc(&self, src: &str, fr: bool) -> String {
         if fr {
@@ -285,7 +394,7 @@ impl Model<'_> {
             (self.extended.len(), "valExtendedPrivilegesSectionAnchor_"),
             // 🔸 no section anchor given for these two.
             (self.functions(), ""),
-            (self.sources, ""),
+            (self.sources.len(), ""),
             (self.sets.len(), "valCustomMenuSetsSectionAnchor_"),
             (self.menus.len(), "valCustomMenusSectionAnchor_"),
         ]
@@ -335,7 +444,7 @@ pub fn html(stem: &str, models: &[Model<'_>], o: &Options) -> Vec<(String, Vec<u
     }
     b += "</tr>\n";
     for m in models {
-        let index = format!("./{}_ddr/index.html", m.name);
+        let index = format!("./{}_ddr/index.html", url(&m.name));
         let _ = write!(
             b,
             "<tr><td><a href=\"{}\">{}.fmp12</a></td>",
@@ -362,12 +471,12 @@ pub fn html(stem: &str, models: &[Model<'_>], o: &Options) -> Vec<(String, Vec<u
         let frameset = format!(
             "{DOCTYPE}\n<html>\n<head>\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\">\n<title>{}</title>\n<script type=\"text/javascript\">\nvar a = location.search.substring(1);\ndocument.write('<frameset cols=\"150,*\"><frame src=\"{n}_n.html\" name=\"nav\"><frame src=\"{n}.html' + (a ? '#' + a : '') + '\" name=\"main\"></frameset>');\n</script>\n</head>\n<noscript><frameset cols=\"150,*\"><frame src=\"{n}_n.html\" name=\"nav\"><frame src=\"{n}.html\" name=\"main\"></frameset></noscript>\n</html>\n",
             h(title(fr)),
-            n = h(f)
+            n = url(f)
         );
         out.push((format!("{dir}/index.html"), frameset.into_bytes()));
         let mut nav = format!(
             "<div class=\"nav\">\n<a href=\"../{}.html\" target=\"_top\">{}</a>\n",
-            h(stem),
+            url(stem),
             fe("Retour à la présentation", "Back to Overview")
         );
         for (anchor, fr_, en, inc) in NAV {
@@ -380,7 +489,7 @@ pub fn html(stem: &str, models: &[Model<'_>], o: &Options) -> Vec<(String, Vec<u
                 let _ = writeln!(
                     nav,
                     "<a href=\"{}.html#{anchor}\" target=\"main\">{}</a>",
-                    h(f),
+                    url(f),
                     h(fe(fr_, en))
                 );
             }
@@ -515,7 +624,9 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
         &rows,
     );
     let _ = writeln!(b, "<h3>{}</h3>", fe("Options de fichier", "File Options"));
-    let rows = vec![
+    let names = m.names();
+    let opts = m.file_options();
+    let mut rows = vec![
         vec![
             h(fe(
                 "Jeu de menus personnalisés par défaut",
@@ -531,7 +642,33 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
             h(fe("Version minimale autorisée", "Minimum allowed version")),
             "12.0".into(),
         ],
+        vec![
+            h(fe(
+                "Masquer toutes les barres d'outils",
+                "Hide all toolbars",
+            )),
+            yes(opts.flags.hide_toolbars, fr),
+        ],
     ];
+    if let Some(id) = opts.open_layout {
+        rows.push(vec![
+            h(fe("Activer le modèle", "Switch to layout")),
+            format!(
+                "<a href=\"#{id}LayoutAnchor_\">{}</a>",
+                h(&names.layout(id))
+            ),
+        ]);
+    }
+    for t in fmp12::triggers::file_triggers(&opts) {
+        rows.push(vec![
+            h(&event(t.event, fr)),
+            format!(
+                "<a href=\"#{}ScriptAnchor_\">{}</a>",
+                t.script,
+                h(&names.script(t.script))
+            ),
+        ]);
+    }
     table(
         &mut b,
         &[fe("Option", "Option"), fe("Valeur", "Value")],
@@ -570,18 +707,12 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
     );
     b += &anchor("valFieldsSectionAnchor_");
     let _ = writeln!(b, "<h2>{}</h2>", fe("Rubriques", "Fields"));
-    let names = m.names();
-    let steps: Vec<(u32, &str, String)> = m
+    let stored = fmstore::scripts::read_scripts(&m.bytes).unwrap_or_default();
+    let in_scripts: Vec<_> = m
         .scripts()
-        .map(|s| {
-            let text: Vec<String> = s
-                .steps
-                .iter()
-                .map(|st| script::text::step_text_in(st, &names, false))
-                .collect();
-            (s.id, s.name.as_str(), text.join("\n"))
-        })
+        .map(|s| (s, m.script_fields(s, stored.get(&s.id))))
         .collect();
+    let on_layouts: Vec<_> = m.layouts().map(|l| (l, m.layout_fields(l))).collect();
     for x in &db.tables {
         let _ = writeln!(
             b,
@@ -591,25 +722,15 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
             x.fields.len(),
             fe("Rubriques", "Fields")
         );
-        let occs: Vec<&fmp12::graph::TableOccurrence> = db
-            .occurrences
-            .iter()
-            .filter(|o| o.base_table == x.id)
-            .collect();
         let rows: Vec<Vec<String>> = x
             .fields
             .iter()
             .map(|f| {
                 let mine = |to: u32, id: u32| id == f.id && m.base_of(to) == Some(x.id);
-                let layouts: Vec<String> = m
-                    .layouts()
-                    .filter(|l| {
-                        l.objects.iter().any(|ob| {
-                            ob.field
-                                .is_some_and(|(to, id, _)| mine((to & 0xFFF) as u32, id as u32))
-                        })
-                    })
-                    .map(|l| format!("<a href=\"#{}LayoutAnchor_\">{}</a>", l.id, h(&l.name)))
+                let layouts: Vec<String> = on_layouts
+                    .iter()
+                    .filter(|(_, used)| used.contains(&(x.id, f.id)))
+                    .map(|(l, _)| format!("<a href=\"#{}LayoutAnchor_\">{}</a>", l.id, h(&l.name)))
                     .collect();
                 let rels: Vec<String> = db
                     .relationships
@@ -624,14 +745,10 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
                         format!("<a href=\"#{}RelationshipAnchor_\">{}</a>", h(&n), h(&n))
                     })
                     .collect();
-                let refs: Vec<String> = occs
+                let scripts: Vec<String> = in_scripts
                     .iter()
-                    .map(|o| format!("{}::{}", o.name, f.name))
-                    .collect();
-                let scripts: Vec<String> = steps
-                    .iter()
-                    .filter(|(_, _, s)| refs.iter().any(|r| s.contains(r.as_str())))
-                    .map(|(id, n, _)| format!("<a href=\"#{id}ScriptAnchor_\">{}</a>", h(n)))
+                    .filter(|(_, used)| used.contains(&(x.id, f.id)))
+                    .map(|(s, _)| format!("<a href=\"#{}ScriptAnchor_\">{}</a>", s.id, h(&s.name)))
                     .collect();
                 let lists: Vec<String> = db
                     .value_lists
@@ -695,7 +812,7 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
             .iter()
             .map(|o| {
                 let base = db.table(o.base_table).map_or("", |x| x.name.as_str());
-                vec![h(&o.name), h(base), format!("{}.fmp12", h(&m.name))]
+                vec![h(&o.name), h(base), h(&m.file_of(o.id))]
             })
             .collect();
         table(
@@ -718,7 +835,7 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
                     .base_of(to)
                     .and_then(|id| db.table(id))
                     .map_or("", |x| x.name.as_str());
-                vec![h(&m.occ_name(to)), h(base), format!("{}.fmp12", h(&m.name))]
+                vec![h(&m.occ_name(to)), h(base), h(&m.file_of(to))]
             };
             table(
                 &mut b,
@@ -837,7 +954,7 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
                             let to = (to & 0xFFF) as u32;
                             format!("{}::{}", m.occ_name(to), m.field_name(to, f as u32))
                         }
-                        _ => o.text.clone().unwrap_or_default(),
+                        _ => db.merge_names(o.text.as_deref().unwrap_or_default(), to),
                     };
                     let mark = match o.kind {
                         kind::FIELD => anchor(&object_anchor("Field", &o.bounds)),
@@ -902,7 +1019,7 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
             .iter()
             .zip(ind)
             .map(|(st, i)| {
-                let line = script::text::step_text_in(st, &names, fr);
+                let line = m.calc(&script::text::step_text_in(st, &names, fr), fr);
                 vec![format!(
                     "{}{}",
                     "&nbsp;&nbsp;&nbsp;&nbsp;".repeat(i),
@@ -1075,6 +1192,22 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
     b
 }
 
+/// A script trigger event's name in the application's language (§2.1.3).
+fn event(e: u16, fr: bool) -> String {
+    use fmp12::triggers::event as ev;
+    match (e, fmp12::triggers::event_name(e)) {
+        (ev::FIRST_WINDOW_OPEN, _) if fr => "SurOuverturePremiereFenetre",
+        (ev::LAST_WINDOW_CLOSE, _) if fr => "SurFermetureDerniereFenetre",
+        (ev::WINDOW_OPEN, _) if fr => "SurOuvertureFenetre",
+        (ev::WINDOW_CLOSE, _) if fr => "SurFermetureFenetre",
+        (ev::FILE_AVPLAYER_CHANGE, _) if fr => "SurModificationFichierAVPlayer",
+        (ev::WINDOW_TRANSACTION, _) if fr => "SurTransactionFenetre",
+        (_, Some(n)) => crate::layout_setup::t(n),
+        (_, None) => return e.to_string(),
+    }
+    .into()
+}
+
 /// « Normal, Texte », « Calculé, Nombre » (§2.1.2).
 fn field_type(f: &engine::Field, fr: bool) -> String {
     use fmp12::schema::DataType as D;
@@ -1212,9 +1345,72 @@ impl X {
     }
 }
 
+/// [`X::calc`]'s `DisplayCalculation` on one line.
+fn display_calc(text: &str) -> String {
+    let mut s = "<DisplayCalculation>".to_string();
+    for (func, t) in chunks(text) {
+        let ty = if func { "FunctionRef" } else { "NoRef" };
+        let _ = write!(s, "<Chunk type=\"{ty}\">{}</Chunk>", h(&t));
+    }
+    s + "</DisplayCalculation>"
+}
+
+/// The clipboard form `src` of layout objects or of a step's options as
+/// the report has it (§2.1.3): no indentation between the elements, the
+/// texts and formulas untouched; each `Calculation` followed by its
+/// `DisplayCalculation`; `at_end(key)` at the end of each `Object`.
+fn clip_form(src: &str, at_end: impl Fn(&str) -> String) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    // The formula of the `Calculation` being read; the objects open.
+    let mut calc: Option<String> = None;
+    let mut keys: Vec<&str> = Vec::new();
+    // Just after an opening tag.
+    let mut opened = false;
+    while !rest.is_empty() {
+        let upto = |end: &str| rest.find(end).map_or(rest.len(), |i| i + end.len());
+        let n;
+        if let Some(t) = rest.strip_prefix("<![CDATA[") {
+            n = upto("]]>");
+            if let Some(c) = &mut calc {
+                c.push_str(t.split_once("]]>").map_or(t, |t| t.0));
+            }
+            out.push_str(&rest[..n]);
+            opened = false;
+        } else if rest.starts_with('<') {
+            n = upto(">");
+            let tag = &rest[..n];
+            if tag == "</Object>" {
+                out.push_str(&at_end(keys.pop().unwrap_or_default()));
+            } else if tag.starts_with("<Object ") {
+                let key = tag.split_once(" key=\"").and_then(|t| t.1.split_once('"'));
+                keys.push(key.map_or("", |k| k.0));
+            } else if tag == "<Calculation>" || tag.starts_with("<Calculation ") {
+                calc = Some(String::new());
+            }
+            out.push_str(tag);
+            if tag == "</Calculation>"
+                && let Some(c) = calc.take()
+            {
+                out.push_str(&display_calc(&c));
+            }
+            opened = !tag.starts_with("</");
+        } else {
+            n = rest.find('<').unwrap_or(rest.len());
+            let t = &rest[..n];
+            // A white text alone in its element is a value.
+            let value = opened && rest[n..].starts_with("</");
+            let indent = !value && t.starts_with('\n') && t.trim().is_empty();
+            out.push_str(if indent { "\n" } else { t });
+        }
+        rest = &rest[n..];
+    }
+    out
+}
+
 /// A calculation's text as chunks: function names (a name followed by
-/// `(`) and the rest (🔸 the chunk types of field references: written as
-/// plain text).
+/// `(`, outside texts, comments and `${…}`, not an operator) and the rest
+/// (🔸 the chunk types of field references: written as plain text).
 pub fn chunks(s: &str) -> Vec<(bool, String)> {
     let mut out: Vec<(bool, String)> = Vec::new();
     let mut push = |func: bool, t: &str| match out.last_mut() {
@@ -1226,11 +1422,40 @@ pub fn chunks(s: &str) -> Vec<(bool, String)> {
     while i < s.len() {
         let rest = &s[i..];
         let c = rest.chars().next().unwrap_or(' ');
-        if word(c) {
+        let upto = |end: &str| {
+            rest[2..]
+                .find(end)
+                .map_or(rest.len(), |n| 2 + n + end.len())
+        };
+        let plain = if c == '"' {
+            let mut escaped = false;
+            let end = rest[1..].find(|c| {
+                let end = c == '"' && !escaped;
+                escaped = c == '\\' && !escaped;
+                end
+            });
+            end.map_or(rest.len(), |n| n + 2)
+        } else if rest.starts_with("/*") {
+            upto("*/")
+        } else if rest.starts_with("//") {
+            upto("\n")
+        } else if rest.starts_with("${") {
+            upto("}")
+        } else {
+            0
+        };
+        if plain > 0 {
+            push(false, &rest[..plain]);
+            i += plain;
+        } else if word(c) {
             let n = rest.find(|c: char| !word(c)).unwrap_or(rest.len());
             let after = rest[n..].trim_start();
             let prev = s[..i].chars().next_back();
-            let func = after.starts_with('(') && prev != Some(':') && !c.is_ascii_digit();
+            let op = ["and", "or", "xor", "not"];
+            let func = after.starts_with('(')
+                && !matches!(prev, Some(':' | '$'))
+                && !c.is_ascii_digit()
+                && !op.iter().any(|o| rest[..n].eq_ignore_ascii_case(o));
             push(func, &rest[..n]);
             i += n;
         } else {
@@ -1510,6 +1735,43 @@ fn report_xml(stem: &str, m: &Model<'_>, o: &Options, version: &str) -> String {
         calc_text: Some(&text),
         ..Default::default()
     };
+    let sn = m.names();
+    let triggers = file
+        .as_ref()
+        .and_then(|f| fmp12::triggers::triggers(f).ok());
+    let triggers = triggers.unwrap_or_default();
+    // `""` for none.
+    let trigger_xml = |ts: &[Trigger]| {
+        let mut s = String::new();
+        for t in ts {
+            use fmp12::triggers::mode;
+            let mut at = vec![("id", t.event.to_string()), ("action", event(t.event, fr))];
+            // A file trigger has no modes.
+            if t.event < 200 {
+                at.push(("browseMode", tf(t.modes & mode::BROWSE != 0)));
+                at.push(("findMode", tf(t.modes & mode::FIND != 0)));
+                at.push(("previewMode", tf(t.modes & mode::PREVIEW != 0)));
+            }
+            let script = [("id", t.script.to_string()), ("name", sn.script(t.script))];
+            let _ = write!(
+                s,
+                "<ScriptTrigger{}><Script{}/>",
+                X::attrs(&at),
+                X::attrs(&script)
+            );
+            if let Some(p) = &t.parameter {
+                let p = text(&p.0);
+                let cdata = p.replace("]]>", "]]]]><![CDATA[>");
+                let _ = write!(s, "<Calculation><![CDATA[{cdata}]]></Calculation>");
+                s += &display_calc(&p);
+            }
+            s += "</ScriptTrigger>";
+        }
+        match s.is_empty() {
+            true => s,
+            false => format!("<ScriptTriggers>{s}</ScriptTriggers>"),
+        }
+    };
     for l in m.layouts() {
         let to = (l.table_occurrence & 0xFFF) as u32;
         x.open(
@@ -1535,12 +1797,33 @@ fn report_xml(stem: &str, m: &Model<'_>, o: &Options, version: &str) -> String {
                 ("name", m.occ_name(to)),
             ],
         );
+        let set = match l.menu_set {
+            0 => crate::layout_setup::t("[File Default]").into(),
+            id => m.set_name(u32::try_from(id).ok(), fr),
+        };
+        x.empty(
+            "CustomMenuSet",
+            &[("id", l.menu_set.to_string()), ("name", set)],
+        );
+        if let Some(t) = db.themes.iter().find(|t| t.number == l.theme) {
+            x.empty(
+                "Theme",
+                &[("id", t.number.to_string()), ("name", t.name.clone())],
+            );
+        }
         let ids: Vec<u32> = l.objects.iter().map(|o| o.id as u32).collect();
         if let Ok(objs) = fmstore::xmlcopy::layout_objects(&m.bytes, l.id, &ids, &copts, 0) {
-            for line in objs.lines().map(str::trim_start).filter(|s| !s.is_empty()) {
-                x.s.push_str(line);
-                x.s.push('\n');
-            }
+            x.s += &clip_form(&objs, |key| {
+                let on = key
+                    .parse()
+                    .ok()
+                    .and_then(|o| triggers.objects.get(&(l.id, o)));
+                trigger_xml(on.map_or(&[], Vec::as_slice))
+            });
+        }
+        let on = trigger_xml(triggers.layouts.get(&l.id).map_or(&[], Vec::as_slice));
+        if !on.is_empty() {
+            x.line(&on);
         }
         x.close("Layout");
     }
@@ -1582,7 +1865,8 @@ fn report_xml(stem: &str, m: &Model<'_>, o: &Options, version: &str) -> String {
     x.close("ValueListCatalog");
     // ScriptCatalog: each step as on the clipboard, with its StepText.
     x.open("ScriptCatalog", &[]);
-    let sn = m.names();
+    // As the Script Workspace shows it.
+    let step_text = |st| m.calc(&script::text::step_text_in(st, &sn, fr), fr);
     let stored = fmstore::scripts::read_scripts(&m.bytes).unwrap_or_default();
     for s in m.scripts() {
         x.open(
@@ -1627,9 +1911,9 @@ fn report_xml(stem: &str, m: &Model<'_>, o: &Options, version: &str) -> String {
                     ("name", name),
                 ],
             );
-            x.text("StepText", &[], &script::text::step_text_in(st, &sn, fr));
+            x.text("StepText", &[], &step_text(st));
             if let Some(body) = clip.get(i).filter(|b| !b.is_empty()) {
-                x.line(body);
+                x.line(&clip_form(body, |_| String::new()));
             }
             x.close("Step");
         }
@@ -1715,7 +1999,22 @@ fn report_xml(stem: &str, m: &Model<'_>, o: &Options, version: &str) -> String {
         }
     }
     x.close("CustomFunctionCatalog");
-    x.empty("ExternalDataSourcesCatalog", &[]);
+    if m.sources.is_empty() {
+        x.empty("ExternalDataSourcesCatalog", &[]);
+    } else {
+        // Named as in Save a Copy as XML (IO-07), 🔸 the form.
+        x.open("ExternalDataSourcesCatalog", &[]);
+        for s in m.sources.values() {
+            x.open(
+                "ExternalDataSource",
+                &[("id", s.id.to_string()), ("name", s.name.clone())],
+            );
+            let paths: Vec<String> = s.paths.iter().map(|p| p.display()).collect();
+            x.text("UniversalPathList", &[], &paths.join("\n"));
+            x.close("ExternalDataSource");
+        }
+        x.close("ExternalDataSourcesCatalog");
+    }
     x.open("CustomMenuSetCatalog", &[]);
     if inc(MENU_SETS) {
         for s in m.sets.values() {
@@ -1747,9 +2046,18 @@ fn report_xml(stem: &str, m: &Model<'_>, o: &Options, version: &str) -> String {
     x.empty("Encryption", &[("type", enc.into())]);
     x.open("OnOpen", &[]);
     x.text("MinimumAllowedVersion", &[], "12.0");
+    let opts = m.file_options();
+    x.text("HideAllToolbars", &[], &tf(opts.flags.hide_toolbars));
+    if let Some(id) = opts.open_layout {
+        x.empty("Layout", &[("id", id.to_string()), ("name", sn.layout(id))]);
+    }
     x.close("OnOpen");
     x.text("DefaultCustomMenuSet", &[], &m.default_set(i18n::french()));
     x.text("DefaultTheme", &[], m.default_theme());
+    let on = trigger_xml(&triggers.file);
+    if !on.is_empty() {
+        x.line(&on);
+    }
     x.close("Options");
     x.open("ThemeCatalog", &[]);
     for t in &db.themes {
@@ -1888,8 +2196,7 @@ impl App {
                         .unwrap_or_default(),
                     menus: fmstore::menus::read_menus(&bytes).unwrap_or_default(),
                     sets: fmstore::menus::read_menu_sets(&bytes).unwrap_or_default(),
-                    sources: fmstore::occurrences::read_source_catalog(&bytes)
-                        .map_or(0, |c| c.entries.len()),
+                    sources: fmstore::occurrences::read_sources(&bytes).unwrap_or_default(),
                     bytes,
                 })
             })
@@ -1907,13 +2214,17 @@ impl App {
         }
     }
 
-    /// The local date and time (the file's formats).
+    /// The local date and time in the system's formats (§2.1.2, §2.1.3).
     pub(crate) fn ddr_now(&self) -> (String, String) {
-        let (Some(d), Some(t)) = (self.doc.as_ref(), self.table()) else {
-            return Default::default();
-        };
-        let get = |s: &str| engine::stored_text(&d.db.eval_source(s, t, 0, None), &d.db.locale);
+        let get = |s: &str| self.in_system_formats(s).unwrap_or_default();
         (get("Get ( CurrentDate )"), get("Get ( CurrentTime )"))
+    }
+
+    /// The value of `source` in the computer's formats, not the file's.
+    fn in_system_formats(&self, source: &str) -> Option<String> {
+        let (d, t) = (self.doc.as_ref()?, self.table()?);
+        let v = calc::value::to_cal(&d.db.eval_source(source, t, 0, None));
+        Some(v.to_text(calc::functions::system_locale()))
     }
 
     /// The dialog (§2.1.1); *Créer* asks where with « Enregistrer le
@@ -1972,15 +2283,22 @@ sous-ensemble de ses tables est sélectionné.",
                 crate::chrome::region(ui, r, s);
             }
             // 🔸 whether the fields list fills when a file line is selected.
-            for (i, Listed { name, on, .. }) in dlg.files.iter_mut().enumerate() {
-                let y = 111.0 + 22.0 * i as f32;
-                if y > 200.0 {
-                    break;
-                }
-                wpf::named_row(ui, at(o, [13.0, y, 272.0, 21.0]), &checked(*on, name));
-                wpf::check_bare(ui, at(o, [17.0, y + 4.0, 16.0, 15.0]), name, on, true);
-                wpf::text(ui, o, 63.0, y + 3.0, name, wpf::INK);
-            }
+            let inner = at(o, [13.0, 111.0, 272.0, 113.0]);
+            let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+            rows.set_clip_rect(inner.intersect(ui.clip_rect()));
+            egui::ScrollArea::vertical()
+                .id_salt("ddr_files")
+                .auto_shrink(false)
+                .show(&mut rows, |ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    for Listed { name, on, .. } in &mut dlg.files {
+                        let size = egui::vec2(272.0, 22.0);
+                        let (rr, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        wpf::named_row(ui, rr.with_max_y(rr.bottom() - 1.0), &checked(*on, name));
+                        wpf::check_bare(ui, at(rr.min, [4.0, 4.0, 16.0, 15.0]), name, on, true);
+                        wpf::text(ui, rr.min, 50.0, 3.0, name, wpf::ROW_INK);
+                    }
+                });
             let inner = at(o, [13.0, 265.0, 560.0, 113.0]);
             let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(inner));
             rows.set_clip_rect(inner.intersect(ui.clip_rect()));
@@ -2394,6 +2712,261 @@ mod tests {
                 (false, " ( UUID )".into()),
             ]
         );
+    }
+
+    /// §2.1.3: function names only: not a word of a text, of a comment or
+    /// of a quoted name, nor an operator.
+    #[test]
+    fn calc_chunks_leave_texts_and_operators() {
+        let src = "\"Total (EUR) \\\" (x)\" & /* a (b) */ If ( a and ( b ) ; ${c (d)} ) // e (f)";
+        let of = |func: bool| {
+            let c = chunks(src).into_iter().filter(|c| c.0 == func);
+            c.map(|c| c.1).collect::<Vec<_>>()
+        };
+        assert_eq!(of(true), ["If"]);
+        assert_eq!(of(false).concat(), src.replacen("If", "", 1));
+    }
+
+    /// §2.1.3: the clipboard form loses its indentation, not its values.
+    #[test]
+    fn clip_form_keeps_values() {
+        let src = "<Object key=\"7\">\n\t<A>\n\t\t<Calculation><![CDATA[Case (\n    x ;\n\n\t1 )]]></Calculation>\n\t</A>\n\t<B>\n  </B>\n</Object>\n";
+        assert_eq!(
+            clip_form(src, |k| format!("[{k}]")),
+            "<Object key=\"7\">\n<A>\n<Calculation><![CDATA[Case (\n    x ;\n\n\t1 )]]></Calculation><DisplayCalculation><Chunk type=\"FunctionRef\">Case</Chunk><Chunk type=\"NoRef\"> (\n    x ;\n\n\t1 )</Chunk></DisplayCalculation>\n</A>\n<B>\n  </B>\n[7]</Object>\n"
+        );
+    }
+
+    fn report_of(app: &App, xml: bool) -> Vec<(String, Vec<u8>)> {
+        let dlg = Dialog {
+            files: app.listed_files(),
+            include: [true; 7],
+            xml,
+            auto_open: false,
+        };
+        app.ddr_report("L'été #1", &dlg, "", "")
+    }
+
+    /// §2.1.2: the links and the frameset of a file whose name has an
+    /// apostrophe, `#`, `%`.
+    #[test]
+    fn links_of_a_name_with_an_apostrophe() {
+        let mut app = crate::ui_tests::shop_app();
+        app.doc.as_mut().unwrap().name = "L'atelier #1 50%".into();
+        let files = report_of(&app, false);
+        let n = "L%27atelier%20%231%2050%25";
+        let overview = text(&files, "L'été #1.html");
+        assert!(overview.contains(&format!(
+            "href=\"./{n}_ddr/index.html\">L'atelier #1 50%.fmp12<"
+        )));
+        let dir = "L'atelier #1 50%_ddr";
+        let frames = text(&files, &format!("{dir}/index.html"));
+        assert!(frames.contains(&format!("src=\"{n}_n.html\"")));
+        assert!(frames.contains(&format!("src=\"{n}.html' + (a")));
+        assert!(!frames.contains("L'atelier"));
+        let nav = text(&files, &format!("{dir}/L'atelier #1 50%_n.html"));
+        assert!(nav.contains("href=\"../L%27%C3%A9t%C3%A9%20%231.html\""));
+        assert!(nav.contains(&format!("href=\"{n}.html#valTables")));
+    }
+
+    /// §2.1.2: the row of a field in the table « Rubriques ».
+    fn field_row<'a>(page: &'a str, name: &str) -> &'a str {
+        let end = format!("FieldAnchor_\"></a>{name}</td>");
+        let at = page.find(&end).unwrap_or_else(|| panic!("{name}"));
+        page[at..].split_once("</tr>").unwrap().0
+    }
+
+    /// §2.1.2: a merge field is shown by name and counts as a use; a
+    /// script is listed for the fields it names, not for one whose name
+    /// starts the same or that a text quotes. LAY-09 §2.4.
+    #[test]
+    fn field_usage() {
+        use fmp12::schema::DataType;
+        use fmp12::schema_edit::FieldSpec;
+        let mut app = crate::ui_tests::shop_app();
+        let d = app.doc.as_mut().unwrap();
+        let i =
+            d.db.tables
+                .iter()
+                .find(|t| t.name == "Invoices")
+                .unwrap()
+                .id;
+        let spec = FieldSpec::new("SizeMax", DataType::Text);
+        let f = d.db.add_field(&mut d.file, i, &spec).unwrap();
+        let l = d.layouts.iter_mut().find(|l| l.name == "Invoices").unwrap();
+        let to = (l.table_occurrence & 0xFFF) as u32;
+        let stored = fmp12::layouts::merge_ref_text(to, f, false);
+        l.objects.push(fmp12::layouts::LayoutObject {
+            id: 300,
+            kind: fmp12::layouts::kind::TEXT,
+            text: Some(format!("Max: <<{stored}>>")),
+            ..Default::default()
+        });
+        d.db.layouts = d.layouts.clone();
+        let v = "\"Invoices::ClientId\" & Invoices::SizeMax";
+        crate::trigger_tests::script(&mut app, 90, "v", v, None);
+        let files = report_of(&app, false);
+        let page = text(&files, "Shop_ddr/Shop.html");
+        assert!(page.contains("Max: &lt;&lt;SizeMax&gt;&gt;"));
+        assert!(!page.contains(['\u{1}', '\u{2}', '\u{e}']));
+        let max = field_row(&page, "SizeMax");
+        assert!(max.contains("LayoutAnchor_\">Invoices<"), "{max}");
+        assert!(max.contains("#90ScriptAnchor_"), "{max}");
+        for other in ["Size", "ClientId"] {
+            let row = field_row(&page, other);
+            assert!(!row.contains("ScriptAnchor_"), "{row}");
+        }
+    }
+
+    /// §2.1.2 item 3: the file of a data source's table; §2.1.3: the
+    /// sources counted are listed.
+    #[test]
+    fn data_sources() {
+        let mut app = crate::ui_tests::shop_app();
+        let d = app.doc.as_mut().unwrap();
+        let mut b = d.file.bytes().to_vec();
+        let who = fmstore::tables::Author {
+            user: "u",
+            account: "Admin",
+        };
+        let path = [fmstore::occurrences::SourcePath::parse("file:../ds/Far")];
+        let lay = fmstore::update::Layout::default();
+        let s = fmstore::occurrences::add_source(&mut b, "far", &path, who, lay).unwrap();
+        d.file = d.file.replaced(b).unwrap();
+        d.db = Database::load(&d.file).unwrap();
+        let ext = fmp12::graph::external_id(s, 129);
+        d.db.add_occurrence(&mut d.file, ext, "Away").unwrap();
+        let page = text(&report_of(&app, false), "Shop_ddr/Shop.html");
+        let file = |occ: &str| {
+            let row = page.split_once(&format!("<tr><td>{occ}</td>")).unwrap().1;
+            row.split_once("</tr>").unwrap().0.to_string()
+        };
+        assert!(file("Away").ends_with("<td>Far.fmp12</td>"));
+        assert!(file("Clients").ends_with("<td>Shop.fmp12</td>"));
+        let r = text(&report_of(&app, true), "Shop_fmp12.xml");
+        let c = r.split_once("<ExternalDataSourcesCatalog>").unwrap().1;
+        assert!(c.trim_start().starts_with(&format!(
+            "<ExternalDataSource id=\"{s}\" name=\"far\">\n\t\t\t\t<UniversalPathList>file:../ds/Far</UniversalPathList>"
+        )), "{c}");
+    }
+
+    /// §2.1.2 item 1, §2.1.3: the toolbars, the opening layout and the file
+    /// triggers; a layout's and an object's triggers, theme and menu set;
+    /// StepText and formulas in the application's language, with their
+    /// lines.
+    #[test]
+    fn options_triggers_and_french_formulas() {
+        use fmp12::triggers::event as ev;
+        use fmstore::file_options::{FileOptions, Flags, write_file_options};
+        let mut app = crate::ui_tests::shop_app();
+        let v = "Length ( Invoices::Size )";
+        crate::trigger_tests::script(&mut app, 90, "v", v, None);
+        let formula = "Case (\n    Length ( \"a (b)\" ) ;\n\n    1\n)";
+        let d = app.doc.as_mut().unwrap();
+        let names = script::text::Names {
+            db: &d.db,
+            scripts: &[],
+        };
+        let formula = names.compile(formula).unwrap();
+        let l = d.layouts.iter_mut().find(|l| l.name == "Invoices").unwrap();
+        l.triggers = vec![crate::trigger_tests::trigger(ev::RECORD_LOAD, 90)];
+        let o = l.objects.iter_mut().find(|o| o.id == 100).unwrap();
+        o.triggers = vec![crate::trigger_tests::trigger(ev::OBJECT_ENTER, 90)];
+        o.set_placeholder(Some(formula.0));
+        let (open, theme) = (l.id, l.theme);
+        d.db.layouts = d.layouts.clone();
+        let mut b = d.file.bytes().to_vec();
+        let opts = FileOptions {
+            flags: Flags {
+                hide_toolbars: true,
+                ..Flags::default()
+            },
+            open_layout: Some(open),
+            on_window_open: Some(90),
+            ..FileOptions::default()
+        };
+        write_file_options(&mut b, &opts, Default::default()).unwrap();
+        d.file = d.file.replaced(b).unwrap();
+        crate::i18n::set_french(Some(true));
+        let page = text(&report_of(&app, false), "Shop_ddr/Shop.html");
+        let r = text(&report_of(&app, true), "Shop_fmp12.xml");
+        crate::i18n::set_french(None);
+        assert!(page.contains("<td>Masquer toutes les barres d'outils</td><td>Oui</td>"));
+        assert!(page.contains(&format!(
+            "<a href=\"#{open}LayoutAnchor_\">Invoices</a></td></tr>"
+        )));
+        assert!(page.contains(
+            "<td>SurOuvertureFenetre</td><td><a href=\"#90ScriptAnchor_\">Trigger 90</a></td>"
+        ));
+        assert!(page.contains("Longueur ( Invoices::Size )"));
+        assert!(!page.contains("Length"));
+
+        assert!(r.contains("<HideAllToolbars>True</HideAllToolbars>"));
+        assert!(r.contains(&format!("<Layout id=\"{open}\" name=\"Invoices\"/>")));
+        let script = "<Script id=\"90\" name=\"Trigger 90\"/></ScriptTrigger></ScriptTriggers>";
+        assert!(r.contains(&format!(
+            "<ScriptTriggers><ScriptTrigger id=\"204\" action=\"SurOuvertureFenetre\">{script}"
+        )));
+        let modes = "browseMode=\"True\" findMode=\"False\" previewMode=\"False\"";
+        assert!(r.contains(&format!(
+            "<ScriptTriggers><ScriptTrigger id=\"103\" action=\"SurChargementEnregistrement\" {modes}>{script}\n\t\t\t</Layout>"
+        )), "{r}");
+        assert!(r.contains(&format!(
+            "<ScriptTriggers><ScriptTrigger id=\"1\" action=\"SurEntreeObjet\" {modes}>{script}</Object>"
+        )));
+        assert!(r.contains("<CustomMenuSet id=\"0\" name=\"[Menus par défaut du fichier]\"/>"));
+        assert!(r.contains(&format!("<Theme id=\"{theme}\" name=")));
+        assert!(r.contains(
+            "<![CDATA[Cas (\n    Longueur ( \"a (b)\" ) ;\n\n    1\n)]]></Calculation><DisplayCalculation><Chunk type=\"FunctionRef\">Cas</Chunk>"
+        ));
+        let step = r.split_once("<StepText>").unwrap().1;
+        assert!(
+            step.split_once("</StepText>")
+                .unwrap()
+                .0
+                .contains("Longueur (")
+        );
+        assert!(step.contains("<Chunk type=\"FunctionRef\">Longueur</Chunk>"));
+    }
+
+    /// §2.1.2, §2.1.3: the creation date in the system's format, whatever
+    /// the file's (this one's is English).
+    #[test]
+    fn creation_date_in_the_systems_format() {
+        let mut app = crate::ui_tests::shop_app();
+        // The file's formats are American, the test's computer is French.
+        app.doc.as_mut().unwrap().db.locale = fmp12::schema::Locale::default();
+        let date = "Date ( 12 ; 31 ; 2026 )";
+        assert_eq!(app.in_system_formats(date).unwrap(), "31/12/2026");
+    }
+
+    /// §2.1.1 item 2: every open file has its line and its check box.
+    #[test]
+    fn dialog_lists_every_file() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = crate::ui_tests::shop_app();
+        for i in 1..=7 {
+            let mut other = crate::ui_tests::shop_app();
+            other.doc.as_mut().unwrap().name = format!("f{i}");
+            app.others.push(other);
+        }
+        let mut h = crate::ui_tests::harness_for(app);
+        h.run_steps(2);
+        h.state_mut().open_ddr();
+        h.run_steps(3);
+        let is_box = egui::accesskit::Role::CheckBox;
+        h.get_by_role_and_label(is_box, "f7.fmp12").scroll_to_me();
+        h.run_steps(20);
+        h.get_by_role_and_label(is_box, "f7.fmp12").click();
+        h.run_steps(2);
+        let dlg = h.state().app15.ddr.as_ref().unwrap();
+        let off: Vec<&str> = dlg
+            .files
+            .iter()
+            .filter(|f| !f.on)
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(off, ["f7.fmp12"]);
     }
 
     /// Nothing is written outside the folder given; the files land there.

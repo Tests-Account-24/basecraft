@@ -176,6 +176,11 @@ pub enum ImportSource {
         password: Secret,
         sql: String,
     },
+    /// A folder already listed, with its name.
+    Folder {
+        name: String,
+        source: engine::import::FolderSource,
+    },
 }
 
 /// The stored XML or ODBC source. Root key 134 starts with the 4-byte
@@ -236,6 +241,7 @@ pub fn import_source(p: &RawParams) -> Option<StoredSource> {
 struct Files {
     pictures: std::collections::BTreeMap<usize, (String, Vec<u8>)>,
     containers: engine::import::Files,
+    text_cells: engine::import::TextCells,
 }
 
 /// The first path of `paths` that can be read, with its bytes, or the last
@@ -355,8 +361,8 @@ pub(crate) fn read_reference(host: &mut dyn Host, reference: &str) -> Result<Vec
 }
 
 /// The file type stored in root key 134 (key `86`, IO-01 v1.1 §2.6):
-/// `TABS` tab, `COMS` CSV, `MRGE` merge, `XLXE` Excel (IO-02 §2.1);
-/// `None` for any other (the path's
+/// `TABS` tab, `COMS` CSV, `MRGE` merge, `XLXE` Excel (IO-02 §2.1), `XMLE`
+/// XML of either grammar (IO-03 §2.1); `None` for any other (the path's
 /// extension decides then).
 fn stored_format(p: &RawParams) -> Option<Format> {
     use fmstore::textio::Format as F;
@@ -365,7 +371,18 @@ fn stored_format(p: &RawParams) -> Option<Format> {
         F::Csv => Some(Format::Csv),
         F::Merge => Some(Format::Merge),
         F::Excel => Some(Format::Xlsx),
+        F::Xml(_) => Some(Format::Xml),
         _ => None,
+    }
+}
+
+/// The XML grammar stored in the same key (IO-03 §2.1); FMPXMLRESULT when
+/// the path alone says XML.
+fn xml_grammar(p: &RawParams) -> fmstore::textio::Grammar {
+    use fmstore::textio::{Format as F, Grammar, format_of};
+    match p.get(&[], 134).as_deref().and_then(format_of) {
+        Some(F::Xml(g)) => g,
+        _ => Grammar::Result,
     }
 }
 
@@ -448,7 +465,11 @@ impl Engine {
                 return self.import_rows(host, Some(&spec), src.rows, tab, true, files);
             }
             let format = Format::from_name(&path).unwrap_or(Format::Tab);
-            let format = stored_format(&s.raw_params).unwrap_or(format);
+            let format = match key.starts_with(b"XLSX") {
+                // IO-02 §2.6: an Excel source, whatever the file's name.
+                true => Format::Xlsx,
+                false => stored_format(&s.raw_params).unwrap_or(format),
+            };
             if format == Format::Xml {
                 let rows = engine::import::xml_rows(&bytes).map_err(|e| u32::from(e.code()))?;
                 let src = (format, false);
@@ -462,13 +483,26 @@ impl Engine {
                 sheet: fmstore::textio::xlsx_sheet(&key),
                 ..Default::default()
             };
-            let mut rows = engine::import::read_source(&o, &bytes).map_err(|_| 100u32)?;
+            let mut files = Files::default();
+            let mut rows = match format {
+                Format::Xlsx => {
+                    let sheet = o.sheet.as_deref();
+                    let read = engine::import::xlsx_cells(&bytes, sheet);
+                    let (rows, texts) = read.map_err(|_| 100u32)?;
+                    files.text_cells = texts;
+                    rows
+                }
+                _ => engine::import::read_source(&o, &bytes).map_err(|_| 100u32)?,
+            };
             // Rows before the field names row are excluded too.
             let before = spec.field_name_row.unwrap_or(0) as usize;
             rows.drain(..before.min(rows.len()));
+            files.text_cells = (files.text_cells.into_iter())
+                .filter_map(|(line, col)| Some((line.checked_sub(before)?, col)))
+                .collect();
             let names = spec.field_name_row.is_some();
             let src = (format, false);
-            self.import_rows(host, Some(&spec), rows, src, names, Default::default())
+            self.import_rows(host, Some(&spec), rows, src, names, files)
         })())
     }
 
@@ -482,10 +516,34 @@ impl Engine {
         frame: &mut Frame,
         s: &Step,
     ) -> Option<Result<Flow, u32>> {
-        let k86 = s.raw_params.get(&[], 134)?;
-        let o = fmstore::textio::folder_options(&k86)?;
         let spec = import_spec(&s.raw_params)?;
-        let mut src = Err(crate::files::FILE_MISSING);
+        Some(self.folder_source(host, frame, s)?.and_then(|(name, src)| {
+            let tab = (Format::Tab, false);
+            let files = Files {
+                pictures: src.pictures,
+                ..Default::default()
+            };
+            let flow = self.import_rows(host, Some(&spec), src.rows, tab, true, files)?;
+            match src.skipped {
+                0 => Ok(flow),
+                n => {
+                    self.step_alert = Some(fmstore::folderimport::skipped_alert(n, &name));
+                    Err(u32::from(fmstore::folderimport::SKIPPED))
+                }
+            }
+        }))
+    }
+
+    /// The step's folder, its name and its files in the step's character
+    /// set. `None`: it stores no folder, or the host has none.
+    fn folder_source(
+        &mut self,
+        host: &mut dyn Host,
+        frame: &mut Frame,
+        s: &Step,
+    ) -> Option<Result<(String, engine::import::FolderSource), u32>> {
+        let o = fmstore::textio::folder_options(&s.raw_params.get(&[], 134)?)?;
+        let mut src = Err(error::UNAVAILABLE);
         let mut folder = String::new();
         for p in self.paths(frame, s) {
             src = host.folder_source(&p, o);
@@ -497,33 +555,28 @@ impl Engine {
         if src == Err(error::UNAVAILABLE) {
             return None;
         }
-        Some(src.and_then(|src| {
-            let tab = (Format::Tab, false);
-            let files = Files {
-                pictures: src.pictures,
-                ..Default::default()
-            };
-            let flow = self.import_rows(host, Some(&spec), src.rows, tab, true, files)?;
-            match src.skipped {
-                0 => Ok(flow),
-                n => {
-                    let name = folder.trim_end_matches(['/', '\\']);
-                    let name = name.rsplit(['/', '\\', ':']).next().unwrap_or_default();
-                    self.step_alert = Some(fmstore::folderimport::skipped_alert(n, name));
-                    Err(u32::from(fmstore::folderimport::SKIPPED))
-                }
+        Some(src.map(|mut src| {
+            if let Some(spec) = import_spec(&s.raw_params) {
+                src.read_as(step_charset(spec.charset));
             }
+            let name = folder.trim_end_matches(['/', '\\']);
+            let name = name.rsplit(['/', '\\', ':']).next().unwrap_or_default();
+            (name.to_string(), src)
         }))
     }
 
     /// The stored XML or ODBC source with its calculations evaluated and
-    /// its variables read (`None`: the step stores none).
+    /// its variables read, or the stored folder (`None`: none is stored).
     pub(crate) fn import_source(
         &mut self,
         host: &mut dyn Host,
         frame: &mut Frame,
         s: &Step,
     ) -> Result<Option<ImportSource>, u32> {
+        if s.arg == FOLDER {
+            let src = self.folder_source(host, frame, s).transpose()?;
+            return Ok(src.map(|(name, source)| ImportSource::Folder { name, source }));
+        }
         let Some(src) = import_source(&s.raw_params) else {
             return Ok(None);
         };
@@ -565,9 +618,16 @@ impl Engine {
                 ..
             } => ImportSource::Odbc {
                 dsn,
-                // IO-05 §2.6: typed credentials are kept as literals.
-                user: fmstore::odbcimport::unliteral(&user),
-                password: Secret(fmstore::odbcimport::unliteral(&password.0)),
+                // IO-05 §2.6: both are calculations, compiled in parts 1
+                // and 2; without those, the text of a literal.
+                user: match loc(self, Some(Loc::Calc(1)))? {
+                    Some(v) => v,
+                    None => fmstore::odbcimport::unliteral(&user),
+                },
+                password: Secret(match loc(self, Some(Loc::Calc(2)))? {
+                    Some(v) => v,
+                    None => fmstore::odbcimport::unliteral(&password.0),
+                }),
                 sql: match query {
                     Some(q) => q,
                     None => loc(self, Some(Loc::Calc(0)))?.unwrap_or_default(),
@@ -606,6 +666,7 @@ impl Engine {
                 };
                 engine::import::xml_rows(&xml).map_err(|e| u32::from(e.code()))
             })(),
+            ImportSource::Folder { .. } => return None,
             ImportSource::Odbc { .. } if !engine::odbc::AVAILABLE => Err(ODBC_UNAVAILABLE),
             ImportSource::Odbc {
                 dsn,
@@ -729,6 +790,7 @@ impl Engine {
         let opts = engine::import::Options {
             pictures: files.pictures,
             containers: files.containers,
+            text_cells: files.text_cells,
             odbc,
             ..opts
         };
@@ -829,6 +891,10 @@ impl Engine {
             };
             let (_, to, _) = Self::context(host);
             let found = host.window().found.clone();
+            let sort = match host.window().sorted {
+                true => host.window().sort.clone(),
+                false => Vec::new(),
+            };
             let file = host.window().host.file_name.clone();
             let layout = Some(host.window().layout);
             let db = host.db();
@@ -867,11 +933,13 @@ impl Engine {
                 formatted: spec.formatted,
                 file_name: &file_name,
                 group_by: &group,
+                sort: &sort,
                 charset: step_charset(spec.charset),
                 layout,
             };
             let out = match format {
                 Format::Xlsx => out.xlsx(&excel),
+                Format::Xml => out.xml_in(xml_grammar(&s.raw_params)).into_bytes(),
                 f => out.write(f).map_err(|_| error::UNAVAILABLE)?,
             };
             let folders = s.options & CREATE_FOLDERS != 0;
@@ -998,10 +1066,62 @@ pub fn utf16_text(t: &str) -> Vec<u8> {
     out
 }
 
-/// A picture's width and height (`fmstore::containers::image_info`); 0, 0
-/// for a file it does not read.
+/// A picture's width and height (`fmstore::containers::image_info`, or a
+/// BMP's or TIFF's header); 0, 0 for a file it does not read.
 fn image_size(data: &[u8]) -> (u16, u16) {
-    fmstore::containers::image_info(data).map_or((0, 0), |i| i.size)
+    fmstore::containers::image_info(data)
+        .map(|i| i.size)
+        .or_else(|| bmp_size(data))
+        .or_else(|| tiff_size(data))
+        .unwrap_or((0, 0))
+}
+
+/// A BMP's size; its height is negative when its rows go down.
+fn bmp_size(d: &[u8]) -> Option<(u16, u16)> {
+    if !d.starts_with(b"BM") {
+        return None;
+    }
+    let le = |i: usize| Some(i32::from_le_bytes(d.get(i..i + 4)?.try_into().ok()?));
+    let side = |i| u16::try_from(le(i)?.unsigned_abs()).ok();
+    if le(14)? == 12 {
+        // OS/2's header: two 16-bit numbers.
+        let b = d.get(18..22)?;
+        let short = |i| u16::from_le_bytes([b[i], b[i + 1]]);
+        return Some((short(0), short(2)));
+    }
+    Some((side(18)?, side(22)?))
+}
+
+/// The size of a TIFF's first picture: the tags `ImageWidth` (256) and
+/// `ImageLength` (257).
+fn tiff_size(d: &[u8]) -> Option<(u16, u16)> {
+    let little = d.starts_with(b"II*\0");
+    if !little && !d.starts_with(b"MM\0*") {
+        return None;
+    }
+    let short = |i: usize| {
+        let b = [*d.get(i)?, *d.get(i.checked_add(1)?)?];
+        Some(match little {
+            true => u16::from_le_bytes(b),
+            false => u16::from_be_bytes(b),
+        })
+    };
+    let long = |i: usize| {
+        let (a, b) = (u32::from(short(i)?), u32::from(short(i.checked_add(2)?)?));
+        Some(if little { b << 16 | a } else { a << 16 | b })
+    };
+    let ifd = long(4)? as usize;
+    let tag = |t: u16| {
+        (0..usize::from(short(ifd)?))
+            .map(|k| ifd + 2 + 12 * k)
+            .find(|&e| short(e) == Some(t))
+            // Type 3: a 16-bit value, left in its four bytes.
+            .and_then(|e| match short(e + 2)? {
+                3 => short(e + 8),
+                _ => u16::try_from(long(e + 8)?).ok(),
+            })
+    };
+    Some((tag(256)?, tag(257)?))
 }
 
 /// The file name at the end of a path.

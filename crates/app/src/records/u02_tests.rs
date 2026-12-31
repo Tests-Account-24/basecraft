@@ -23,7 +23,7 @@ fn all(app: &mut App, find: &str, new: &str, current_field: bool) {
     (st.q.find, st.q.replace) = (find.into(), new.into());
     st.current_field = current_field;
     app.messages.clear();
-    app.find_replace_do(&egui::Context::default(), &mut st, 3, false);
+    app.find_replace_do(&egui::Context::default(), &mut st, 3);
 }
 
 /// APP-D2 R7, R13, R14, R19.
@@ -52,7 +52,12 @@ fn replace_all_leaves_what_it_may_not_change() {
         field: nom,
         range: 0..1,
     });
-    app.find_replace_do(&egui::Context::default(), &mut st, 2, false);
+    let o = app.occ().unwrap();
+    let r = app.found(o)[1];
+    let r = app.doc.as_ref().unwrap().db.table(t).unwrap().records[r].id;
+    app.current.insert(o, 1);
+    st.last_at = Some((o, r, app.m8.focus));
+    app.find_replace_do(&egui::Context::default(), &mut st, 2);
     assert_eq!(values(&h, "Bills", "Nom"), ["X1", "B2", "X3"]);
     // A field that prohibits modification.
     let app = h.state_mut();
@@ -158,4 +163,41 @@ fn a_cascade_without_a_criterion_deletes_nothing() {
     let m = &h.state().messages;
     assert_eq!(m.len(), 1);
     assert_eq!(m[0].1, crate::external_ui::no_criterion());
+}
+
+/// Import Records with a folder: the step opens the field mapping of the
+/// folder it stores, or the folder dialog.
+#[test]
+fn the_step_imports_a_folder() {
+    let mut h = run(bills(1, 0, 1));
+    let dir = std::env::temp_dir().join(format!("basecraft-step-folder-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "hello").unwrap();
+    let mut s = Step::new(35);
+    s.arg = script::io::FOLDER;
+    s.options &= !0x80;
+    let bare = s.clone();
+    let path = format!("file:/{}/", dir.display().to_string().replace('\\', "/"));
+    let list = script::files::encode_path_list(&[path.as_str()]);
+    s.raw_params.put(&[128], 130, list);
+    s.raw_params
+        .put(&[], 134, b"BTCH\x00\x01\x00\x00\x00".to_vec());
+    for (step, stored) in [(s, true), (bare, false)] {
+        let app = h.state_mut();
+        let e = app.engine.as_mut().unwrap();
+        e.scripts.retain(|s| s.id != 970);
+        e.scripts.push(Script {
+            id: 970,
+            name: "Folder".into(),
+            options: 0,
+            steps: vec![step],
+        });
+        app.pending_script = Some(970);
+        h.run_steps(3);
+        let m = &mut h.state_mut().m8;
+        assert_eq!(m.folder.take().is_some(), !stored);
+        let rows = m.import.take().map(|i| i.rows[1][0].clone());
+        assert_eq!(rows.as_deref(), stored.then_some("hello"));
+    }
+    std::fs::remove_dir_all(&dir).ok();
 }

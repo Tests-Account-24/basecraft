@@ -581,6 +581,7 @@ fn lay02_o10_portal_option_bits() {
             id: 8,
             kind: 9,
             portal: p,
+            portal_flags: pf::NEW,
             ..Default::default()
         },
         &[],

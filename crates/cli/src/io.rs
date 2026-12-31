@@ -29,14 +29,14 @@ fn format_of(explicit: Option<&str>, path: Option<&str>) -> Res<Format> {
     }
 }
 
-/// `--charset` (UTF-8 by default).
-fn charset(o: &Opts) -> Res<Charset> {
-    match o.charset.as_deref() {
-        None => Ok(Charset::Utf8),
-        Some(c) => Charset::from_name(c).ok_or_else(|| {
+/// `--charset`, if given.
+fn charset(o: &Opts) -> Res<Option<Charset>> {
+    let named = |c: &str| {
+        Charset::from_name(c).ok_or_else(|| {
             format!("unknown character set {c:?} (utf-8, utf-16, windows, mac, ascii)")
-        }),
-    }
+        })
+    };
+    o.charset.as_deref().map(named).transpose()
 }
 
 pub fn export(d: &Doc, table: &str, o: &Opts) -> Res<Json> {
@@ -70,10 +70,11 @@ pub fn export(d: &Doc, table: &str, o: &Opts) -> Res<Json> {
             .map(|l| l.id);
     let opts = engine::export::Options {
         format,
-        charset: charset(o)?,
+        charset: charset(o)?.unwrap_or(Charset::Utf8),
         formatted: o.formatted,
         fields: o.fields.clone(),
         group_by: o.group_by.clone(),
+        sort: sort_keys(d, t, &o.query)?.iter().map(|k| k.0).collect(),
     };
     let bytes = engine::export::export(&d.db, to, &found, layout, &file_name, &opts)?;
     let fields: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
@@ -82,7 +83,7 @@ pub fn export(d: &Doc, table: &str, o: &Opts) -> Res<Json> {
     match &o.out {
         Some(path) => {
             d.not_itself(path)?;
-            std::fs::write(path, &bytes).map_err(|e| format!("{path}: {e}"))?;
+            write_out(path, &bytes)?;
             Ok(json!({ "path": path, "bytes": bytes.len(), "export": summary }))
         }
         None if matches!(format, Format::Xlsx | Format::Dbf | Format::Fmp12) => {
@@ -90,6 +91,19 @@ pub fn export(d: &Doc, table: &str, o: &Opts) -> Res<Json> {
         }
         None => Ok(json!({ "export": summary, "content": String::from_utf8_lossy(&bytes) })),
     }
+}
+
+/// Writes an output file: one already there stays whole when that fails.
+fn write_out(path: &str, bytes: &[u8]) -> Res<()> {
+    let p = std::path::Path::new(path);
+    // `/dev/stdout` and the like cannot be replaced.
+    let device = std::fs::metadata(p).is_ok_and(|m| !m.is_file());
+    if device {
+        std::fs::write(p, bytes)
+    } else {
+        fmstore::session::write_atomic(p, bytes)
+    }
+    .map_err(|e| format!("{path}: {e}"))
 }
 
 /// `--odbc-dsn`: the query's rows (column labels first); an error names
@@ -156,6 +170,7 @@ pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> 
     let mut pictures = Default::default();
     let mut skipped_files = 0;
     let (mut containers, mut unread) = Default::default();
+    let mut text_cells = Default::default();
     let rows = if let Some(rows) = rows {
         rows
     } else if folder {
@@ -164,7 +179,7 @@ pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> 
             pictures: !o.text_files,
             by_reference: o.reference,
         };
-        let src =
+        let mut src =
             engine::import::read_folder(&fmstore::runtime::RealFs, std::path::Path::new(source), f)
                 .map_err(|code| match code {
                     fmstore::folderimport::NONE_FOUND => {
@@ -175,6 +190,9 @@ pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> 
                     }
                     _ => format!("{source}: folder not found (error {code})"),
                 })?;
+        if let Some(cs) = cs {
+            src.read_as(cs);
+        }
         pictures = src.pictures;
         skipped_files = src.skipped;
         src.rows
@@ -191,10 +209,15 @@ pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> 
             let t = pick.ok_or_else(|| format!("{source}: no such source table"))?;
             (containers, unread) = (t.containers, t.unread);
             t.rows
+        } else if format == Format::Xlsx {
+            let (rows, texts) = engine::import::xlsx_cells(&bytes, None)?;
+            text_cells = texts;
+            rows
         } else {
             let read = Options {
                 format,
-                charset: cs,
+                // As the import dialog reads it.
+                charset: cs.unwrap_or_else(|| engine::charset::detect(&bytes)),
                 delimiter: o.delimiter,
                 stylesheet: xsl,
                 ..Default::default()
@@ -229,11 +252,12 @@ pub fn import_file(d: &mut Doc, table: &str, source: Option<&str>, o: &Opts) -> 
         mode,
         auto_enter: !o.no_auto_enter,
         auto_off: Default::default(),
-        charset: cs,
+        charset: cs.unwrap_or(Charset::Utf8),
         delimiter: o.delimiter,
         split_repetitions: o.split_repetitions,
         pictures,
         containers,
+        text_cells,
         sheet: None,
         stylesheet: None,
         odbc,
@@ -285,17 +309,29 @@ pub fn print_pdf(d: &Doc, layout: &str, o: &Opts) -> Res<Json> {
     let mut found = found_set(d, t, &o.query)?;
     found.truncate(o.query.limit.unwrap_or(usize::MAX));
     let sort = sort_keys(d, t, &o.query)?;
-    let mut paper = match o.paper.as_deref().unwrap_or("letter") {
-        "letter" => print::Paper::letter(),
-        "a4" => print::Paper::a4(),
-        p => return Err(format!("unknown paper {p:?} (letter, a4)")),
-    };
-    if o.landscape {
-        paper = paper.landscape();
+    // PRN-01 §2.8.1: the page setup is the file's; 12 points of margin
+    // (§2.3–2.4), or the layout's fixed ones.
+    let mut setup = fmstore::file_options::read_page_setup(d.file.bytes())
+        .map_or_else(print::PageSetup::usual, |c| print::PageSetup::stored(&c));
+    if let Some(p) = o.paper.as_deref() {
+        let size = match p {
+            "letter" => print::Paper::letter(),
+            "a4" => print::Paper::a4(),
+            p => return Err(format!("unknown paper {p:?} (letter, a4)")),
+        };
+        setup.custom = Some((size.width as u16, size.height as u16));
+        setup.landscape = false;
     }
-    if let Some(m) = o.margin {
-        paper = paper.with_margins(m);
-    }
+    setup.landscape |= o.landscape;
+    let paper = setup.paper(match o.margin {
+        Some(m) => [m; 4],
+        None if l.options & fmstore::labels::F1_FIXED_MARGINS != 0 => {
+            // Stored as top, left, bottom, right.
+            let [t, l, b, r] = l.margins;
+            [t, r, b, l]
+        }
+        None => [12.0; 4],
+    });
     let out = o.out.as_deref().ok_or("print-pdf needs -o <file.pdf>")?;
     // The layouts carry their charts (`fmstore::charts`).
     let charts = print::Charts::new();
@@ -312,7 +348,7 @@ pub fn print_pdf(d: &Doc, layout: &str, o: &Opts) -> Res<Json> {
     let (bytes, pages) =
         print::pdf_from(&d.db, &charts, l.id, &found, &sort, &paper, None, &print)?;
     d.not_itself(out)?;
-    std::fs::write(out, &bytes).map_err(|e| format!("{out}: {e}"))?;
+    write_out(out, &bytes)?;
     Ok(json!({ "path": out, "pages": pages, "records": found.len(), "layout": l.name }))
 }
 
@@ -378,6 +414,70 @@ mod tests {
         assert_eq!(pictures("Pic=image:p.bmp"), 1);
         assert_eq!(pictures("Pic=image:gone.bmp"), 0);
         assert_eq!(pictures("Pic=image://host/share/p.bmp"), 0);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `import` finds a text file's character set as the import dialog
+    /// does; `--charset` is for a folder's files too. `print-pdf` prints on
+    /// the file's own paper.
+    #[test]
+    fn character_sets_and_paper() {
+        let dir = std::env::temp_dir().join(format!("basecraft-ansi-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("imp")).unwrap();
+        let p = |n: &str| dir.join(n).to_str().unwrap().to_string();
+        crate::schema::new_file(&p("db.fmp12"), "People").unwrap();
+        // 1000 × 500 points, landscape: 500 × 1000 upright.
+        let mut bytes = std::fs::read(p("db.fmp12")).unwrap();
+        let layout = fmstore::update::Layout::default();
+        fmstore::file_options::write_page_setup(&mut bytes, (500.0, 1000.0), true, layout).unwrap();
+        fmstore::file_options::set_data_entry_choice(
+            &mut bytes,
+            fmstore::file_options::TextEntry::File,
+            fmstore::update::Layout::default(),
+        )
+        .unwrap();
+        std::fs::write(p("db.fmp12"), bytes).unwrap();
+        let mut d = Doc::open(&p("db.fmp12"), None).unwrap();
+        // LOC-01 §3.3: the file asks for its saved settings.
+        let state = run(&mut d, "eval", &args(&["Get ( UseSystemFormatsState )"])).unwrap();
+        assert_eq!(state["result"], 0, "{state}");
+        run(&mut d, "schema", &args(&["add-field", "People", "Name"])).unwrap();
+        std::fs::write(p("in.csv"), b"Zo\xEB\r\n").unwrap();
+        std::fs::write(p("imp/a.txt"), b"Zo\x91").unwrap();
+        let import = ["People", &p("in.csv"), "--map", "Name"].map(String::from);
+        run(&mut d, "import", &opts(&import).unwrap()).unwrap();
+        let folder = ["People", &p("imp"), "--text-files", "--charset", "mac"];
+        let folder = [&folder[..], &["--map", "Name"]].concat();
+        run(&mut d, "import", &args(&folder)).unwrap();
+        let t = d.db.tables.iter().find(|t| t.name == "People").unwrap();
+        let f = t.field_by_name("Name").unwrap().id;
+        let names: Vec<_> = t.records.iter().map(|r| r.values[&f].as_str()).collect();
+        assert_eq!(names, ["Zoë", "Zoë"]);
+        let layout = d.db.layouts[0].name.clone();
+        let mut page = |more: &[&str]| {
+            let out = p("out.pdf");
+            let a = [&[layout.as_str(), "-o", &out], more].concat();
+            run(&mut d, "print-pdf", &args(&a)).unwrap();
+            let pdf = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned();
+            let at = pdf.find("/MediaBox").unwrap();
+            pdf[at..].split_inclusive(']').next().unwrap().to_string()
+        };
+        assert!(page(&[]).contains("1000 500"), "{}", page(&[]));
+        // The file already there stays when the new one cannot be written.
+        std::fs::create_dir(p("out.csv.basecraft-tmp")).unwrap();
+        std::fs::write(p("out.csv"), "kept").unwrap();
+        let e = ["People", "-o", &p("out.csv")].map(String::from);
+        assert!(
+            run(
+                &mut Doc::open(&p("db.fmp12"), None).unwrap(),
+                "export",
+                &opts(&e).unwrap()
+            )
+            .is_err()
+        );
+        assert_eq!(std::fs::read(p("out.csv")).unwrap(), b"kept");
+        assert!(page(&["--paper", "letter"]).contains("612 792"));
+        assert!(page(&["--paper", "a4", "--landscape"]).contains("842 595"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

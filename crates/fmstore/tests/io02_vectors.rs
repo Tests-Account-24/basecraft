@@ -575,17 +575,12 @@ fn io02_vectors() {
     ] {
         t.check(&format!("annex A {n}"), body(n) == want, || body(n));
     }
-    let app = A_APP
-        .replace(
-            "<Application>Microsoft Excel</Application>",
-            "<Application>BaseCraft</Application>",
-        )
-        .replace(
-            "<AppVersion>12.0000</AppVersion>",
-            &format!("<AppVersion>{}</AppVersion>", env!("CARGO_PKG_VERSION")),
-        );
+    let app = A_APP.replace(
+        "<Application>Microsoft Excel</Application>",
+        "<Application>BaseCraft</Application>",
+    );
     t.check(
-        "annex A docProps/app.xml (BaseCraft's own name and version)",
+        "annex A docProps/app.xml (BaseCraft's own name)",
         body("docProps/app.xml") == app,
         || body("docProps/app.xml"),
     );

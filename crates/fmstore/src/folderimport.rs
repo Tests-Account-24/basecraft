@@ -23,8 +23,9 @@
 //!   goes to the table's container store ([`crate::containers::insert`])
 //!   when the target is a container field, its name when it is not; a
 //!   store failure leaves the field empty;
-//! - text files are read as UTF-8 (invalid bytes replaced), CR LF and LF
-//!   become CR as in text import;
+//! - text files are given as their bytes ([`Cell::File`]), decoded by the
+//!   reader ([`Runtime::import_folder`]: [`crate::textio::decode`]), CR LF
+//!   and LF become CR as in text import;
 //! - the thumbnail is always empty.
 
 use std::path::Path;
@@ -72,6 +73,8 @@ pub fn skipped_alert(n: usize, folder: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cell {
     Text(String),
+    /// A text file's content, not decoded.
+    File(Vec<u8>),
     /// An embedded picture: its name and bytes.
     Embed {
         name: String,
@@ -114,6 +117,11 @@ fn slashed(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
+/// A text file's line ends as returns.
+pub fn returns(text: &str) -> String {
+    text.replace("\r\n", "\r").replace('\n', "\r")
+}
+
 /// The rows of folder `dir` (module notes); 100 when it is missing, 708
 /// when no file is of the kind.
 pub fn scan(fs: &dyn FileSystem, dir: &Path, o: FolderOptions) -> Result<Scan, u16> {
@@ -142,6 +150,9 @@ fn walk(fs: &dyn FileSystem, dir: &Path, o: FolderOptions, s: &mut Scan) -> Opti
         let url = format!("file://{}", p.trim_start_matches('/'));
         let read = || fs.read(&path).unwrap_or_default();
         let first = match (o.pictures, o.by_reference) {
+            // A network folder keeps both its slashes (🔸 FileMaker's own
+            // text for one was not seen): with one, the path is a relative one.
+            (true, true) if p.starts_with("//") => Cell::Text(format!("image:{p}")),
             (true, true) => Cell::Text(format!("image:/{}", p.trim_start_matches('/'))),
             (true, false) => match read() {
                 bytes if is_picture(&bytes) => Cell::Embed {
@@ -150,11 +161,7 @@ fn walk(fs: &dyn FileSystem, dir: &Path, o: FolderOptions, s: &mut Scan) -> Opti
                 },
                 _ => Cell::Text(String::new()),
             },
-            (false, _) => {
-                let bytes = read();
-                let t = String::from_utf8_lossy(&bytes);
-                Cell::Text(t.replace("\r\n", "\r").replace('\n', "\r"))
-            }
+            (false, _) => Cell::File(read()),
         };
         let mut row = vec![first, Cell::Text(name.clone()), Cell::Text(url)];
         if o.pictures {
@@ -208,6 +215,7 @@ impl Runtime {
                 };
                 let v = match cell {
                     Cell::Text(t) => t,
+                    Cell::File(b) => returns(&crate::textio::decode(&b)),
                     Cell::Embed { name, .. } if !container(f) => name,
                     Cell::Embed { name, bytes } => {
                         let mut disk = MemDisk::default();

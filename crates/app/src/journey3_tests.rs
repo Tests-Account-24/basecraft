@@ -1413,7 +1413,8 @@ fn journey_import_export() {
         if ext == "xlsx" {
             assert!(bytes.starts_with(b"PK"), "an xlsx is a zip");
         } else {
-            let s = String::from_utf8_lossy(&bytes);
+            // IO-01 §2.1: Windows (ANSI), the dialog's default.
+            let s = engine::charset::decode(&bytes, engine::charset::Charset::WindowsAnsi);
             assert!(s.contains("Zoé") && s.contains("Brest"), "{ext}: {s}");
             let sep = if ext == "csv" { "\",\"" } else { "\t" };
             assert!(s.contains(sep), "{ext} separator: {s}");
