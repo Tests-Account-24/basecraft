@@ -2944,9 +2944,8 @@ fn words_width(out: &mut Out, words: &Words) -> f64 {
         Shape::Block(b) => b.runs.iter().filter_map(run).sum(),
         _ => 0.0,
     };
-    let (pad, inset) = (words.look.padding, words.look.insets());
-    let beside = f64::from(pad[1] + inset[1] + pad[3] + inset[3]);
-    shapes.map(line).fold(0.0, f64::max) + beside
+    let [_, right, _, left] = words.look.room();
+    shapes.map(line).fold(0.0, f64::max) + f64::from(left + right)
 }
 
 /// An object of a portal row as it prints.

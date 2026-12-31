@@ -778,6 +778,10 @@ impl App {
             if let Some(v) = family.or(look.get(&prop::FONT_FAMILY)) {
                 font.push((theme::SELF, prop::FONT_FAMILY, v.clone()));
             }
+            // The cells' sides, as on the screen.
+            font.extend(
+                [1, 3].map(|side| (theme::INNER_BORDER, prop::PADDING + side, points(2.0))),
+            );
             font.extend(paper_line(1));
             if paper.width == 0.0 {
                 font.extend(paper_line(3));
