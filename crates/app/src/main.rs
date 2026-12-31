@@ -89,6 +89,7 @@ mod memo;
 #[cfg(test)]
 mod menu_tests;
 mod menus;
+mod modify_table;
 mod objects;
 #[cfg(test)]
 mod perf_tests;
@@ -7542,6 +7543,7 @@ impl App {
         self.manage_database_dialog(&ctx);
         self.value_lists_dialog(&ctx);
         self.manage_layouts_window(&ctx);
+        self.modify_table_dialog(&ctx);
         self.spell_frame();
         self.spelling_dialogs(&ctx);
         self.containers_dialog(&ctx);

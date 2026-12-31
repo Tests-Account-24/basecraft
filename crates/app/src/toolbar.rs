@@ -20,7 +20,7 @@ pub fn tx(key: &'static str) -> &'static str {
     match key {
         "Found" => "Trouvés",
         "Records" => "Enregistrements",
-        "Edit..." => "Modifier...",
+        "Modify..." => "Modifier...",
         "Requests" => "Requêtes",
         "Find Requests" => "Requêtes de recherche",
         "Delete Request" => "Supprimer la requête",
@@ -1746,22 +1746,20 @@ impl App {
             );
             crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
             r.on_disabled_hover_text(tx("Formatting Bar"));
-            if chrome::text_button(
-                &ui,
-                at([w - 108.0, 4.0, 103.0, 18.0]),
-                // Table view says « Modifier... » (VIS-33).
-                if self.view == View::Table {
-                    tx("Edit...")
-                } else {
-                    tr("Edit Layout")
-                },
-                self.offers("Edit Layout"),
-                chrome::BUTTON,
-            )
-            .clicked()
-            {
+            // Table view says « Modifier... » (VIS-33), for its columns.
+            let table = self.view == View::Table;
+            let (label, on) = match table {
+                true => (tx("Modify..."), self.table().is_some()),
+                false => (tr("Edit Layout"), self.offers("Edit Layout")),
+            };
+            let r = at([w - 108.0, 4.0, 103.0, 18.0]);
+            if chrome::text_button(&ui, r, label, on, chrome::BUTTON).clicked() {
                 chosen = None;
-                self.enter_layout();
+                if table {
+                    self.modify_table();
+                } else {
+                    self.enter_layout();
+                }
             }
         }
         if let Some(i) = chosen {
