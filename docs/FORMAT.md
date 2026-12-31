@@ -1718,7 +1718,9 @@ field 11 = alternate-row style, type 35 for the body) and of the layout
 background (header field 5, type 20, local rules in header field 7).
 Field 1 holds the object's local overrides. Effective style = theme default
 for the type → named style → local rules; in each, the `:normal` rule
-applies first, then the requested state.
+applies first, then the requested state. For a field (types 61 to 68), the
+theme's default for all fields (type 60) comes before all of these 🔸. The
+Classic theme sets their padding there, to 0.
 
 BaseCraft 0.1.0 to 0.1.4 wrote its own themes in another form (top: field
 2 = `BaseCraft styles 1`, repeated 1 = `{1: type, 2: FM- id, 3: properties,
