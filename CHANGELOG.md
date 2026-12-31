@@ -155,7 +155,7 @@ All notable changes to BaseCraft are listed here. The format follows
   [@rhaksw](https://github.com/rhaksw) (#89).
 - A field in a trailing grand summary prints the last record's value. Thank you to
   [@rhaksw](https://github.com/rhaksw) (#90).
-- Layouts made with BaseCraft should no longer open as an empty page in FileMaker. Files saved by earlier versions are repaired the next time they are saved. Thank you to [@rhaksw](https://github.com/rhaksw) for finding the cause (#62).
+- Layouts made with BaseCraft no longer open as an empty page in FileMaker. Files saved by earlier versions are repaired the next time they are saved. Thank you to [@rhaksw](https://github.com/rhaksw) for finding the cause (#62).
 - Changing one option in Layout Setup no longer turns the other usual ones off in FileMaker.
 - New layouts and reports take the file's default theme.
 - Manage Themes no longer overwrites what changed in the file while it was open. Escape cancels it, and its list scrolls.
