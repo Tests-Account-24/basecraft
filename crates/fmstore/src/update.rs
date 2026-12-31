@@ -122,8 +122,8 @@ pub type Changes = BTreeMap<ItemKey, Option<Vec<u8>>>;
 /// holds, or would hold, a changed item is rewritten with its neighbours
 /// as for one change, run by run from the highest leaf down (a run that
 /// reaches a lower leaf with changes takes them along); then the root,
-/// the compaction and page 0 once. Nothing is written when no item
-/// changes.
+/// the compaction and page 0 once. An end left open ([`closed`]) is closed
+/// too; otherwise nothing is written when no item changes.
 pub fn apply(
     file: &mut Vec<u8>,
     changes: &Changes,
@@ -174,16 +174,16 @@ pub fn commit(
 
 /// Declares the nodes `file` uses without a marker
 /// ([`crate::tree::undeclared_nodes`]: BaseCraft 0.1.0 and 0.1.1 left some
-/// out), in place. Returns their number.
+/// out), in place, and closes the end of the file ([`closed`]). Returns the
+/// number of nodes.
 pub fn declare(file: &mut Vec<u8>, layout: Layout) -> Result<usize, UpdateError> {
     let nodes = crate::tree::undeclared_nodes(file)?;
     let changes: Changes = nodes
         .into_iter()
         .map(|(_, node)| (node, Some(Vec::new())))
         .collect();
-    if !changes.is_empty() {
-        apply(file, &changes, layout)?;
-    }
+    // (Without a change, only an open end is written.)
+    apply(file, &changes, layout)?;
     Ok(changes.len())
 }
 
@@ -393,8 +393,10 @@ fn item_bytes(k: &ItemKey, v: &[u8]) -> Result<Vec<u8>, EncodeError> {
 /// item (rule 1). Each page restates exactly the path of its first item;
 /// before the next page it pops down to the common prefix with the next
 /// item's path, or with `after` (the path the following page restates)
-/// after the last item (rule 2, the tested practice). Pages are filled up
-/// to `cap` bytes; a page with a single item may use the whole data area.
+/// after the last item (rule 2, the tested practice). Without `after` the
+/// last page is the file's last one: it closes every level and the root
+/// ([`closed`]). Pages are filled up to `cap` bytes; a page with a single
+/// item may use the whole data area.
 pub(crate) fn pack_leaves(
     items: &[Item],
     after: Option<&[Key]>,
@@ -406,7 +408,7 @@ pub(crate) fn pack_leaves(
         let p = k.path();
         let body = item_bytes(k, v)?;
         let next = items.get(i + 1).map(|n| n.0.path()).or(after);
-        let tail = next.map_or(0, |n| p.len() - lcp(p, n));
+        let tail = next.map_or(p.len() + 1, |n| p.len() - lcp(p, n));
         if let Some((_, data)) = pages.last_mut() {
             let mut b = Vec::new();
             moves(&mut b, path, p)?;
@@ -430,10 +432,21 @@ pub(crate) fn pack_leaves(
         pages.push((k.start(), data));
         path = p;
     }
-    if let (Some((_, data)), Some(n)) = (pages.last_mut(), after) {
-        data.resize(data.len() + path.len() - lcp(path, n), 0x40);
+    if let Some((_, data)) = pages.last_mut() {
+        let tail = after.map_or(path.len() + 1, |n| path.len() - lcp(path, n));
+        data.resize(data.len() + tail, 0x40);
     }
     Ok(pages)
+}
+
+/// Whether the file's last leaf, `instrs`, closes every level it opened and
+/// then the root, with one `40` more, as in all 66 FileMaker templates.
+/// BaseCraft up to 0.1.5 left these out, and FileMaker then put the next
+/// branch it added at the end of the file below the last open node.
+fn closed(instrs: &[Instr]) -> bool {
+    let pops = |i: &&Instr| i.event == Event::Pop;
+    let n = instrs.iter().rev().take_while(pops).count();
+    instrs.is_empty() || n > end_path(&instrs[..instrs.len() - n]).len()
 }
 
 /// An index page's (start, child page) entries.
@@ -552,6 +565,12 @@ fn change(file: &mut Vec<u8>, changes: &Changes, layout: Layout) -> Result<Writt
             .or_default()
             .push((key, value.as_ref()));
     }
+    // An open end is closed, too.
+    let last = t.levels[0].len().saturating_sub(1);
+    let mut open = !t.levels[0].is_empty() && !closed(&leaf(&t, file, last)?.1);
+    if open {
+        pending.entry(last).or_default();
+    }
     // Leaf i's items with its own pending changes, which go with it.
     let take = |t: &Tree, pending: &mut BTreeMap<usize, Vec<Change<'_>>>, i: usize| {
         let mut items = leaf(t, file, i)?.0;
@@ -563,7 +582,8 @@ fn change(file: &mut Vec<u8>, changes: &Changes, layout: Layout) -> Result<Writt
     let mut written = false;
     while let Some((i, mine)) = pending.pop_last() {
         let mut items = leaf(&t, file, i)?.0;
-        if !edit(&mut items, &mine) {
+        let close = std::mem::take(&mut open);
+        if !edit(&mut items, &mine) && !close {
             continue;
         }
         written = true;
@@ -593,6 +613,12 @@ fn change(file: &mut Vec<u8>, changes: &Changes, layout: Layout) -> Result<Writt
                 continue;
             }
             if a > 0 {
+                // Nothing left at the end: the leaf before is the last one now.
+                if packed.is_empty() && b == n {
+                    a -= 1;
+                    items.splice(0..0, take(&t, &mut pending, a)?);
+                    continue;
+                }
                 let r = items.first().map(|i| i.0.path().to_vec()).or(after);
                 let e = end_path(&leaf(&t, file, a - 1)?.1);
                 if r.is_some_and(|r| !r.starts_with(&e)) {

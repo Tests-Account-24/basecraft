@@ -32,6 +32,24 @@ fn template_dir() -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+/// How many `40` end the last leaf, less the depth they close.
+fn surplus_pops(file: &[u8]) -> i64 {
+    use fmstore::stream::{Event, decode, end_path};
+    let last = fmstore::tree::leaf_starts(file).unwrap().last().unwrap().1;
+    let page = fmstore::pages::Page::read(file, last).unwrap();
+    let is = decode(page.data()).unwrap();
+    let pops = is.iter().rev().take_while(|i| i.event == Event::Pop);
+    let n = pops.count();
+    n as i64 - end_path(&is[..is.len() - n]).len() as i64
+}
+
+/// A new file closes its last leaf as FileMaker's do.
+#[test]
+fn a_new_files_end_is_closed() {
+    let new = fmp12::schema_edit::new_file("New").unwrap();
+    assert_eq!(surplus_pops(&new), 1);
+}
+
 #[test]
 fn all_templates_parse() {
     let Some(dir) = template_dir() else {
@@ -45,6 +63,7 @@ fn all_templates_parse() {
             // FileMaker declares every node (docs/FORMAT.md).
             let nodes = fmstore::tree::undeclared_nodes(file.bytes()).unwrap();
             assert!(nodes.is_empty(), "{}: {nodes:?}", f.display());
+            assert_eq!(surplus_pops(file.bytes()), 1, "{}", f.display());
             file.walk(|_, _| {})
                 .unwrap_or_else(|e| panic!("{}: {e}", f.display()));
             let tables = fmp12::schema::tables(&file).unwrap();

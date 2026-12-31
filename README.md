@@ -4,6 +4,8 @@
 
 <h1 align="center">BaseCraft</h1>
 
+> **⚠️ Version 0.1.5 and earlier: when FileMaker changes a file that BaseCraft has saved, it can store what it adds in the wrong place, and the file can then no longer be read.** Version 0.1.6 fixes this. Before you change such a file in FileMaker, change anything in it with 0.1.6 first. That doesn't repair a file that FileMaker has already changed.
+
 > **⚠️ Version 0.1.4 and earlier: a layout made with BaseCraft opens as an empty page in FileMaker, and deleting a record can delete every record of a table joined by a relationship without a match criterion.** Version 0.1.5 fixes both, and repairs those layouts the next time it saves the file.
 
 > **⚠️ Version 0.1.3 and earlier: saving a record you have edited can change the stored results of its number, date and time calculations, and erases those your account may not see.** Version 0.1.4 fixes this.

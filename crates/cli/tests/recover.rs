@@ -207,6 +207,36 @@ fn a_save_declares_the_undeclared_nodes() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A last page that closes nothing (BaseCraft up to 0.1.5): any save in
+/// place closes it, also one without a change.
+#[test]
+fn a_save_closes_the_end_of_the_file() {
+    let dir = std::env::temp_dir().join(format!("basecraft-end-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut bytes = fmp12::schema_edit::new_file("T").unwrap();
+    // The last leaf's place in the file, its free bytes and its pops.
+    let end = |b: &[u8]| {
+        let at = fmstore::tree::leaf_starts(b).unwrap().last().unwrap().1 as usize * 4096;
+        let free = usize::from(u16::from_be_bytes([b[at + 14], b[at + 15]]));
+        let data = &b[at + 20..at + 4096 - free];
+        let pops = data.iter().rev().take_while(|x| **x == 0x40).count();
+        (at, free, pops)
+    };
+    let (at, free, pops) = end(&bytes);
+    assert!(pops > 1);
+    bytes[at + 4096 - free - pops..at + 4096 - free].fill(0);
+    bytes[at + 14..at + 16].copy_from_slice(&((free + pops) as u16).to_be_bytes());
+    assert_eq!(end(&bytes).2, 0);
+    for (name, cmd) in [("a", &["save"][..]), ("b", &["new", "T", "--in-place"])] {
+        let p = dir.join(format!("{name}.fmp12"));
+        std::fs::write(&p, &bytes).unwrap();
+        let (ok, r) = cli(&[&[cmd[0], p.to_str().unwrap()], &cmd[1..]].concat());
+        assert!(ok, "{r}");
+        assert!(end(&std::fs::read(&p).unwrap()).2 > 1, "{name}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn log_time_from_unix() {
     let t = LogTime::from_unix_millis(1_764_597_478_592, 60);
