@@ -583,8 +583,9 @@ docs/          format specification and reference lists
 ```
 
 Also: `crates/calc` (calculation language), `crates/engine` (records,
-found sets, find, sort), `crates/script` (script engine) and the clean-room
-crates (`fmstore`, `cal01`, `fmformula`, `find`, …; see [CLEANROOM.md](docs/CLEANROOM.md)).
+found sets, find, sort), `crates/xslt` (XSL style sheets for importing XML),
+`crates/script` (script engine) and the clean-room crates (`fmstore`,
+`cal01`, `fmformula`, `find`, …; see [CLEANROOM.md](docs/CLEANROOM.md)).
 
 ## Install
 

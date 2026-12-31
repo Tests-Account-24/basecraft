@@ -1570,7 +1570,7 @@ dependencies = [
  "fmstore",
  "odbc-api",
  "roxmltree",
- "xrust",
+ "xslt",
 ]
 
 [[package]]
@@ -6588,6 +6588,13 @@ dependencies = [
  "stacksafe",
  "unicode-segmentation",
  "url",
+]
+
+[[package]]
+name = "xslt"
+version = "0.1.5"
+dependencies = [
+ "xrust",
 ]
 
 [[package]]
