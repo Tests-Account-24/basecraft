@@ -59,9 +59,13 @@ impl fmp12::calc::Resolve for Names<'_> {
 }
 
 impl Names<'_> {
-    /// Source text of a calculation (`<error>` if it does not decode).
+    /// Source text of a calculation (`<error>` if it does not decode), its
+    /// numbers in the active locale: [`Names::compile_typed`] reads it back.
     pub fn calc(&self, c: &Calc) -> String {
-        c.text(self).unwrap_or_else(|_| "<error>".into())
+        c.text(self).map_or_else(
+            |_| "<error>".into(),
+            |s| calc::parser::localize(&s, self.db.active_locale()),
+        )
     }
 
     pub fn field_ref(&self, f: &FieldRef) -> String {
@@ -95,10 +99,16 @@ impl Names<'_> {
     }
 
     /// [`Names::compile`] for a formula the user typed: read with the
-    /// file's active locale (LOC-01 §2.4.1), so `1,5` is a number in fr-FR.
+    /// file's active locale ([`typed`]).
     pub fn compile_typed(&self, src: &str) -> Result<Calc, fmp12::calc::CompileError> {
-        self.compile(&calc::parser::delocalize(src, self.db.active_locale()))
+        self.compile(&typed(src, self.db)?)
     }
+}
+
+/// A formula the user typed, in the active locale (LOC-01 §2.4.1), as the
+/// compiler reads it: in fr-FR `1,5` is a number and `1.5` is refused.
+pub fn typed(src: &str, db: &engine::Database) -> Result<String, fmp12::calc::CompileError> {
+    calc::parser::typed(src, db.active_locale()).map_err(|e| fmp12::calc::syntax_error(src, e))
 }
 
 /// The step as one line of FileMaker step text (no indentation).

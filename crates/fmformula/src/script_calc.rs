@@ -632,7 +632,9 @@ pub fn operand_source(text: &str, ty: DataType, loc: &'static LocaleElements) ->
             (s / 1_000_000).to_string()
         } else {
             let f = format!("{:06}", s % 1_000_000);
-            format!("{}.{}", s / 1_000_000, f.trim_end_matches('0'))
+            // Compiled in `loc`, as a number value is.
+            let dec = loc.decimal_sep;
+            format!("{}{dec}{}", s / 1_000_000, f.trim_end_matches('0'))
         };
         format!("Time({h};{m};{s})")
     };

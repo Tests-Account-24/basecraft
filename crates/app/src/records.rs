@@ -1575,7 +1575,7 @@ impl App {
 
     /// Whether a match in `field` of `record` can be replaced: a normal
     /// field the account may modify.
-    fn modifiable(&self, t: u32, record: usize, field: u32) -> bool {
+    pub(crate) fn modifiable(&self, t: u32, record: usize, field: u32) -> bool {
         self.doc.as_ref().is_some_and(|d| {
             d.db.table(t)
                 .and_then(|x| x.field(field))
@@ -3756,15 +3756,19 @@ définitivement le contenu de la rubrique \"{name}\"?"
                 let mut source = String::new();
                 if st.kind == 2 {
                     let typed = crate::fr_names::english(&st.calc);
-                    source = calc::parser::delocalize(&typed, d.db.active_locale());
                     let names = script::text::Names {
                         db: &d.db,
                         scripts: &[],
                     };
-                    if let Err(e) = fmp12::calc::compile(&source, to, &names) {
-                        self.messages.push((String::new(), i18n::calc_error(&e)));
-                        self.m8.replace = Some(st);
-                        return;
+                    let read = script::text::typed(&typed, &d.db)
+                        .and_then(|s| fmp12::calc::compile(&s, to, &names).map(|_| s));
+                    match read {
+                        Ok(s) => source = s,
+                        Err(e) => {
+                            self.messages.push((String::new(), i18n::calc_error(&e)));
+                            self.m8.replace = Some(st);
+                            return;
+                        }
                     }
                 }
                 let with = match st.kind {
@@ -5881,6 +5885,7 @@ mod tests {
     #[test]
     fn replace_checks_its_formula() {
         let mut j = shop();
+        calc::functions::set_use_system_formats(true);
         let field = {
             let d = j.app().doc.as_ref().unwrap();
             let t = d.db.tables.iter().find(|t| t.name == "Invoices").unwrap();
@@ -5890,6 +5895,8 @@ mod tests {
             ("Upper ( Size", false),
             ("", false),
             ("Nothing ( Size )", false),
+            // LOC-01 §2.4.1: the system's decimal separator is `,`.
+            ("Size & 1.5", false),
             ("Majuscule ( \"xl\" ) & Size", true),
         ] {
             j.h.state_mut().open_replace_contents();
@@ -5907,6 +5914,7 @@ mod tests {
             app.messages.clear();
             app.m8.replace = None;
         }
+        calc::functions::set_use_system_formats(false);
         j.finish();
     }
 

@@ -708,12 +708,13 @@ pub(crate) fn odd_name(name: &str) -> bool {
         }
 }
 
-/// A formula typed in the active locale (and the UI's function names), as
-/// the engine reads it.
-fn delocalize(s: &mut Option<String>, loc: calc::Locale) {
+/// A formula typed in the active locale with the UI's function names, as
+/// the engine reads it, or what FileMaker refuses there.
+fn delocalize(s: &mut Option<String>, db: &Database) -> Result<(), fmp12::calc::CompileError> {
     if let Some(x) = s {
-        *x = calc::parser::delocalize(&crate::fr_names::english(x), loc);
+        *x = script::text::typed(&crate::fr_names::english(x), db)?;
     }
+    Ok(())
 }
 
 /// `text` as a calculation's string literal.
@@ -989,12 +990,15 @@ impl Dialog {
     }
 
     fn open_options(&mut self, field: Option<u32>, mut spec: FieldSpec) {
-        // Formulas in the UI's language (CAL-01 §2.7); back to English on OK.
+        // Formulas in the UI's language (CAL-01 §2.7) and the active locale;
+        // back to English on OK.
+        let loc = self.db.active_locale();
+        let display = |s: &str| crate::fr_names::display(&calc::parser::localize(s, loc));
         if let FieldType::Calculated { formula, .. } = &mut spec.field_type {
-            *formula = crate::fr_names::display(formula);
+            *formula = display(formula);
         }
         if let Some(c) = &mut spec.auto_enter.calculation {
-            *c = crate::fr_names::display(c);
+            *c = display(c);
         }
         // The message box holds the message's text; a message made by a
         // calculation in FileMaker is shown, and kept, as its formula.
@@ -1002,7 +1006,10 @@ impl Dialog {
         if let Some(m) = &mut spec.validation.message {
             match unquote(m) {
                 Some(text) => *m = text,
-                None => message_formula = Some(m.clone()),
+                None => {
+                    *m = display(m);
+                    message_formula = Some(m.clone());
+                }
             }
         }
         let value_lists = Editor::open(&self.file)
@@ -3340,26 +3347,31 @@ impl Dialog {
             None => self.options = Some(o),
             Some(false) => {}
             Some(true) => {
-                let loc = self.db.active_locale();
                 let mut spec = o.spec.clone();
                 // Positions in the compiled text back to the typed one.
                 let mut map = Vec::new();
-                if let FieldType::Calculated { formula, .. } = &mut spec.field_type {
-                    let (en, m) = crate::fr_names::english_map(formula);
-                    map = m;
-                    *formula = calc::parser::delocalize(&en, loc);
-                }
-                delocalize(&mut spec.auto_enter.calculation, loc);
-                delocalize(&mut spec.validation.calculation, loc);
-                // The typed message is text: a calculation of one string.
-                match &mut spec.validation.message {
-                    Some(m) if Some(&*m) != o.message_formula.as_ref() => *m = quote(m),
-                    m => delocalize(m, loc),
-                }
+                let read = (|| -> Result<(), fmp12::calc::CompileError> {
+                    if let FieldType::Calculated { formula, .. } = &mut spec.field_type {
+                        let (en, m) = crate::fr_names::english_map(formula);
+                        map = m;
+                        *formula = script::text::typed(&en, &self.db)?;
+                    }
+                    delocalize(&mut spec.auto_enter.calculation, &self.db)?;
+                    delocalize(&mut spec.validation.calculation, &self.db)?;
+                    // The typed message is text: a calculation of one string.
+                    match &mut spec.validation.message {
+                        Some(m) if Some(&*m) != o.message_formula.as_ref() => *m = quote(m),
+                        m => delocalize(m, &self.db)?,
+                    }
+                    Ok(())
+                })();
                 let t = self.table;
                 let asked = matches!(spec.field_type, FieldType::Calculated { stored: true, .. })
                     .then(|| spec.name.clone());
                 let written = match o.field {
+                    _ if let Err(e) = read => {
+                        self.edit(move |_| Err::<u32, _>(EditError::Calc(e.clone())))
+                    }
                     None => self.edit(move |ed| ed.add_field(t, &spec)),
                     Some(f) => self.edit(move |ed| ed.set_field(t, f, &spec)).map(|_| f),
                 };
@@ -3967,7 +3979,10 @@ fn describe(f: &engine::Field, fields: &[&engine::Field], db: &Database) -> Stri
             // The formula in the UI's language (CAL-01 §2.7, VIS-03).
             parts.push(format!(
                 "= {}",
-                crate::fr_names::display(&unwrap_names(f.calc.as_deref().unwrap_or_default()))
+                crate::fr_names::display(&unwrap_names(&calc::parser::localize(
+                    f.calc.as_deref().unwrap_or_default(),
+                    db.active_locale(),
+                )))
             ));
         }
         FieldKind::Summary => {
@@ -4558,11 +4573,10 @@ pub(crate) fn calc_panes(
             INK,
         );
         if row.double_clicked() {
-            ins = Some(if *to == context {
-                f.name.clone()
-            } else {
-                format!("{to_name}::{}", f.name)
-            });
+            let table = (*to != context).then_some(to_name.as_str());
+            ins = Some(crate::fr_names::display(&fmp12::calc::field_text(
+                table, &f.name,
+            )));
         }
     }
     // The splitter, then the formula in Consolas 13 px, 10 px in.
@@ -7623,6 +7637,37 @@ mod tests {
         click(&mut h, l("Options...", "Options…"));
         assert_eq!(*calc_of(&mut h).1, Some(d));
         assert!(shown(&h, l("Table active (“D”)", "Current Table (“D”)")));
+    }
+
+    /// LOC-01 §2.4.1, CAL-01 §3.6 on a French computer: `1.5` is refused,
+    /// `1,5` stored and shown again as typed (CAL-42a §2.1), so the dialog
+    /// confirms it a second time.
+    #[test]
+    fn a_formula_is_shown_and_read_in_the_active_locale() {
+        let mut h = harness();
+        calc::functions::set_use_system_formats(true);
+        create(&mut h, "Prix", Ty::Number);
+        create(&mut h, "c", Ty::Calc);
+        for bad in ["Prix * 1.5", "Max ( 1 , 2 )"] {
+            *calc_of(&mut h).0 = bad.into();
+            h.run_steps(1);
+            click(&mut h, "OK");
+            assert!(alert(&mut h).is_some(), "{bad}");
+            click(&mut h, "OK");
+            assert_eq!(calc_of(&mut h).0, bad);
+        }
+        let typed = "Prix * 1,5";
+        *calc_of(&mut h).0 = typed.into();
+        h.run_steps(1);
+        click(&mut h, "OK");
+        assert_eq!(alert(&mut h), None);
+        for _ in 0..2 {
+            click(&mut h, l("Options...", "Options…"));
+            assert_eq!(calc_of(&mut h).0, typed);
+            click(&mut h, "OK");
+            assert_eq!(alert(&mut h), None);
+        }
+        calc::functions::set_use_system_formats(false);
     }
 
     /// The field types' shortcuts (SCH-03 §2.7): Ctrl+T/N/D/I/M/R/L/S.
