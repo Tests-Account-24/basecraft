@@ -465,9 +465,33 @@ struct OnDisk {
         std::path::PathBuf,
         fmstore::session::Session<fmstore::session::FileIo>,
     )>,
-    /// The file as last read or written here ([`content_mark`]): a write
-    /// is refused when another program changed it since.
-    seen: Option<(std::path::PathBuf, u64)>,
+    seen: Option<Seen>,
+}
+
+/// The open file as last read or written here.
+#[cfg(not(target_arch = "wasm32"))]
+struct Seen {
+    /// The name it was opened under: it keeps it here until it is closed.
+    name: std::path::PathBuf,
+    /// Where it is now: there, or renamed since ([`OnDisk::place`]).
+    path: std::path::PathBuf,
+    /// Its content ([`content_mark`]): a write is refused when another
+    /// program changed it since.
+    mark: u64,
+    /// Which file it is, to know it under a new name.
+    id: Option<(u64, u64)>,
+}
+
+/// The file `id` ([`fmstore::session::file_id`]) in the folder of `path`,
+/// where it no longer is; `None` also when something else is there since.
+#[cfg(not(target_arch = "wasm32"))]
+fn renamed(path: &std::path::Path, id: (u64, u64)) -> Option<std::path::PathBuf> {
+    if path.exists() {
+        return None;
+    }
+    let all = std::fs::read_dir(path.parent()?).ok()?.flatten();
+    all.map(|e| e.path())
+        .find(|p| fmstore::session::file_id(p) == Some(id))
 }
 
 /// 🔸 Our wording: the specs do not give FileMaker's.
@@ -545,14 +569,32 @@ impl OnDisk {
     /// own pages in place (STO-05, the default), or `whole`, a new file
     /// swapped in, as with in-place saves off.
     fn write(&mut self, path: &std::path::Path, bytes: &[u8], whole: bool) -> std::io::Result<()> {
-        if self.gone(path) {
-            self.close();
-            return Err(not_there());
-        }
+        let path = &self.place(path)?;
         if prefs::in_place_saves() && !whole && self.commit(path, bytes)? {
             return Ok(());
         }
         self.replace(path, bytes)
+    }
+
+    /// Where to write the file called `path`: FileMaker goes on writing into
+    /// a file renamed while it is open, and calls it by its old name until
+    /// it is closed. Only looked for in its folder.
+    fn place(&mut self, path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+        let at = match &self.seen {
+            Some(s) if s.name == path => s.path.clone(),
+            _ => path.to_path_buf(),
+        };
+        if !self.gone(&at) {
+            return Ok(at);
+        }
+        self.close();
+        let new = self.seen.as_ref().and_then(|s| renamed(&at, s.id?));
+        let (Some(s), Some(new)) = (&mut self.seen, new) else {
+            return Err(not_there());
+        };
+        external_ui::let_go(path);
+        s.path.clone_from(&new);
+        Ok(new)
     }
 
     /// Whether the file read or written here at `path` is no longer there:
@@ -561,7 +603,7 @@ impl OnDisk {
     /// or moved is gone whatever took its place.
     fn gone(&self, path: &std::path::Path) -> bool {
         let held = self.held.as_ref().filter(|(p, _)| p == path);
-        let ours = held.is_some() || self.seen.as_ref().is_some_and(|(p, _)| p == path);
+        let ours = held.is_some() || self.seen.as_ref().is_some_and(|s| s.path == path);
         let none =
             || std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
         held.is_some_and(|(_, s)| s.io().has_left(path)) || ours && none()
@@ -572,7 +614,7 @@ impl OnDisk {
     fn replace(&mut self, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
         self.close();
         external_ui::let_go(path);
-        if self.seen.as_ref().is_some_and(|(p, _)| p == path) {
+        if self.seen.as_ref().is_some_and(|s| s.path == path) {
             match std::fs::read(path) {
                 Ok(now) => self.check(path, &now)?,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -586,14 +628,20 @@ impl OnDisk {
 
     /// The file at `path` holds `bytes`, as read or written here.
     fn saw(&mut self, path: &std::path::Path, bytes: &[u8]) {
-        self.seen = Some((path.to_path_buf(), content_mark(bytes)));
+        let before = self.seen.take().filter(|s| s.path == path);
+        self.seen = Some(Seen {
+            name: before.map_or_else(|| path.to_path_buf(), |s| s.name),
+            path: path.to_path_buf(),
+            mark: content_mark(bytes),
+            id: fmstore::session::file_id(path),
+        });
     }
 
     /// Refuses `now`, the content of `path`, when it is not what
     /// [`Self::saw`] was told.
     fn check(&self, path: &std::path::Path, now: &[u8]) -> std::io::Result<()> {
         match &self.seen {
-            Some((p, m)) if p == path && *m != content_mark(now) => Err(changed_elsewhere()),
+            Some(s) if s.path == path && s.mark != content_mark(now) => Err(changed_elsewhere()),
             _ => Ok(()),
         }
     }
@@ -602,6 +650,10 @@ impl OnDisk {
     fn close(&mut self) {
         if let Some((p, s)) = self.held.take() {
             self.saw(&p, s.image());
+            // Its own, also when it was renamed since.
+            if let Some(seen) = &mut self.seen {
+                seen.id = s.io().id();
+            }
             let _ = s.close();
         }
     }
@@ -963,7 +1015,7 @@ impl App {
                 // T09, T13). A read-only file is never written (T12).
                 let hold =
                     unclean && writable && prefs::in_place_saves() && !fmp12::ear::is_encrypted(&b);
-                self.disk.close();
+                self.disk = OnDisk::default();
                 self.disk.saw(p, &b);
                 self.open(name, b);
                 if let Some(d) = self.doc.as_mut() {

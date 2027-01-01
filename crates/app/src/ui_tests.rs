@@ -5746,9 +5746,10 @@ fn file_changed_by_another_program() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// The open file is renamed, moved or deleted, before or after its first
-/// save here: no new file takes its place, and what stands there since is
-/// left alone. The edit waits, and Save asks for a name.
+/// The open file is moved or deleted, or something else has its name since,
+/// before or after its first save here: no new file takes its place, and what
+/// stands there is left alone. The edit waits, and Save asks for a name.
+/// Renamed in its folder, it is written on ([`OnDisk::place`]).
 #[test]
 fn file_renamed_or_deleted_while_open() {
     let set = |app: &mut App, v: &str| {
@@ -5770,14 +5771,15 @@ fn file_renamed_or_deleted_while_open() {
         ("renamed", false),
         ("deleted", false),
         ("another", false),
-        ("renamed", true),
+        ("moved", false),
         ("moved", true),
         ("deleted", true),
         ("another", true),
         ("copy", true),
     ] {
-        // Windows refuses to rename or delete a file held for writing.
-        if saved && !cfg!(unix) {
+        // Windows refuses to rename or delete a file held for writing. Only
+        // Unix tells a file under its new name.
+        if saved && !cfg!(unix) || case == "renamed" && cfg!(unix) {
             continue;
         }
         let (dir, p, _) = shop_on_disk(&format!("gone_{case}_{saved}"));
@@ -5826,6 +5828,68 @@ fn file_renamed_or_deleted_while_open() {
         drop(app);
         let _ = std::fs::remove_dir_all(dir);
     }
+    if !cfg!(unix) {
+        return;
+    }
+    let other = fmp12::schema_edit::new_file("Other").unwrap();
+    for (saved, in_place) in [(false, "true"), (true, "true"), (true, "false")] {
+        prefs::set(prefs::Prefs {
+            extra: [("in_place_saves".to_string(), in_place.to_string())].into(),
+            ..Default::default()
+        });
+        let (dir, p, _) = shop_on_disk(&format!("follow_{saved}_{in_place}"));
+        let (two, three) = (dir.join("Two.fmp12"), dir.join("Three.fmp12"));
+        let mut app = App::default();
+        app.open_path(&p);
+        if saved {
+            set(&mut app, "first");
+        }
+        std::fs::rename(&p, &two).unwrap();
+        set(&mut app, "second");
+        assert!(
+            !app.dirty && app.error.is_none(),
+            "{saved}: {:?}",
+            app.error
+        );
+        assert_eq!(name(&two), "second");
+        assert!(!p.exists(), "{saved}: written at the old place");
+        // It keeps its old name here, and another file may take that name.
+        assert_eq!(app.doc.as_ref().unwrap().path.as_ref(), Some(&p));
+        std::fs::write(&p, &other).unwrap();
+        std::fs::rename(&two, &three).unwrap();
+        set(&mut app, "third");
+        assert!(
+            !app.dirty && app.error.is_none(),
+            "{saved}: {:?}",
+            app.error
+        );
+        assert_eq!(name(&three), "third");
+        // Something else has the name it had last: it is not looked for.
+        std::fs::rename(&three, &two).unwrap();
+        std::fs::write(&three, &other).unwrap();
+        set(&mut app, "fourth");
+        assert!(app.dirty && app.write_failed, "{saved}");
+        assert_eq!(name(&two), "third");
+        for p in [&p, &three] {
+            assert!(std::fs::read(p).unwrap() == other, "{saved}: {p:?} written");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "{saved}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    prefs::set(prefs::Prefs::default());
+    // Renamed and changed by another program.
+    let (dir, p, _) = shop_on_disk("follow_changed");
+    let two = dir.join("Two.fmp12");
+    let mut app = App::default();
+    app.open_path(&p);
+    std::fs::rename(&p, &two).unwrap();
+    std::fs::write(&two, &other).unwrap();
+    set(&mut app, "second");
+    assert!(app.dirty && app.write_failed);
+    assert!(std::fs::read(&two).unwrap() == other && !p.exists());
+    drop(app);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A copy (a clone has no records) or a new database never replaces a file
