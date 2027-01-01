@@ -1514,7 +1514,7 @@ impl App {
                     ui.memory_mut(|m| m.request_focus(id));
                 }
                 let refusing = crate::refusing(ui, edit_id);
-                let prohibited = d.db.entry_prohibited(t, f);
+                let prohibited = d.db.entry_refused(t, f);
                 let more = lists[k].map(|(o, _)| {
                     let more = crate::list_more(ui.ctx(), d, o, edit_id, &mut dirty);
                     (more, o.field_flags)

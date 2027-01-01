@@ -219,6 +219,10 @@ pub fn record(ctx: &egui::Context, key: FieldKey, before: FieldState, after: Fie
 pub(crate) const NOT_MODIFIABLE: &str =
     "This operation could not be completed because the target field is not modifiable.";
 
+/// The same alert when the file itself is read-only on disk.
+pub(crate) const FILE_NOT_MODIFIABLE: &str =
+    "This action cannot be performed because this file is not modifiable.";
+
 fn new_refusal_id() -> egui::Id {
     egui::Id::NULL.with("bc_new_refusal")
 }
@@ -367,6 +371,16 @@ impl App {
         self.index_dialog(ctx);
     }
 
+    /// What the alert of a refused change says.
+    fn refusal(&self) -> &'static str {
+        let file = (self.doc.as_ref()).is_some_and(|d| d.db.access.read_only);
+        crate::tr(if file {
+            FILE_NOT_MODIFIABLE
+        } else {
+            NOT_MODIFIABLE
+        })
+    }
+
     /// The alert of a change refused this frame ([`refuse`]), once.
     pub(crate) fn take_refusal(&mut self, ctx: &egui::Context) {
         if let Some(msg) = ctx.data_mut(|d| d.remove_temp::<String>(told_id())) {
@@ -374,7 +388,7 @@ impl App {
         }
         let new = ctx.data_mut(|d| d.remove_temp::<Option<egui::Id>>(new_refusal_id()));
         let Some(edit) = new else { return };
-        let msg = crate::tr(NOT_MODIFIABLE);
+        let msg = self.refusal();
         if !self.messages.iter().any(|m| m.1 == msg) {
             self.messages.push((String::new(), msg.to_string()));
         }
@@ -387,7 +401,7 @@ impl App {
     /// That alert closed, its field is active again (egui gives a field no
     /// focus while the alert is the top layer).
     pub(crate) fn back_after_refusal(&mut self, ctx: &egui::Context) {
-        let msg = crate::tr(NOT_MODIFIABLE);
+        let msg = self.refusal();
         if self.edits.refused.is_none() || self.messages.iter().any(|m| m.1 == msg) {
             return;
         }
@@ -407,7 +421,7 @@ impl App {
         let d = self.doc.as_ref();
         f.record
             .map(field)
-            .is_some_and(|(t, f)| d.is_some_and(|d| d.db.entry_prohibited(t, f)))
+            .is_some_and(|(t, f)| d.is_some_and(|d| d.db.entry_refused(t, f)))
     }
 
     /// After drawing: the field's history is emptied once the field is
@@ -792,7 +806,7 @@ impl App {
         let (t, rec, key) = e.key;
         // The option may have been set since.
         let field = engine::split_rep_key(key).0;
-        if (self.doc.as_ref()).is_some_and(|d| d.db.entry_prohibited(t, field)) {
+        if (self.doc.as_ref()).is_some_and(|d| d.db.entry_refused(t, field)) {
             return;
         }
         let (text, (a, n)) = if redo { &e.after } else { &e.before }.clone();
@@ -870,7 +884,7 @@ impl App {
         if !d.db.can_edit_field(t, rec, field) {
             return;
         }
-        if d.db.entry_prohibited(t, field) {
+        if d.db.entry_refused(t, field) {
             // 🔸 From the index, or a suggested spelling.
             return refuse(ctx, Some(f.id));
         }

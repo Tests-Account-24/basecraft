@@ -548,6 +548,14 @@ impl Database {
             })
     }
 
+    /// [`Self::entry_prohibited`], or the file is read-only on disk:
+    /// FileMaker opens it, and refuses the first character typed.
+    // 🔸 For a global field too: not checked.
+    pub fn entry_refused(&self, table: u32, field: u32) -> bool {
+        self.entry_prohibited(table, field)
+            || self.access.read_only && fmp12::graph::external_source(table).is_none()
+    }
+
     /// Whether the account may type into `field` of `record`.
     pub fn can_edit_field(&self, table: u32, record: usize, field: u32) -> bool {
         self.edit_denied(table, record, &[field]).is_none()

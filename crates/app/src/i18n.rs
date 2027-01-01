@@ -402,6 +402,12 @@ pub fn tr(key: &'static str) -> &'static str {
         "This operation could not be completed because the target field is not modifiable." => {
             "Impossible d'effectuer cette opération car cette rubrique n'est pas modifiable."
         }
+        "This action cannot be performed because this file is not modifiable." => {
+            "Impossible d'effectuer cette action car ce fichier n'est pas modifiable."
+        }
+        "“{name}” is currently in use and could not be opened." => {
+            "“{name}” est en cours d'utilisation et n'a pas pu être ouvert."
+        }
         "Sort portal records" => "Trier les enregistrements de la table externe",
         "Descending order" => "Ordre décroissant",
         "Filter portal records" => "Filtrer les enregistrements de la table externe",

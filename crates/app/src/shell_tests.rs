@@ -238,6 +238,109 @@ fn a_failed_write_is_tried_again() {
     let _ = std::fs::remove_dir_all(p.parent().unwrap());
 }
 
+/// A file another program has open is not opened, as in FileMaker.
+#[test]
+fn a_file_in_use_is_not_opened() {
+    let (p, app) = on_disk("in_use");
+    drop(app);
+    let other = external_ui::alone(&p).unwrap();
+    let mut app = App::default();
+    app.open_path(&p);
+    assert!(app.doc.is_none() && app.error.is_none());
+    let said = tr("“{name}” is currently in use and could not be opened.");
+    assert_eq!(app.messages.len(), 1);
+    assert_eq!(app.messages[0].1, said.replace("{name}", "Shop.fmp12"));
+    drop(other);
+    app.messages.clear();
+    app.open_path(&p);
+    assert!(app.doc.is_some() && app.messages.is_empty());
+    let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}
+
+/// A file another program opened later is not saved, in place or whole: that
+/// program would go on writing into a file that is gone. It is once closed.
+#[test]
+fn a_file_in_use_is_not_replaced() {
+    let (p, mut app) = on_disk("not_replaced");
+    let mut was = "M";
+    for (in_place, now) in [("false", "S"), ("true", "L")] {
+        prefs::set(prefs::Prefs {
+            extra: [("in_place_saves".to_string(), in_place.to_string())].into(),
+            ..Default::default()
+        });
+        let other = external_ui::alone(&p).unwrap();
+        let d = app.doc.as_mut().unwrap();
+        let t = d.db.tables.iter().find(|t| t.name == "Invoices").unwrap();
+        let (t, f) = (t.id, t.field_by_name("Size").unwrap().id);
+        d.db.set_values(t, 0, &[(f, now.into())]);
+        app.dirty = true;
+        app.flush();
+        assert!(app.dirty && !app.write_failed, "{in_place}");
+        assert_eq!(app.error, Some(external_ui::busy("Shop").text));
+        drop(other);
+        assert_eq!(size_in(&p), was, "{in_place}");
+        app.error = None;
+        app.save(&egui::Context::default());
+        assert!(!app.dirty && app.error.is_none(), "{in_place}");
+        assert_eq!(size_in(&p), now);
+        was = now;
+    }
+    prefs::set(prefs::Prefs::default());
+    drop(app);
+    let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}
+
+/// A read-only file opens without a message, and the first character typed
+/// in it is refused. Any other change is not written, with the same words,
+/// and the file it is then saved to takes typing again.
+#[test]
+fn a_read_only_file_refuses_what_is_typed() {
+    let (p, app) = on_disk("read_only");
+    let at = app.layout;
+    drop(app);
+    let mut perm = std::fs::metadata(&p).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&p, perm.clone()).unwrap();
+    let mut app = App::default();
+    app.open_path(&p);
+    assert!(app.messages.is_empty() && app.error.is_none());
+    (app.layout, app.view) = (at, View::Form);
+    let mut h = run(app);
+    retype(&mut h, 2, "S");
+    h.run_steps(2);
+    let said = tr(editing::FILE_NOT_MODIFIABLE);
+    assert_eq!(h.state().messages.len(), 1);
+    assert_eq!(h.state().messages[0].1, said);
+    h.get_by_label("OK").click();
+    h.run_steps(5);
+    assert!(h.state().messages.is_empty(), "no alert loop");
+    assert!(h.state_mut().commit_record());
+    assert!(!h.state().dirty && h.state().error.is_none());
+    assert_eq!(size(&h.state().doc.as_ref().unwrap().db), "M");
+
+    h.state_mut().new_record();
+    h.run_steps(2);
+    assert!(h.state_mut().commit_record());
+    h.run_steps(2);
+    assert!(h.state().dirty && h.state().write_failed);
+    assert_eq!(h.state().error.as_deref(), Some(said));
+    h.state_mut().error = None;
+    let mine = p.with_file_name("Mine.fmp12");
+    launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(mine.clone()));
+    h.state_mut().save(&egui::Context::default());
+    assert!(!h.state().dirty && h.state().error.is_none());
+    h.state_mut().go_to_number(browse::GoTo::Record, 1);
+    h.run_steps(2);
+    retype(&mut h, 2, "L");
+    assert!(h.state_mut().commit_record());
+    h.run_steps(2);
+    assert_eq!((size_in(&mine), size_in(&p)), ("L".into(), "M".into()));
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    std::fs::set_permissions(&p, perm).unwrap();
+    let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}
+
 /// SCR-12 §2.3: Paste reads the system's clipboard, not the text a script
 /// copied last; Copy puts its text there.
 #[test]
