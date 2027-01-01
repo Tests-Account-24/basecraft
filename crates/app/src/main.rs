@@ -476,6 +476,16 @@ fn changed_elsewhere() -> std::io::Error {
     })
 }
 
+/// 🔸 Our wording, as above.
+#[cfg(not(target_arch = "wasm32"))]
+fn not_there() -> std::io::Error {
+    std::io::Error::other(if i18n::french() {
+        "BaseCraft ne trouve plus ce fichier là où il a été ouvert. Il a peut-être été renommé, déplacé ou supprimé. Enregistrez-le sous un autre nom pour garder vos dernières modifications."
+    } else {
+        "BaseCraft can't find this file where it was opened. It may have been renamed, moved or deleted. Save it under another name to keep your latest changes."
+    })
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl OnDisk {
     /// Writes `bytes` (a plain image) as the file at `path`. `Ok(false)`
@@ -484,7 +494,7 @@ impl OnDisk {
     /// it was (`fmstore::session`).
     fn commit(&mut self, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<bool> {
         use fmstore::session::{Session, SessionError};
-        // A file deleted, moved away or replaced since: its session is left.
+        // A file replaced since: its session is left.
         if self
             .held
             .as_ref()
@@ -530,10 +540,26 @@ impl OnDisk {
     /// own pages in place (STO-05, the default), or `whole`, a new file
     /// swapped in, as with in-place saves off.
     fn write(&mut self, path: &std::path::Path, bytes: &[u8], whole: bool) -> std::io::Result<()> {
+        if self.gone(path) {
+            self.close();
+            return Err(not_there());
+        }
         if prefs::in_place_saves() && !whole && self.commit(path, bytes)? {
             return Ok(());
         }
         self.replace(path, bytes)
+    }
+
+    /// Whether the file read or written here at `path` is no longer there:
+    /// renamed, moved or deleted while open. A new one in its place would
+    /// leave two versions without a word. A file held here that was renamed
+    /// or moved is gone whatever took its place.
+    fn gone(&self, path: &std::path::Path) -> bool {
+        let held = self.held.as_ref().filter(|(p, _)| p == path);
+        let ours = held.is_some() || self.seen.as_ref().is_some_and(|(p, _)| p == path);
+        let none =
+            || std::fs::metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        held.is_some_and(|(_, s)| s.io().has_left(path)) || ours && none()
     }
 
     /// Writes `bytes`, as they go to the disk, over the whole file at
@@ -1385,8 +1411,10 @@ impl App {
                 // These causes last: Save asks for another place. (A file
                 // another program holds is refused for a moment only.)
                 let locked = || std::fs::metadata(&t).is_ok_and(|m| m.permissions().readonly());
-                self.write_failed |=
-                    !as_copy && (e.to_string() == changed_elsewhere().to_string() || locked());
+                let lasts = [changed_elsewhere(), not_there()]
+                    .iter()
+                    .any(|l| l.to_string() == e.to_string());
+                self.write_failed |= !as_copy && (lasts || locked());
                 self.error = Some(e.to_string());
                 return false;
             }
