@@ -24,7 +24,7 @@ use std::ops::Range;
 
 use cal02::{Context, Number};
 
-use crate::sort::{FoundSet, GroupKey, SortKey, SortState, group_key};
+use crate::sort::{FoundSet, GroupKey, SortKey, SortState, group_keys};
 use crate::{Env, RecordId, Table};
 
 /// Byte 0 of the summary options (FND-06 §2.2).
@@ -111,14 +111,9 @@ pub fn groups<T: Table + ?Sized>(
     by: &str,
 ) -> Option<Vec<Range<usize>>> {
     let level = keys.iter().position(|k| k.field == by)?;
-    let cols: Vec<Vec<Option<GroupKey>>> = keys[..=level]
+    let cols: Vec<Vec<GroupKey>> = keys[..=level]
         .iter()
-        .map(|k| {
-            records
-                .iter()
-                .map(|&r| group_key(table, &k.field, &table.value(r, &k.field)))
-                .collect()
-        })
+        .filter_map(|k| group_keys(table, k, records))
         .collect();
     let mut out = Vec::new();
     let mut start = 0;
