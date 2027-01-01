@@ -1452,6 +1452,25 @@ fn extras(file: &File) -> Result<BTreeMap<u32, Extra>, Error> {
     Ok(raw)
 }
 
+/// Field 5 of `o`, with the object type (5.3) of its kind where the file
+/// names none: a layout from before FileMaker Pro 12 names none until
+/// someone changes it. FileMaker draws those objects as the others of their
+/// kind (26.0.1, on a Mac). 🔸 Web viewers and charts stay without.
+fn object_style(o: &fmstore::layouts::Object, raw: &[u8]) -> Vec<u8> {
+    let class = match &o.field {
+        _ if o.style.is_some() || o.kind == fmstore::layouts::OBJ_WEB_VIEWER => None,
+        Some(f) => Some(fmstore::layouts::field_style(
+            f.display.unwrap_or(0),
+            f.flags.unwrap_or(0),
+        )),
+        None => fmstore::themes::style_class(o.kind),
+    };
+    class.map_or_else(
+        || raw.to_vec(),
+        |c| crate::theme::with_object_type(raw, c as u32),
+    )
+}
+
 fn style_name(m: &Msg) -> String {
     m.str(2).unwrap_or_default().to_string()
 }
@@ -1527,7 +1546,7 @@ fn object_of(o: &fmstore::layouts::Object, x: Option<&Extra>) -> LayoutObject {
             right: b.right,
         }),
         style: sub(o, 5).map(|s| style_name(&s)).unwrap_or_default(),
-        style_raw: r.bytes(5).unwrap_or_default().to_vec(),
+        style_raw: object_style(o, r.bytes(5).unwrap_or_default()),
         field: f8.as_ref().and_then(|f| f.msg(2)).map(|r| {
             (
                 r.uint(1).unwrap_or(0),
