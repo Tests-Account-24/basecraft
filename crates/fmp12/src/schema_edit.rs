@@ -1484,6 +1484,20 @@ impl Editor {
         Ok(to)
     }
 
+    /// Gives occurrence `to` the colour of occurrence `from` in the graph.
+    pub fn copy_occurrence_color(&mut self, from: u32, to: u32) -> Res<()> {
+        let node = |o: u32| [sp(&[3, 17, 5]), vec![to_elem(o)]].concat();
+        let def = |o: u32| {
+            self.get(&node(o), 2)
+                .ok_or_else(|| EditError::NotFound(format!("table occurrence {o}")))
+        };
+        let (from, new) = (def(from)?, def(to)?);
+        if let Some(new) = crate::graph::with_color_of(&new, &from) {
+            self.set(node(to), 2, new);
+        }
+        Ok(())
+    }
+
     /// SCH-04 §2.7: occurrence `to`'s box in the graph (left, top, width,
     /// height, points) and display state (0 all fields, 1 key fields, 2
     /// the name only); the occurrence comes to the front of the drawing
@@ -1662,6 +1676,23 @@ impl Editor {
             .filter(|e| e.path.len() == 3 && e.path[..2] == sp(&[4, 5])[..])
             .filter_map(|e| path_int(&e.path[2]))
             .collect()
+    }
+
+    /// The comment of table `t` (SCH-01 v1.1 §2.2: key 3 of its entry, none
+    /// when empty).
+    pub fn set_table_comment(&mut self, t: u32, comment: &str) -> Res<()> {
+        Self::check_own(t)?;
+        let tables = self.own_tables();
+        let old = tables
+            .iter()
+            .find(|x| x.id == t)
+            .ok_or_else(|| EditError::NotFound(format!("table {t}")))?;
+        if old.comment != comment {
+            let node = sp(&[3, 16, 5, t]);
+            self.set_text(node.clone(), 3, comment);
+            self.bump(node);
+        }
+        Ok(())
     }
 
     /// Renames table `t`, and its occurrences and layouts that had its name.

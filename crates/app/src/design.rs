@@ -5180,10 +5180,16 @@ impl Designer {
             Fmt::Face(_) | Fmt::Plain => self.touch("face"),
             Fmt::Color([r, g, b]) => {
                 let v = theme::Value::Color(rgba(Color32::from_rgb(*r, *g, *b)));
+                // LAY-04 v1.10 T60, T61: in the state the Inspector shows.
+                let state = self.look_state();
                 self.set_styles(ids, "text", |s| {
-                    let s = theme::with_local_prop(s, TEXT, NORMAL, prop::COLOR, None);
-                    theme::with_local_prop(&s, SELF, NORMAL, prop::COLOR, Some(&v))
+                    let s = theme::with_local_prop(s, TEXT, state, prop::COLOR, None);
+                    theme::with_local_prop(&s, SELF, state, prop::COLOR, Some(&v))
                 });
+                // (The runs are the normal state's.)
+                if state != NORMAL {
+                    return true;
+                }
             }
             Fmt::Align(a) => self.set_prop(ids, "align", prop::TEXT_ALIGN, en(i64::from(*a))),
             Fmt::VAlign(a) => self.set_prop(ids, "valign", prop::VERTICAL_ALIGN, en(i64::from(*a))),

@@ -126,6 +126,7 @@ pub fn set_previews(make: fn(&[u8]) -> Option<Vec<u8>>) {
 pub struct Table {
     pub id: u32,
     pub name: String,
+    pub comment: String,
     pub fields: Vec<Field>,
     pub records: Tracked<Vec<Record>>,
     /// Container data by store id (FORMAT.md §13, "Containers").
@@ -427,6 +428,7 @@ impl Table {
         Table {
             id,
             name: name.to_string(),
+            comment: String::new(),
             fields,
             records: Tracked::default(),
             containers: BTreeMap::new(),
@@ -447,6 +449,7 @@ impl Table {
         fmp12::schema::Table {
             id: self.id,
             name: self.name.clone(),
+            comment: self.comment.clone(),
             fields: self.fields.iter().map(|f| (f.id, f.def.clone())).collect(),
         }
     }
@@ -1174,6 +1177,7 @@ impl Database {
             tables.push(Table {
                 id: t.id,
                 name: t.name.clone(),
+                comment: t.comment.clone(),
                 // FileMaker never reuses the id of a deleted record.
                 next_record_id: records.iter().map(|r| r.id).fold(last, u32::max),
                 fields,
@@ -3155,7 +3159,8 @@ impl Database {
     pub(crate) fn list_from(&self, id: u32) -> Option<u32> {
         use fmp12::valuelists::Source;
         match self.value_lists.iter().find(|v| v.id == id)?.source {
-            Source::Field { related_from, .. } => related_from,
+            // 🔸 With no starting table chosen, every value is listed.
+            Source::Field { related_from, .. } => related_from.filter(|o| *o != 0),
             _ => None,
         }
     }
@@ -3337,7 +3342,7 @@ impl Database {
             return None;
         }
         let records: Vec<usize> = match (related_from, record) {
-            (None, _) => (0..t.records.len()).collect(),
+            (None | Some(0), _) => (0..t.records.len()).collect(),
             (Some(from), Some((at, r))) if at == *from => {
                 let mut related = self.related(at, r, *to);
                 related.sort_unstable();
@@ -6587,7 +6592,7 @@ impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
                         resort,
                     } => (
                         VlDef {
-                            second_options: related_from.map_or(0, |_| RELATED)
+                            second_options: related_from.filter(|o| *o != 0).map_or(0, |_| RELATED)
                                 | if *sort_by_second { BY_SECOND } else { 0 }
                                 | if *second_only { SECOND_ONLY } else { 0 },
                             second: second.map(r).unwrap_or_default(),

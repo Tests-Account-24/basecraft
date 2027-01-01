@@ -366,12 +366,14 @@ impl TabDlg {
                 1 => tw + v,
                 2 => widest,
                 3 => tw.max(v),
-                4 => v.max(1.0),
+                // APP-09 v1.6 B47: 62 for 60, and they overlap by 1.
+                4 => v.max(1.0) + 2.0,
                 0 => *tw,
                 _ => kept(t).unwrap_or(*tw),
             })
             .collect();
         let over = match old[..] {
+            _ if self.width == 4 => 1.0,
             [a, b, ..] if self.justify >= JUSTIFY.len() => (a.0 + a.1 - b.0).clamp(0.0, 1.0),
             _ => 0.0,
         };
@@ -3072,7 +3074,7 @@ mod tests {
         d.value = "1".into();
         d.unit = 1;
         d.justify = 2;
-        assert_eq!(d.places(400.0), [(256, 72), (328, 72)]);
+        assert_eq!(d.places(400.0), [(253, 74), (326, 74)]);
         d.width = 2;
         d.justify = 3;
         assert_eq!(d.places(400.0), [(0, 200), (200, 200)]);

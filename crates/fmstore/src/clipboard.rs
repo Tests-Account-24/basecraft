@@ -968,11 +968,15 @@ pub fn copy_with(
                     .get(&id)
                     .ok_or(ClipError::NotFound("table", id))?;
                 let fc = read_fields(file, id).map_err(file_err)?;
-                w.el("BaseTable", at!["comment" => "", "name" => e.name], |w| {
-                    for f in fc.list() {
-                        src.field(w, id, f);
-                    }
-                });
+                w.el(
+                    "BaseTable",
+                    at!["comment" => e.comment, "name" => e.name],
+                    |w| {
+                        for f in fc.list() {
+                            src.field(w, id, f);
+                        }
+                    },
+                );
             }
             Kind::Tables
         }

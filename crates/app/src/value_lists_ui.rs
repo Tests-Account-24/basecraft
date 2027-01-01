@@ -40,6 +40,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Field" => "Rubrique",
         "Fields:" => "Rubriques :",
         "Field:" => "Rubrique :",
+        " (related values only)" => " (valeurs liées uniquement)",
         "and" => "et",
         "New…" => "Créer...",
         "Edit…" => "Modifier...",
@@ -92,9 +93,6 @@ pub fn t(key: &'static str) -> &'static str {
         "Related Tables" => "Tables liées",
         "Unrelated Tables" => "Tables non liées",
         "<None>" => "<Aucune>",
-        "Choose the table the related values start from." => {
-            "Choisissez la table à partir de laquelle inclure les valeurs liées."
-        }
         "Show values only from second field" => "Afficher uniq. les valeurs de la 2e rub.",
         "Sort values using:" => "Trier les valeurs à l'aide de :",
         "First field" => "Première rubrique",
@@ -468,13 +466,21 @@ fn values_text(db: &engine::Database, s: &Source) -> String {
             .map(|x| format!("“{x}”"))
             .collect::<Vec<_>>()
             .join(", "),
-        Source::Field { second, .. } => {
+        Source::Field {
+            second,
+            related_from,
+            ..
+        } => {
             let head = if second.is_some() {
                 t("Fields:")
             } else {
                 t("Field:")
             };
-            format!("{head} {}", fields_text(db, s))
+            let only = match related_from {
+                Some(_) => t(" (related values only)"),
+                None => "",
+            };
+            format!("{head} {}{only}", fields_text(db, s))
         }
         Source::External { .. } | Source::Unknown(_) => String::new(),
     }
@@ -1181,16 +1187,16 @@ fn editor(
 
 /// Why `f` cannot start its related values where it says; `None` when it
 /// can.
-// 🔸 APP-06 §5: what FileMaker stores for no starting table, or one that is
-// not related, is not known: both are refused here.
+// SCH-06 v1.5 §2.3.2: none may be chosen (`<unknown>`), one that is not
+// related may not.
 fn bad_start(db: &engine::Database, f: &Fields) -> Option<String> {
-    let start = f.related_from?;
+    let start = f.related_from.filter(|o| *o != 0)?;
     let name = |to: u32| {
         let o = db.occurrences.iter().find(|o| o.id == to);
         o.map(|o| o.name.clone())
     };
     let (Some(from), Some(to)) = (name(start), name(f.to)) else {
-        return Some(t("Choose the table the related values start from.").into());
+        return None;
     };
     if db.is_related(start, f.to) {
         return None;
@@ -1365,7 +1371,7 @@ fn fields_dialog(
             .occurrences
             .iter()
             .filter(|x| x.id != active_to)
-            .partition(|x| db.is_related(active_to, x.id));
+            .partition(|x| db.is_related(if f.to != 0 { f.to } else { active_to }, x.id));
         let r = at(o, [293.0, 372.0, 258.0, 21.0]);
         let mut pick = None;
         wpf::combo_menu(ui, r, "vl_from", &shown, related, true, |ui| {
@@ -1375,14 +1381,18 @@ fn fields_dialog(
             if active_to != 0 && ui.selectable_label(from == active_to, &cur).clicked() {
                 pick = Some(active_to);
             }
-            for (h, list) in [(t("Related Tables"), &rel), (t("Unrelated Tables"), &unrel)] {
+            for (h, list, on) in [
+                (t("Related Tables"), &rel, true),
+                (t("Unrelated Tables"), &unrel, false),
+            ] {
                 ui.separator();
                 head(ui, h);
                 if list.is_empty() {
                     head(ui, t("<None>"));
                 }
                 for x in list {
-                    if ui.selectable_label(x.id == from, &x.name).clicked() {
+                    let item = egui::Button::selectable(x.id == from, &x.name);
+                    if ui.add_enabled(on, item).clicked() {
                         pick = Some(x.id);
                     }
                 }
@@ -1968,8 +1978,9 @@ mod tests {
         let chosen = |h: &Harness<'_, App>| dialog(h).unwrap().edit.unwrap().choosing;
         assert_eq!(chosen(&h).unwrap().related_from, Some(0));
         click(&mut h, t("OK"));
-        h.get_by_label(t("Choose the table the related values start from."));
-        click(&mut h, t("OK"));
+        assert!(chosen(&h).is_none(), "no starting table: kept as it is");
+        click(&mut h, t("Specify Fields…"));
+        assert_eq!(chosen(&h).unwrap().related_from, Some(0));
         choose(&mut h, &|f| f.related_from = Some(clients));
         click(&mut h, t("OK"));
         assert!(chosen(&h).is_some(), "the list's own table is not related");

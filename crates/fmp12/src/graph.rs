@@ -561,6 +561,16 @@ pub fn with_box(d: &[u8], frame: [f32; 4], state: u32) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Definition `d` with the box colour of definition `from`.
+pub(crate) fn with_color_of(d: &[u8], from: &[u8]) -> Option<Vec<u8>> {
+    let at = |d: &[u8]| Some(4 + *d.get(3)? as usize + 24);
+    let (to, src) = (at(d)?, at(from)?);
+    let mut out = d.to_vec();
+    out.get_mut(to..to + 4)?
+        .copy_from_slice(from.get(src..src + 4)?);
+    Some(out)
+}
+
 /// The relationships, by id, read by `fmstore` (SCH-04 §2.3).
 pub fn relationships(file: &File) -> Result<Vec<Relationship>, Error> {
     use fmstore::relations::read_relationships;

@@ -367,11 +367,16 @@ pub(crate) struct Dialog {
     ask: Option<Ask>,
     table_sel: Option<u32>,
     table_name: String,
+    table_comment: String,
+    /// Détails/Commentaires shows the comments.
+    table_comments: bool,
     table_order: Order,
     /// Fields tab's table.
     table: u32,
     field_sel: Option<u32>,
     order: Order,
+    /// The header was clicked again: the list upside down.
+    reversed: bool,
     /// Third column: 0 options, 1 comments, 2 advanced.
     column: u8,
     name: String,
@@ -925,6 +930,7 @@ impl Dialog {
         if let Some(x) = self.db.tables.iter().find(|x| x.id == t) {
             self.table_sel = Some(t);
             self.table_name = x.name.clone();
+            self.table_comment = x.comment.clone();
         }
     }
 
@@ -938,7 +944,7 @@ impl Dialog {
     fn table_box_changed(&self) -> bool {
         self.table_sel
             .and_then(|t| self.db.tables.iter().find(|x| x.id == t))
-            .is_some_and(|x| x.name != self.table_name)
+            .is_some_and(|x| x.name != self.table_name || x.comment != self.table_comment)
     }
 
     /// The name changes are about (the selected field or table).
@@ -1162,9 +1168,10 @@ impl Dialog {
         ] {
             wpf::header_cell(ui, at(o, [x, 137.0, w, 20.0]), region);
             let tw = wpf::width(ui, title).min(w - 6.0);
-            // ponytail: tables have no comment to switch to: greyed.
-            let ink = if title == details { wpf::INK_OFF } else { INK };
-            wpf::text_in(ui, at(o, [x + 2.0, 139.0, tw, 15.0]), title, title, ink);
+            let r = at(o, [x + 2.0, 139.0, tw, 15.0]);
+            if wpf::text_in(ui, r, title, title, INK).clicked() && title == details {
+                self.table_comments = !self.table_comments;
+            }
         }
         let mut pick = None;
         // A vertical scroll area clips its rows across to its parent's
@@ -1195,7 +1202,9 @@ impl Dialog {
                     let mut hit = wpf::row(ui, r, t.id).clicked();
                     wpf::handle(ui, at(o, [38.0, 159.0, 16.0, 16.0]), INK);
                     let n = t.records.len();
-                    let details = if self.unread.contains(&t.id) {
+                    let details = if self.table_comments {
+                        t.comment.clone()
+                    } else if self.unread.contains(&t.id) {
                         lf(
                             format!("rubriques illisibles, {n} enregistrements"),
                             format!("fields unreadable, {n} records"),
@@ -1245,11 +1254,9 @@ impl Dialog {
         let s = l("Commentaire :", "Comment:");
         let w = wpf::width(ui, s) + 3.0;
         wpf::text_in(ui, at(o, [108.0 - w, 439.0, w, 15.0]), s, s, INK);
-        // ponytail: where a file holds a table's comment is not known:
-        // greyed.
-        let mut comment = String::new();
         let r = at(o, [113.0, 435.0, 328.0, 22.0]);
-        wpf::text_box(ui, r, &mut comment, l("Commentaire", "Comment"), false);
+        let s = l("Commentaire", "Comment");
+        wpf::text_box(ui, r, &mut self.table_comment, s, true);
         let sel = self.table_sel;
         if wpf::button(ui, b(447.0, 402.0), l("Créer", "Create"), true, false).clicked() {
             self.create_table(false);
@@ -1309,8 +1316,10 @@ impl Dialog {
             .ok()
             .flatten()
             .is_none_or(|o| o.flags.default_fields);
+        let comment = self.table_comment.clone();
         let made = self.edit(move |ed| {
             let (t, _, _) = ed.add_table(&name)?;
+            ed.set_table_comment(t, &comment)?;
             if defaults {
                 ed.add_default_fields(t, &standard_fields())?;
             }
@@ -1329,7 +1338,12 @@ impl Dialog {
         if !self.check_name(&name, Target::RenameTable, warned) {
             return false;
         }
-        self.edit(move |ed| ed.rename_table(t, &name)).is_some()
+        let comment = self.table_comment.clone();
+        self.edit(move |ed| {
+            ed.rename_table(t, &name)?;
+            ed.set_table_comment(t, &comment)
+        })
+        .is_some()
     }
 
     // ---- fields -------------------------------------------------------
@@ -1347,8 +1361,15 @@ impl Dialog {
             Order::Creation | Order::Custom => fields.sort_by_key(|f| f.id),
             Order::Name => fields.sort_by_key(|f| f.name.to_lowercase()),
             Order::Type => {
-                fields.sort_by_key(|f| (TYPES.iter().position(|t| *t == Ty::of(f)), f.id))
+                // APP-05 v1.3 §2.2.1: then the globals last, then by name.
+                fields.sort_by_key(|f| {
+                    let ty = TYPES.iter().position(|t| *t == Ty::of(f));
+                    (ty, f.def.global(), f.name.to_lowercase())
+                })
             }
+        }
+        if self.reversed {
+            fields.reverse();
         }
         fields
     }
@@ -1367,7 +1388,7 @@ impl Dialog {
         let mut pick = None;
         let mut table = self.table;
         let mut column = self.column;
-        let mut order = self.order;
+        let (mut order, mut reversed) = (self.order, self.reversed);
         wpf::text(ui, o, 33.0, 82.0, l("Table :", "Table:"), INK);
         let tables: Vec<(u32, &str, bool)> = self
             .db
@@ -1395,7 +1416,7 @@ impl Dialog {
         let items: Vec<_> = orders.iter().map(|&(v, s)| (v, s, v == order)).collect();
         let r = at(o, [559.0, 79.0, 125.0, 21.0]);
         if let Some(v) = wpf::combo(ui, r, "md_order", cur, true, &items) {
-            order = v;
+            (order, reversed) = (v, false);
         }
         // The list: a header, then 20 px rows at a 21 px pitch.
         wpf::list_box(
@@ -1422,8 +1443,13 @@ impl Dialog {
             // The third title is a button: 4 px wider than its words.
             let w = wpf::width(ui, title) + if title == header { 4.0 } else { 0.0 };
             let r = at(o, [x + 2.0, 111.0, w, 15.0]);
-            if wpf::text_in(ui, r, title, title, INK).clicked() && title == header {
-                column = (column + 1) % 3;
+            if wpf::text_in(ui, r, title, title, INK).clicked() {
+                // A second click on Nom or Type turns the list upside down.
+                match title {
+                    "Type" => (reversed, order) = (order == Order::Type && !reversed, Order::Type),
+                    _ if title == header => column = (column + 1) % 3,
+                    _ => (reversed, order) = (order == Order::Name && !reversed, Order::Name),
+                }
             }
         }
         let list = at(o, [34.0, 129.0, 648.0, 222.0]);
@@ -1471,7 +1497,7 @@ impl Dialog {
                 }
             });
         self.column = column;
-        self.order = order;
+        (self.order, self.reversed) = (order, reversed);
         if table != self.table {
             self.go(Then::FieldTable(table));
         }
@@ -2511,10 +2537,13 @@ impl Dialog {
     /// Adds the relationship `spec`; whether it is added, or asked about:
     /// one that would make a second path opens « Ajouter un lien ».
     fn link(&mut self, spec: RelationshipSpec) -> bool {
-        let second = Editor::open(&self.file)
-            .map_err(EditError::from)
-            .and_then(|mut ed| ed.add_relationship(&spec));
-        if matches!(second, Err(EditError::Cycle)) {
+        let again = spec.left == spec.right || {
+            let second = Editor::open(&self.file)
+                .map_err(EditError::from)
+                .and_then(|mut ed| ed.add_relationship(&spec));
+            matches!(second, Err(EditError::Cycle))
+        };
+        if again {
             let name = self.db.occurrences.iter().find(|o| o.id == spec.right);
             let name = name.map_or("", |o| o.name.as_str());
             self.link_again = Some((spec, self.unique_occurrence_name(name, 0)));
@@ -2533,9 +2562,12 @@ impl Dialog {
         egui::Modal::new(egui::Id::NULL.with("md_link_again")).show(ctx, |ui| {
             ui.set_max_width(460.0);
             ui.heading(l("Ajouter un lien", "Add Relationship"));
-            ui.label(message(&EditError::Cycle, false));
+            ui.label(match spec.left == spec.right {
+                true => self_link_message().to_string(),
+                false => message(&EditError::Cycle, false),
+            });
             ui.horizontal(|ui| {
-                let label = ui.label(l("Nom :", "Name:"));
+                let label = ui.label(l("Nom d'occurrence :", "Occurrence name:"));
                 ui.add(egui::TextEdit::singleline(&mut name).desired_width(240.0))
                     .labelled_by(label.id);
             });
@@ -2557,6 +2589,7 @@ impl Dialog {
             let link = spec.clone();
             let made = self.edit(move |ed| {
                 let to = ed.add_occurrence(t, &n)?;
+                ed.copy_occurrence_color(link.right, to)?;
                 let mut link = link.clone();
                 let was = std::mem::replace(&mut link.right, to);
                 for k in link.right_options.sort.iter_mut().filter(|k| k.to == was) {
@@ -3235,6 +3268,7 @@ impl Dialog {
                     let first = self.db.tables.first().map_or(0, |x| x.id);
                     self.table_sel = None;
                     self.table_name.clear();
+                    self.table_comment.clear();
                     if first != 0 {
                         self.select_table(first);
                     }
@@ -3698,10 +3732,9 @@ fn occurrence_box(
         egui::Rect::from_min_size(b.min + vec2(dx, dy), vec2(w, h))
     };
     let line = |r: egui::Rect, c: u32| p.rect_filled(r, 0.0, rgb(c));
-    // 🔸 The stored colour lightened as the default one, 0x787878, is:
-    // no other colour was measured.
+    // The stored colour moved 60 % towards white (APP-05 v1.3 §2.4.2).
     let grey = to.rgba[..3] == [0x78; 3] || to.rgba == [0; 4];
-    let light = |c: u8| 255 - ((255 - c) / 5 * 2);
+    let light = |c: u8| c + (u16::from(255 - c) * 3 / 5) as u8;
     let [red, green, blue, _] = to.rgba.map(light);
     let fill = match grey {
         true => rgb(0xC9C9C9),
@@ -4025,12 +4058,32 @@ fn unwrap_names(src: &str) -> String {
     out + rest
 }
 
-/// The Options column (APP-05 §2.2: `Indexé`, `Non mémorisé, de fnd, = t`).
+/// APP-05 v1.3 §2.4.2: an occurrence linked to itself.
+fn self_link_message() -> &'static str {
+    l(
+        "Pour créer ce lien interne, vous devez ajouter une autre occurrence de la même table au graphique.",
+        "To create this self-join, you must add another occurrence of the same table to the graph.",
+    )
+}
+
+/// The Options column (APP-05 §2.2, §2.2.1: the storage, the automatic
+/// entry, then the validation).
 fn describe(f: &engine::Field, fields: &[&engine::Field], db: &Database) -> String {
     let d = &f.def;
     let mut parts: Vec<String> = Vec::new();
-    if d.indexing() != Indexing::None {
+    let v = d.validation();
+    if d.global() {
+        parts.push(l("Global", "Global").into());
+    } else if d.indexing() != Indexing::None || v.unique {
+        // A field checked for unique values is indexed.
         parts.push(l("Indexé", "Indexed").into());
+    }
+    match d.external_storage() {
+        None => {}
+        Some(fmp12::containers::Storage::Open) => {
+            parts.push(l("Externe (ouvert)", "External (Open)").into())
+        }
+        Some(_) => parts.push(l("Externe (sécurisé)", "External (Secure)").into()),
     }
     match f.kind {
         FieldKind::Calculated => {
@@ -4112,10 +4165,18 @@ fn describe(f: &engine::Field, fields: &[&engine::Field], db: &Database) -> Stri
                 ),
             ];
             parts.extend(more.iter().filter(|m| m.0).map(|m| m.1.to_string()));
+            // 🔸 The words of the other checks were not observed.
+            let checked = v.not_empty || v.unique;
+            let checks = [
+                (v.not_empty, l("Valeur requise", "Required value")),
+                (v.unique, l("Unique", "Unique")),
+                (
+                    checked && v.allow_override,
+                    l("Autoriser outrepassement", "Allow override"),
+                ),
+            ];
+            parts.extend(checks.iter().filter(|m| m.0).map(|m| m.1.to_string()));
         }
-    }
-    if d.global() {
-        parts.push(l("Global", "Global").into());
     }
     parts.join(", ")
 }
@@ -5689,6 +5750,8 @@ impl App {
             ask: None,
             table_sel: None,
             table_name: String::new(),
+            table_comment: String::new(),
+            table_comments: false,
             table_order: Order::Creation,
             // A layout on another file's table has none to edit here.
             table: table
@@ -5696,6 +5759,7 @@ impl App {
                 .unwrap_or(first),
             field_sel: None,
             order: Order::Creation,
+            reversed: false,
             column: 0,
             name: String::new(),
             ty: Ty::Text,
@@ -8755,13 +8819,26 @@ mod tests {
         click(&mut h, l("Annuler", "Cancel"));
         assert_eq!(dlg(&mut h).db.relationships.len(), 1);
         assert_eq!(dlg(&mut h).db.occurrences.len(), 2);
+        // APP-05 v1.3 §2.4.2: a table linked to itself.
+        let mut own = spec();
+        (own.right, own.predicates[0].right_field) = (a_to, k);
+        assert!(dlg(&mut h).link(own));
+        h.run_steps(4);
+        assert!(shown(&h, self_link_message()));
+        click(&mut h, "OK");
+        assert_eq!(alert(&mut h), None);
+        assert_eq!(dlg(&mut h).db.relationships.len(), 2);
+        let db = &dlg(&mut h).db;
+        let (old, new) = (&db.occurrences[0], db.occurrences.last().unwrap());
+        assert_eq!(old.base_table, new.base_table);
+        assert_eq!(old.rgba, new.rgba);
         assert!(dlg(&mut h).link(spec()));
         h.run_steps(4);
         click(&mut h, "OK");
         assert_eq!(alert(&mut h), None);
         let db = &dlg(&mut h).db;
         let new = db.occurrences.iter().find(|o| o.name == "B 2").unwrap().id;
-        assert_eq!(db.relationships.len(), 2);
+        assert_eq!(db.relationships.len(), 3);
         assert!(
             db.relationships
                 .iter()
@@ -9135,6 +9212,68 @@ mod tests {
         edit(&h).type_text("9999");
         h.run_steps(2);
         assert_eq!(reps(&mut h), 32000);
+    }
+
+    /// APP-05 v1.3 §2.2.1: the Options column's order, the headers that
+    /// sort, and a table's comment, kept by the file.
+    #[test]
+    fn option_words_sorting_headers_and_table_comments() {
+        let mut h = harness();
+        let t = dlg(&mut h).table;
+        for (name, global) in [("zz", true), ("Aa", false), ("mm", false)] {
+            let mut s = FieldSpec::new(name, DataType::Number);
+            s.storage.global = global;
+            s.validation.not_empty = !global;
+            s.validation.unique = !global;
+            s.validation.allow_override = true;
+            dlg(&mut h).edit(move |ed| ed.add_field(t, &s)).unwrap();
+        }
+        let d = dlg(&mut h);
+        let words = |n: &str| {
+            let fields = d.listed();
+            describe(fields.iter().find(|f| f.name == n).unwrap(), &fields, &d.db)
+        };
+        assert_eq!(words("zz"), "Global");
+        assert_eq!(
+            words("Aa"),
+            l(
+                "Indexé, Valeur requise, Unique, Autoriser outrepassement",
+                "Indexed, Required value, Unique, Allow override"
+            )
+        );
+        h.run_steps(2);
+        let ours = |h: &mut Harness<'static, App>| -> Vec<String> {
+            let all = names(h).into_iter();
+            all.filter(|n| ["zz", "Aa", "mm"].contains(&n.as_str()))
+                .collect()
+        };
+        let header = |h: &mut Harness<'static, App>, title: &str| {
+            h.get_all_by_label(title).next().unwrap().click();
+            h.run_steps(3);
+        };
+        header(&mut h, "Type");
+        assert_eq!(ours(&mut h), ["Aa", "mm", "zz"]);
+        header(&mut h, "Type");
+        assert_eq!(ours(&mut h), ["zz", "mm", "Aa"]);
+
+        click(&mut h, "Tables");
+        dlg(&mut h).table_comment = "my notes".into();
+        h.run_steps(1);
+        click(&mut h, l("Modifier", "Change"));
+        let title = l(
+            "Détails/Commentaires (cliquer pour permuter)",
+            "Details/Comments (click to toggle)",
+        );
+        header(&mut h, title);
+        h.run_steps(2);
+        assert!(shown(&h, "my notes"));
+        let d = dlg(&mut h);
+        let all = fmp12::schema::tables(&d.file).unwrap();
+        assert_eq!(all.iter().find(|x| x.id == t).unwrap().comment, "my notes");
+        assert!(!d.table_box_changed());
+        d.edit(move |ed| ed.set_table_comment(t, "")).unwrap();
+        let all = fmp12::schema::tables(&d.file).unwrap();
+        assert_eq!(all.iter().find(|x| x.id == t).unwrap().comment, "");
     }
 
     /// The Options column's words (SCH-03 §2.8 to §2.11).

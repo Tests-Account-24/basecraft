@@ -56,6 +56,7 @@ pub(crate) const COUNT: u8 = 0x04;
 pub(crate) const NAME_INDEX: u8 = 0x01;
 pub(crate) const ORDER_INDEX: u8 = 0x03;
 pub(crate) const NAME: u8 = 0x10;
+const COMMENT: u8 = 0x03;
 const UID: u8 = 0xD8;
 pub(crate) const FB: u8 = 0xFB;
 const FC: u8 = 0xFC;
@@ -243,6 +244,8 @@ pub struct Entry {
     pub id: u32,
     /// `10`; empty when absent or not text.
     pub name: String,
+    /// `03`, tables only (SCH-01 v1.1); empty when absent.
+    pub comment: String,
     /// `D8`, 16 bytes (🔸 format).
     pub uid: Option<Vec<u8>>,
     /// `FB`, 4 bytes, opaque.
@@ -424,6 +427,7 @@ pub(crate) fn read_cat(m: &Items, base: &[Key]) -> Catalog {
             Entry {
                 id,
                 name: get_text(m, &join(at, &[&[NAME]])).unwrap_or_default(),
+                comment: get_text(m, &join(at, &[&[COMMENT]])).unwrap_or_default(),
                 uid: get(m, join(at, &[&[UID]])).cloned(),
                 fb: get(m, join(at, &[&[FB]])).cloned(),
                 link: get(m, join(at, &[&[LINK]])).cloned(),

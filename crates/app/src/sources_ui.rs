@@ -60,6 +60,8 @@ struct Dialog {
     odbc: Option<Odbc>,
     /// « Modifier la source de données » open over the list.
     editing: bool,
+    /// Annuler asks whether to drop the changes (SCH-05 v1.10 X58).
+    discard: bool,
 }
 
 impl Dialog {
@@ -468,6 +470,29 @@ impl App {
         if shut {
             close = Some(false);
         }
+        if close == Some(false) && !dlg.editing && !dlg.changes.is_empty() {
+            dlg.discard = true;
+            close = None;
+        }
+        if dlg.discard {
+            let msg = l(
+                "Souhaitez-vous vraiment supprimer toutes les modifications effectuées dans cette fenêtre ?",
+                "Are you sure you want to discard all changes made in this window?",
+            );
+            let hit = wpf::alert(
+                ctx,
+                "ds_discard",
+                [367.0, 172.0],
+                (msg, [61.0, 41.0]),
+                None,
+                &[
+                    (l("Supprimer", "Delete"), [218.0, 139.0, 70.0, 22.0]),
+                    (l("Annuler", "Cancel"), [296.0, 139.0, 60.0, 22.0]),
+                ],
+            );
+            dlg.discard = hit.is_none();
+            close = (hit == Some(0)).then_some(false);
+        }
         if dlg.editing && source_editor(ctx, &mut dlg, dir.as_deref()) {
             save = true;
         }
@@ -761,6 +786,13 @@ mod tests {
             click(&mut h, "OK");
             assert_eq!(bytes(&h), before, "before OK");
             click(&mut h, if ok { "OK" } else { "Cancel" });
+            if !ok {
+                // X58: asked first; Cancel goes back to the dialog.
+                click(&mut h, "Cancel");
+                assert!(super::is_open(&ctx));
+                click(&mut h, "Cancel");
+                click(&mut h, "Delete");
+            }
             assert!(!super::is_open(&ctx));
             if !ok {
                 assert_eq!(bytes(&h), before, "Cancel");

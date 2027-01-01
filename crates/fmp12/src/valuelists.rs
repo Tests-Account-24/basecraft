@@ -21,7 +21,8 @@ pub enum Source {
         second_only: bool,
         /// Sort by the second field.
         sort_by_second: bool,
-        /// Include only values related from this occurrence.
+        /// Include only values related from this occurrence; 0 when none was
+        /// chosen (SCH-06 v1.5 §2.3.2).
         related_from: Option<u32>,
         /// « Trier de nouveau les valeurs en fonction de »: the REC-03c
         /// language code (SCH-06 §2.2; Unicode 2, Français 0x18).
@@ -73,7 +74,7 @@ pub fn definition(source: &Source) -> Vec<u8> {
                 | if *sort_by_second { SORT_BY_SECOND } else { 0 })
                 as u8,
             second: second.map(r).unwrap_or_default(),
-            related_from: related_from.map_or(0, occ),
+            related_from: related_from.filter(|o| *o != 0).map_or(0, occ),
             resort: resort.map(|language| Resort {
                 block: RESORT_BLOCK,
                 language,
@@ -112,7 +113,10 @@ fn source(raw: &[u8], custom: impl FnOnce() -> String) -> Source {
                 second: pair(d.second),
                 second_only: second & SECOND_ONLY != 0,
                 sort_by_second: second & SORT_BY_SECOND != 0,
-                related_from: (related && d.related_from != 0).then(|| store_id(d.related_from)),
+                related_from: related.then(|| match d.related_from {
+                    0 => 0,
+                    o => store_id(o),
+                }),
                 resort: d.resort.map(|r| r.language),
             },
             None => Source::Unknown(FIELD),

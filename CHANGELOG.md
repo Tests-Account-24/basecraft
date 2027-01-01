@@ -142,6 +142,11 @@ All notable changes to BaseCraft are listed here. The format follows
 - ExecuteSQL reports syntax errors at their clause, uses the application's language for DAYNAME and MONTHNAME, and refuses LENGTH of a number field.
 - `Get ( HighContrastState )` reads the Windows setting, and network addresses are read again after a few seconds.
 - FieldDisplayNames is empty when a field has none, Lookup refuses the formula's own table occurrence, and Substitute puts `?` in the text for an argument in error.
+- Manage Database: a table can have a comment. A click on the Name or Type heading sorts the fields, and a second click reverses the order. The Options column names the storage first, then required and unique values.
+- Manage Database: a relationship of a table with itself adds a second occurrence, as in FileMaker, in the same colour. Coloured tables in the graph have FileMaker's shade.
+- Manage External Data Sources asks before Cancel drops your changes.
+- A value list of related values can be saved before its starting table is chosen, as in FileMaker. Unrelated tables are greyed.
+- Layout mode: Format > Text Color changes the state shown in the Inspector, and tabs of a fixed width are as wide as in FileMaker.
 
 ## [0.1.6] - 2026-12-31
 

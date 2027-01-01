@@ -9,6 +9,7 @@ pub struct Table {
     /// Internal id (path element, >= 128).
     pub id: u32,
     pub name: String,
+    pub comment: String,
     pub fields: BTreeMap<u32, Field>,
 }
 
@@ -609,6 +610,7 @@ fn read_tables(file: &File) -> Result<Vec<Table>, Error> {
         out.push(Table {
             id,
             name: e.name,
+            comment: e.comment,
             fields,
         });
     }

@@ -4523,6 +4523,13 @@ fn inspector_edits_one_state() {
     assert_eq!(fill(&h, 101, HOVER), none);
     assert_eq!(local_prop(&h, 101, HOVER, prop::COLOR), None);
     assert_eq!(fill(&h, 101, NORMAL), Some(red));
+    // The Format menu's text colour goes to the state shown too.
+    let app = h.state_mut();
+    let ds = app.designer.as_mut().unwrap();
+    let color = crate::textstyle::Fmt::Color([200, 0, 100]);
+    assert!(ds.format_texts(app.doc.as_mut().unwrap(), &color));
+    assert_eq!(local_prop(&h, 101, NORMAL, prop::COLOR), None);
+    assert!(local_prop(&h, 101, HOVER, prop::COLOR).is_some());
     h.state_mut().designer.as_mut().unwrap().undo();
     assert_eq!(object(&h, 101), was, "one step");
 }

@@ -158,6 +158,7 @@ pub fn set_json(d: &Doc, sec: &Security, s: &PrivilegeSet) -> Json {
             .map(|t| fmp12::schema::Table {
                 id: t.id,
                 name: t.name.clone(),
+                comment: t.comment.clone(),
                 fields: t.fields.iter().map(|f| (f.id, f.def.clone())).collect(),
             })
             .collect(),
