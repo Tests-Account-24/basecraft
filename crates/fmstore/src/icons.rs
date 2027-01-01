@@ -29,9 +29,8 @@
 //! - the import rewrite keeps everything up to the root's open tag and
 //!   from its close tag, trims the content, and leaves an SVG already
 //!   using `fm_fill` unwrapped;
-//! - the clipboard form (`<ButtonObj iconSize displayType>` with the
-//!   streams in hex) is not written: fmstore produces no clipboard XML for
-//!   layout objects.
+//! - a pasted icon (`<ButtonObj>` of the clipboard) is matched by name and
+//!   drawing, as [`add_icon`] does.
 
 use std::collections::BTreeMap;
 
@@ -167,6 +166,15 @@ fn icons_of(m: &Items) -> BTreeMap<u32, Icon> {
         );
     }
     out
+}
+
+/// The streams of icon `n`, as the clipboard carries them.
+pub(crate) fn streams_of(m: &Items, n: u32) -> Vec<([u8; 4], Vec<u8>)> {
+    let Some(at) = icon_node(n) else {
+        return vec![];
+    };
+    let stream = |k: [u8; 4]| Some((k, get(m, [&at[..], &[k.to_vec()]].concat())?.clone()));
+    [FNAM, GLPH, SVG].into_iter().filter_map(stream).collect()
 }
 
 /// The icon library, by number.

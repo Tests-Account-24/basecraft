@@ -320,16 +320,16 @@ impl Profile {
 
 /// Key `84` (I14): the occurrence, method, option bits, character set,
 /// and (field, mapping byte) in order.
-type Options84 = (u32, u8, u8, u8, Vec<(u32, u8)>);
+pub(crate) type Options84 = (u32, u8, u8, u8, Vec<(u32, u8)>);
 
-fn take_id(r: &mut &[u8]) -> Option<u32> {
+pub(crate) fn take_id(r: &mut &[u8]) -> Option<u32> {
     let (&n, _) = r.split_first()?;
     let (v, rest) = r.split_at_checked(usize::from(n) + 1)?;
     *r = rest;
     parse_id_value(v.get(1..)?)
 }
 
-fn read_84(mut r: &[u8]) -> Option<Options84> {
+pub(crate) fn read_84(mut r: &[u8]) -> Option<Options84> {
     let occurrence = take_id(&mut r)?;
     let (h, rest) = r.split_at_checked(5)?;
     r = rest;
@@ -343,7 +343,7 @@ fn read_84(mut r: &[u8]) -> Option<Options84> {
     Some((occurrence, h[0], h[1], h[2], map))
 }
 
-fn write_84(o: &Options84) -> Option<Vec<u8>> {
+pub(crate) fn write_84(o: &Options84) -> Option<Vec<u8>> {
     let mut v = length_prefixed(o.0)?;
     v.extend([o.1, o.2, o.3]);
     v.extend(u16::try_from(o.4.len()).ok()?.to_be_bytes());

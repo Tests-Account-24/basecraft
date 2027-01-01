@@ -2953,7 +2953,7 @@ impl Designer {
 
     /// The store id of an icon with this SVG: one the file (or this
     /// session) already holds, else a new one.
-    pub(super) fn icon_picture(&mut self, doc: &Doc, name: &str, svg: &[u8]) -> u32 {
+    pub(crate) fn icon_picture(&mut self, doc: &Doc, name: &str, svg: &[u8]) -> u32 {
         let found = doc
             .db
             .pictures

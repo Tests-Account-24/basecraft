@@ -470,7 +470,7 @@ fn accessibility_inspector() {
     let before = ids(&mut h);
     let app = h.state_mut();
     let (ds_, d) = (app.designer.as_mut().unwrap(), app.doc.as_ref().unwrap());
-    crate::fmclip::copy_layout(ds_, d, None);
+    crate::fmclip::copy_layout(ds_, d, None).unwrap();
     let xml = crate::fmclip::snippet(None).unwrap();
     assert!(
         xml.contains("<AccTitle>") && xml.contains("<AccHelp>"),
@@ -516,7 +516,7 @@ fn accessibility_inspector() {
     let copied = |h: &mut H| {
         let app = h.state_mut();
         let (ds, d) = (app.designer.as_ref().unwrap(), app.doc.as_ref().unwrap());
-        crate::fmclip::copy_layout(ds, d, None);
+        crate::fmclip::copy_layout(ds, d, None).unwrap();
         crate::fmclip::snippet(None).unwrap()
     };
     let xml = copied(&mut h);

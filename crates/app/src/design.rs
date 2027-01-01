@@ -3513,6 +3513,13 @@ impl Designer {
         new.or_else(|| doc.db.pictures.get(&id)).cloned()
     }
 
+    /// The file's pictures and those added since the layout was opened.
+    pub(crate) fn all_pictures(&self, doc: &Doc) -> BTreeMap<u32, fmp12::containers::Stored> {
+        let mut all = doc.db.pictures.clone();
+        all.extend(self.extra.pictures.iter().map(|(i, p)| (*i, p.clone())));
+        all
+    }
+
     /// The id of picture `p` in this file, added when it has none like it.
     pub(crate) fn add_picture(&mut self, doc: &Doc, p: &fmp12::containers::Stored) -> u32 {
         let mut all = doc.db.pictures.iter().chain(&self.extra.pictures);

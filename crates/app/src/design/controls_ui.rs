@@ -2611,7 +2611,7 @@ mod tests {
         let app = back.state_mut();
         let (ds, d) = (app.designer.as_mut().unwrap(), app.doc.as_ref().unwrap());
         ds.select([id]);
-        crate::fmclip::copy_layout(ds, d, None);
+        crate::fmclip::copy_layout(ds, d, None).unwrap();
         let xml = crate::fmclip::snippet(None).unwrap();
         assert!(xml.contains("<CurrentScript value=\"Halt\">"), "X31 {xml}");
         let before: Vec<u64> = ds.layout.objects.iter().map(|o| o.id).collect();

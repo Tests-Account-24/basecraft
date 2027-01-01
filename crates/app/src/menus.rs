@@ -3700,12 +3700,16 @@ impl App {
             Act::Cut if !ds.has_selection() => {}
             Act::Clear if !ds.has_selection() => {}
             Act::Cut => {
-                crate::fmclip::copy_layout(ds, d, None);
+                if let Err(e) = crate::fmclip::copy_layout(ds, d, None) {
+                    self.error = Some(e);
+                }
                 ds.copy();
                 ds.delete_selection();
             }
             Act::Copy => {
-                crate::fmclip::copy_layout(ds, d, None);
+                if let Err(e) = crate::fmclip::copy_layout(ds, d, None) {
+                    self.error = Some(e);
+                }
                 ds.copy();
             }
             Act::Paste => {

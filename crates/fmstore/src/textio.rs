@@ -387,7 +387,7 @@ fn xml_source_code(name: &str) -> Option<Vec<u8>> {
     Some(v)
 }
 
-fn xml_source_of(mut r: &[u8]) -> Option<String> {
+pub(crate) fn xml_source_of(mut r: &[u8]) -> Option<String> {
     take(&mut r, 7)?;
     take_xor_text(&mut r)
 }
@@ -534,7 +534,7 @@ pub fn export_records_step(paths: Vec<SourcePath>, o: &ExportOptions) -> Option<
 type Order = Vec<(u32, u32)>;
 
 /// Key `85`'s entries (occurrence, field) and what follows them.
-fn take_order(mut r: &[u8]) -> Option<(Order, &[u8])> {
+pub(crate) fn take_order(mut r: &[u8]) -> Option<(Order, &[u8])> {
     let mut order = vec![];
     for _ in 0..take_u16(&mut r)? {
         let occ = take_lp(&mut r)?;

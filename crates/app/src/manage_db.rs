@@ -1548,7 +1548,7 @@ impl Dialog {
     /// Copier: the selection of the working copy (edits not yet applied
     /// included) in FileMaker's clipboard format (IO-08).
     fn copy(&mut self, ctx: &egui::Context, sel: fmstore::clipboard::Selection<'_>) {
-        if let Err(e) = crate::fmclip::copy(Some(ctx), &self.file, sel) {
+        if let Err(e) = crate::fmclip::copy(Some(ctx), &self.file, sel, self.db.active_locale()) {
             self.alert = Some(e);
         }
     }
@@ -1595,11 +1595,8 @@ impl Dialog {
                         _ => {}
                     }
                 }
-                if !out.skipped.is_empty() {
-                    self.alert = Some(out.skipped.join(
-                        "
-",
-                    ));
+                if let Some(m) = crate::fmclip::left_out(&out.skipped) {
+                    self.alert = Some(m);
                 }
             }
             Err(e) => self.alert = Some(message(&e, self.tab == Tab::Tables)),

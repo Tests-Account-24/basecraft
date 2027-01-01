@@ -67,13 +67,14 @@
 //!   `Login`, `SavePassword`) and theme content are written as empty
 //!   elements with empty attributes and `membercount="0"`;
 //! - not modelled in this crate, so written as empty shells or left out:
-//!   `BaseDirectory`, `FileAccessCatalog`'s authorizations, `PageSetup`'s
+//!   `BaseDirectory`'s `relativeTo`, `FileAccessCatalog`'s authorizations, `PageSetup`'s
 //!   children, sharing / sign-in flags (`False`), `Minimum`,
 //!   `ExtendedAttributes`, `TableView`, `GridStyle`,
 //!   `ClientType`;
 //! - English names the spec does not give: part and object types are the
 //!   LAY-01 / LAY-02 English wording in title case; step names come from
-//!   the SCR / IO specs' tables, an unnamed code is written as its number;
+//!   the SCR / IO specs' tables, then docs/reference/script_steps.txt; an
+//!   unknown code is `<unknown> [n]` (XML-D1 R23);
 //! - attribute values the spec does not explain are empty (`Usage`,
 //!   `Base`);
 //! - multi-line texts (custom values, path lists) use LF;
@@ -248,7 +249,18 @@ pub const CURRENT_SCRIPT: [&str; 4] = ["Halt", "Exit", "Resume", "Pause"];
 
 /// The English name of step `code` (IO-07 §2.2: whatever the locale).
 pub fn step_name(code: u16) -> Option<&'static str> {
-    STEP_NAMES.iter().find(|(c, _)| *c == code).map(|(_, n)| *n)
+    STEP_NAMES
+        .iter()
+        .find(|(c, _)| *c == code)
+        .map(|(_, n)| *n)
+        .or_else(|| {
+            // The others: docs/reference/script_steps.txt, `id<TAB>name`.
+            include_str!("../../../docs/reference/script_steps.txt")
+                .lines()
+                .filter_map(|l| l.split_once('\t'))
+                .find(|(c, _)| c.parse() == Ok(code))
+                .map(|(_, n)| n.trim_end())
+        })
 }
 
 /// Step codes and English names, as the SCR / IO / REC specs list them.
@@ -773,10 +785,17 @@ impl Ctx<'_> {
     }
 
     fn base_directories(&self, x: &mut X) {
-        // 🔸 Not modelled: no BaseDirectory.
-        x.empty(
+        // 🔸 `relativeTo` and the two switches are not known.
+        let all = crate::containers::base_folders_of(&self.m);
+        x.el(
             "BaseDirectoryCatalog",
-            at!["generate" => tf(false), "temporary" => tf(false), "membercount" => 0],
+            at!["generate" => tf(false), "temporary" => tf(false), "membercount" => all.len()],
+            |x| {
+                for (id, name) in &all {
+                    let a = at!["name" => name, "id" => id, "relativeTo" => ""];
+                    x.empty("BaseDirectory", a);
+                }
+            },
         );
     }
 
@@ -1337,7 +1356,7 @@ impl Ctx<'_> {
                 "CustomMenuItem",
                 at![
                     "index" => index,
-                    "isSubMenuItem" => tf(false),
+                    "isSubMenuItem" => tf(it.submenu().is_some()),
                     "isSeparatorItem" => tf(sep),
                 ],
                 |x| {
@@ -1358,7 +1377,10 @@ impl Ctx<'_> {
                             x.el("Name", &[], |x| self.calculation(x, &n.source));
                         }
                         let info = crate::menus::command_info(it.command());
-                        if let Some((key, modifier)) = info.and_then(|(_, s)| shortcut(s)) {
+                        let own = it.shortcut().map(|(k, m)| (k.into(), m.into()));
+                        if let Some((key, modifier)) =
+                            own.or_else(|| info.and_then(|(_, s)| shortcut(s)))
+                        {
                             x.empty("Shortcut", at!["key" => key, "modifier" => modifier]);
                         }
                         match info {
@@ -1373,8 +1395,10 @@ impl Ctx<'_> {
                         "Override",
                         at![
                             "name" => tf(it.overridden()),
-                            "action" => tf(false),
-                            "Shortcut" => tf(false),
+                            // 🔸 The forms of the action's step and of
+                            // a sub-menu's link are not known.
+                            "action" => tf(it.action()),
+                            "Shortcut" => tf(it.shortcut().is_some()),
                         ],
                     );
                 },
@@ -1948,6 +1972,22 @@ impl Ctx<'_> {
                     |x| clip_object(self, x, layout, objs, p),
                 );
             }
+            // LAY-10 §2.4: a button's icon, with its streams of the library.
+            if let Some(i) = o.button_icon() {
+                let flags = o.record.block(16).and_then(|b| b.int(1)).unwrap_or(0);
+                let a =
+                    at!["buttonFlags" => flags, "iconSize" => i.size, "displayType" => i.display];
+                x.el("ButtonObj", a, |x| {
+                    let all = i.icon.map(|n| crate::icons::streams_of(&self.m, n));
+                    for (kind, bytes) in all.unwrap_or_default() {
+                        x.el("Stream", at!["size" => bytes.len()], |x| {
+                            x.text("Type", &[], &String::from_utf8_lossy(&kind));
+                            let hex: String = bytes.iter().map(|b| format!("{b:02X}")).collect();
+                            x.text("HexData", &[], &hex);
+                        });
+                    }
+                });
+            }
             // §2.8: a button bar's orientation, 21.1 (🔸 the segments
             // inside it, as a popover's objects are in `PopoverObj`).
             if o.kind == layouts::OBJ_BUTTON_BAR {
@@ -2080,7 +2120,8 @@ impl Ctx<'_> {
     }
 
     fn step(&self, x: &mut X, script: &str, index: usize, s: &Step) {
-        let name = step_name(s.code).map_or_else(|| s.code.to_string(), str::to_string);
+        let name =
+            step_name(s.code).map_or_else(|| format!("<unknown> [{}]", s.code), str::to_string);
         let (params, complete) = self.params(s);
         if !complete {
             let line = format!("{script}, {}: {name}", index + 1);
@@ -3127,11 +3168,12 @@ const PROP_SIZE: u64 = 69;
 /// The lengths `LocalCSS` maps.
 pub const CSS_LENGTHS: [(u64, &str); 2] = [(PROP_SIZE, "font-size"), (72, "line-height")];
 
-/// LAY-04 v1.8 §2.12, §2.12.1: the text styles `LocalCSS` maps: the
+/// LAY-04 v1.8 §2.12, §2.12.1: the keywords `LocalCSS` maps, text styles
+/// first, then alignment, border styles and a portal's alternate rows: the
 /// property's number and value, the CSS and the `Face` bits. The CSS of 66,
 /// 67 and 505 is docs/FORMAT.md §12's, as the known values that take off a
 /// style of the theme.
-pub const CSS_TEXT: [(u64, u64, &str, &str, u16); 16] = {
+pub const CSS_TEXT: [(u64, u64, &str, &str, u16); 46] = {
     use crate::styled::face;
     const UL: u64 = layouts::PROP_UNDERLINE;
     [
@@ -3169,6 +3211,36 @@ pub const CSS_TEXT: [(u64, u64, &str, &str, u16); 16] = {
         ),
         (506, 2, "-fm-glyph-variant", "superscript", face::SUPER),
         (506, 3, "-fm-glyph-variant", "subscript", face::SUB),
+        (74, 1, "text-align", "left", 0),
+        (74, 2, "text-align", "center", 0),
+        (74, 3, "text-align", "right", 0),
+        (74, 4, "text-align", "justify", 0),
+        (24, 1, "border-top-style", "none", 0),
+        (24, 2, "border-top-style", "hidden", 0),
+        (24, 3, "border-top-style", "dotted", 0),
+        (24, 4, "border-top-style", "dashed", 0),
+        (24, 5, "border-top-style", "solid", 0),
+        (24, 6, "border-top-style", "double", 0),
+        (25, 1, "border-right-style", "none", 0),
+        (25, 2, "border-right-style", "hidden", 0),
+        (25, 3, "border-right-style", "dotted", 0),
+        (25, 4, "border-right-style", "dashed", 0),
+        (25, 5, "border-right-style", "solid", 0),
+        (25, 6, "border-right-style", "double", 0),
+        (26, 1, "border-bottom-style", "none", 0),
+        (26, 2, "border-bottom-style", "hidden", 0),
+        (26, 3, "border-bottom-style", "dotted", 0),
+        (26, 4, "border-bottom-style", "dashed", 0),
+        (26, 5, "border-bottom-style", "solid", 0),
+        (26, 6, "border-bottom-style", "double", 0),
+        (27, 1, "border-left-style", "none", 0),
+        (27, 2, "border-left-style", "hidden", 0),
+        (27, 3, "border-left-style", "dotted", 0),
+        (27, 4, "border-left-style", "dashed", 0),
+        (27, 5, "border-left-style", "solid", 0),
+        (27, 6, "border-left-style", "double", 0),
+        (610, 0, "-fm-portal-alt-background", "false", 0),
+        (610, 1, "-fm-portal-alt-background", "true", 0),
     ]
 };
 

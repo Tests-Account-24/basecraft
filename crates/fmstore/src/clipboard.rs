@@ -19,26 +19,25 @@
 //! - calculation text comes from a [`CalcText`] callback (the application
 //!   language's function names, LOC-01); without it formulas are empty;
 //! - fields follow §2.2's tree; `indexLanguage` is the language's
-//!   English name (ignored on paste: the target's default is kept),
+//!   English name,
 //!   `maxLength` is empty unless set, `StrictValidation` is « no user
-//!   override », `StrictDataType` is `Numeric` or `FourDigitYear`; a
-//!   summary field is copied but not pasted;
+//!   override », `StrictDataType` is `Numeric` or `FourDigitYear`;
+//!   what FileMaker's tree has no place for is in `<BaseCraft>`, an
+//!   element of ours it ignores (CLP-D1 R13);
 //! - value lists: custom values joined by CR (§2.2); a list from a field
 //!   is `<Source value="Field">` with `PrimaryField` / `SecondaryField`
 //!   holding `<Field table= id= name=>`; an external list is
-//!   `<Source value="External">` and is not pasted;
+//!   `<Source value="External">`; their options are in `<BaseCraft>`;
 //! - steps (their per-step trees are SCR-*'s, not reproduced): the name
 //!   is IO-07's English step name (FileMaker writes the application
 //!   language's), then `<Options param= param2= repetition=>flags`, the
 //!   reference (`<Field table= id= name=>`, `<Script id= name=>`,
 //!   `<Layout id= name=>`), then each part's `<Name part=>` and
-//!   `<Calculation part=>` (CDATA). Other stored step data (sorts, find
-//!   requests, paths, raw keys) is not carried. On paste a missing
+//!   `<Calculation part=>` (CDATA); the rest is [`steps`]'. On paste a missing
 //!   `part` takes the next number, missing `Options` give
 //!   `HAS_CALC` when a calculation is present; references are found by
 //!   name (scripts of the same paste first); If / Else positions are
-//!   recomputed. A formula the compiler refuses is retried as a comment
-//!   `/*…*/` (LOC-01 §… « pasted »), else skipped;
+//!   recomputed;
 //! - New Window also carries SCR-16 v1.2 §2.4's `<NewWndStyles>`: the
 //!   style value of part `0000` key `03` in `Styles` and its options as
 //!   `Oui` / `Non` attributes, both ways;
@@ -88,7 +87,9 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 
 use crate::addons::unique;
-use crate::customfunctions::{CfDef, create_custom_function, read_custom_functions};
+use crate::customfunctions::{
+    CfDef, create_custom_function, read_custom_functions, update_custom_function,
+};
 use crate::fields::{
     DataType, Field, Kind as FieldKind, NewField, create_field, delete_field, read_fields,
 };
@@ -245,6 +246,8 @@ macro_rules! at {
     ($($k:literal => $v:expr),* $(,)?) => { &[$(($k, ($v).to_string())),*] };
 }
 
+mod steps;
+
 /// One-line XML.
 #[derive(Default)]
 struct W(String);
@@ -311,13 +314,28 @@ pub enum Selection<'a> {
     RelationshipGraph,
 }
 
+/// What the caller adds to a copied field `(table, field)`: the children
+/// of its `<AutoEnter>` after `<ConstantData>`, and those of its `<Field>`.
+pub type FieldExtra<'a> = &'a dyn Fn(u32, u32) -> (String, String);
+
 struct Src<'a> {
     file: &'a [u8],
     calc_text: Option<CalcText<'a>>,
+    field_extra: Option<FieldExtra<'a>>,
     occs: Catalog,
     tables: Catalog,
     scripts: BTreeMap<u32, scripts::ScriptEntry>,
     layouts: BTreeMap<u32, layouts::LayoutEntry>,
+}
+
+/// W5 `0040`: furigana (not typed by SCH-03).
+const W5_FURIGANA: u16 = 0x0040;
+
+/// The index language of English name `name` ([`lang_name`]).
+fn lang_named(name: &str) -> Option<IndexLang> {
+    (0..=u16::from(u8::MAX))
+        .map(IndexLang::from_code)
+        .find(|l| !name.is_empty() && lang_name(*l) == name)
 }
 
 /// The English name of an index language, as IO-07 writes it.
@@ -355,16 +373,27 @@ impl Src<'_> {
             .entries
             .get(&occ)
             .and_then(|e| OccDef::parse(e.link.as_deref()?))
+            .filter(|d| d.source == 0)
             .and_then(|d| read_fields(self.file, d.table).ok())
             .and_then(|fc| fc.fields.get(&id).map(|f| f.name.clone()))
             .unwrap_or_default()
     }
 
     fn field_ref(&self, w: &mut W, occ: u32, field: u32) {
-        w.empty(
-            "Field",
-            at!["table" => self.occ_name(occ), "id" => field, "name" => self.field_name(occ, field)],
-        );
+        let mut a = vec![
+            ("table", self.occ_name(occ)),
+            ("id", field.to_string()),
+            ("name", self.field_name(occ, field)),
+        ];
+        a.extend(self.field_file(occ).map(|f| ("file", f)));
+        w.empty("Field", &a);
+    }
+
+    /// For a field of another file, whose name is not in this one: that
+    /// file (an attribute of BaseCraft's).
+    fn field_file(&self, occ: u32) -> Option<String> {
+        let d = OccDef::parse(self.occs.entries.get(&occ)?.link.as_deref()?)?;
+        (d.source != 0).then(|| self.source_key(d.source))
     }
 
     /// SCR-21 v1.1 §2.3.1: Show Custom Dialog's `<Title>`, `<Message>`,
@@ -418,8 +447,8 @@ impl Src<'_> {
         });
     }
 
-    /// A field (§2.2's tree).
-    fn field(&self, w: &mut W, f: &Field) {
+    /// A field of `table` (§2.2's tree).
+    fn field(&self, w: &mut W, table: u32, f: &Field) {
         let def = f.definition;
         let kind = def.and_then(|d| d.kind());
         let o = f.options();
@@ -443,7 +472,11 @@ impl Src<'_> {
                 w.cdata("Calculation", at!["table" => table], text);
             }
         };
-        let auto_calc = o.auto_calc() && kind == Some(FieldKind::Standard);
+        let standard = kind == Some(FieldKind::Standard);
+        let auto_calc = o.auto_calc() && standard;
+        let (auto_extra, extra) = (self.field_extra)
+            .map(|x| x(table, f.id))
+            .unwrap_or_default();
         w.el(
             "Field",
             at![
@@ -457,13 +490,18 @@ impl Src<'_> {
                 let mut a: Vec<(&str, String)> = vec![
                     ("allowEditing", tf(!o.prohibit_modification()).into()),
                     ("constant", tf(o.auto_data()).into()),
-                    ("furigana", tf(false).into()),
-                    ("lookup", tf(false).into()),
+                    ("furigana", tf(standard && o.word(5) & W5_FURIGANA != 0).into()),
+                    // SCH-03 §2.10.
+                    ("lookup", tf(auto_extra.contains("<Lookup>")).into()),
                     ("calculation", tf(auto_calc).into()),
                 ];
                 if auto_calc {
                     a.push(("overwriteExistingValue", tf(o.calc_replaces()).into()));
-                    a.push(("alwaysEvaluate", tf(false).into()));
+                    // SCH-03 §2.9.
+                    a.push((
+                        "alwaysEvaluate",
+                        tf(o.skip_if_refs_empty()).into(),
+                    ));
                 }
                 // SCH-03 v1.7 §2.11.
                 if o.last_visited() {
@@ -474,6 +512,7 @@ impl Src<'_> {
                     if auto_calc {
                         calc_el(w);
                     }
+                    w.0.push_str(&auto_extra);
                 });
                 let max = if o.max_chars() {
                     o.max_length().to_string()
@@ -524,6 +563,7 @@ impl Src<'_> {
                 if kind == Some(FieldKind::Calculation) {
                     calc_el(w);
                 }
+                w.0.push_str(&extra);
             },
         );
     }
@@ -532,6 +572,10 @@ impl Src<'_> {
         // IO-05 §2.6: Import Records from ODBC, its whole tree.
         if let Some(o) = OdbcStep::of_step(s, |o| self.occ_name(o), |o, f| self.field_name(o, f)) {
             w.0.push_str(&o.to_xml());
+            return;
+        }
+        if let Some(x) = self.account(s) {
+            w.0.push_str(&x);
             return;
         }
         let name = step_name(s.code).map_or_else(|| s.code.to_string(), str::to_string);
@@ -551,27 +595,27 @@ impl Src<'_> {
                 match s.reference {
                     // SCR-21 v1.1: input field 1, in `<InputFields>`.
                     _ if dialog => {}
-                    // A script of another file: naming this file's one with
-                    // that number would paste a step that runs it.
-                    _ if s.code == scripts::PERFORM_SCRIPT && s.source.is_some_and(|s| s != 0) => {}
                     // SCR-D2 R14: FileMaker reads no attribute as 1.
-                    Some(ObjRef::Field(f)) if s.repetition != 1 => w.empty(
-                        "Field",
-                        at![
+                    Some(ObjRef::Field(f)) if s.repetition != 1 => {
+                        let mut a = at![
                             "table" => self.occ_name(f.occurrence),
                             "id" => f.field,
                             "name" => self.field_name(f.occurrence, f.field),
                             "repetition" => s.repetition,
-                        ],
-                    ),
+                        ]
+                        .to_vec();
+                        a.extend(self.field_file(f.occurrence).map(|f| ("file", f)));
+                        w.empty("Field", &a);
+                    }
                     Some(ObjRef::Field(f)) => self.field_ref(w, f.occurrence, f.field),
-                    Some(ObjRef::Object(id))
-                        if matches!(s.code, scripts::PERFORM_SCRIPT | scripts::INSTALL_ONTIMER) =>
-                    {
+                    // An object of another file: naming this file's one
+                    // with that number would paste a step that uses it.
+                    Some(ObjRef::Object(_)) if !self.object_named(s) => {}
+                    Some(ObjRef::Object(id)) if steps::SCRIPT_STEPS.contains(&s.code) => {
                         let n = self.scripts.get(&id).map(|e| e.name.as_str());
                         w.empty("Script", at!["id" => id, "name" => n.unwrap_or_default()]);
                     }
-                    Some(ObjRef::Object(id)) => {
+                    Some(ObjRef::Object(id)) if steps::LAYOUT_STEPS.contains(&s.code) => {
                         let n = self.layouts.get(&id).map(|e| e.name.as_str());
                         w.empty("Layout", at!["id" => id, "name" => n.unwrap_or_default()]);
                     }
@@ -602,6 +646,8 @@ impl Src<'_> {
                     print_settings(w, s);
                 }
                 self.tree(w, s);
+                self.more(w, s);
+                self.extra(w, s);
                 if s.code == scripts::SAVE_RECORDS_AS_EXCEL {
                     return;
                 }
@@ -615,6 +661,13 @@ impl Src<'_> {
                     }
                     match &p.calc {
                         Some(_) if gtrr_window && *n == 0 => {}
+                        // In `<CURLOptions>` and `<PDFName>`.
+                        Some(_)
+                            if *n == 1
+                                && matches!(
+                                    s.code,
+                                    scripts::INSERT_FROM_URL | crate::pdfsteps::CLOSE_PDF
+                                ) => {}
                         // PRN-02 v1.5 §2.1b: in `<Pages>`.
                         Some(_)
                             if pdf && (scripts::PDF_NUMBER_FROM..=scripts::PDF_TO).contains(n) => {}
@@ -732,7 +785,7 @@ impl Src<'_> {
                     .get(&0)
                     .and_then(|p| p.k03.as_ref())
                     .map_or(0, |b| b.iter().fold(0u32, |n, x| (n << 8) | u32::from(*x)))
-                    .min(100);
+                    .min(JS_PARAMETERS_MAX);
                 w.el("Parameters", at!["Count" => n], |w| {
                     for i in 0..n as u16 {
                         w.el("P", &[], |w| {
@@ -761,10 +814,16 @@ impl Src<'_> {
     /// output path, and `<PDFOptions source appearance>` with `<Pages
     /// AllPages>`, `<NumberFrom>` and `<PageRange><From><To>`.
     fn pdf_options(&self, w: &mut W, s: &Step) {
-        w.empty(
-            "Restore",
-            at!["state" => tf(s.param2 == scripts::RESTORE_PARAM)],
-        );
+        use scr24::*;
+        for (tag, on) in [
+            ("NoInteract", s.flags & scripts::NO_DIALOG),
+            ("CreateDirectories", s.flags & CREATE_FOLDERS),
+            ("Restore", s.param2 & scripts::RESTORE_PARAM),
+            ("AutoOpen", s.param2 & AUTO_OPEN),
+            ("CreateEmail", s.param2 & CREATE_EMAIL),
+        ] {
+            w.empty(tag, at!["state" => tf(on != 0)]);
+        }
         let part = |n| s.parts.get(&n);
         if let Some(paths) = part(0).and_then(|p| p.paths.as_ref()) {
             let lines: Vec<String> = paths.iter().map(|p| p.display()).collect();
@@ -817,9 +876,20 @@ pub fn copy(
     sel: Selection<'_>,
     calc_text: Option<CalcText<'_>>,
 ) -> Result<Option<(Kind, String)>, ClipError> {
+    copy_with(file, sel, calc_text, None)
+}
+
+/// [`copy`], each field with what `field_extra` gives.
+pub fn copy_with(
+    file: &[u8],
+    sel: Selection<'_>,
+    calc_text: Option<CalcText<'_>>,
+    field_extra: Option<FieldExtra<'_>>,
+) -> Result<Option<(Kind, String)>, ClipError> {
     let src = Src {
         file,
         calc_text,
+        field_extra,
         occs: tables::read_catalog(file, &tables::OCCURRENCES).map_err(file_err)?,
         tables: tables::read_catalog(file, &tables::TABLES).map_err(file_err)?,
         scripts: scripts::read_scripts(file).map_err(file_err)?,
@@ -886,7 +956,7 @@ pub fn copy(
             let fc = read_fields(file, table).map_err(file_err)?;
             for &id in ids {
                 let f = fc.fields.get(&id).ok_or(ClipError::NotFound("field", id))?;
-                src.field(&mut w, f);
+                src.field(&mut w, table, f);
             }
             Kind::Fields
         }
@@ -900,7 +970,7 @@ pub fn copy(
                 let fc = read_fields(file, id).map_err(file_err)?;
                 w.el("BaseTable", at!["comment" => "", "name" => e.name], |w| {
                     for f in fc.list() {
-                        src.field(w, f);
+                        src.field(w, id, f);
                     }
                 });
             }
@@ -943,9 +1013,20 @@ pub fn copy(
                                     src.field_ref(w, d.second.occurrence, d.second.field)
                                 });
                             }
+                            // (FileMaker's clipboard form is not known.)
+                            let mut a = at!["options" => d.second_options].to_vec();
+                            if d.related_from != 0 {
+                                a.push(("relatedFrom", src.occ_name(d.related_from)));
+                            }
+                            a.extend((d.resort).map(|r| ("language", r.language.to_string())));
+                            if d.second_options != 0 || a.len() > 1 {
+                                w.empty("BaseCraft", &a);
+                            }
                         }
-                        (valuelists::EXTERNAL, Some(_)) => {
+                        (valuelists::EXTERNAL, Some(d)) => {
                             w.empty("Source", at!["value" => "External"]);
+                            let file = src.source_key(d.data_source);
+                            w.empty("BaseCraft", at!["file" => file, "list" => d.external_list]);
                         }
                         _ => {
                             w.empty("Source", at!["value" => "Custom"]);
@@ -979,10 +1060,30 @@ pub enum CalcSite<'a> {
     Step,
 }
 
+/// The file as a paste left it so far, for a [`Compiler`]'s names.
+#[derive(Debug, Clone, Copy)]
+pub struct Now<'a> {
+    pub file: &'a [u8],
+    /// Changes when a table, field or custom function is added.
+    pub version: u32,
+    pub renamed: &'a Renamed,
+}
+
+/// The items this paste made: the pasted formulas name them as in the
+/// snippet, whatever name they got (CLP-D1 R15).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Renamed {
+    /// (Base table, field) → the name in the snippet.
+    pub fields: BTreeMap<(u32, u32), String>,
+    /// Occurrences of the pasted tables.
+    pub occurrences: BTreeMap<u32, String>,
+    pub functions: BTreeMap<u32, String>,
+}
+
 /// Compiles formula text (the active locale's separators, the
 /// application language's names: LOC-01) into its stored forms; `None`
 /// when it does not parse.
-pub type Compiler<'a> = &'a dyn Fn(&str, CalcSite<'_>) -> Option<Calc>;
+pub type Compiler<'a> = &'a dyn Fn(&str, CalcSite<'_>, Now<'_>) -> Option<Calc>;
 
 /// Where Paste is chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1005,6 +1106,28 @@ pub struct Pasted {
     pub created: Vec<(String, u32, String)>,
     /// What could not be pasted, and why.
     pub skipped: Vec<String>,
+    pub renamed: Renamed,
+    /// The fields made, for the options this crate does not write.
+    pub fields: Vec<PastedField>,
+}
+
+/// A field a paste made, and the `<Field>` it comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PastedField {
+    pub table: u32,
+    pub id: u32,
+    pub source: Element,
+}
+
+/// A formula kept as a comment (CAL-42a §2.4, LOC-01): the source form is
+/// one `0D` token with its whole text, the compiled one `00`. `None` when
+/// it is too long.
+pub fn comment_calc(text: &str) -> Option<Calc> {
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    Some(Calc {
+        source: [vec![0x0D], crate::containers::text_constant(&text)?].concat(),
+        exec: vec![0],
+    })
 }
 
 /// SCR-16 v1.2 §2.4: New Window's `<NewWndStyles>`, the style value of
@@ -1043,10 +1166,12 @@ fn new_window_styles(w: &mut W, s: &Step, gtrr: bool) {
 /// `Comm` block, `<PrintSettings>` with its other blocks as
 /// `<PlatformData>` (only those read; none is ever made up).
 fn print_settings(w: &mut W, s: &Step) {
-    w.empty(
-        "Restore",
-        at!["state" => tf(s.param2 == scripts::RESTORE_PARAM)],
-    );
+    for (tag, on) in [
+        ("NoInteract", s.flags & scripts::NO_DIALOG),
+        ("Restore", s.param2 & scripts::RESTORE_PARAM),
+    ] {
+        w.empty(tag, at!["state" => tf(on != 0)]);
+    }
     let Some(blocks) = s
         .raw
         .get(&scripts::PRINT_JOB)
@@ -1222,6 +1347,8 @@ mod scr24 {
     /// Perform JavaScript's first parameter (part `000A`; the count is
     /// part `0000` key `03`).
     pub const JS_PARAMETERS: u16 = 10;
+    /// More than a step has: a hostile snippet's stop here.
+    pub const JS_PARAMETERS_MAX: u32 = 1000;
 }
 
 fn kids<'a>(e: &'a Element, name: &'a str) -> impl Iterator<Item = &'a Element> + 'a {
@@ -1296,6 +1423,8 @@ struct Paster<'a> {
     scripts: BTreeMap<String, u32>,
     /// How deep [`Paster::objects`] is.
     nested: u8,
+    /// [`Now::version`].
+    version: u32,
 }
 
 impl Paster<'_> {
@@ -1306,11 +1435,22 @@ impl Paster<'_> {
                 .push(format!("{what}: formula not compiled"));
             return None;
         };
-        // LOC-01: a formula that does not parse is kept as a comment.
-        let r = c(text, site).or_else(|| c(&format!("/*{text}*/"), site));
-        if r.is_none() {
-            self.out.skipped.push(format!("{what}: formula refused"));
+        let now = Now {
+            file: self.file,
+            version: self.version,
+            renamed: &self.out.renamed,
+        };
+        let r = c(text, site, now);
+        if r.is_some() {
+            return r;
         }
+        // LOC-01: a formula that does not parse is kept as a comment.
+        let r = comment_calc(text);
+        let why = match r {
+            Some(_) => "formula kept as a comment",
+            None => "formula refused",
+        };
+        self.out.skipped.push(format!("{what}: {why}"));
         r
     }
 
@@ -1331,6 +1471,16 @@ impl Paster<'_> {
         let Some(d) = o.link.as_deref().and_then(OccDef::parse) else {
             return Ok(None);
         };
+        if d.source != 0 {
+            // In another file: by number, when it is the same one.
+            let key = e.attr("file").unwrap_or_default();
+            let same = self.source_named(key)? == Some(d.source);
+            let field = num(e, "id").filter(|_| same);
+            return Ok(field.map(|field| FieldRef {
+                occurrence: o.id,
+                field,
+            }));
+        }
         let fc = read_fields(self.file, d.table).map_err(file_err)?;
         Ok(fc.named(name).map(|f| FieldRef {
             occurrence: o.id,
@@ -1364,7 +1514,34 @@ impl Paster<'_> {
             .ok_or(ClipError::NotFound("occurrence of table", table))
     }
 
-    fn custom_function(&mut self, e: &Element) -> Result<(), ClipError> {
+    /// CLP-D1 R17: the functions first, then their formulas, which may call
+    /// one another.
+    fn custom_functions(&mut self, list: &[&Element]) -> Result<(), ClipError> {
+        let mut made = vec![];
+        for e in list {
+            made.extend(self.custom_function(e)?);
+        }
+        for (e, id, mut def) in made {
+            let text = kid(e, "Calculation").map(Element::text).unwrap_or_default();
+            let site = CalcSite::CustomFunction {
+                params: &def.params,
+            };
+            let what = format!("custom function {}", e.attr("name").unwrap_or_default());
+            if let Some(c) = self.compile(&text, site, &what) {
+                (def.source, def.exec) = (c.source, c.exec);
+            }
+            update_custom_function(self.file, id, &def, self.who, self.storage)
+                .map_err(file_err)?;
+        }
+        Ok(())
+    }
+
+    /// Function `e` without its formula: what [`Self::custom_functions`]
+    /// completes.
+    fn custom_function<'e>(
+        &mut self,
+        e: &'e Element,
+    ) -> Result<Option<(&'e Element, u32, CfDef)>, ClipError> {
         let given = e.attr("name").unwrap_or_default().to_string();
         let mut taken: Vec<String> = read_custom_functions(self.file)
             .map_err(file_err)?
@@ -1380,23 +1557,24 @@ impl Paster<'_> {
             .filter(|p| !p.is_empty())
             .map(String::from)
             .collect();
-        let text = kid(e, "Calculation").map(Element::text).unwrap_or_default();
-        let what = format!("custom function {given}");
-        let Some(c) = self.compile(&text, CalcSite::CustomFunction { params: &params }, &what)
-        else {
-            return Ok(());
-        };
+        if self.compile.is_none() {
+            (self.out.skipped).push(format!("custom function {given}: formula not compiled"));
+            return Ok(None);
+        }
+        let empty = comment_calc("").unwrap_or_default();
         let def = CfDef {
             name: name.clone(),
             params,
-            source: c.source,
-            exec: c.exec,
+            source: empty.source,
+            exec: empty.exec,
             all_accounts: e.attr("visible") != Some("False"),
         };
         let id =
             create_custom_function(self.file, &def, self.who, self.storage).map_err(file_err)?;
+        self.out.renamed.functions.insert(id, given);
+        self.version += 1;
         self.out.created.push(("CustomFunction".into(), id, name));
-        Ok(())
+        Ok(Some((e, id, def)))
     }
 
     fn value_list(&mut self, e: &Element) -> Result<(), ClipError> {
@@ -1429,10 +1607,52 @@ impl Paster<'_> {
                     return Ok(());
                 };
                 let mut d = VlDef::field(valuelists::FieldRef::new(first.occurrence, first.field));
+                let mut lost = vec![];
+                let own = kid(e, "BaseCraft");
+                d.second_options = own.and_then(|o| num(o, "options")).unwrap_or(0);
                 if let Some(s) = f("SecondaryField")? {
                     d.second = valuelists::FieldRef::new(s.occurrence, s.field);
+                } else if kid(e, "SecondaryField").is_some() {
+                    lost.push("unknown second field");
+                    d.second_options &= !(valuelists::BY_SECOND | valuelists::SECOND_ONLY);
                 }
+                if let Some(t) = own.and_then(|o| o.attr("relatedFrom")) {
+                    let all = self.occurrences()?;
+                    match all.entries.values().find(|o| o.name == t) {
+                        Some(o) => d.related_from = o.id,
+                        None => {
+                            lost.push("related values: unknown table");
+                            d.second_options &= !valuelists::RELATED;
+                        }
+                    }
+                }
+                let language = own.and_then(|o| num(o, "language"));
+                d.resort = language.map(|language| valuelists::Resort {
+                    block: valuelists::RESORT_BLOCK,
+                    language,
+                });
+                let read = ["Source", "PrimaryField", "SecondaryField", "BaseCraft"];
+                let what = format!("value list {given}");
+                self.out
+                    .skipped
+                    .extend(lost.iter().map(|l| format!("{what}: {l}")));
+                self.unread(e, &what, &read);
                 d
+            }
+            "External" if kid(e, "BaseCraft").is_some() => {
+                let o = kid(e, "BaseCraft");
+                let key = o.and_then(|o| o.attr("file")).unwrap_or_default();
+                let Some(data_source) = self.source_named(key)? else {
+                    self.out
+                        .skipped
+                        .push(format!("value list {given}: unknown data source"));
+                    return Ok(());
+                };
+                VlDef {
+                    data_source,
+                    external_list: o.and_then(|o| num(o, "list")).unwrap_or(0),
+                    ..VlDef::new(valuelists::EXTERNAL)
+                }
             }
             s => {
                 self.out
@@ -1465,6 +1685,10 @@ impl Paster<'_> {
         let kind = match e.attr("fieldType").unwrap_or("Normal") {
             "Normal" => FieldKind::Standard,
             "Calculated" => FieldKind::Calculation,
+            // The caller completes it ([`Pasted::fields`]).
+            "Summary" if kid(e, "BaseCraft").is_some_and(|b| kid(b, "Summary").is_some()) => {
+                FieldKind::Summary
+            }
             k => {
                 self.out.skipped.push(format!("{what}: {k}"));
                 return Ok(());
@@ -1481,7 +1705,8 @@ impl Paster<'_> {
                 (ItemKey::value(vec![vec![0x06]]), c.exec),
             ]))
         };
-        let mut spec = NewField::standard(ty);
+        let items = tables::items(self.file).map_err(file_err)?;
+        let mut spec = NewField::standard_in(ty, crate::locale_data::elements_of(&items));
         spec.kind = kind;
         let mut o: FieldOptions = spec.options;
         let auto = kid(e, "AutoEnter");
@@ -1502,7 +1727,8 @@ impl Paster<'_> {
                 spec.formula = f;
                 o = o
                     .with_auto_calc(true)
-                    .with_calc_replaces(is_true(auto, "overwriteExistingValue"));
+                    .with_calc_replaces(is_true(auto, "overwriteExistingValue"))
+                    .with_skip_if_refs_empty(is_true(auto, "alwaysEvaluate"));
             }
         }
         if kind == FieldKind::Calculation {
@@ -1537,6 +1763,13 @@ impl Paster<'_> {
                 _ => {}
             }
             spec.repetitions = num(s, "maxRepetition").filter(|&n| n > 0).unwrap_or(1);
+            // SCH-03 §2.1 W3: the source's, else the file's.
+            if let Some(l) = s.attr("indexLanguage").filter(|l| !l.is_empty()) {
+                match lang_named(l) {
+                    Some(l) => o = o.with_index_lang(l),
+                    None => (self.out.skipped).push(format!("{what}: index language {l}")),
+                }
+            }
         }
         spec.options = o;
         let comment = kid(e, "Comment").map(Element::text).unwrap_or_default();
@@ -1550,6 +1783,13 @@ impl Paster<'_> {
         let name = unique(given, &mut taken);
         let (id, _) = create_field(self.file, table, &name, &spec, self.who, self.storage)
             .map_err(file_err)?;
+        self.version += 1;
+        (self.out.renamed.fields).insert((table, id), given.to_string());
+        self.out.fields.push(PastedField {
+            table,
+            id,
+            source: e.clone(),
+        });
         self.out.created.push(("Field".into(), id, name));
         Ok(())
     }
@@ -1561,8 +1801,11 @@ impl Paster<'_> {
             .into_values()
             .map(|e| e.name)
             .collect();
-        let name = unique(e.attr("name").unwrap_or_default(), &mut taken);
+        let given = e.attr("name").unwrap_or_default();
+        let name = unique(given, &mut taken);
         let c = create_table(self.file, &name, self.who, self.storage).map_err(file_err)?;
+        (self.out.renamed.occurrences).insert(c.occurrence, given.to_string());
+        self.version += 1;
         // The pasted fields replace the default ones.
         let defaults = read_fields(self.file, c.id).map_err(file_err)?;
         for id in defaults.fields.keys() {
@@ -1597,9 +1840,15 @@ impl Paster<'_> {
         };
         let (user, password) = (calc(&o.user), calc(&o.password));
         let field = |t: &crate::odbcimport::Target| Some(fields.as_ref()?.named(&t.name)?.id);
+        let unknown = (o.targets.iter().filter(|t| t.map != "DoNotImport"))
+            .find(|t| o.restore && field(t).is_none());
+        let mut lost = vec![];
+        lost.extend(unknown.map(|t| format!("import order, unknown field {}", t.name)));
+        lost.extend(o.verify_ssl.then(|| "VerifySSLCertificates".to_string()));
         let s = o.to_step(occ.map_or(0, |x| x.id), field, user, password);
-        if s.is_none() {
-            self.out.skipped.push(format!("{what}: text too long"));
+        lost.extend(s.is_none().then(|| "text too long".to_string()));
+        for why in lost {
+            self.out.skipped.push(format!("{what}: {why}"));
         }
         Ok(s)
     }
@@ -1656,17 +1905,57 @@ impl Paster<'_> {
         }
         let mut obj = layouts::button_record(b, &step, None).map_err(file_err)?;
         if let Some(mut f) = obj.record.block(16) {
+            let own = kid(o, "ButtonObj");
+            let icon = self.pasted_icon(own)?;
+            let n = |a| own.and_then(|x| num::<u64>(x, a));
             f.set(2, layouts::Value::Int(2));
-            f.set(5, layouts::Value::Int(16));
+            if let Some(n) = icon {
+                f.set(4, layouts::Value::Int(n.into()));
+            }
+            // Without an icon: size 16 (X32) and the label.
+            let n = |a| n(a).filter(|_| icon.is_some());
+            let size = n("iconSize").filter(|n| (1..=1000).contains(n));
+            f.set(5, layouts::Value::Int(size.unwrap_or(16)));
+            let display = n("displayType").filter(|&d| d <= layouts::BUTTON_ICON_RIGHT);
+            if let Some(d) = display {
+                f.set(6, layouts::Value::Int(d));
+            }
             obj.record.set(16, layouts::Value::Bytes(f.encode()));
         }
         Ok(obj)
+    }
+
+    /// LAY-10 §2.4: the icon in the streams of `<ButtonObj>`, in the
+    /// file's library.
+    fn pasted_icon(&mut self, o: Option<&Element>) -> Result<Option<u32>, ClipError> {
+        let Some(o) = o.filter(|o| kid(o, "Stream").is_some()) else {
+            return Ok(None);
+        };
+        let stream = |t: &str| {
+            kids(o, "Stream")
+                .find(|s| kid(s, "Type").is_some_and(|k| k.text().trim() == t))
+                .and_then(|s| steps::unhex(&kid(s, "HexData")?.text()))
+        };
+        let svg = stream("SVG").and_then(|b| String::from_utf8(b).ok());
+        let name = stream("FNAM").and_then(|b| crate::occurrences::parse_paths(&b));
+        let name = name.and_then(|p| Some(p.into_iter().next()?.name));
+        let Some(svg) = svg.filter(|s| s.contains("<svg")) else {
+            self.out.skipped.push("button: its icon".into());
+            return Ok(None);
+        };
+        let name = name.unwrap_or_else(|| "icon.svg".into());
+        crate::icons::add_icon(self.file, &svg, &name, self.who, self.storage)
+            .map(Some)
+            .map_err(file_err)
     }
 
     fn step(&mut self, e: &Element) -> Result<Step, ClipError> {
         let code: u16 = num(e, "id").unwrap_or(0);
         let what = format!("step {}", e.attr("name").unwrap_or_default());
         if let Some(s) = self.odbc_step(e, &what)? {
+            return Ok(s);
+        }
+        if let Some(s) = self.account_step(e, &what) {
             return Ok(s);
         }
         let mut s = Step {
@@ -1695,14 +1984,14 @@ impl Paster<'_> {
         if kid(e, "Repetition").is_some_and(|r| kid(r, "Calculation").is_some()) {
             (self.out.skipped).push(format!("{what}: the formula of the repetition"));
         }
-        if let Some(sc) = kid(e, "Script") {
+        if let Some(sc) = kid(e, "Script").filter(|_| steps::SCRIPT_STEPS.contains(&code)) {
             let n = sc.attr("name").unwrap_or_default();
             match self.script_id(n)? {
                 Some(id) => s.reference = Some(ObjRef::Object(id)),
                 None => self.out.skipped.push(format!("{what}: unknown script {n}")),
             }
         }
-        if let Some(l) = kid(e, "Layout") {
+        if let Some(l) = kid(e, "Layout").filter(|_| steps::LAYOUT_STEPS.contains(&code)) {
             let n = l.attr("name").unwrap_or_default();
             // CLP-D1 R14: by name; of several, the one with this number,
             // else the oldest.
@@ -1735,7 +2024,7 @@ impl Paster<'_> {
                 continue;
             }
             let n = num(c, "part").unwrap_or(next);
-            next = n + 1;
+            next = n.saturating_add(1);
             // SCR-16 v1.4 §2.4.1: Go to Related Record's window name,
             // `<Name><Calculation>`.
             let formula = match kid(c, "Calculation") {
@@ -1797,6 +2086,19 @@ impl Paster<'_> {
                 s.param2 = scripts::RESTORE_PARAM;
                 let calc = s.parts.values().any(|p| p.calc.is_some());
                 s.flags = scripts::PDF_FLAGS | if calc { scripts::HAS_CALC } else { 0 };
+                for (tag, bit) in [
+                    ("AutoOpen", scr24::AUTO_OPEN),
+                    ("CreateEmail", scr24::CREATE_EMAIL),
+                ] {
+                    s.param2 |= if is_true(kid(e, tag), "state") {
+                        bit
+                    } else {
+                        0
+                    };
+                }
+                if is_true(kid(e, "CreateDirectories"), "state") {
+                    s.flags |= scr24::CREATE_FOLDERS;
+                }
             }
         }
         // v1.5 §2.1b: Print's `<PrintSettings>` as value `88`.
@@ -1814,13 +2116,25 @@ impl Paster<'_> {
         if matches!(code, scripts::SAVE_RECORDS_AS_PDF | scripts::PRINT)
             && let Some(r) = kid(e, "Restore")
         {
-            s.param2 = if is_true(Some(r), "state") {
-                scripts::RESTORE_PARAM
-            } else {
-                0
-            };
+            s.param2 &= !scripts::RESTORE_PARAM;
+            if is_true(Some(r), "state") {
+                s.param2 |= scripts::RESTORE_PARAM;
+            }
+        }
+        // Without the element, as it always was: no dialog.
+        if matches!(code, scripts::SAVE_RECORDS_AS_PDF | scripts::PRINT)
+            && opts.is_none()
+            && let Some(n) = kid(e, "NoInteract")
+            && !is_true(Some(n), "state")
+        {
+            s.flags &= !scripts::NO_DIALOG;
         }
         self.pasted_tree(e, &mut s, &what, opts.is_none());
+        self.pasted_more(e, &mut s, &what, opts.is_none())?;
+        self.pasted_extra(e, &mut s, &what)?;
+        if opts.is_none() {
+            self.unread_options(e, &s, &what);
+        }
         if code == scripts::SHOW_CUSTOM_DIALOG && opts.is_none() && !s.parts.is_empty() {
             s.flags = 0x4005;
         }
@@ -1855,12 +2169,7 @@ impl Paster<'_> {
                 | scripts::SAVE_A_COPY_AS_XML
         ) && let Some(l) = kid(e, "UniversalPathList")
         {
-            let paths: Vec<_> = l
-                .text()
-                .split(['\r', '\n'])
-                .filter(|x| !x.trim().is_empty())
-                .map(crate::occurrences::SourcePath::parse)
-                .collect();
+            let paths = steps::paths_of(&l.text());
             f |= PATH_LIST;
             if !paths.is_empty() {
                 s.parts.entry(0).or_default().paths = Some(paths);
@@ -1953,10 +2262,7 @@ impl Paster<'_> {
                 // §2.2: one `P` per parameter; other children are dropped.
                 if let Some(ps) = kid(e, "Parameters") {
                     let mut n = 0u32;
-                    for p in ps.children.iter().filter_map(|c| match c {
-                        crate::xmlimport::Node::El(c) if c.name == "P" => Some(c),
-                        _ => None,
-                    }) {
+                    for p in kids(ps, "P").take(JS_PARAMETERS_MAX as usize) {
                         let c = kid(p, "Calculation").map(Element::text).unwrap_or_default();
                         let c = self.compile(&c, CalcSite::Step, what);
                         s.parts.entry(JS_PARAMETERS + n as u16).or_default().calc = c;
@@ -2003,12 +2309,7 @@ impl Paster<'_> {
     /// to `0006`).
     fn pasted_pdf(&mut self, e: &Element, s: &mut Step, what: &str) {
         if let Some(l) = kid(e, "UniversalPathList") {
-            let paths: Vec<_> = l
-                .text()
-                .split(['\r', '\n'])
-                .filter(|x| !x.trim().is_empty())
-                .map(crate::occurrences::SourcePath::parse)
-                .collect();
+            let paths = steps::paths_of(&l.text());
             if !paths.is_empty() {
                 s.parts.entry(0).or_default().paths = Some(paths);
             }
@@ -2133,9 +2434,8 @@ impl Paster<'_> {
             made.push(id);
         }
         for (e, id) in list.iter().zip(made) {
-            let mut steps = kids(e, "Step")
-                .map(|s| self.step(s))
-                .collect::<Result<Vec<_>, _>>()?;
+            let list: Vec<&Element> = kids(e, "Step").collect();
+            let mut steps = self.read_steps(&list)?;
             if !steps.is_empty() {
                 scripts::link_branches(&mut steps);
                 scripts::replace_steps(self.file, id, &steps, self.who, self.storage)
@@ -2145,16 +2445,24 @@ impl Paster<'_> {
         Ok(())
     }
 
+    /// The steps of `list` that are of a known kind.
+    fn read_steps(&mut self, list: &[&Element]) -> Result<Vec<Step>, ClipError> {
+        let mut out = vec![];
+        for e in list {
+            if !self.unknown_step(e) {
+                out.push(self.step(e)?);
+            }
+        }
+        Ok(out)
+    }
+
     fn steps(
         &mut self,
         list: &[&Element],
         script: u32,
         after: Option<usize>,
     ) -> Result<(), ClipError> {
-        let new = list
-            .iter()
-            .map(|s| self.step(s))
-            .collect::<Result<Vec<_>, _>>()?;
+        let new = self.read_steps(list)?;
         let mut steps = scripts::read_scripts(self.file)
             .map_err(file_err)?
             .remove(&script)
@@ -2497,6 +2805,7 @@ impl Paster<'_> {
     /// declarations are left out. (1, 1) keeps 613.
     fn local_css(&mut self, css: &str, s: &mut ObjectStyle) -> Result<(), ClipError> {
         use layouts::Prop;
+        let mut lost: Vec<String> = vec![];
         for (at, decls) in xmlcopy::parse_local_css(css) {
             let mut props = BTreeMap::new();
             for (k, v) in decls {
@@ -2521,6 +2830,8 @@ impl Paster<'_> {
                     };
                     let id = ensure_font(self.file, name, face, self.storage).map_err(file_err)?;
                     props.insert(PROP_FONT, Prop::Int(u64::from(id)));
+                } else if !lost.contains(&k) && lost.len() < 50 {
+                    lost.push(k);
                 }
             }
             match at {
@@ -2530,6 +2841,12 @@ impl Paster<'_> {
             }
         }
         s.local.entry(PROP_ROTATION).or_insert(Prop::Int(0));
+        if !lost.is_empty() {
+            let why = format!("styles not pasted: {}", lost.join(", "));
+            if !self.out.skipped.contains(&why) {
+                self.out.skipped.push(why);
+            }
+        }
         Ok(())
     }
 
@@ -2597,9 +2914,8 @@ impl Paster<'_> {
                 self.field(f, table, occ)?;
             }
         }
-        for f in kids(root, "CustomFunction") {
-            self.custom_function(f)?;
-        }
+        let functions: Vec<&Element> = kids(root, "CustomFunction").collect();
+        self.custom_functions(&functions)?;
         for l in kids(root, "ValueList") {
             self.value_list(l)?;
         }
@@ -2658,6 +2974,7 @@ pub fn paste(
         out: Pasted::default(),
         scripts: BTreeMap::new(),
         nested: 0,
+        version: 0,
     };
     let done = p.run(&root, target);
     let out = p.out;

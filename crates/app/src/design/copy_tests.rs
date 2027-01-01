@@ -292,7 +292,7 @@ fn objects_pasted_into_another_file_follow_the_names() {
     });
     set_styled_text(o, st);
     ds.sel = BTreeSet::from([100, 101, 102, label, portal, row, picture]);
-    crate::fmclip::copy_layout(&ds, &src, None);
+    crate::fmclip::copy_layout(&ds, &src, None).unwrap();
     ds.copy();
 
     let mut d = other_file();
@@ -390,7 +390,7 @@ fn a_formula_with_comments_pasted_into_another_file() {
         let o = ds.layout.objects.iter_mut().find(|o| o.id == 100).unwrap();
         o.tooltip = Some(tokens.tokens);
         ds.sel = BTreeSet::from([100]);
-        crate::fmclip::copy_layout(&ds, &src, None);
+        crate::fmclip::copy_layout(&ds, &src, None).unwrap();
         ds.copy();
         let mut d = other_file();
         let mut to = Designer::new(&d, on(&d));
@@ -426,7 +426,8 @@ fn a_pasted_plugin_formula_does_not_block_the_save() {
     let o = ds.layout.objects.iter_mut().find(|o| o.id == 100).unwrap();
     o.tooltip = Some(formula);
     ds.sel = BTreeSet::from([100]);
-    crate::fmclip::copy_layout(&ds, &src, None);
+    // No file, so no XML, has that formula; the object list does.
+    crate::fmclip::copy_layout(&ds, &src, None).unwrap_err();
     ds.copy();
     let mut d = other_file();
     let mut to = Designer::new(&d, on(&d));

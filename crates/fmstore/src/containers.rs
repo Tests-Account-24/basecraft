@@ -221,14 +221,20 @@ pub fn base_folder(file: &[u8]) -> Result<String, ContainerError> {
 
 /// Every base folder of the file by its identifier (CNT-D1 R6).
 pub fn base_folders(file: &[u8]) -> Result<BTreeMap<u32, String>, ContainerError> {
-    let m = tables::items_under(file, &[vec![BASE_DIRECTORIES]])?;
+    Ok(base_folders_of(&tables::items_under(
+        file,
+        &[vec![BASE_DIRECTORIES]],
+    )?))
+}
+
+pub(crate) fn base_folders_of(m: &Items) -> BTreeMap<u32, String> {
     let at = [vec![BASE_DIRECTORIES], vec![ENTRIES]];
     let ids: BTreeSet<u32> = (m.keys())
         .filter(|k| k.full.starts_with(&at))
         .filter_map(|k| base_id(k.full.get(2)?))
         .collect();
-    let folder = |id| Some((id, base_folder_in(&m, id)?));
-    Ok(ids.into_iter().filter_map(folder).collect())
+    let folder = |id| Some((id, base_folder_in(m, id)?));
+    ids.into_iter().filter_map(folder).collect()
 }
 
 /// The identifier of a base folder's entry: four bytes, high first, or the

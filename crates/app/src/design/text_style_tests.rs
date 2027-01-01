@@ -107,7 +107,7 @@ fn object(app: &App, id: u64) -> &LayoutObject {
 /// The clipboard XML of the selection.
 fn copied(app: &App) -> String {
     let (ds, d) = (app.designer.as_ref().unwrap(), app.doc.as_ref().unwrap());
-    crate::fmclip::copy_layout(ds, d, None);
+    crate::fmclip::copy_layout(ds, d, None).unwrap();
     crate::fmclip::snippet(None).unwrap()
 }
 

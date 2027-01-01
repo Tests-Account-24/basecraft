@@ -689,8 +689,11 @@ impl Workspace {
                 },
                 None => Selection::Scripts(&[id]),
             };
-            if let Ok(file) = doc.file.replaced(bytes.clone()) {
-                let _ = crate::fmclip::copy(Some(ctx), &file, sel);
+            let loc = doc.db.active_locale();
+            let done = (doc.file.replaced(bytes.clone()).map_err(|e| e.to_string()))
+                .and_then(|file| crate::fmclip::copy(Some(ctx), &file, sel, loc));
+            if let Err(e) = done {
+                self.notice = Some(e);
             }
         }
         let Some(xml) = pasted.and_then(|t| crate::fmclip::snippet(t.as_deref())) else {
@@ -703,20 +706,25 @@ impl Workspace {
             },
             None => fmstore::clipboard::Target::File,
         };
-        if let Err(e) = crate::fmclip::paste(&mut bytes, &xml, target, &doc.db) {
-            let locked = e == FULL_ACCESS_REFUSED;
-            self.notice = Some(if locked {
-                tw(FULL_ACCESS_REFUSED).into()
-            } else {
-                e
-            });
-            return;
-        }
-        if let Ok(scripts) =
-            fmp12::File::from_bytes(bytes).and_then(|f| fmp12::scripts::scripts(&f))
-        {
-            self.scripts = scripts;
-            self.changed();
+        let pasted = match crate::fmclip::paste(&mut bytes, &xml, target, &doc.db) {
+            Ok(p) => p,
+            Err(e) => {
+                let locked = e == FULL_ACCESS_REFUSED;
+                self.notice = Some(if locked {
+                    tw(FULL_ACCESS_REFUSED).into()
+                } else {
+                    e
+                });
+                return;
+            }
+        };
+        match fmp12::File::from_bytes(bytes).and_then(|f| fmp12::scripts::scripts(&f)) {
+            Ok(scripts) => {
+                self.scripts = scripts;
+                self.changed();
+                self.notice = crate::fmclip::left_out(&pasted.skipped);
+            }
+            Err(e) => self.notice = Some(e.to_string()),
         }
     }
 
@@ -6216,6 +6224,19 @@ mod kittests {
             assert_eq!(saved(&h), saves, "{answer}");
             assert_eq!(h.state().workspace.dirty, saves == 1);
         }
+        crate::i18n::set_french(None);
+    }
+
+    /// Ctrl+V in the workspace: what was not pasted is told.
+    #[test]
+    fn a_paste_tells_what_it_left_out() {
+        let mut h = synthetic(vec![Step::new(id::BEEP)], false);
+        let xml = r#"<fmxmlsnippet type="FMObjectList"><Step enable="True" id="999" name="Dance"/><Step enable="True" id="10" name="Delete All Records"/></fmxmlsnippet>"#;
+        h.event(egui::Event::Paste(xml.into()));
+        h.run_steps(3);
+        assert_eq!(h.state().workspace.scripts[0].steps.len(), 2);
+        let said = h.state().workspace.notice.clone().unwrap_or_default();
+        assert!(said.contains("Dance: unknown step"), "{said}");
         crate::i18n::set_french(None);
     }
 

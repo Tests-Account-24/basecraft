@@ -32,6 +32,7 @@ mod app15;
 mod browse;
 mod chart;
 mod chrome;
+mod clip_fields;
 mod clip_names;
 mod container;
 mod containers_ui;

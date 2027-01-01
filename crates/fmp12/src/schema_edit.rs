@@ -2771,6 +2771,15 @@ impl Editor {
         self.relabel_field(t, f, old, name, comment.unwrap_or(&old.comment))
     }
 
+    /// Gives field `f` a formula as stored, one that does not parse kept as
+    /// a comment (`fmstore::clipboard::comment_calc`): the field already has
+    /// one, which this replaces.
+    pub fn keep_formula(&mut self, t: u32, f: u32, c: &fmstore::scripts::Calc) {
+        let p = [sp(&[t, 3, 5, f]), vec![path_elem(5)]].concat();
+        self.set_long(p.clone(), 5, c.source.clone());
+        self.set_long(p, 6, c.exec.clone());
+    }
+
     /// Next value of the serial number of field `f` (key 12), if it has one.
     pub fn next_serial(&self, t: u32, f: u32) -> Option<String> {
         let n = self.names();

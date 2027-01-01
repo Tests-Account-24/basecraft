@@ -102,7 +102,7 @@ pub fn tr(key: &'static str) -> &'static str {
         "The file this field refers to cannot be found:" => {
             "Le fichier auquel cette rubrique fait référence est introuvable :"
         }
-        "Pasted without what this file does not have:" => "Collé sans ce que ce fichier n'a pas :",
+        "Pasted with changes:" => "Collé avec des changements :",
         "Insert Picture" => "Insérer image",
         "All Pictures" => "Toutes les images",
         "Insert Picture or File…" => "Insérer une image ou un fichier…",

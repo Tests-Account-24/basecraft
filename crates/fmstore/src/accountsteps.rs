@@ -315,6 +315,11 @@ impl AccountStep<String> {
         } else {
             find(&root, "Step")?
         };
+        Self::from_element(st)
+    }
+
+    /// The `<Step>` `st`, as [`Self::from_xml`].
+    pub(crate) fn from_element(st: &Element) -> Option<Self> {
         let code: u16 = st.attr("id")?.parse().ok()?;
         let child = |n: &'static str| st.all(n).next();
         let is = |n: &'static str, k: &str, v: &str| child(n).and_then(|e| e.attr(k)) == Some(v);

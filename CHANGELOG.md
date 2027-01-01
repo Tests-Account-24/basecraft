@@ -46,6 +46,13 @@ All notable changes to BaseCraft are listed here. The format follows
 - Enter presses Done in Chart Setup.
 - Manage Containers opens with no folder selected, so Delete cannot remove one by mistake.
 - Greyed lists and text boxes look like FileMaker's, and a portal's scroll column shows the colour behind it.
+- Copying and pasting script steps keeps their sort order, find requests, related table, import and export settings, data source, file paths and target variable, also between files.
+- Copying and pasting fields keeps lookups, validation, "always evaluate", the index language and summary fields.
+- Formulas with decimal numbers paste correctly on computers that use a decimal comma, and are copied with French function names in the French interface.
+- Pasting in the Script Workspace tells you what could not be pasted.
+- Account steps keep their options when pasted. Passwords are never copied: they must be entered again.
+- Button icons, text alignment and border styles are exchanged with FileMaker.
+- Save a Copy as XML gives every step its English name, and includes the shortcuts of custom menus and the base folder of containers.
 - Functions: a variable that is given an error holds `?` and the error, instead of keeping its old value. If and Case take the text `?` as true.
 - TextEncode and TextDecode have all the characters of Shift_JIS, Big5, EUC-KR and GB18030.
 - JSONValueExists and JSONValueCount find decimals and large whole numbers.

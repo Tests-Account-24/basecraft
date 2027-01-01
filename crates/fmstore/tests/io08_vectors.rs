@@ -10,7 +10,7 @@ mod common;
 
 use common::Tally;
 use fmstore::clipboard::{
-    self, CalcSite, ClipError, Kind, Pasted, Selection, Target, copy, decode, encode, paste,
+    self, CalcSite, ClipError, Kind, Now, Pasted, Selection, Target, copy, decode, encode, paste,
     paste_bytes,
 };
 use fmstore::customfunctions::{CfDef, create_custom_function, read_custom_functions};
@@ -56,8 +56,8 @@ fn calc_text(src: &[u8]) -> String {
     String::from_utf8_lossy(src).into_owned()
 }
 
-/// Refuses text containing `!!` (so the `/*…*/` retry is exercised).
-fn compiler(text: &str, _: CalcSite<'_>) -> Option<Calc> {
+/// Refuses text containing `!!`.
+fn compiler(text: &str, _: CalcSite<'_>, _: Now<'_>) -> Option<Calc> {
     (!text.contains("!!")).then(|| calc(text))
 }
 
@@ -942,7 +942,7 @@ fn io08_vectors() {
 
     // A formula the compiler refuses is retried as a comment (LOC-01).
     let mut g = f.clone();
-    let bad = "<fmxmlsnippet type=\"FMObjectList\"><Step enable=\"True\" id=\"103\" name=\"x\"><Calculation><![CDATA[1 !! 2]]></Calculation></Step></fmxmlsnippet>";
+    let bad = "<fmxmlsnippet type=\"FMObjectList\"><Step enable=\"True\" id=\"103\" name=\"x\"><Calculation><![CDATA[/* 1 !! 2]]></Calculation></Step></fmxmlsnippet>";
     let p = ok(paste(
         &mut g,
         bad,
@@ -950,17 +950,27 @@ fn io08_vectors() {
             id: fx.s1,
             after: None,
         },
-        Some(&|t: &str, _: CalcSite<'_>| (t.starts_with("/*")).then(|| calc(t))),
+        Some(&|_: &str, _: CalcSite<'_>, _: Now<'_>| None),
         WHO,
         lay,
     ));
     let last = ok(read_scripts(&g))[&fx.s1].steps.last().cloned();
     t.check(
         "paste-comment",
-        p.skipped.is_empty()
+        p.skipped == ["step x: formula kept as a comment"]
             && last.is_some_and(|s| {
+                // CAL-42a §2.4: one `0D` token, `00` compiled; a formula with
+                // its own `/*` is kept as well.
+                let kept = [
+                    vec![0x0D],
+                    ok(fmstore::layouts::text_calc("/* 1 !! 2")).source,
+                ];
                 s.code == 103
-                    && s.parts.get(&0).and_then(|p| p.calc.clone()) == Some(calc("/*1 !! 2*/"))
+                    && s.parts.get(&0).and_then(|p| p.calc.clone())
+                        == Some(Calc {
+                            source: kept.concat(),
+                            exec: vec![0],
+                        })
             }),
         || format!("{p:?}"),
     );
@@ -1023,7 +1033,9 @@ fn io05_odbc_step() {
     let mut f = fx.file.clone();
     let xml = r#"<fmxmlsnippet type="FMObjectList"><Step enable="True" id="35" name="Importer enregistrements"><NoInteract state="True"/><DisableStepCollapsed state="False"/><Restore state="True"/><VerifySSLCertificates state="False"/><DataSourceType value="ODBCSource"/><Profile QueryType="Query" flags="1600" password="&quot;pX1&quot;" UserName="&quot;u1&quot;" dsn="BCTEST" FieldDelimiter="&#09;" IsPredefined="-1" FieldNameRow="0" DataType="ODBC"><Query>SELECT nom AS t FROM clients WHERE 1=0</Query></Profile><ImportOptions CharacterSet="Windows" KeepOriginalData="False" PreserveContainer="False" MatchFieldNames="True" AutoEnter="True" SplitRepetitions="False" method="Add"/><Table id="1065089" name="fnd"/><TargetFields><Field FieldOptions="0" map="Import" id="6" name="t"/><Field FieldOptions="0" map="DoNotImport" id="7" name="n0"/></TargetFields></Step></fmxmlsnippet>"#;
     // CAL-42a text constants, as the application's compiler makes them.
-    let literal = |text: &str, _: CalcSite<'_>| fmstore::layouts::text_calc(&unliteral(text)).ok();
+    let literal = |text: &str, _: CalcSite<'_>, _: Now<'_>| {
+        fmstore::layouts::text_calc(&unliteral(text)).ok()
+    };
     let target = Target::Script {
         id: fx.s1,
         after: None,

@@ -199,7 +199,7 @@ impl App {
         let selected = dlg.selected.and_then(|i| dlg.rows.get(i)?.id);
         if copied && let Some(id) = selected {
             let sel = fmstore::clipboard::Selection::CustomFunctions(&[id]);
-            if let Err(e) = crate::fmclip::copy(Some(ctx), &d.file, sel) {
+            if let Err(e) = crate::fmclip::copy(Some(ctx), &d.file, sel, d.db.active_locale()) {
                 dlg.error = Some(e);
             }
         }
@@ -207,6 +207,7 @@ impl App {
         match crate::fmclip::paste_schema(d, text.as_deref(), fmstore::clipboard::Target::File) {
             Ok(Some(p)) => {
                 self.dirty = true;
+                dlg.error = crate::fmclip::left_out(&p.skipped);
                 let cf = &d.db.custom_functions;
                 let loc = d.db.active_locale();
                 for (_, id, _) in p.created.iter().filter(|c| c.0 == "CustomFunction") {

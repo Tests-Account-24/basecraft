@@ -10,10 +10,13 @@
 //! the format's data in an internal clipboard; Paste falls back to it,
 //! or to a snippet pasted as text (Ctrl+V from a text editor).
 
+use std::cell::RefCell;
 use std::sync::Mutex;
 
 use eframe::egui;
-use fmstore::clipboard::{self as fc, CalcSite, Kind, Pasted, Selection, Target};
+use fmstore::clipboard::{self as fc, CalcSite, Kind, Now, Pasted, Selection, Target};
+
+use crate::clip_fields::PasteNames;
 
 /// The last copy: its format's data (length + snippet).
 static CLIP: Mutex<Option<Vec<u8>>> = Mutex::new(None);
@@ -152,19 +155,31 @@ pub fn has_content() -> Option<bool> {
     sys().has_content()
 }
 
-/// Copies `sel` of `file` (formulas as `fmp12`'s decompiler
-/// writes them) to the internal clipboard, and its XML to the system
+/// Copies `sel` of `file`, with the formulas as the application shows them
+/// (function names in its language, IO-08 §2.2; numbers as in `loc`), to the internal clipboard, and its XML to the system
 /// clipboard as text when `ctx` is given. `Ok(None)`: nothing to copy
 /// (IO-08 §2.3).
 pub fn copy(
     ctx: Option<&egui::Context>,
     file: &fmp12::File,
     sel: Selection<'_>,
+    loc: calc::Locale,
 ) -> Result<Option<Kind>, String> {
     let names = fmp12::calc::FileNames::load(file).map_err(|e| e.to_string())?;
-    let text = |src: &[u8]| script::xmlcopy::calc_text(src, &names);
-    let Some((kind, content)) =
-        fc::copy(file.bytes(), sel, Some(&text)).map_err(|e| format!("{e:?}"))?
+    let shown = |src: &str| crate::fr_names::display(&calc::parser::localize(src, loc));
+    let text = |src: &[u8]| shown(&script::xmlcopy::calc_text(src, &names));
+    let ed = match sel {
+        Selection::Fields { .. } | Selection::Tables(_) => {
+            Some(fmp12::schema_edit::Editor::open(file).map_err(|e| e.to_string())?)
+        }
+        _ => None,
+    };
+    let extra = |t: u32, f: u32| match &ed {
+        Some(ed) => crate::clip_fields::extra(ed, t, f, &shown),
+        None => Default::default(),
+    };
+    let Some((kind, content)) = fc::copy_with(file.bytes(), sel, Some(&text), Some(&extra))
+        .map_err(|e| format!("{e:?}"))?
     else {
         return Ok(None);
     };
@@ -222,28 +237,43 @@ pub fn paste(
     target: Target,
     db: &engine::Database,
 ) -> Result<Pasted, String> {
-    let names = script::text::Names { db, scripts: &[] };
     let loc = db.active_locale();
-    // Custom functions with their parameter counts.
-    let custom = |n: &str| {
-        db.custom_functions
-            .by_name
-            .get(&n.to_lowercase())
-            .map(|f| f.params.len())
+    let open = |bytes: &[u8]| -> Option<fmp12::File> {
+        let mut file = fmp12::File::from_bytes(bytes.to_vec()).ok()?;
+        file.set_external_tables(db.external_schema());
+        Some(file)
     };
-    let compile = |src: &str, site: CalcSite<'_>| -> Option<fmstore::scripts::Calc> {
-        // IO-08 §2.2: the French application writes French function names.
+    // The names of the file as the paste leaves it, read again when it adds
+    // something a formula can name.
+    let cache: RefCell<Option<(u32, PasteNames)>> = RefCell::default();
+    // IO-08 §2.2: the French application writes French function names.
+    let read = |src: &str, names: &PasteNames| -> Option<String> {
         let src = &crate::fr_names::english(src);
-        if !parses_in(src, loc, &custom) {
-            return None;
+        // Custom functions with their parameter counts.
+        let all = fmp12::calc::Resolve::custom_functions(names);
+        let custom = |n: &str| {
+            let n = n.to_lowercase();
+            (all.iter().find(|f| f.1.to_lowercase() == n)).map(|f| f.2)
+        };
+        parses_in(src, loc, &custom).then(|| calc::parser::delocalize(src, loc))
+    };
+    let compile = |src: &str, site: CalcSite<'_>, now: Now<'_>| -> Option<fmstore::scripts::Calc> {
+        let mut cache = cache.borrow_mut();
+        if cache.as_ref().is_none_or(|c| c.0 != now.version) {
+            *cache = Some((
+                now.version,
+                PasteNames::load(&open(now.file)?, now.renamed).ok()?,
+            ));
         }
-        let src = calc::parser::delocalize(src, loc);
+        let names = &cache.as_ref()?.1;
         let c = match site {
-            CalcSite::Field { occurrence, .. } => fmp12::calc::compile(&src, occurrence, &names),
+            // A place for the formula `clip_fields::finish` writes, when
+            // all the fields are there.
+            CalcSite::Field { .. } => fmp12::calc::compile("\"\"", 0, names),
             CalcSite::CustomFunction { params } => {
-                fmp12::calc::compile_function(&src, params, &names)
+                fmp12::calc::compile_function(&read(src, names)?, params, names)
             }
-            CalcSite::Step => fmp12::calc::compile(&src, 0, &names),
+            CalcSite::Step => fmp12::calc::compile(&read(src, names)?, 0, names),
         };
         let c = c.ok()?;
         Some(fmstore::scripts::Calc {
@@ -260,10 +290,25 @@ pub fn paste(
         account: &account,
     };
     let storage = fmstore::update::Layout::default();
-    fc::paste(bytes, xml, target, Some(&compile), who, storage).map_err(|e| match e {
-        fc::ClipError::File(m) => m,
-        e => format!("{e:?}"),
-    })
+    let mut out =
+        fc::paste(bytes, xml, target, Some(&compile), who, storage).map_err(|e| match e {
+            fc::ClipError::File(m) => m,
+            e => format!("{e:?}"),
+        })?;
+    if !out.fields.is_empty() {
+        let file = open(bytes).ok_or("?")?;
+        let names = PasteNames::load(&file, &out.renamed).map_err(|e| e.to_string())?;
+        let mut ed = db.editor(&file).map_err(|e| e.to_string())?;
+        crate::clip_fields::finish(&mut ed, &names, &mut out, &|src| read(src, &names));
+        *bytes = ed.finish().map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
+/// The message for what a paste left out.
+pub fn left_out(skipped: &[String]) -> Option<String> {
+    let what = crate::i18n::tr("Pasted with changes:");
+    (!skipped.is_empty()).then(|| format!("{what}\n{}", skipped.join("\n")))
 }
 
 /// Pastes the clipboard (`text`: what Ctrl+V brought) into the open
@@ -286,32 +331,42 @@ pub fn paste_schema(
 }
 
 /// The file with the layout being edited written in.
-fn layout_bytes(ds: &crate::design::Designer, d: &crate::Doc) -> Option<Vec<u8>> {
+fn layout_bytes(ds: &crate::design::Designer, d: &crate::Doc) -> Result<Vec<u8>, String> {
     let mut layouts = d.db.layouts.clone();
     match layouts.iter_mut().find(|l| l.id == ds.layout.id) {
         Some(l) => *l = ds.layout.clone(),
         None => layouts.push(ds.layout.clone()),
     }
-    fmp12::save::save_layouts(&d.file, &layouts).ok()
+    fmp12::save::save_layouts_with_icons(&d.file, &layouts, &ds.all_pictures(d))
+        .map_err(|e| e.to_string())
 }
 
 /// Layout mode's Copy: the selected objects as `Mac-XML2` too (the
 /// internal object list stays what BaseCraft pastes, every kind of
-/// object included).
-pub fn copy_layout(ds: &crate::design::Designer, d: &crate::Doc, ctx: Option<&egui::Context>) {
+/// object included). An error: that list is the only copy.
+pub fn copy_layout(
+    ds: &crate::design::Designer,
+    d: &crate::Doc,
+    ctx: Option<&egui::Context>,
+) -> Result<(), String> {
     let Some(ids) = ds.clip_ids().filter(|i| !i.is_empty()) else {
-        return;
+        return Ok(());
     };
     if let Ok(mut f) = FROM.lock() {
         *f = crate::clip_names::Names::of(d, ds, &ds.copies());
     }
-    if let Some(file) = layout_bytes(ds, d).and_then(|b| d.file.replaced(b).ok()) {
-        let sel = Selection::LayoutObjects {
-            layout: ds.layout.id,
-            ids: &ids,
-        };
-        let _ = copy(ctx, &file, sel);
-    }
+    let file = d.file.replaced(layout_bytes(ds, d)?);
+    let sel = Selection::LayoutObjects {
+        layout: ds.layout.id,
+        ids: &ids,
+    };
+    copy(
+        ctx,
+        &file.map_err(|e| e.to_string())?,
+        sel,
+        d.db.active_locale(),
+    )?;
+    Ok(())
 }
 
 /// Pastes a `Mac-XML2` snippet onto the layout being edited: the objects
@@ -329,8 +384,9 @@ fn paste_xml(
     xml: &str,
 ) -> (Vec<u64>, Vec<fmstore::themes::Font>, Vec<String>) {
     let none = |e: &str| (vec![], vec![], vec![e.to_string()]);
-    let Some(mut bytes) = layout_bytes(ds, d) else {
-        return none("?");
+    let mut bytes = match layout_bytes(ds, d) {
+        Ok(b) => b,
+        Err(e) => return none(&e),
     };
     let id = ds.layout.id;
     let skipped = match paste(&mut bytes, xml, Target::Layout(id), &d.db) {
@@ -341,6 +397,7 @@ fn paste_xml(
     let had = fonts(d.file.bytes());
     let mut fonts = fonts(&bytes);
     fonts.retain(|id, _| !had.contains_key(id));
+    let icons = fmstore::icons::read_icons(&bytes).unwrap_or_default();
     let Some(l) = fmp12::File::from_bytes(bytes)
         .and_then(|f| fmp12::layouts::layouts(&f))
         .ok()
@@ -356,6 +413,12 @@ fn paste_xml(
     let theme = fmp12::theme::of_layout(&d.db.themes, &ds.layout);
     for o in &mut new {
         o.style_raw = crate::design::without_idle_none(theme.as_deref(), &o.style_raw);
+        // An icon the paste added to the copy's library, in this file's.
+        if let Some(i) = &mut o.icon
+            && let Some(icon) = icons.get(&i.picture)
+        {
+            i.picture = ds.icon_picture(d, &icon.name, icon.svg.as_bytes());
+        }
     }
     let ids = new.iter().map(|o| o.id).collect();
     ds.paste_objects(new, 0.0);
@@ -401,9 +464,8 @@ pub fn paste_foreign(
             }
         }
     };
-    if !missing.is_empty() {
-        let what = crate::i18n::tr("Pasted without what this file does not have:");
-        *error = Some(format!("{what} {}", missing.join(", ")));
+    if let Some(m) = left_out(&missing) {
+        *error = Some(m);
     }
     true
 }
@@ -423,8 +485,8 @@ pub fn layout_keys(
         return;
     }
     let (copied, pasted) = keys(ctx);
-    if copied {
-        copy_layout(ds, d, Some(ctx));
+    if copied && let Err(e) = copy_layout(ds, d, Some(ctx)) {
+        *error = Some(e);
     }
     let Some(text) = pasted else { return };
     // BaseCraft's own copy: the canvas pastes its object list.
@@ -509,6 +571,7 @@ pub(crate) mod tests {
                 table: tid,
                 ids: &[size],
             },
+            d.db.active_locale(),
         )
         .unwrap();
         assert_eq!(kind, Some(Kind::Fields));
@@ -553,7 +616,7 @@ pub(crate) mod tests {
         sc.steps.push(step);
         let mut bytes = fmp12::scripts_save::save_scripts(&d.file, &[sc]).unwrap();
         let file = d.file.replaced(bytes.clone()).unwrap();
-        copy(None, &file, Selection::Scripts(&[1]))
+        copy(None, &file, Selection::Scripts(&[1]), d.db.active_locale())
             .unwrap()
             .unwrap();
         let xml = snippet(None).unwrap();
@@ -588,6 +651,232 @@ pub(crate) mod tests {
         assert_eq!(n.calc(value.as_ref().unwrap()), format!("/*{bad}*/"));
     }
 
+    /// A French interface on a computer whose decimal mark is a comma.
+    struct French;
+    impl French {
+        fn on(d: &mut crate::Doc) -> Self {
+            calc::functions::set_use_system_formats(false);
+            crate::i18n::set_french(Some(true));
+            d.db.locale.decimal = ',';
+            d.db.locale.list_separator = ';';
+            French
+        }
+    }
+    impl Drop for French {
+        fn drop(&mut self) {
+            crate::i18n::set_french(None);
+        }
+    }
+
+    /// Every field of « Invoices » and its options, copied and pasted into
+    /// the same table, then with the table: the pasted formulas name the
+    /// pasted fields, and the texts are the French application's.
+    #[test]
+    fn fields_keep_their_options() {
+        use fmp12::schema::{AutoStamp, DataType, NoMatch, SummaryOp};
+        use fmp12::schema_edit::{FieldSpec, FieldType};
+        let _one = ONE.lock();
+        let mut app = crate::ui_tests::shop_app();
+        let d = app.doc.as_mut().unwrap();
+        let t =
+            d.db.tables
+                .iter()
+                .find(|t| t.name == "Invoices")
+                .unwrap()
+                .id;
+        let mut specs = vec![];
+        let ed = d.db.editor(&d.file).unwrap();
+        let client = ed.field_id(t, "ClientId").unwrap();
+        // Uses a calculation made after it: a place of its own in the order.
+        let mut total = FieldSpec::calculated("Total", DataType::Number, "ClientId * 1.2");
+        if let FieldType::Calculated {
+            stored, skip_empty, ..
+        } = &mut total.field_type
+        {
+            (*stored, *skip_empty) = (false, false);
+        }
+        specs.push(total);
+        let twice = "Round ( ClientId * 2.5 ; 1 )";
+        let mut twice = FieldSpec::calculated("Twice", DataType::Number, twice);
+        if let FieldType::Calculated { skip_empty, .. } = &mut twice.field_type {
+            *skip_empty = true;
+        }
+        specs.push(twice);
+        let mut sum = FieldSpec::summary("Sum", SummaryOp::Total, client);
+        if let FieldType::Summary { running, by, .. } = &mut sum.field_type {
+            (*running, *by) = (true, Some(client));
+        }
+        sum.repetitions_individually = true;
+        specs.push(sum);
+        let mut serial = FieldSpec::new("No", DataType::Number);
+        serial.auto_enter.serial = Some("7".into());
+        serial.auto_enter.serial_increment = 3;
+        serial.auto_enter.serial_on_commit = true;
+        serial.validation.range = Some(("1".into(), "900".into()));
+        serial.validation.calculation = Some("ClientId > 1.5".into());
+        serial.storage.auto_index = false;
+        serial.index_language = Some(2);
+        specs.push(serial);
+        let mut made = FieldSpec::new("Made", DataType::Timestamp);
+        made.auto_enter.stamp = Some(AutoStamp::CreationTimestamp);
+        specs.push(made);
+        let mut auto = FieldSpec::new("Auto", DataType::Text);
+        auto.auto_enter.calculation = Some("Upper ( ClientId & 1.5 )".into());
+        (
+            auto.auto_enter.replace_existing,
+            auto.auto_enter.always_evaluate,
+        ) = (true, true);
+        specs.push(auto);
+        for s in &specs {
+            d.db.add_field(&mut d.file, t, s).unwrap();
+        }
+        let name = {
+            let ed = d.db.editor(&d.file).unwrap();
+            let f = ed.field_id(t, "ClientName").unwrap();
+            let mut s = ed.field_spec(t, f).unwrap();
+            s.auto_enter.lookup.as_mut().unwrap().no_match = NoMatch::Constant("?".into());
+            (f, s)
+        };
+        d.db.edit_schema(&mut d.file, |ed| ed.set_field(t, name.0, &name.1))
+            .unwrap();
+        let _french = French::on(d);
+        let loc = d.db.active_locale();
+        assert_eq!(loc.decimal_sep, ',');
+        let all: Vec<u32> = (d
+            .db
+            .tables
+            .iter()
+            .find(|x| x.id == t)
+            .unwrap()
+            .fields
+            .iter())
+        .map(|f| f.id)
+        .collect();
+        let sel = Selection::Fields {
+            table: t,
+            ids: &all,
+        };
+        copy(None, &d.file, sel, loc).unwrap();
+        let xml = snippet(None).unwrap();
+        for part in [
+            "Arrondi ( ClientId * 2,5 ; 1 )",
+            "Majuscule ( ClientId & 1,5 )",
+            "<Serial increment=\"3\" nextValue=\"7\" generate=\"OnCommit\">",
+            "lookup=\"True\"",
+            "alwaysEvaluate=\"True\"",
+        ] {
+            assert!(xml.contains(part), "{part}: {xml}");
+        }
+        let p = paste_schema(d, None, Target::Table(t)).unwrap().unwrap();
+        assert_eq!(p.skipped, Vec::<String>::new());
+        assert_eq!(p.created.len(), all.len());
+        let ed = d.db.editor(&d.file).unwrap();
+        // `s` with the pasted fields' names.
+        let id = |n: &str| ed.field_id(t, n).unwrap();
+        let second = |mut s: FieldSpec| {
+            s.name += " 2";
+            let calc = |c: &mut String| *c = c.replace("ClientId", "ClientId 2");
+            match &mut s.field_type {
+                FieldType::Calculated { formula, .. } => calc(formula),
+                FieldType::Summary { field, by, .. } => {
+                    *field = id("ClientId 2");
+                    *by = by.map(|_| id("ClientId 2"));
+                }
+                FieldType::Normal => {}
+            }
+            s.auto_enter.calculation.iter_mut().for_each(calc);
+            s.validation.calculation.iter_mut().for_each(calc);
+            s
+        };
+        for f in &all {
+            let was = ed.field_spec(t, *f).unwrap();
+            let now = ed.field_spec(t, id(&format!("{} 2", was.name))).unwrap();
+            assert_eq!(now, second(was));
+        }
+        // SCH-03 §2.3 (O35–O37): what the lists of a calculation say.
+        let lists = |n: &str| {
+            let fc = fmstore::fields::read_fields(d.file.bytes(), t).unwrap();
+            fc.named(n).unwrap().lists.clone()
+        };
+        let keys = |n: &str| lists(n).into_values().collect::<Vec<_>>();
+        for n in ["Total", "Twice"] {
+            assert_eq!(keys(&format!("{n} 2")), keys(n), "{n}");
+        }
+
+        // The whole table: its occurrence is not related to Clients.
+        copy(None, &d.file, Selection::Tables(&[t]), loc).unwrap();
+        let p = paste_schema(d, None, Target::File).unwrap().unwrap();
+        assert!(
+            p.skipped.len() == 2 && p.skipped.iter().all(|s| s.contains("lookup")),
+            "{:?}",
+            p.skipped
+        );
+        let ed = d.db.editor(&d.file).unwrap();
+        let t2 = ed.table_id("Invoices 2").unwrap();
+        for f in &all {
+            let was = ed.field_spec(t, *f).unwrap();
+            let id = ed.field_id(t2, &was.name).unwrap();
+            let now = ed.field_spec(t2, id).unwrap();
+            match (&was.field_type, &now.field_type) {
+                (FieldType::Summary { op, .. }, FieldType::Summary { op: b, field, .. }) => {
+                    assert_eq!((op, Some(*field)), (b, ed.field_id(t2, "ClientId")));
+                }
+                (a, b) => assert_eq!(a, b),
+            }
+            assert_eq!(now.auto_enter.calculation, was.auto_enter.calculation);
+            assert_eq!(now.validation, was.validation);
+        }
+    }
+
+    /// A formula that does not parse is kept whole as a comment, and said.
+    #[test]
+    fn a_wrong_formula_is_kept_and_said() {
+        let _one = ONE.lock();
+        let mut app = crate::ui_tests::shop_app();
+        let d = app.doc.as_mut().unwrap();
+        let t =
+            d.db.tables
+                .iter()
+                .find(|t| t.name == "Invoices")
+                .unwrap()
+                .id;
+        let bad = "1 + /* note ( \"a*/b\" /*";
+        let xml = format!(
+            "<fmxmlsnippet type=\"FMObjectList\"><Field id=\"1\" dataType=\"Number\" fieldType=\"Calculated\" name=\"Bad\"><Calculation table=\"x\"><![CDATA[{bad}]]></Calculation></Field></fmxmlsnippet>"
+        );
+        let p = paste_schema(d, Some(&xml), Target::Table(t))
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.skipped, ["field Bad: formula kept as a comment"]);
+        let ed = d.db.editor(&d.file).unwrap();
+        let spec = ed.field_spec(t, ed.field_id(t, "Bad").unwrap()).unwrap();
+        let fmp12::schema_edit::FieldType::Calculated { formula, .. } = spec.field_type else {
+            panic!("not a calculation");
+        };
+        assert_eq!(formula, format!("/*{bad}*/"));
+        // Two functions that call each other, in either order.
+        let cf = |n: &str, f: &str| {
+            format!(
+                "<CustomFunction id=\"9\" functionArity=\"1\" visible=\"True\" parameters=\"x\" name=\"{n}\"><Calculation><![CDATA[{f}]]></Calculation></CustomFunction>"
+            )
+        };
+        let xml = format!(
+            "<fmxmlsnippet type=\"FMObjectList\">{}{}</fmxmlsnippet>",
+            cf("one", "two ( x )"),
+            cf("two", "one ( x )")
+        );
+        for n in ["one", "one 2"] {
+            let p = paste_schema(d, Some(&xml), Target::File).unwrap().unwrap();
+            assert!(p.skipped.is_empty(), "{p:?}");
+            let all = &d.db.custom_functions;
+            let f = all.list.iter().find(|f| f.name == n).unwrap();
+            assert_eq!(
+                all.formulas[&f.id],
+                format!("{} ( x )", n.replace("one", "two"))
+            );
+        }
+    }
+
     /// Layout mode: Copy writes the selected objects as `Mac-XML2`; that
     /// snippet pasted through `fmstore` adds the fields again.
     #[test]
@@ -597,7 +886,7 @@ pub(crate) mod tests {
         let d = app.doc.as_ref().unwrap();
         let mut ds = crate::design::Designer::new(d, app.layout);
         ds.select_all();
-        copy_layout(&ds, d, None);
+        copy_layout(&ds, d, None).unwrap();
         let xml = snippet(None).unwrap();
         assert!(
             xml.starts_with("<?xml") && xml.contains("LayoutObjectList"),
@@ -609,6 +898,43 @@ pub(crate) mod tests {
         assert!(before >= 3);
         assert!(paste_layout(&mut ds, d, &xml) >= 3);
         assert_eq!(fields(&ds), 2 * before);
+    }
+
+    /// LAY-10 §2.4: an icon not saved yet is copied with its (bar) button, and
+    /// pasted from the XML into a file without it.
+    #[test]
+    fn a_new_icon_goes_with_its_button() {
+        let _one = ONE.lock();
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut ds = crate::design::Designer::new(d, app.layout);
+        ds.insert_now(crate::design::Tool::ButtonBar);
+        let svg = "<svg viewBox=\"0 0 9 9\"><g class=\"fm_fill\"><rect/></g></svg>";
+        let picture = ds.icon_picture(d, "ic.svg", svg.as_bytes());
+        let icon = fmp12::layouts::Icon {
+            picture,
+            size: 24,
+            position: fmp12::layouts::icon_position::TOP,
+        };
+        let button = |ds: &crate::design::Designer| {
+            let all = ds.layout.objects.iter().filter(|o| o.kind == 10);
+            all.max_by_key(|o| o.id).unwrap().id
+        };
+        let id = button(&ds);
+        let objects = ds.layout.objects.iter_mut();
+        (objects.filter(|o| o.id == id)).for_each(|o| o.icon = Some(icon));
+        copy_layout(&ds, d, None).unwrap();
+        let xml = snippet(None).unwrap();
+        assert!(xml.contains("<Type>GLPH</Type>"), "{xml}");
+        let mut other = crate::design::Designer::new(d, app.layout);
+        assert!(other.all_pictures(d).len() < ds.all_pictures(d).len());
+        assert!(paste_layout(&mut other, d, &xml) > 0);
+        let id = button(&other);
+        let got = other.layout.objects.iter().find(|o| o.id == id).unwrap();
+        let got = got.icon.unwrap();
+        assert_eq!((got.size, got.position), (icon.size, icon.position));
+        let stored = &other.all_pictures(d)[&got.picture];
+        assert_eq!(stored.streams[b"SVG "], svg.as_bytes());
     }
 
     /// APP-09 v1.3 §2.7: a popover button copied as layout XML holds its
@@ -633,7 +959,7 @@ pub(crate) mod tests {
         let os = ds.layout.objects.iter_mut();
         os.filter(|o| o.id == pop.id)
             .for_each(|o| o.popover_side = 3);
-        copy_layout(&ds, d, None);
+        copy_layout(&ds, d, None).unwrap();
         let xml = snippet(None).unwrap();
         assert_eq!(
             xml.matches("<PopoverObj flags=\"0\" position=\"3\"")
@@ -707,7 +1033,7 @@ pub(crate) mod tests {
         // Button, popover, bar, 3 segments, text, portal.
         let n = ds.layout.objects.len();
         assert_eq!(n, had + 8);
-        copy_layout(&ds, d, None);
+        copy_layout(&ds, d, None).unwrap();
         let xml = snippet(None).unwrap();
         let at = |s: &str| xml.find(s).unwrap_or_else(|| panic!("no {s} in {xml}"));
         let button = at("<PopoverButtonObj buttonFlags=\"0\" key=");
@@ -897,7 +1223,7 @@ pub(crate) mod tests {
         assert_eq!(shown(&live), "S 7");
         // P05: copied back.
         ds.select([live.id]);
-        copy_layout(&ds, d, None);
+        copy_layout(&ds, d, None).unwrap();
         let xml = snippet(None).unwrap();
         assert!(xml.contains("<TextObj flags=\"8\">"), "{xml}");
         assert!(xml.contains("S {{PageNumber}}"), "{xml}");
@@ -947,7 +1273,7 @@ pub(crate) mod tests {
         o.input_method = Some(131);
         o.keyboard = Some(5);
         ds.select([100]);
-        copy_layout(&ds, d, None);
+        copy_layout(&ds, d, None).unwrap();
         let xml = snippet(None).unwrap();
         let flags = 32 | 0x100 | 0x2 | 0x8000 | 0x2_0000;
         let want = format!(
@@ -1000,7 +1326,7 @@ pub(crate) mod tests {
         let d = app.doc.as_ref().unwrap();
         let mut ds = crate::design::Designer::new(d, app.layout);
         ds.select([100]);
-        copy_layout(&ds, d, None);
+        copy_layout(&ds, d, None).unwrap();
         let xml = snippet(None).unwrap();
         let a = xml.find("<FieldObj ").unwrap();
         let b = a + xml[a..].find('>').unwrap() + 1;
@@ -1016,7 +1342,7 @@ pub(crate) mod tests {
             .unwrap()
             .clone();
         ds.select([n.id]);
-        copy_layout(&ds, d, None);
+        copy_layout(&ds, d, None).unwrap();
         (n, snippet(None).unwrap())
     }
 
@@ -1078,7 +1404,7 @@ pub(crate) mod tests {
         o.field_flags = FieldEntry::Calculated.store(32, false);
         o.entry_calc = Some(e.clone());
         ds.select([100]);
-        copy_layout(&ds, d, None);
+        copy_layout(&ds, d, None).unwrap();
         let xml = snippet(None).unwrap();
         assert!(xml.contains(" flags=\"16777252\" "), "{xml}");
         let flat: String = xml.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1111,7 +1437,7 @@ pub(crate) mod tests {
         assert_eq!(o.field_flags, 33_554_480);
         o.entry_calc = Some(e.clone());
         ds.select([100]);
-        copy_layout(&ds, d, None);
+        copy_layout(&ds, d, None).unwrap();
         let xml = snippet(None).unwrap();
         assert!(xml.contains(" flags=\"33554480\" "), "{xml}");
         assert_eq!(xml.matches("<CanEntryCalc>").count(), 1, "{xml}");
@@ -1146,7 +1472,7 @@ pub(crate) mod tests {
         o.field_flags = 50_331_668;
         o.entry_calc = Some(f.clone());
         ds.select([100]);
-        copy_layout(&ds, d, None);
+        copy_layout(&ds, d, None).unwrap();
         let xml = snippet(None).unwrap();
         assert!(xml.contains(" flags=\"50331668\" "), "{xml}");
         assert_eq!(xml.matches("<CanEntryCalc>").count(), 1, "{xml}");
@@ -1222,7 +1548,7 @@ pub(crate) mod tests {
         o.display = 1;
         o.value_list = Some(vl);
         ds.select([102]);
-        copy_layout(&ds, d, None);
+        copy_layout(&ds, d, None).unwrap();
         let xml = snippet(None).unwrap();
         let at = |tag: &str| xml.find(tag).unwrap_or_else(|| panic!("{tag}: {xml}"));
         let inside = format!("<ValueList name=\"Sizes\" id=\"{vl}\">");
@@ -1261,7 +1587,7 @@ pub(crate) mod tests {
         o.style_raw = st.encode().encode();
         let want = fmp12::theme::ObjectStyle::parse(&o.style_raw).local;
         ds.select([100]);
-        copy_layout(&ds, d, None);
+        copy_layout(&ds, d, None).unwrap();
         let xml = snippet(None).unwrap();
         assert!(
             xml.contains(
@@ -1329,7 +1655,7 @@ pub(crate) mod tests {
         }
         let want = ObjectStyle::parse(&o.style_raw).local;
         ds.select([100]);
-        copy_layout(&ds, d, None);
+        copy_layout(&ds, d, None).unwrap();
         let xml = snippet(None).unwrap();
         for css in [
             "\tbox-shadow: 5pt 5pt 10pt 0pt rgba(0%,0%,0%,0.5);\n",
@@ -1373,7 +1699,7 @@ pub(crate) mod tests {
         o.style_raw = st.encode().encode();
         let want = fmp12::theme::ObjectStyle::parse(&o.style_raw).local;
         ds.select([100]);
-        copy_layout(&ds, d, None);
+        copy_layout(&ds, d, None).unwrap();
         let xml = snippet(None).unwrap();
         let at = |tag: &str| xml.find(tag).unwrap_or_else(|| panic!("{tag}: {xml}"));
         assert!(at("<Styles>") < at("<LocalCSS ") && at("<LocalCSS ") < at("<FullCSS"));
@@ -1391,7 +1717,7 @@ pub(crate) mod tests {
         assert_eq!(fmp12::theme::ObjectStyle::parse(&n.style_raw).local, want);
         // Without overrides: exactly the v1.15 form.
         ds.select([101]);
-        copy_layout(&ds, d, None);
+        copy_layout(&ds, d, None).unwrap();
         let xml = snippet(None).unwrap();
         assert!(!xml.contains("LocalCSS"), "{xml}");
     }
