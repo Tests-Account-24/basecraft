@@ -5747,10 +5747,10 @@ fn file_changed_by_another_program() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// The open file is moved or deleted, or something else has its name since,
-/// before or after its first save here: no new file takes its place, and what
-/// stands there is left alone. The edit waits, and Save asks for a name.
-/// Renamed in its folder, it is written on ([`OnDisk::place`]).
+/// The open file is deleted or thrown away, or something else has its name
+/// since, before or after its first save here: no new file takes its place,
+/// and what stands there is left alone. The edit waits, and Save asks for a
+/// name. Renamed or moved, it is written on ([`OnDisk::place`]).
 #[test]
 fn file_renamed_or_deleted_while_open() {
     let set = |app: &mut App, v: &str| {
@@ -5773,14 +5773,15 @@ fn file_renamed_or_deleted_while_open() {
         ("deleted", false),
         ("another", false),
         ("moved", false),
-        ("moved", true),
+        ("trash", false),
+        ("trash", true),
         ("deleted", true),
         ("another", true),
         ("copy", true),
     ] {
         // Windows refuses to rename or delete a file held for writing. Only
-        // Unix tells a file under its new name.
-        if saved && !cfg!(unix) || case == "renamed" && cfg!(unix) {
+        // Unix tells where a file is now.
+        if saved && !cfg!(unix) || ["renamed", "moved"].contains(&case) && cfg!(unix) {
             continue;
         }
         let (dir, p, _) = shop_on_disk(&format!("gone_{case}_{saved}"));
@@ -5792,9 +5793,14 @@ fn file_renamed_or_deleted_while_open() {
         }
         let first = name(&p);
         let mut away = dir.join("Renamed.fmp12");
-        if case == "moved" {
-            std::fs::create_dir(dir.join("Elsewhere")).unwrap();
-            away = dir.join("Elsewhere").join("Shop.fmp12");
+        if let "moved" | "trash" = case {
+            let to = dir.join(if case == "trash" {
+                ".Trash"
+            } else {
+                "Elsewhere"
+            });
+            std::fs::create_dir(&to).unwrap();
+            away = to.join("Shop.fmp12");
         }
         match case {
             "deleted" => std::fs::remove_file(&p).unwrap(),
@@ -5865,13 +5871,27 @@ fn file_renamed_or_deleted_while_open() {
             app.error
         );
         assert_eq!(name(&three), "third");
+        // Into another folder, and under another name there.
+        std::fs::create_dir(dir.join("Elsewhere")).unwrap();
+        let far = dir.join("Elsewhere").join("Four.fmp12");
+        std::fs::rename(&three, &far).unwrap();
+        for v in ["moved", "fourth"] {
+            set(&mut app, v);
+            assert!(
+                !app.dirty && app.error.is_none(),
+                "{saved}: {:?}",
+                app.error
+            );
+            assert_eq!(name(&far), v);
+            assert!(!three.exists(), "{saved}: written at the old place");
+        }
         // Something else has the name it had last: it is not looked for.
-        std::fs::rename(&three, &two).unwrap();
-        std::fs::write(&three, &other).unwrap();
-        set(&mut app, "fourth");
+        std::fs::rename(&far, &two).unwrap();
+        std::fs::write(&far, &other).unwrap();
+        set(&mut app, "fifth");
         assert!(app.dirty && app.write_failed, "{saved}");
-        assert_eq!(name(&two), "third");
-        for p in [&p, &three] {
+        assert_eq!(name(&two), "fourth");
+        for p in [&p, &far] {
             assert!(std::fs::read(p).unwrap() == other, "{saved}: {p:?} written");
         }
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3, "{saved}");
