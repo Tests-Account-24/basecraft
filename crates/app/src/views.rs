@@ -934,6 +934,7 @@ impl App {
             sort: &[],
             over: crate::SumOver::Record,
             cell: true,
+            grow: None,
         };
         let wide = MARGIN + cells.iter().map(|x| x.1).sum::<f32>();
         let size = egui::vec2(wide, heights(layout).1);
@@ -1655,7 +1656,7 @@ impl App {
                     _ => v.clone(),
                 };
                 if let Some((list, auto)) = &drop {
-                    let at = (edit_id, cell, more.1, arrows);
+                    let at = (edit_id, [cell; 2], more.1, arrows);
                     let (list, keys) = ((list, *auto && !prohibited), (&keys[..], lang));
                     let of = ((t, rec, f), &mut *s);
                     let (other, _) = crate::after_drop_down(
