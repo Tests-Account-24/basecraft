@@ -488,11 +488,12 @@ enum Crit {
     Cond(Cond),
     /// A wildcard pattern on the whole stored text.
     Pattern(Vec<Elem>),
-    /// Date wildcards (§2.4): day, month, year, `None` for `*`.
-    DateParts([Option<i64>; 3]),
-    /// Time wildcards (FND-02 §2.4): hour, minute, second, `None` for `*`
-    /// or a missing part.
-    TimeParts([Option<i128>; 3]),
+    /// Date wildcards (§2.4) and ranges in braces: day, month, year, from
+    /// and to, [`ANY`] for `*`.
+    DateParts([(i64, i64); 3]),
+    /// Time wildcards (FND-02 §2.4) and ranges in braces: hour, minute,
+    /// second, [`ANY`] for `*` or a missing part. On a timestamp its time.
+    TimeParts([(i64, i64); 3]),
     /// A day of the week, 1 = Sunday (FND-02 §2.3, `lundi`).
     Weekday(i64),
     /// The time of day of a timestamp (FND-02 §2.5, `2020 08:30`).
@@ -548,6 +549,67 @@ fn split_range(s: &str, text: bool) -> Option<(&str, &str)> {
         from += c.len_utf8();
     }
     None
+}
+
+/// A part of a date or a time that can be anything.
+const ANY: (i64, i64) = (i64::MIN, i64::MAX);
+
+/// The numbers a part of a date or a time goes from and to, each with its
+/// count of digits: `5` is both, `{1...5}` a range, either end of which may
+/// be left out. `*` and `{...}` have none. `None` for anything else, and for
+/// a space in the braces.
+type Ends = [Option<(usize, i64)>; 2];
+
+fn ends(part: &str) -> Option<Ends> {
+    let number = |s: &str| {
+        let digits = !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        digits.then(|| Some((s.len(), s.parse().ok()?))).flatten()
+    };
+    if part == "*" {
+        return Some([None; 2]);
+    }
+    let Some(range) = part.strip_prefix('{').and_then(|p| p.strip_suffix('}')) else {
+        return number(part).map(|n| [Some(n); 2]);
+    };
+    if range.contains(char::is_whitespace) {
+        return None;
+    }
+    let (from, to) = split_range(range, false)?;
+    let end = |s: &str| match s {
+        "" => Some(None),
+        s => number(s).map(Some),
+    };
+    Some([end(from)?, end(to)?])
+}
+
+/// What a part goes from and to, [`ANY`] where it has no number.
+fn span(ends: Ends) -> (i64, i64) {
+    let [from, to] = ends.map(|n| n.map(|n| n.1));
+    (from.unwrap_or(ANY.0), to.unwrap_or(ANY.1))
+}
+
+/// The same for a part whose numbers have two digits at most and can only
+/// be between `min` and `max`.
+fn within(ends: Ends, min: i64, max: i64) -> Result<(i64, i64), ()> {
+    let good = |n: &(usize, i64)| n.0 <= 2 && (min..=max).contains(&n.1);
+    let all = ends.iter().flatten().all(good);
+    all.then(|| span(ends)).ok_or(())
+}
+
+/// Whether a part of a date is a year by itself: a number of four digits.
+fn is_year(ends: Ends) -> bool {
+    ends.iter().flatten().any(|n| n.0 == 4)
+}
+
+/// Whether each character of a criterion, one after the other, is outside
+/// `{…}`, whose points separate nothing else.
+fn outside_braces() -> impl FnMut(char) -> bool {
+    let mut inside = false;
+    move |c| {
+        let was = inside;
+        inside = c == '{' || inside && c != '}';
+        !was && !inside
+    }
 }
 
 /// The elements of a criterion, `\` escaping the next character.
@@ -1214,7 +1276,9 @@ impl Env {
 
     fn date_like(&self, s: &str) -> bool {
         let e = self.e();
+        let mut outside = outside_braces();
         s.chars()
+            .filter(|&c| outside(c))
             .any(|c| c == e.date_sep || matches!(c, '/' | '.' | '-') && c != e.time_sep)
     }
 
@@ -1380,7 +1444,10 @@ impl Env {
                 Op::Ge => Cond::In(Some(lo), None),
             }));
         }
-        if let Some((a, b)) = split_range(r, ty == FieldType::Text) {
+        // `{1...5}/*/2020`: the range is in a part of the date.
+        let braces = r.contains('{')
+            && matches!(ty, FieldType::Date | FieldType::Time | FieldType::Timestamp);
+        if !braces && let Some((a, b)) = split_range(r, ty == FieldType::Text) {
             let side = |x: &str| -> Result<Option<Option<(Scalar, Scalar)>>, FindError> {
                 if x.is_empty() {
                     Ok(None)
@@ -1401,21 +1468,39 @@ impl Env {
             return Ok(text(r));
         }
         let pattern = elems(r);
-        let wildcard = pattern.iter().any(|e| !matches!(e, Elem::Ch(_)));
-        if wildcard && ty == FieldType::Date {
-            return self.date_parts(r, field);
+        let wildcard = braces || pattern.iter().any(|e| !matches!(e, Elem::Ch(_)));
+        let refused = |()| FindError::NonConforming {
+            field: field.to_string(),
+        };
+        // A number alone, `3`, is a month of the current year.
+        let month = ends(r).is_some_and(|e| within(e, 1, 12).is_ok());
+        if ty == FieldType::Date && (wildcard || month) {
+            return self.date_parts(r).map_err(refused);
         }
         if wildcard
             && ty == FieldType::Time
-            && let Some(c) = self.time_parts(r)
+            && let Some(c) = self.time_parts(r).map_err(refused)?
         {
             return Ok(c);
         }
         if wildcard && ty == FieldType::Timestamp {
-            // `*/01/2020`, `15/01/2020 *`: the date's parts, any time.
-            let (d, rest) = r.split_once(char::is_whitespace).unwrap_or((r, ""));
-            if matches!(rest.trim(), "" | "*") && self.date_like(d) {
-                return self.date_parts(d, field);
+            // `*/01/2020`, `15/01/2020 *`, `*/*/2020 {8...10}:*`: the date's
+            // parts, then the time's.
+            let (d, t) = r.split_once(char::is_whitespace).unwrap_or((r, "*"));
+            let t = t.trim();
+            let any_time = matches!(t, "" | "*");
+            if self.date_like(d) || ends(d).is_some_and(|e| !any_time || is_year(e)) {
+                let date = || self.date_parts(d).map_err(refused);
+                if any_time {
+                    return date();
+                }
+                if let Some(t) = self.time_parts(t).map_err(refused)? {
+                    return Ok(Crit::All(vec![date()?, t]));
+                }
+            }
+            // A time alone finds nothing.
+            if braces {
+                return Ok(Crit::Nothing);
             }
         }
         if wildcard {
@@ -1477,73 +1562,70 @@ impl Env {
 
     /// A time criterion with wildcards whose parts are each `*` or a
     /// number (`8:*`, `*:30:*`); `None` otherwise (a text pattern).
-    fn time_parts(&self, s: &str) -> Option<Crit> {
-        let mut parts = [None; 3];
-        for (i, p) in s.split(self.e().time_sep).enumerate() {
-            let slot = parts.get_mut(i)?;
-            if p != "*" {
-                if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
-                    return None;
-                }
-                *slot = Some(p.parse().ok()?);
-            }
+    fn time_parts(&self, s: &str) -> Result<Option<Crit>, ()> {
+        let mut outside = outside_braces();
+        let mut parts = [ANY; 3];
+        for (i, p) in s
+            .split(|c| outside(c) && c == self.e().time_sep)
+            .enumerate()
+        {
+            let (Some(slot), Some(p)) = (parts.get_mut(i), ends(p)) else {
+                return if s.contains('{') { Err(()) } else { Ok(None) };
+            };
+            *slot = if i == 0 { span(p) } else { within(p, 0, 59)? };
         }
-        Some(Crit::TimeParts(parts))
+        Ok(Some(Crit::TimeParts(parts)))
     }
 
-    /// A date criterion with wildcards: each part is `*` or a number
-    /// (`*/1/2020` = `*/01/2020`, `*/5/*`). A part that mixes them is
-    /// alert N. Two parts are month and year when the last has four
-    /// digits, else day and month of the current year (`05/*`, `*/05`,
-    /// v1.2 §2.4).
-    fn date_parts(&self, s: &str, field: &str) -> Result<Crit, FindError> {
-        let bad = || FindError::NonConforming {
-            field: field.to_string(),
-        };
+    /// A date criterion with wildcards or ranges: each part is `*`, a number
+    /// or `{1...5}` (`*/1/2020` = `*/01/2020`, `*/5/*`, `*/*/{2019...2021}`).
+    /// A part that mixes them is alert N, and so is a day or a month that
+    /// can't be. Two parts are month and year when the last has four digits,
+    /// else day and month of the current year (`05/*`, `*/05`, v1.2 §2.4).
+    /// One is a year with four digits, else a month of the current year.
+    /// 🔸 Two parts where dates start with the year: not observed.
+    fn date_parts(&self, s: &str) -> Result<Crit, ()> {
+        let mut outside = outside_braces();
         let sep = s
             .chars()
-            .find(|c| !c.is_ascii_digit() && !matches!(c, '*' | '@' | '#'))
-            .ok_or_else(bad)?;
+            .find(|&c| outside(c) && !c.is_ascii_digit() && !matches!(c, '*' | '@' | '#' | '}'));
+        let mut outside = outside_braces();
         let parts = s
-            .split(sep)
-            .map(|p| match p {
-                "*" => Ok(None),
-                p if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
-                    Ok(Some((p.len(), p.parse::<i64>().map_err(|_| bad())?)))
-                }
-                _ => Err(bad()),
-            })
+            .split(|c| outside(c) && Some(c) == sep)
+            .map(|p| ends(p).ok_or(()))
             .collect::<Result<Vec<_>, _>>()?;
-        let year = |p: Option<(usize, i64)>| match p {
-            Some((1 | 2, y)) => {
-                let lo = self.ctx.current_year as i64 - 69;
-                Some(lo + (y - lo).rem_euclid(100))
-            }
-            p => p.map(|p| p.1),
+        // A year of two digits follows CAL-15.
+        let year = |e: Ends| {
+            let lo = self.ctx.current_year as i64 - 69;
+            span(e.map(|n| match n {
+                Some((1 | 2, y)) => Some((4, lo + (y - lo).rem_euclid(100))),
+                n => n,
+            }))
         };
-        let current = Some(i64::from(self.ctx.current_year));
-        let val = |p: Option<(usize, i64)>| p.map(|p| p.1);
+        let current = i64::from(self.ctx.current_year);
+        let current = (current, current);
+        let day = |e| within(e, 1, 31);
+        let month = |e| within(e, 1, 12);
         let day_month = |a, b| match self.e().date_order {
-            DateOrder::Mdy => [val(b), val(a)],
-            _ => [val(a), val(b)],
+            DateOrder::Mdy => Ok::<_, ()>([day(b)?, month(a)?]),
+            _ => Ok([day(a)?, month(b)?]),
         };
-        let [d, m, y] = match parts[..] {
-            [a, b, c] => match self.e().date_order {
-                DateOrder::Ymd => [val(c), val(b), year(a)],
-                _ => {
-                    let [d, m] = day_month(a, b);
-                    [d, m, year(c)]
-                }
-            },
-            [a, b] => match (self.e().date_order, b) {
-                (DateOrder::Ymd, _) => [val(b), val(a), current],
-                (_, Some((4, _))) => [None, val(a), val(b)],
-                _ => {
-                    let [d, m] = day_month(a, b);
-                    [d, m, current]
-                }
-            },
-            _ => return Err(bad()),
+        let [d, m, y] = match (self.e().date_order, &parts[..]) {
+            (_, &[a]) if is_year(a) => [ANY, ANY, year(a)],
+            (_, &[a]) => [ANY, month(a)?, current],
+            (DateOrder::Ymd, &[a, b]) if is_year(a) => [ANY, month(b)?, year(a)],
+            (DateOrder::Ymd, &[a, b]) => [day(b)?, month(a)?, current],
+            (_, &[a, b]) if is_year(b) => [ANY, month(a)?, year(b)],
+            (_, &[a, b]) => {
+                let [d, m] = day_month(a, b)?;
+                [d, m, current]
+            }
+            (DateOrder::Ymd, &[a, b, c]) => [day(c)?, month(b)?, year(a)],
+            (_, &[a, b, c]) => {
+                let [d, m] = day_month(a, b)?;
+                [d, m, year(c)]
+            }
+            _ => return Err(()),
         };
         Ok(Crit::DateParts([d, m, y]))
     }
@@ -1591,15 +1673,23 @@ impl Env {
                 parts
                     .iter()
                     .zip([day, m, y])
-                    .all(|(p, v)| p.is_none_or(|p| p == v))
+                    .all(|(p, v)| (p.0..=p.1).contains(&v))
             }),
-            Crit::TimeParts(parts) => self.time(raw).is_some_and(|us| {
-                let s = us.div_euclid(SEC);
-                parts
-                    .iter()
-                    .zip([s / 3600, s / 60 % 60, s % 60])
-                    .all(|(p, v)| p.is_none_or(|p| p == v))
-            }),
+            Crit::TimeParts(parts) => {
+                let us = match ty {
+                    FieldType::Timestamp => {
+                        dt::parse_timestamp(raw, &self.ctx).map(|us| us.rem_euclid(DAY))
+                    }
+                    _ => self.time(raw),
+                };
+                us.is_some_and(|us| {
+                    let s = i64::try_from(us.div_euclid(SEC)).unwrap_or(i64::MAX);
+                    parts
+                        .iter()
+                        .zip([s / 3600, s / 60 % 60, s % 60])
+                        .all(|(p, v)| (p.0..=p.1).contains(&v))
+                })
+            }
             Crit::Weekday(day) => {
                 dt::parse_date(raw, &self.ctx).is_some_and(|(d, _)| cal::day_of_week(d) == *day)
             }
