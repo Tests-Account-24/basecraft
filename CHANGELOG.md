@@ -152,6 +152,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - A file that is read-only on disk: global fields can be typed in, imports, Replace and the Script Workspace are greyed, Table View has no row to add a record, and script steps that change records give error 6.
 - Finds made by scripts are no longer added to Recent Finds.
 - A date find takes English day names in three letters (`mon`).
+- Manage Database: the Options column names every validation check.
 - Manage Database: a table can have a comment. A click on the Name or Type heading sorts the fields, and a second click reverses the order. The Options column names the storage first, then required and unique values.
 - Manage Database: a relationship of a table with itself adds a second occurrence, as in FileMaker, in the same colour. Coloured tables in the graph have FileMaker's shade.
 - Manage External Data Sources asks before Cancel drops your changes.

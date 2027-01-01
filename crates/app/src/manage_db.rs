@@ -4074,8 +4074,8 @@ fn describe(f: &engine::Field, fields: &[&engine::Field], db: &Database) -> Stri
     let v = d.validation();
     if d.global() {
         parts.push(l("Global", "Global").into());
-    } else if d.indexing() != Indexing::None || v.unique {
-        // A field checked for unique values is indexed.
+    } else if d.indexing() != Indexing::None || v.unique || v.existing {
+        // A field checked for unique or existing values is indexed.
         parts.push(l("Indexé", "Indexed").into());
     }
     match d.external_storage() {
@@ -4165,17 +4165,36 @@ fn describe(f: &engine::Field, fields: &[&engine::Field], db: &Database) -> Stri
                 ),
             ];
             parts.extend(more.iter().filter(|m| m.0).map(|m| m.1.to_string()));
-            // 🔸 The words of the other checks were not observed.
-            let checked = v.not_empty || v.unique;
-            let checks = [
+            // APP-05 §2.2.1. 🔸 The order of several checks: the dialog's.
+            let kinds = [
+                (v.strict_numeric, l("Numérique uniquement", "Numeric only")),
+                (
+                    v.strict_four_digit_year,
+                    l("Année à 4 chiffres", "4-digit year"),
+                ),
+                (v.strict_time, l("Heure du jour", "Time of day")),
                 (v.not_empty, l("Valeur requise", "Required value")),
                 (v.unique, l("Unique", "Unique")),
+                (v.existing, l("Existante", "Existing")),
+                (v.value_list, l("Par liste de valeurs", "By value list")),
+                (v.range, l("Intervalle", "Range")),
+                (v.calculation, l("Par valeurs calculées", "By calculation")),
+                (v.max_size, l("Maximum", "Maximum")),
+            ];
+            let checked = kinds.iter().any(|k| k.0);
+            let rest = [
                 (
                     checked && v.allow_override,
                     l("Autoriser outrepassement", "Allow override"),
                 ),
+                (
+                    v.custom_message,
+                    l("Message par Calcul", "Message by calculation"),
+                ),
             ];
-            parts.extend(checks.iter().filter(|m| m.0).map(|m| m.1.to_string()));
+            let always = (v.always, l("Contrôle systématique", "Always validate"));
+            let checks = [always].into_iter().chain(kinds).chain(rest);
+            parts.extend(checks.filter(|m| m.0).map(|m| m.1.to_string()));
         }
     }
     parts.join(", ")
@@ -9224,7 +9243,8 @@ mod tests {
             let mut s = FieldSpec::new(name, DataType::Number);
             s.storage.global = global;
             s.validation.not_empty = !global;
-            s.validation.unique = !global;
+            s.validation.unique = name == "Aa";
+            s.validation.existing = name == "mm";
             s.validation.allow_override = true;
             dlg(&mut h).edit(move |ed| ed.add_field(t, &s)).unwrap();
         }
@@ -9239,6 +9259,13 @@ mod tests {
             l(
                 "Indexé, Valeur requise, Unique, Autoriser outrepassement",
                 "Indexed, Required value, Unique, Allow override"
+            )
+        );
+        assert_eq!(
+            words("mm"),
+            l(
+                "Indexé, Valeur requise, Existante, Autoriser outrepassement",
+                "Indexed, Required value, Existing, Allow override"
             )
         );
         h.run_steps(2);

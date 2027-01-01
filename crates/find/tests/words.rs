@@ -359,3 +359,23 @@ fn signs_sort_and_find() {
         assert_eq!(got.as_ref().ok().map(Vec::len), want, "{c} {got:?}");
     }
 }
+
+/// FND-04 §2.14: the values that belong to a value list's entry, case
+/// ignored, and accents in *Français* only.
+#[test]
+fn a_value_list_entry_and_its_variants() {
+    use fmfind::sort::{Order, SortKey, SortSpec, sort};
+    let values = ["dog", "cât", "cat", "Cat", "bird", "CAT", "catx"];
+    let mut t = MemTable::new(fmlocale::fr_fr());
+    t.add_field("p", FieldType::Text, Language::Default);
+    t.add_field("f", FieldType::Text, Language::French);
+    for (i, v) in values.iter().enumerate() {
+        t.add_record(i as u64 + 1, &[("f", v), ("p", v)]);
+    }
+    let all: Vec<_> = (1..=7).collect();
+    for (f, want) in [("p", [3, 4, 6, 5, 2, 7, 1]), ("f", [2, 3, 4, 6, 5, 7, 1])] {
+        let order = Order::ValueList(vec!["cat".into()]);
+        let spec = SortSpec::new(vec![SortKey::new(f, order)]);
+        assert_eq!(sort(&t, &(), &all, &spec).unwrap(), want, "{f}");
+    }
+}
