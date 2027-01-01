@@ -474,6 +474,8 @@ impl Cond {
 enum Crit {
     Nothing,
     /// `=` alone.
+    Blank,
+    /// `==` alone.
     Empty,
     /// `*` alone.
     NonEmpty,
@@ -482,6 +484,8 @@ enum Crit {
     /// `!`: the records found beforehand.
     Ids(HashSet<RecordId>),
     Text(TextCrit),
+    /// One line of the stored text, whole.
+    Line(Vec<u8>),
     /// Text comparisons: one word satisfies the condition.
     AnyWord(Cond),
     /// The typed value satisfies the condition.
@@ -879,6 +883,32 @@ fn elem_phrase(run: &[Elem], lang: Language) -> Phrase {
     }
 }
 
+/// Whether `=` finds the value `raw`, and `*` and `?` don't: a text of line
+/// breaks only, any other value without a character to see.
+fn blank(ty: FieldType, raw: &str) -> bool {
+    match ty {
+        FieldType::Text => raw.chars().all(fmcollate::is_separator),
+        _ => raw.trim().is_empty(),
+    }
+}
+
+/// Whether `?` begins a part of a criterion that is more than `?`, outside
+/// quotes: FileMaker refuses `mouse ?` and `?mouse`, but not `mouse?`.
+fn stray_question(r: &str) -> bool {
+    let (mut quoted, mut last) = (false, ' ');
+    let mut it = r.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '\\' => _ = it.next(),
+            '"' => quoted = !quoted,
+            '?' if !quoted && last.is_whitespace() => return r != "?",
+            _ => {}
+        }
+        last = c;
+    }
+    false
+}
+
 fn parse_text(r: &str, mode: Mode, lang: Language) -> TextCrit {
     let chars: Vec<char> = r.chars().collect();
     // An unbalanced quote is dropped (`a"b` = `ab`, FND-01 §2.2 🔸).
@@ -932,9 +962,16 @@ fn parse_text(r: &str, mode: Mode, lang: Language) -> TextCrit {
             match phrase.take() {
                 Some((any, buf)) => {
                     let p = elem_phrase(&buf, lang);
-                    if !p.words.is_empty() {
-                        terms.push(Term::Phrase(p, any));
+                    // Signs alone too: `"@"` finds the mail addresses, and
+                    // `"?"*` no more than `"?"`.
+                    if p.words.is_empty() && p.gaps.concat().is_empty() {
+                        continue;
                     }
+                    let end = |i: usize| chars.get(i).is_none_or(|c| c.is_whitespace());
+                    if p.words.is_empty() && chars.get(i) == Some(&'*') && end(i + 1) {
+                        i += 1;
+                    }
+                    terms.push(Term::Phrase(p, any));
                 }
                 None => {
                     let any = run.last() == Some(&Elem::Star);
@@ -1302,7 +1339,7 @@ impl Env {
         let mut reps = 1..=table.repetitions(field);
         let hit = |r: usize| self.matches(c, *ty, *lang, id, &table.repetition(id, field, r));
         match c {
-            Crit::Empty => reps.all(hit),
+            Crit::Blank | Crit::Empty => reps.all(hit),
             _ => reps.any(hit),
         }
     }
@@ -1340,8 +1377,14 @@ impl Env {
                 Crit::Text(tc)
             }
         };
+        // (What they do in dates and times, and after `==`, is not known.)
+        let asked = matches!(ty, FieldType::Text | FieldType::Number) && mode != Mode::Field;
+        if asked && stray_question(r) {
+            return Err(FindError::EmptyRequest);
+        }
         match r {
-            "" => return Ok(Crit::Empty),
+            "" if mode == Mode::Field => return Ok(Crit::Empty),
+            "" => return Ok(Crit::Blank),
             // FND-D1 R2: after `==` everything is one text.
             _ if ty == FieldType::Text && mode == Mode::Field && r != "*" => return Ok(text(r)),
             "!" => return Ok(Crit::Ids(self.duplicates(table, field, ty, lang))),
@@ -1362,6 +1405,14 @@ impl Env {
                 });
             }
             _ => {}
+        }
+        // Signs in quotes are a whole line of the stored text too (`"-"`).
+        if ty == FieldType::Number
+            && let Some(q) = r.strip_prefix('"').and_then(|r| r.strip_suffix('"'))
+            && !q.contains('"')
+            && field_words(q, lang).is_empty()
+        {
+            return Ok(Crit::Line(key(lang, q)));
         }
         if let Some((op, operand)) = split_op(r) {
             // FND-D1 R9: refused, else `>` finds every record with a word.
@@ -1423,12 +1474,16 @@ impl Env {
         }
         if ty == FieldType::Number {
             // Each word is a criterion (`1 2` finds nothing); a word with
-            // no digit matches the stored text (`abc`).
+            // no digit matches the stored text (`abc`), signs alone a whole
+            // line of it (`-`: not `-5`).
             let parts = r
                 .split_whitespace()
                 .map(|p| match cal02::text_to_number(p, &self.num) {
                     Ok(Some(n)) => {
                         Crit::Cond(Cond::In(Some(Scalar::Num(n.clone())), Some(Scalar::Num(n))))
+                    }
+                    Ok(None) if field_words(p, lang).is_empty() => {
+                        Crit::Line(key(lang, &literal(&elems(p)).unwrap_or_default()))
                     }
                     Ok(None) => text(p),
                     Err(_) => Crit::Nothing,
@@ -1581,11 +1636,16 @@ impl Env {
     fn matches(&self, c: &Crit, ty: FieldType, lang: Language, id: RecordId, raw: &str) -> bool {
         match c {
             Crit::Nothing => false,
+            Crit::Blank => blank(ty, raw),
             Crit::Empty => raw.is_empty(),
-            Crit::NonEmpty => !raw.is_empty(),
-            Crit::Invalid => !raw.is_empty() && self.scalar(ty, raw).is_none(),
+            Crit::NonEmpty => !blank(ty, raw),
+            Crit::Invalid => !blank(ty, raw) && self.scalar(ty, raw).is_none(),
             Crit::Ids(ids) => ids.contains(&id),
             Crit::Text(tc) => text_match(tc, raw, lang),
+            Crit::Line(k) => {
+                let mut lines = raw.split(fmcollate::is_separator);
+                !k.is_empty() && lines.any(|l| key(lang, l) == *k)
+            }
             Crit::DateParts(parts) => dt::parse_date(raw, &self.ctx).is_some_and(|(d, _)| {
                 let (y, m, day) = cal::ymd(d);
                 parts
