@@ -608,6 +608,15 @@ impl OnDisk {
         Ok(new)
     }
 
+    /// Where the file called `path` is now: there, or where it was renamed
+    /// or moved since ([`Self::place`]).
+    fn now(&self, path: &std::path::Path) -> std::path::PathBuf {
+        let seen = self.seen.as_ref().filter(|s| s.name == path);
+        let now = seen.and_then(|s| path_now(s.file.as_ref()?));
+        now.filter(|_| !path.exists())
+            .unwrap_or_else(|| path.to_path_buf())
+    }
+
     /// Whether the file read or written here at `path` is no longer there:
     /// renamed, moved or deleted while open. A new one in its place would
     /// leave two versions without a word. A file held here that was renamed
@@ -1456,8 +1465,13 @@ impl App {
                 self.error = Some(windows::open_already(&t));
                 return false;
             }
+            // What it keeps outside goes where it is now.
+            let at = match as_copy {
+                true => t.clone(),
+                false => self.disk.now(&t),
+            };
             // Nor does another file take the place of a container's.
-            let dir = t.parent().unwrap_or(&t);
+            let dir = at.parent().unwrap_or(&at);
             let way = copy_db.as_ref().unwrap_or(&d.db).container_in_the_way(dir);
             if !matches!(way, Ok(None)) {
                 self.error = Some(match way {
@@ -1491,7 +1505,7 @@ impl App {
                 self.error = Some(e.to_string());
                 return false;
             }
-            if let Some(dir) = t.parent()
+            if let Some(dir) = at.parent()
                 && let Err(e) = copy_db
                     .as_ref()
                     .unwrap_or(&d.db)
@@ -1503,7 +1517,7 @@ impl App {
             if !as_copy {
                 d.db.containers_placed();
                 // New files take their names from the folder it is in now.
-                d.db.container_dir = t.parent().map(Into::into);
+                d.db.container_dir = at.parent().map(Into::into);
                 d.path = Some(t);
                 self.write_failed = false;
                 self.write_missed = None;
