@@ -41,6 +41,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Menu Set:" => "Jeu de menus :",
         "[Standard FileMaker Menus]" => "[Menus FileMaker standard]",
         "[File Default]" => "[Menus par défaut du fichier]",
+        "Manage Custom Menus…" => "Gérer les menus personnalisés…",
         "Enable Quick Find" => "Activer la recherche rapide",
         "Reset Quick Find" => "Réinitialiser la recherche rapide",
         "Behavior" => "Comportement",
@@ -162,6 +163,12 @@ pub struct Setup {
     /// SCH-08: the custom menu sets (id, name), read once by
     /// `fmstore::menus`.
     sets: Option<Vec<(u64, String)>>,
+    /// Whether the account has Manage Custom Menus, and that the menu set
+    /// list asked for it.
+    pub can_manage: bool,
+    pub manage_menus: bool,
+    /// A parameter that is no calculation: what OK says of it.
+    refused: Option<String>,
 }
 
 impl Setup {
@@ -176,6 +183,9 @@ impl Setup {
             params: Default::default(),
             focused: false,
             sets: None,
+            can_manage: false,
+            manage_menus: false,
+            refused: None,
         }
     }
 
@@ -223,10 +233,21 @@ impl Setup {
                 let b = |x: f32| wpf::at(o, [x, 387.0, 75.0, 22.0]);
                 if wpf::button(ui, b(270.0), "OK", ok, true).clicked() {
                     self.layout.name = self.layout.name.trim().to_string();
-                    out = Some(true);
+                    match refused_param(doc, &self.layout.triggers, &self.params) {
+                        None => out = Some(true),
+                        Some((e, why)) => {
+                            (self.tab, self.event) = (Tab::Triggers, e);
+                            self.refused = Some(why);
+                        }
+                    }
                 }
                 if wpf::button(ui, b(350.0), t("Cancel"), true, false).clicked() {
                     out = Some(false);
+                }
+                if let Some(e) = &self.refused
+                    && crate::design::ok_alert(ui.ctx(), "setup_refused", e)
+                {
+                    self.refused = None;
                 }
             },
         );
@@ -343,13 +364,20 @@ impl Setup {
                 (l.menu_set > 1 && !sets.iter().any(|s| s.0 == l.menu_set)).then_some(l.menu_set),
             );
         let names: Vec<(u64, String)> = ids.map(|i| (i, set_name(i))).collect();
-        let items: Vec<(u64, &str, bool)> = names
-            .iter()
-            .map(|(i, n)| (*i, n.as_str(), *i == l.menu_set))
-            .collect();
         let r = at(o, [126.0, 274.0, 279.0, 21.0]);
-        if let Some(id) = wpf::combo(ui, r, "setup_menu_set", &set_name(l.menu_set), true, &items) {
-            l.menu_set = id;
+        let cur = set_name(l.menu_set);
+        wpf::combo_menu(ui, r, "setup_menu_set", &cur, true, false, |ui| {
+            for (id, name) in &names {
+                if ui.selectable_label(*id == l.menu_set, name).clicked() {
+                    l.menu_set = *id;
+                }
+            }
+            ui.separator();
+            let b = egui::Button::selectable(false, t("Manage Custom Menus…"));
+            self.manage_menus = ui.add_enabled(self.can_manage, b).clicked();
+        });
+        if self.manage_menus {
+            self.sets = None;
         }
         check(
             ui,
@@ -371,6 +399,7 @@ impl Setup {
 
     fn views(&mut self, ui: &mut egui::Ui) {
         let l = &mut self.layout;
+        let before = l.options;
         ui.label(t("Views available in Browse and Find mode:"));
         for (bit, name) in [
             (setup::NO_FORM, "Form"),
@@ -389,8 +418,9 @@ impl Setup {
         }
         ui.label(t("(at least one view must be selected)"));
         let views = l.views();
-        // The default view stays one of the available views.
-        if !views[l.default_view()]
+        // The default view stays one of the available views, once they change.
+        if l.options != before
+            && !views[l.default_view()]
             && let Some(v) = views.iter().position(|v| *v)
         {
             l.set_default_view(v);
@@ -530,7 +560,11 @@ pub fn triggers_editor(
                                     (true, None) => ts.push(Trigger {
                                         event: e,
                                         script: scripts.first().map_or(0, |s| s.0),
-                                        modes: mode::BROWSE,
+                                        // SCR-04 §2.1: browse only, or all
+                                        // three for the mode changes.
+                                        modes: fmstore::triggers::Trigger::new(e, 0, None)
+                                            .modes
+                                            .into(),
                                         parameter: None,
                                     }),
                                     (false, Some(i)) => {
@@ -613,6 +647,25 @@ pub fn triggers_editor(
         Ok(p) if resp.changed() => tr.parameter = p.map(fmp12::scripts::Calc),
         Ok(_) => {}
     }
+}
+
+/// The first event of `ts` whose parameter typed in `params` is no
+/// calculation (its text would be lost), and why.
+pub fn refused_param(
+    doc: &Doc,
+    ts: &[Trigger],
+    params: &std::collections::BTreeMap<u16, String>,
+) -> Option<(u16, String)> {
+    use crate::design::objects::{calc_text, compile};
+    ts.iter().find_map(|x| {
+        let typed = params.get(&x.event).filter(|s| !s.trim().is_empty())?;
+        let stored = x.parameter.as_ref().map(|p| calc_text(doc, &p.0));
+        // (One shown as it is stored stays as it is.)
+        if stored.as_ref() == Some(typed) {
+            return None;
+        }
+        compile(doc, typed).err().map(|e| (x.event, e))
+    })
 }
 
 fn set(v: &mut u64, bit: u64, on: bool) {
@@ -835,6 +888,9 @@ pub struct Views {
     shown: std::collections::BTreeMap<(String, u32), View>,
     /// The window and layout of the last frame, and its view.
     last: Option<((String, u32), View)>,
+    /// A view a script set there (LAY-07 §2.3: one the layout does not
+    /// offer too), kept while the layout offers the same ones.
+    set: Option<((String, u32), View, [bool; 3])>,
 }
 
 impl App {
@@ -884,7 +940,16 @@ impl App {
                 .copied()
                 .unwrap_or([View::Form, View::List, View::Table][d]);
         }
-        self.allowed_view();
+        let now = (key.clone(), self.view, self.views_allowed());
+        let last = self.layout_views.last.as_ref();
+        if first {
+            self.layout_views.set = None;
+        }
+        if !first && last.is_some_and(|(_, v)| *v != self.view) {
+            self.layout_views.set = Some(now);
+        } else if self.layout_views.set.as_ref() != Some(&now) {
+            self.allowed_view();
+        }
         self.layout_views.shown.insert(key.clone(), self.view);
         self.layout_views.last = Some((key, self.view));
     }
@@ -1027,6 +1092,44 @@ mod tests {
         let mut l = Layout::default();
         l.set_default_view(1);
         assert_eq!(l.options, setup::USUAL | 0x200);
+    }
+
+    /// LAY-11 §2.4.1: without margins stored, the dialog starts from the
+    /// print setup's 12 points; those the file holds stay, 36 too.
+    #[test]
+    fn fixed_margins_start_at_the_print_setups() {
+        use fmstore::labels::{Margins, PrintFlags, read_print_setup, set_print_setup};
+        for held in [None, Some(36.0)] {
+            let mut app = crate::ui_tests::shop_app();
+            let i = app.layout;
+            let id = app.doc.as_ref().unwrap().layouts[i].id;
+            if let Some(m) = held {
+                let d = app.doc.as_mut().unwrap();
+                let mut b = d.file.bytes().to_vec();
+                let (who, st) = (fmp12::save::AUTHOR, fmstore::update::Layout::default());
+                let none = PrintFlags::decode(0);
+                set_print_setup(&mut b, id, none, 1, Margins::all(m), who, st).unwrap();
+                d.db.reload_schema(&mut d.file, b).unwrap();
+                crate::design::reload_layouts(d);
+            }
+            app.enter_layout();
+            let mut h = harness_for(app);
+            h.state_mut().designer.as_mut().unwrap().open_setup();
+            h.run_steps(3);
+            h.get_by_role_and_label(egui::accesskit::Role::Tab, t("Printing"))
+                .click();
+            h.run_steps(2);
+            h.get_by_label(t("Use fixed page margins")).click();
+            h.run_steps(2);
+            h.get_by_label("OK").click();
+            h.run_steps(3);
+            let app = h.state_mut();
+            let d = app.doc.as_mut().unwrap();
+            app.designer.as_mut().unwrap().apply(d);
+            crate::design::write_layouts(d).unwrap();
+            let p = read_print_setup(d.file.bytes(), id).unwrap().unwrap();
+            assert_eq!(p.margins, Margins::all(held.unwrap_or(12.0)));
+        }
     }
 
     /// Script Triggers: the selected trigger's parameter box compiles what
@@ -1194,5 +1297,140 @@ mod tests {
         leave(&mut h, "Save");
         assert_eq!(value(&h), "7");
         assert!(h.state().editing.is_none());
+    }
+
+    /// SCR-04 §2.1: a new trigger runs in Browse mode, one of a change of
+    /// mode in all three. A parameter that is no calculation keeps the
+    /// dialog, with its text. The Views tab shown changes nothing.
+    #[test]
+    fn setup_keeps_what_is_typed() {
+        let mut app = crate::ui_tests::shop_app();
+        app.enter_layout();
+        let ds = app.designer.as_mut().unwrap();
+        // A default view the layout does not offer.
+        ds.layout.options = setup::USUAL | setup::NO_FORM;
+        let before = ds.layout.clone();
+        ds.open_setup();
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        let tab = |h: &mut egui_kittest::Harness<'_, App>, n| {
+            h.get_by_role_and_label(egui::accesskit::Role::Tab, t(n))
+                .click();
+            h.run_steps(2);
+        };
+        tab(&mut h, "Views");
+        let s = h.state().designer.as_ref().unwrap().setup.as_ref().unwrap();
+        assert_eq!(s.layout.options, before.options);
+        tab(&mut h, "Script Triggers");
+        let s = h
+            .state_mut()
+            .designer
+            .as_mut()
+            .unwrap()
+            .setup
+            .as_mut()
+            .unwrap();
+        s.layout.triggers = vec![Trigger {
+            event: ev::MODE_ENTER,
+            script: 1,
+            modes: mode::BROWSE,
+            parameter: None,
+        }];
+        s.event = ev::MODE_ENTER;
+        s.params.insert(ev::MODE_ENTER, "1 +".into());
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        // The message, over the dialog.
+        h.get_all_by_label("OK").last().unwrap().click();
+        h.run_steps(3);
+        let s = h
+            .state_mut()
+            .designer
+            .as_mut()
+            .unwrap()
+            .setup
+            .as_mut()
+            .unwrap();
+        assert_eq!(s.params[&ev::MODE_ENTER], "1 +");
+        s.params.clear();
+        s.layout.triggers.clear();
+        h.run_steps(2);
+        // The boxes of the list: LAYOUT_ENTER's first, MODE_ENTER's after.
+        for e in [ev::LAYOUT_ENTER, ev::MODE_ENTER] {
+            let name = t(fmp12::triggers::event_name(e).unwrap());
+            h.get_all_by_label(name).next().unwrap().scroll_to_me();
+            h.run_steps(10);
+            let y = h.get_all_by_label(name).next().unwrap().rect().center().y;
+            // (The Inspector has boxes at that height too.)
+            let x = h.get_all_by_label(name).next().unwrap().rect().left();
+            let boxes = h.get_all_by_role(egui::accesskit::Role::CheckBox);
+            let near = boxes.filter(|n| {
+                let c = n.rect().center();
+                (c.y - y).abs() < 8.0 && c.x < x && x - c.x < 40.0
+            });
+            near.collect::<Vec<_>>().pop().unwrap().click();
+            h.run_steps(2);
+        }
+        let s = h.state().designer.as_ref().unwrap().setup.as_ref().unwrap();
+        let modes: Vec<(u16, u32)> = (s.layout.triggers.iter())
+            .map(|x| (x.event, x.modes))
+            .collect();
+        let all = mode::BROWSE | mode::FIND | mode::PREVIEW;
+        assert_eq!(
+            modes,
+            [(ev::LAYOUT_ENTER, mode::BROWSE), (ev::MODE_ENTER, all)]
+        );
+    }
+
+    /// SCH-08 §2.1: the menu set list opens Manage Custom Menus.
+    #[test]
+    fn menu_set_list_opens_custom_menus() {
+        use egui_kittest::kittest::NodeT;
+        let mut app = crate::ui_tests::shop_app();
+        app.enter_layout();
+        app.designer.as_mut().unwrap().open_setup();
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|n| n.accesskit_node().value().as_deref() == Some(t("[File Default]")))
+            .unwrap()
+            .click();
+        h.run_steps(2);
+        h.get_by_label(t("Manage Custom Menus…")).click();
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        assert!(h.state().managing_menus(&ctx));
+        assert!(h.state().designer.as_ref().unwrap().setup.is_some());
+    }
+
+    /// LAY-07 §2.3 (V08): a view a script sets stays though the layout does
+    /// not offer it, until another layout is shown.
+    #[test]
+    fn a_scripts_view_stays() {
+        let mut app = crate::ui_tests::shop_app();
+        let i = app.layout;
+        let l = &mut app.doc.as_mut().unwrap().layouts[i];
+        l.options = setup::USUAL | setup::NO_FORM;
+        l.set_default_view(2);
+        app.enforce_view();
+        assert!(app.view == View::Table);
+        // (What the View As step's end leaves.)
+        app.view = View::Form;
+        for _ in 0..3 {
+            app.enforce_view();
+            assert!(app.view == View::Form);
+        }
+        assert_eq!(
+            app.views_allowed(),
+            [false, true, true],
+            "the menu stays greyed"
+        );
+        let other = (0..2).find(|n| *n != i).unwrap();
+        app.layout = other;
+        app.enforce_view();
+        app.layout = i;
+        app.enforce_view();
+        assert!(app.view == View::Table);
     }
 }

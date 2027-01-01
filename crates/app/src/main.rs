@@ -4828,10 +4828,17 @@ impl App {
             .unwrap_or_default();
         let all = self.engine.as_ref().map_or(&[][..], |e| &e.scripts);
         let folders = design::script_folders(all);
+        let manage = self.may_do(&menus::Act::ManageDatabase);
+        let waits = self.manage_db.is_some() || self.managing_menus(ctx);
         let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_mut()) else {
             return;
         };
-        ds.dialogs(ctx, d, &scripts, folders);
+        ds.can_manage = manage;
+        // Manage Database or Custom Menus opened from a dialog: that one
+        // waits under it.
+        if !waits {
+            ds.dialogs(ctx, d, &scripts, folders);
+        }
         ds.keep_view();
         let ops = std::mem::take(&mut ds.controls.script_ops);
         self.layout_script_ops(ops);
@@ -4841,6 +4848,10 @@ impl App {
         self.dirty |= ds.theme_actions(d);
         if std::mem::take(&mut ds.open_addons) {
             self.open_addons();
+            return;
+        }
+        if let Some(a) = ds.want.take() {
+            self.run_menu(ctx, a);
             return;
         }
         if let Some(t) = ds.pending.take() {

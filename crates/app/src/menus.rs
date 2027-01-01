@@ -858,7 +858,7 @@ impl App {
     /// ([`kept`]) and a paused script leaves it to the user. Every way to a
     /// command asks here: the menus, a Mac's own, the shortcuts and the
     /// toolbar.
-    fn may_do(&self, a: &Act) -> bool {
+    pub(crate) fn may_do(&self, a: &Act) -> bool {
         kept(self.menus_allowed(), a) && self.pause_allows(a)
     }
 
@@ -2188,9 +2188,10 @@ impl App {
             let tool = |fr, en, t| it(fr, en, "", true, Act::Tool(t));
             // LAY-14 §2.1: made at once, no tool armed.
             let shape = |fr, en, k| it(fr, en, "", true, Act::InsertShape(k));
-            // LAY-09 v1.4: Merge Variable makes a new text object with
-            // nothing selected.
-            let free = !self.designer.as_ref().is_some_and(|d| d.has_selection());
+            // LAY-09 v1.4, §2.1: Merge Variable goes where a text is being
+            // typed, else makes a text object with nothing selected.
+            let ds = self.designer.as_ref();
+            let merge = ds.is_some_and(|d| d.typing() || !d.has_selection());
             use fmstore::merge::{SYM_DATE, SYM_PAGE, SYM_RECORD, SYM_TIME, SYM_USER};
             // LAY-09 v1.11 §2.1.2: enabled in every state (a new text
             // object unless a text is being edited).
@@ -2298,7 +2299,7 @@ impl App {
                     "Variable de fusion",
                     "Merge Variable",
                     "",
-                    free,
+                    merge,
                     Act::MergeVariable,
                 ),
                 Sep,
@@ -3750,9 +3751,7 @@ impl App {
                     ds.insert_picture(d, &name, data);
                 }
             }
-            Act::MergeVariable => {
-                ds.insert_new_text("<<$$>>".into(), fmstore::layouts::TEXT_PLACEHOLDERS);
-            }
+            Act::MergeVariable => ds.insert_merge_variable(d),
             Act::LayoutNow(what) => {
                 // P10, P19–P21: fixed text, 7.1 = 0.
                 if let Some(v) = calc::functions::builtin_get(what) {

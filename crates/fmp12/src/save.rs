@@ -1718,7 +1718,9 @@ fn save_forms(
             // occurrence (`03 D0 hi lo`, the layout's).
             if o.is_none_or(|o| o.text_calcs != n.text_calcs) {
                 let [hi, lo] = (to.saturating_sub(128) as u16).to_be_bytes();
-                for (i, t) in n.text_calcs.iter().enumerate() {
+                // (One that does not compile has none.)
+                let calcs = n.text_calcs.iter().enumerate();
+                for (i, t) in calcs.filter(|(_, t)| !t.is_empty()) {
                     let i = i as u32;
                     let p = [4, 5, l, 5, n.id as u32, 144, i, 5];
                     let mut e = calc_entries(n.id, &[144, i, 5], t)?;

@@ -1818,7 +1818,8 @@ pub fn layouts(file: &File) -> Result<Vec<Layout>, Error> {
             menu_set: header.uint(3).unwrap_or(0),
             columns: header.uint(11).unwrap_or(2),
             column_width: header.f64(10).unwrap_or(0.0),
-            margins: [1, 2, 3, 4].map(|f| margins.f64(f).unwrap_or(36.0)),
+            // LAY-11 §2.4.1: with none stored, the print setup's.
+            margins: [1, 2, 3, 4].map(|f| margins.f64(f).unwrap_or(12.0)),
             triggers: triggers.remove(&id).unwrap_or_default(),
             table: cat.tables.get(&id).map(table_of).unwrap_or_default(),
         });

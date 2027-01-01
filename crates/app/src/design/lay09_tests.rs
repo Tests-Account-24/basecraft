@@ -217,6 +217,60 @@ fn p24_p25_layout_calculation() {
     assert!(ds.object(c).unwrap().text_calcs.is_empty());
 }
 
+/// LAY-09 v1.11 §2.1.4: each `<<ƒ:…>>` keeps its own formula when the text
+/// around it, another one or the formula itself is edited, and after an
+/// undo; one typed wrong stays in the text, said once.
+#[test]
+fn layout_calculations_follow_their_text() {
+    let mut d = doc();
+    let mut ds = Designer::new(&d, 0);
+    let shown = |d: &Doc, ds: &Designer, id: u64| {
+        let (o, to) = (ds.object(id).unwrap(), ds.layout.table_occurrence & 0xFFF);
+        let text = (o.text.as_deref().unwrap(), &Default::default());
+        print::placeholders(&d.db, o, text, to as u32, None, None)
+    };
+    let edit = |d: &Doc, ds: &mut Designer, id: u64, s: &str| {
+        ds.start_text_edit(d, id);
+        ds.text_edit.as_mut().unwrap().1 = s.into();
+        ds.end_text_edit();
+        ds.compile_typed_calcs(d);
+    };
+    let t = ds.insert_new_text("A=".into(), 0);
+    let insert = |d: &Doc, ds: &mut Designer, at: usize, s: &str| {
+        ds.start_text_edit(d, t);
+        ds.caret = Some((t, at, 0));
+        ds.end_text_edit();
+        assert!(ds.insert_layout_calc(d, s));
+    };
+    insert(&d, &mut ds, 2, "1+2");
+    // Before the first one, then undone.
+    insert(&d, &mut ds, 0, "5*5");
+    assert_eq!(shown(&d, &ds, t), "25A=3");
+    ds.undo();
+    assert_eq!(shown(&d, &ds, t), "A=3");
+    assert_eq!(ds.object(t).unwrap().text_calcs.len(), 1);
+    ds.redo();
+    assert_eq!(shown(&d, &ds, t), "25A=3");
+    // The first one deleted.
+    edit(&d, &mut ds, t, "B=<<ƒ:1+2>>");
+    assert_eq!(shown(&d, &ds, t), "B=3");
+    // The formula changed in the text; one copied; one typed.
+    edit(&d, &mut ds, t, "<<ƒ:1+3>> <<ƒ:1+3>>");
+    edit(&d, &mut ds, t, "<<ƒ:1+3>> <<ƒ:1+3>> <<ƒ:1+3>>");
+    assert_eq!(shown(&d, &ds, t), "4 4 4");
+    assert!(ds.calc_error.is_none());
+    // One that does not compile, before one that does.
+    edit(&d, &mut ds, t, "<<ƒ:1+>> <<ƒ:1+3>>");
+    assert!(ds.calc_error.take().unwrap().contains("1+"));
+    ds.compile_typed_calcs(&d);
+    assert!(ds.calc_error.is_none(), "said once");
+    assert_eq!(shown(&d, &ds, t), " 4");
+    let text = "<<ƒ:1+>> <<ƒ:1+3>>";
+    let ds = save(&mut d, &mut ds);
+    let id = by_text(&ds, text).id;
+    assert_eq!(shown(&d, &ds, id), " 4", "read back");
+}
+
 /// LAY-14 v1.1 §2.7 (G16): Insert › Text arms the text tool with an
 /// insertion point 50 pt left of and 7 pt above the click, no object;
 /// typing makes the text there (7.1 = 0), selected, the pointer back.
@@ -278,4 +332,27 @@ fn typed_merge_field_is_live() {
             .find(|o| o.text.as_deref().is_some_and(|t| t.starts_with(p)));
         assert_eq!(o.unwrap().text_flags, Some(8), "{p}");
     }
+}
+
+/// LAY-09 §2.1: Insert › Merge Variable while a text is typed goes in at
+/// its insertion point, which is then between its signs.
+#[test]
+fn merge_variable_while_typing() {
+    let mut d = doc();
+    let mut ds = Designer::new(&d, 0);
+    let id = ds.insert_new_text("Total: ".into(), 0);
+    ds.settle();
+    ds.text_edit = Some((id, "Total: !".into()));
+    ds.caret = Some((id, 7, 0));
+    ds.insert_merge_variable(&d);
+    assert_eq!(ds.text_edit, Some((id, "Total: <<$$>>!".into())));
+    assert_eq!(ds.put_caret, Some(11));
+    ds.end_text_edit();
+    let n = ds.layout.objects.len();
+    // Nothing typed in: a text of its own.
+    ds.caret = None;
+    ds.insert_merge_variable(&d);
+    assert_eq!(ds.layout.objects.len(), n + 1);
+    let ds = save(&mut d, &mut ds);
+    assert_eq!(by_text(&ds, "Total: <<$$>>!").text_flags, Some(8));
 }

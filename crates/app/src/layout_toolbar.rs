@@ -148,12 +148,11 @@ const TOOLS: [ToolButton; 14] = [
         menu: false,
         ink: 0x29A700,
     },
-    // ponytail: no field picker, add-on elements or format painter yet.
     ToolButton {
         x: 782.0,
         w: 27.0,
         label: "Field tool",
-        tools: &[],
+        tools: &[Tool::Field],
         menu: false,
         ink: 0x666666,
     },
@@ -527,8 +526,12 @@ impl App {
         let current = ds.current_tool();
         for b in &TOOLS {
             let rect = at(o, [b.x, 18.0, b.w, 23.0]);
-            let on = b.tools.contains(&current);
-            let shown = if on {
+            // Two buttons without a tool: a new part, Format › Format Painter.
+            let painter = b.label == "Format painter";
+            let on = b.tools.contains(&current) || painter && ds.painter_armed();
+            let shown = if b.tools.is_empty() {
+                None
+            } else if on {
                 Some(current)
             } else if b.label == "Shape tool" {
                 // The shape last chosen in its menu (LAY-14 v1.1 §2.7).
@@ -549,11 +552,17 @@ impl App {
                     ink: rgb(b.ink),
                 }
             };
-            let enabled = !b.tools.is_empty();
-            let r = chrome::button(ui, rect, t(b.label), enabled, look, |p, r, c| {
+            let r = chrome::button(ui, rect, t(b.label), true, look, |p, r, c| {
                 tool_icon(p, r, b, shown, c)
             });
             let r = r.on_hover_text(t(b.label));
+            if b.tools.is_empty() && r.clicked() {
+                if painter {
+                    ds.toggle_painter();
+                } else {
+                    ds.open_part_setup();
+                }
+            }
             if let Some(tool) = shown.filter(|_| r.clicked()) {
                 ds.set_tool(tool);
             }
@@ -694,6 +703,7 @@ impl App {
     /// The dark layout bar's buttons after the pop-up: Layout Setup's
     /// pencil; at the right Change Theme, the grid and its menu, Aa.
     pub(crate) fn layout_bar_buttons(&mut self, ui: &mut egui::Ui, o: Pos2, w: f32) {
+        let bar = self.formatting_bar_on();
         let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_ref()) else {
             return;
         };
@@ -781,10 +791,10 @@ impl App {
             ui,
             at(o, [w - 140.0, 4.0, 22.0, 18.0]),
             "Aa",
-            false,
+            bar,
             aa,
             |p, r, c| {
-                let c2 = c.gamma_multiply(0.6);
+                let c2 = if bar { c } else { c.gamma_multiply(0.6) };
                 p.text(
                     r.center() + egui::vec2(-2.5, 1.0),
                     Align2::CENTER_CENTER,
@@ -802,5 +812,9 @@ impl App {
             },
         );
         crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
+        if r.clicked() {
+            let ctx = ui.ctx().clone();
+            self.run_menu(&ctx, crate::menus::Act::FormattingBar);
+        }
     }
 }

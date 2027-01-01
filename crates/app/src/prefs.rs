@@ -365,6 +365,9 @@ pub const A11Y_INSPECTOR: &str = "accessibility_inspector";
 /// LAY-14 v1.3 §2.9: Layout mode's *Sauts de page*, *Règles*, *Afficher
 /// la grille*, kept across restarts.
 pub const LAYOUT_VIEW: [&str; 3] = ["layout_page_breaks", "layout_rulers", "layout_grid"];
+/// VIS-02 §2: Layout mode's panes, kept too: whether the Objects pane and
+/// the Inspector are hidden (1), the tab of each.
+pub const LAYOUT_PANES: &str = "layout_panes";
 /// APP-15 v1.2 §2.6.1: Browse mode's *Affichage › Règle*.
 pub const BROWSE_RULER: &str = "browse_ruler";
 
@@ -375,6 +378,16 @@ pub fn set_flag(key: &str, on: bool) {
         p.extra.insert(key.into(), on.to_string());
         set(p);
     }
+}
+
+/// Sets [`LAYOUT_PANES`] and writes the settings file (nothing to apply).
+pub fn set_panes(text: String) {
+    let mut p = get();
+    p.extra.insert(LAYOUT_PANES.into(), text);
+    if let Some(f) = path() {
+        write(&f, &p);
+    }
+    PREFS.with(|x| *x.borrow_mut() = Some(p));
 }
 
 /// Whether the open file is saved in place, page by page, as FileMaker

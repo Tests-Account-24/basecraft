@@ -475,6 +475,9 @@ pub struct Assistant {
     grand_label: bool,
     grand_place: u8,
     picker: Option<Picker>,
+    /// Whether the account has Manage Database, and that it was asked for.
+    pub can_manage: bool,
+    pub manage: bool,
 }
 
 impl Assistant {
@@ -507,6 +510,8 @@ impl Assistant {
             grand_label: true,
             grand_place: 1,
             picker: None,
+            can_manage: true,
+            manage: false,
         }
     }
 
@@ -1187,9 +1192,25 @@ impl Assistant {
         }
     }
 
+    /// *Rubrique*'s OK: field `f` (with its label) for `slot`.
+    fn picked(&mut self, slot: Slot, f: Option<u32>, label: bool) {
+        match slot {
+            Slot::Resort => {
+                self.resort = f;
+                // The key selected on the right shows its own.
+                let k = (self.right).and_then(|i| i.checked_sub(self.categories.len()));
+                if let Some(s) = k.and_then(|k| self.sort.get_mut(k)) {
+                    s.summary = f;
+                }
+            }
+            Slot::Subtotal => (self.summary, self.summary_label) = (f, label),
+            Slot::GrandTotal => (self.grand, self.grand_label) = (f, label),
+        }
+    }
+
     /// *Rubrique*: the table menu, its fields, *Adjoindre le titre*,
-    /// *Ajouter* and *Gérer la base de données* (greyed: 🔸 and not
-    /// built), *OK* / *Annuler*.
+    /// *Ajouter* (greyed: 🔸), *Gérer la base de données*, *OK* /
+    /// *Annuler*.
     fn picker_ui(&mut self, ctx: &egui::Context, doc: &Doc) {
         let Some(mut p) = self.picker.take() else {
             return;
@@ -1222,7 +1243,7 @@ impl Assistant {
                     &mut p.field,
                 );
                 wpf::check(ui, o, 12.0, 304.0, t("Create label"), &mut p.label, true);
-                // ponytail: Ajouter (🔸) and opening Manage Database from here are not built: greyed.
+                // ponytail: Ajouter (🔸) is not built: greyed.
                 wpf::button(
                     ui,
                     at(o, [12.0, 330.0, 96.0, 23.0]),
@@ -1230,13 +1251,9 @@ impl Assistant {
                     false,
                     false,
                 );
-                wpf::button(
-                    ui,
-                    at(o, [116.0, 330.0, 160.0, 23.0]),
-                    t("Manage Database…"),
-                    false,
-                    false,
-                );
+                let r = at(o, [116.0, 330.0, 160.0, 23.0]);
+                let on = self.can_manage;
+                self.manage |= wpf::button(ui, r, t("Manage Database…"), on, false).clicked();
                 if wpf::button(
                     ui,
                     at(o, [170.0, 368.0, 86.0, 23.0]),
@@ -1264,12 +1281,7 @@ impl Assistant {
         );
         match answer {
             Some(true) => {
-                let f = p.field;
-                match p.slot {
-                    Slot::Resort => self.resort = f,
-                    Slot::Subtotal => (self.summary, self.summary_label) = (f, p.label),
-                    Slot::GrandTotal => (self.grand, self.grand_label) = (f, p.label),
-                }
+                self.picked(p.slot, p.field, p.label);
             }
             Some(false) => {}
             None if !shut => self.picker = Some(p),
@@ -1323,4 +1335,31 @@ fn list(ui: &mut Ui, r: Rect, salt: &str, items: &[(u32, String)], sel: &mut Opt
             }
         });
     double
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A summary field picked for a sort key already on the right is that
+    /// key's.
+    #[test]
+    fn a_picked_resort_goes_to_the_selected_key() {
+        let key = |field| Key {
+            field,
+            dir: fmstore::relations::ASCENDING,
+            value_list: None,
+            summary: None,
+        };
+        let mut a = Assistant::new("R", 1);
+        a.categories = vec![9];
+        a.sort = vec![key(3), key(4)];
+        a.right = Some(2);
+        a.picked(Slot::Resort, Some(7), false);
+        assert_eq!(
+            a.sort.iter().map(|k| k.summary).collect::<Vec<_>>(),
+            [None, Some(7)]
+        );
+        assert_eq!(a.resort, Some(7));
+    }
 }

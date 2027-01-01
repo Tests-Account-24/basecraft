@@ -1124,8 +1124,7 @@ fn journey_relationships_portal_lookup() {
     );
     assert!(j.click(tr("Move")));
     assert!(j.click("OK"), "Add Fields to Portal OK");
-    // The new portal's setup has no sort nor filter (a gap): Format ›
-    // Portal Setup… on it.
+    // Format › Portal Setup… on it.
     let portal = objects(&j)
         .into_iter()
         .find(|o| o.kind == K::PORTAL)
@@ -1136,23 +1135,17 @@ fn journey_relationships_portal_lookup() {
         "Format › Portal Setup…"
     );
     assert!(j.click(tr("Sort portal records")), "Sort portal records");
-    let first =
-        j.h.query_all_by_role(Role::ComboBox)
-            .filter_map(|n| n.accesskit_node().value())
-            .next_back()
-            .unwrap();
-    if first != "Montant" {
-        assert!(j.pick(&first, "Montant"), "Montant in the portal's sort");
-    }
-    assert!(j.click(tr("Descending order")), "Descending");
-    assert!(j.click(tr("OK")), "the portal sort's OK");
+    assert!(j.press_label("Montant"), "Montant in the portal's sort");
+    assert!(j.click(browse::t("Move")), "Move");
+    assert!(j.click("Descending order"), "Descending");
+    assert!(j.click("OK"), "the portal sort's OK");
     assert!(
         j.click(tr("Filter portal records")),
         "Filter portal records"
     );
     let at = j.lowest_input().expect("the filter's box");
     j.type_at(at, "Lignes::Montant > 5");
-    assert!(j.click(tr("OK")), "the filter's OK");
+    assert!(j.click("OK"), "Specify Calculation OK");
     assert!(j.click("OK"), "Portal Setup OK");
     {
         let p = objects(&j)

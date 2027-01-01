@@ -55,11 +55,6 @@ mod sweep_tests;
 mod text_style_tests;
 pub(crate) mod themes;
 
-/// A portal sort key the dialog adds.
-fn ascending(to: u32, field: u32) -> SortKey {
-    SortKey::new(to, field, SortOrder::Ascending)
-}
-
 const RULER: f32 = 18.0;
 /// Left margin holding the part labels (VIS-02: 20 pt, vertical text).
 const GUTTER: f32 = 20.0;
@@ -214,10 +209,17 @@ pub(crate) enum Tab {
     Data,
 }
 
+const TABS: [Tab; 4] = [Tab::Position, Tab::Styles, Tab::Appearance, Tab::Data];
+
 /// Layouts menu commands, run on the file by [`run_layout_op`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum LayoutOp {
     New {
+        name: String,
+        to: u32,
+    },
+    /// Computer › List: [`Self::New`] with a list's parts.
+    List {
         name: String,
         to: u32,
     },
@@ -342,20 +344,22 @@ enum Dialog {
         /// inserts a merge field (*Adjoindre le titre* greyed).
         merge: bool,
     },
-    /// Portal Setup: related occurrence, rows, fields to place in the row.
+    /// « Ajouter des rubriques à la table externe » (VIS-44) for a new
+    /// portal: the fields to place in its row, the available one picked.
     Portal {
         rect: Bounds,
         to: u32,
         rows: u32,
         fields: Vec<u32>,
-        /// After OK: « Ajouter des rubriques à la table externe » (VIS-44)
-        /// with the available field picked, if any.
-        adding: Option<Option<u32>>,
+        pick: Option<u32>,
+        /// What « Table externe » set before it.
+        set: Option<PortalSet>,
     },
-    /// Format › Portal Setup… on a portal: related occurrence, sort,
-    /// filter (its calculation text), initial row and rows.
+    /// Portal Setup, on a portal or for a new one: related occurrence,
+    /// sort, filter (its calculation text), initial row and rows.
     PortalSetup {
-        id: u64,
+        /// The portal, or the rectangle drawn for a new one.
+        id: Result<u64, Bounds>,
         to: u32,
         /// « Nombre de rangées » and « Rangée initiale » as typed.
         rows: String,
@@ -370,8 +374,9 @@ enum Dialog {
         alt_row: bool,
         active_row: bool,
         error: Option<String>,
-        /// Open over it: 1 the sort order, 2 the filter.
-        sub: u8,
+        /// Open over it: the sort order, the filter.
+        sorting: Option<Box<crate::browse::SortDialog>>,
+        calc: Option<controls_ui::CalcEdit>,
     },
     NewLayout {
         name: String,
@@ -384,8 +389,23 @@ enum Dialog {
         ty: Option<u8>,
         /// The Report assistant, open in the dialog's window (§2.2).
         report: Option<Box<report::Assistant>>,
+        /// Drawn once: the name was selected.
+        shown: bool,
     },
     DeleteLayout,
+}
+
+/// What Portal Setup's OK gives a portal.
+struct PortalSet {
+    /// Occurrence, rows, initial row.
+    at: (u32, u32, u32),
+    sort: Vec<SortKey>,
+    filter_on: bool,
+    filter: Option<Vec<u8>>,
+    flags: u64,
+    /// Alternate and active row states.
+    alt_row: bool,
+    active_row: bool,
 }
 
 /// Objects of a layout-history step, with their places in the z-order.
@@ -580,6 +600,19 @@ pub(crate) fn retype(o: &mut LayoutObject, t: String) {
     }
 }
 
+/// An alert with *OK* only; true once answered.
+pub(crate) fn ok_alert(ctx: &egui::Context, key: &'static str, msg: &str) -> bool {
+    let size = [367.0, 131.0];
+    let ok = ("OK", [296.0, 99.0, 60.0, 22.0]);
+    crate::wpf::alert(ctx, key, size, (msg, [61.0, 41.0]), None, &[ok]).is_some()
+}
+
+/// The formulas of the `<<ƒ:…>>` in `text`, in order.
+fn calc_marks(text: &str) -> impl Iterator<Item = &str> {
+    let marks = text.split("<<ƒ:").skip(1);
+    marks.filter_map(|s| s.split_once(">>").map(|x| x.0))
+}
+
 /// The fonts (of the font catalogue) text object `o`'s runs set.
 pub(crate) fn run_fonts(o: &LayoutObject) -> Vec<u16> {
     let has = |c: &fmstore::styled::CharStyle| c.has(fmstore::styled::mask::FONT);
@@ -669,6 +702,8 @@ pub struct Designer {
     /// until the next press on the canvas: *Rubrique de fusion…* inserts
     /// there (the menu click ends the edit before the command runs).
     caret: Option<(u64, usize, usize)>,
+    /// Where the text edit just opened puts its insertion point.
+    put_caret: Option<usize>,
     /// LAY-09 v1.9 (P13): the click-made text being typed, growing across.
     grow: Option<u64>,
     /// LAY-14 v1.1 §2.7: the insertion point *Insertion › Objet graphique
@@ -685,9 +720,14 @@ pub struct Designer {
     /// since the last [`Designer::apply`]: their merge fields by name are
     /// stored by reference there (LAY-09 v1.2 §2.4).
     typed: BTreeSet<u64>,
+    /// Text objects a `<<ƒ:…>>` was typed or changed in; the formulas
+    /// already said not to compile; what to say about the last one.
+    typed_calcs: BTreeSet<u64>,
+    refused_calcs: BTreeSet<String>,
+    calc_error: Option<String>,
     dialog: Option<Dialog>,
     /// Layout Setup dialog (`layout_setup.rs`).
-    setup: Option<crate::layout_setup::Setup>,
+    pub(crate) setup: Option<crate::layout_setup::Setup>,
     /// Pending "save changes?" question.
     pub ask: Option<Then>,
     /// Change Theme, Import Themes, Save as New Style (`themes`).
@@ -696,6 +736,11 @@ pub struct Designer {
     pub pending: Option<Then>,
     /// The Objects pane's + was clicked: the app opens the add-ons chooser.
     pub open_addons: bool,
+    /// A command a dialog's list or button asks for (Manage Database…), run
+    /// by the app as the menu's.
+    pub(crate) want: Option<crate::menus::Act>,
+    /// Whether the account has that command.
+    pub(crate) can_manage: bool,
     /// Inspector property last edited: consecutive edits make one undo step.
     touched: Option<&'static str>,
     /// Display names of the named styles seen in the file (CSS name → name).
@@ -711,6 +756,8 @@ pub struct Designer {
     /// The Objects pane, and its tab: 0 Fields, 1 Objects, 2 Add-ons.
     pub show_objects: bool,
     pub objects_tab: u8,
+    /// The panes as last written to the preferences.
+    kept_panes: [u8; 4],
     /// The Fields tab: its occurrence (`None`: the layout's), the fields
     /// selected in its list and the last one clicked (Shift range).
     pub(crate) fields_to: Option<u32>,
@@ -1146,6 +1193,11 @@ impl Designer {
             + 1;
         let p = crate::prefs::get();
         let view = crate::prefs::LAYOUT_VIEW.map(|k| p.flag(k));
+        let mut panes = [0; 4];
+        let kept = p.value(crate::prefs::LAYOUT_PANES).split(' ');
+        for (x, n) in panes.iter_mut().zip(kept) {
+            *x = n.parse().unwrap_or(0);
+        }
         // Issue 2: popovers are closed until their button is double-clicked.
         let popovers = layout.objects.iter();
         let popovers = popovers.filter(|o| o.kind == fmp12::layouts::kind::POPOVER);
@@ -1163,22 +1215,28 @@ impl Designer {
             undo_as: None,
             tool: Tool::Select,
             drag: None,
-            tab: Tab::Position,
+            tab: TABS[usize::from(panes[3]).min(TABS.len() - 1)],
             extra_tab: Tab::Position,
             text_edit: None,
             place: None,
             caret: None,
+            put_caret: None,
             text_point: None,
             shape_tool: Tool::Rect,
             grow: None,
             text_refs: Vec::new(),
             typed: BTreeSet::new(),
+            typed_calcs: BTreeSet::new(),
+            refused_calcs: BTreeSet::new(),
+            calc_error: None,
             dialog: None,
             setup: None,
             ask: None,
             themes: Default::default(),
             pending: None,
             open_addons: false,
+            want: None,
+            can_manage: true,
             touched: None,
             displays,
             fonts,
@@ -1188,9 +1246,10 @@ impl Designer {
             show_grid: view[2],
             snap_grid: false,
             show_rulers: view[1],
-            show_inspector: true,
-            show_objects: true,
-            objects_tab: 0,
+            show_inspector: panes[1] == 0,
+            show_objects: panes[0] == 0,
+            objects_tab: panes[2].min(2),
+            kept_panes: panes,
             fields_to: None,
             field_sel: BTreeSet::new(),
             field_anchor: None,
@@ -1225,6 +1284,16 @@ impl Designer {
             for (k, on) in crate::prefs::LAYOUT_VIEW.into_iter().zip(view) {
                 crate::prefs::set_flag(k, on);
             }
+        }
+        let panes = [
+            u8::from(!self.show_objects),
+            u8::from(!self.show_inspector),
+            self.objects_tab,
+            TABS.iter().position(|t| *t == self.tab).unwrap_or(0) as u8,
+        ];
+        if panes != self.kept_panes {
+            self.kept_panes = panes;
+            crate::prefs::set_panes(panes.map(|n| n.to_string()).join(" "));
         }
     }
 
@@ -1282,6 +1351,9 @@ impl Designer {
     /// Copies the edited layout into the document (FileMaker's "Save").
     pub fn apply(&mut self, doc: &mut Doc) {
         self.end_text_edit();
+        self.compile_typed_calcs(doc);
+        self.settle();
+        self.touched = None;
         self.store_accessibility(doc, None);
         // LAY-06 v1.7 (V24): saved from layout mode, bit 00400000 marks
         // the selected objects, and only them.
@@ -1457,7 +1529,10 @@ impl Designer {
                 bounds: b.bounds.clone(),
                 ..a.clone()
             };
-            same == *b && size(a) == size(b)
+            // (A group follows its members: [`Designer::refit_edited`].)
+            let mut changed = from.iter().chain(&gone);
+            let fitted = a.kind == kind::GROUP && changed.any(|(_, m)| m.parent == Some(a.id));
+            same == *b && (fitted || size(a) == size(b))
         };
         let rest_same = || {
             let mut l = before.clone();
@@ -1472,6 +1547,12 @@ impl Designer {
             {
                 Step::Move(from, to)
             }
+            // Members deleted, their group fitted to the others.
+            (false, true, false)
+                if rest_same() && from.iter().zip(&to).all(|(a, b)| moved(a, b)) =>
+            {
+                Step::Other(Action::Delete)
+            }
             _ => Step::Other(Action::Format),
         })
     }
@@ -1479,6 +1560,7 @@ impl Designer {
     /// Records the edit from layout `before` to the current one
     /// ([`Designer::classify`]).
     fn record(&mut self, before: Layout, named: Option<Action>) {
+        self.refit_edited(&before);
         let key = |v: &Objs| v.iter().map(|(_, o)| o.id).collect();
         match self.classify(&before, named) {
             None => {}
@@ -1640,6 +1722,11 @@ impl Designer {
     #[cfg(test)]
     pub fn selection(&self) -> Vec<u64> {
         self.sel.iter().copied().collect()
+    }
+
+    /// A text object is edited in place, or was until the menu's click.
+    pub(crate) fn typing(&self) -> bool {
+        self.text_edit.is_some() || self.caret.is_some()
     }
 
     pub fn has_selection(&self) -> bool {
@@ -1853,19 +1940,29 @@ impl Designer {
         }
         use egui::{Key, Modifiers};
         let cmd = Modifiers::COMMAND;
+        // These modifiers and no other: Ctrl+Alt+Y is another command's.
+        let take = |i: &mut egui::InputState, m: Modifiers, k: Key| {
+            let n = i.events.len();
+            i.events.retain(|e| {
+                !matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
+                    if *key == k && modifiers.matches_exact(m))
+            });
+            i.events.len() != n
+        };
         let (redo, undo, all, dup) = ctx.input_mut(|i| {
-            let r = i.consume_key(cmd | Modifiers::SHIFT, Key::Z) || i.consume_key(cmd, Key::Y);
+            let r = take(i, cmd | Modifiers::SHIFT, Key::Z) || take(i, cmd, Key::Y);
             (
                 r,
-                i.consume_key(cmd, Key::Z),
-                i.consume_key(cmd, Key::A),
-                i.consume_key(cmd, Key::D),
+                take(i, cmd, Key::Z),
+                take(i, cmd, Key::A),
+                take(i, cmd, Key::D),
             )
         });
-        // Copy, cut and paste arrive as events (egui turns the shortcuts into them).
+        // Copy, cut and paste arrive as events (egui turns the shortcuts
+        // into them, with Alt too: that one pastes a style).
         let (copy, cut, paste) = ctx.input(|i| {
             let mut c = (false, false, false);
-            for e in &i.events {
+            for e in i.events.iter().filter(|_| !i.modifiers.alt) {
                 match e {
                     egui::Event::Copy => c.0 = true,
                     egui::Event::Cut => c.1 = true,
@@ -1875,7 +1972,7 @@ impl Designer {
                         pressed: true,
                         modifiers,
                         ..
-                    } if modifiers.command => c.2 = true,
+                    } if modifiers.matches_exact(cmd) => c.2 = true,
                     _ => {}
                 }
             }
@@ -1987,8 +2084,26 @@ impl Designer {
                 }
                 if let Some(o) = self.layout.objects.iter_mut().find(|o| o.id == id) {
                     // LAY-09 v1.11 §2.1.4: one layout calculation per
-                    // `<<ƒ:…>>` left in the text (A8 with one).
-                    o.text_calcs.truncate(t.matches("<<ƒ").count());
+                    // `<<ƒ:…>>` left in the text (A8 with one): the one it
+                    // had there, none yet for one typed or changed
+                    // ([`Designer::compile_typed_calcs`]).
+                    let mut had: Vec<_> = (calc_marks(cur.as_deref().unwrap_or_default()))
+                        .zip(o.text_calcs.iter().cloned())
+                        .collect();
+                    let calcs = calc_marks(&t).map(|m| {
+                        let i = had.iter().position(|h| h.0 == m)?;
+                        // A copied one has the same formula.
+                        let twice = had[i + 1..].iter().any(|h| h.0 == m);
+                        Some(if twice {
+                            had.remove(i).1
+                        } else {
+                            had[i].1.clone()
+                        })
+                    });
+                    o.text_calcs = calcs.map(Option::unwrap_or_default).collect();
+                    if o.text_calcs.iter().any(Vec::is_empty) {
+                        self.typed_calcs.insert(id);
+                    }
                     let calc = if o.text_calcs.is_empty() {
                         0
                     } else {
@@ -2003,6 +2118,37 @@ impl Designer {
                         .map(|f| f & fmstore::layouts::TEXT_WRAP | placeholders | calc);
                     self.typed.insert(id);
                 }
+            }
+        }
+    }
+
+    /// The formulas of the `<<ƒ:…>>` typed or changed in a text are read
+    /// from it, as FileMaker does when it stores the text. One that does not
+    /// compile stays in the text, draws `?` and is said
+    /// ([`Designer::dialogs`]).
+    fn compile_typed_calcs(&mut self, doc: &Doc) {
+        for id in self.typed_calcs.clone() {
+            let Some(o) = (self.layout.objects.iter_mut()).find(|o| o.id == id) else {
+                continue;
+            };
+            let marks = calc_marks(o.text.as_deref().unwrap_or_default());
+            let mut found = Vec::new();
+            for (i, m) in marks.enumerate() {
+                if o.text_calcs.get(i).is_some_and(Vec::is_empty) {
+                    match objects::compile(doc, m) {
+                        Ok(c) => found.push((i, c)),
+                        Err(e) => {
+                            if self.refused_calcs.insert(m.to_string()) {
+                                let kept =
+                                    tr("This calculation stays in the text, but is not valid:");
+                                self.calc_error = Some(format!("{kept}\n{m}\n{e}"));
+                            }
+                        }
+                    }
+                }
+            }
+            for (i, c) in found {
+                o.text_calcs[i] = c;
             }
         }
     }
@@ -2051,6 +2197,7 @@ impl Designer {
             device: None,
             ty: None,
             report: None,
+            shown: false,
         });
     }
 
@@ -2152,8 +2299,6 @@ impl Designer {
     /// What a double-click at `p` opens. Inside a group, the first
     /// double-click selects the object under the pointer (then dragged,
     /// formatted or double-clicked on its own); the group is not opened.
-    // ponytail: a member dragged outside its group leaves the group's
-    // bounds as they were; refit them if that shows up.
     fn dbl_target(&mut self, p: Pos2) -> Option<u64> {
         if std::mem::take(&mut self.member_pick) {
             return None;
@@ -2220,6 +2365,8 @@ impl Designer {
     /// on a ruler (a new guide).
     /// `dup`: an Alt- or Ctrl-drag, which drags copies of the selection.
     fn press(&mut self, p: Pos2, shift: bool, dup: bool, in_gutter: bool, ruler: Option<bool>) {
+        // The text made at the insertion point being typed, if any.
+        let typed = self.grow.filter(|_| self.text_edit.is_some());
         self.end_text_edit();
         self.caret = None;
         self.text_point = None;
@@ -2334,6 +2481,12 @@ impl Designer {
                     sel,
                     out,
                 });
+            }
+            // LAY-14 §2.7 (G16): the click only ends the typing, the new
+            // text stays selected.
+            None if typed.is_some_and(|id| self.object(id).is_some()) => {
+                self.sel = typed.into_iter().collect();
+                self.place = Some(p);
             }
             None => {
                 if !shift {
@@ -2801,13 +2954,22 @@ impl Designer {
                 })
             }
             Tool::Button => self.insert_button(rect),
+            // APP-07 v1.1 §2: « Table externe » on FileMaker's defaults.
             Tool::Portal => {
-                self.dialog = Some(Dialog::Portal {
-                    rect,
+                self.dialog = Some(Dialog::PortalSetup {
+                    id: Err(rect),
                     to: 0,
-                    rows: 3,
-                    fields: Vec::new(),
-                    adding: None,
+                    rows: "3".into(),
+                    first: "1".into(),
+                    sort: Vec::new(),
+                    filter_on: false,
+                    filter: String::new(),
+                    flags: fmp12::layouts::portal_flags::NEW,
+                    alt_row: true,
+                    active_row: true,
+                    error: None,
+                    sorting: None,
+                    calc: None,
                 })
             }
             Tool::TabControl => self.open_tab_setup(None, rect),
@@ -2905,6 +3067,22 @@ impl Designer {
             o.bounds.right = o.bounds.left + w;
             o.text_calcs = calc.into_iter().collect();
         }
+    }
+
+    /// *Insertion › Variable de fusion* (LAY-09 §2.1): at the insertion
+    /// point of the text being typed, which goes on between its signs; a
+    /// new text object without one (v1.8, P10).
+    pub(crate) fn insert_merge_variable(&mut self, doc: &Doc) {
+        const MARK: &str = "<<$$>>";
+        let at = self.caret;
+        if self.insert_at_caret(doc, MARK, MARK, None) {
+            if let Some((id, at, _)) = at {
+                self.start_text_edit(doc, id);
+                self.put_caret = Some(at + 4);
+            }
+            return;
+        }
+        self.insert_new_text(MARK.into(), fmstore::layouts::TEXT_PLACEHOLDERS);
     }
 
     /// LAY-09 v1.11 §2.1.2: the top-left corner of a text object the
@@ -3309,6 +3487,36 @@ impl Designer {
             let mut b = u;
             shift(&mut b, -origin.0, -origin.1);
             o.bounds = b;
+        }
+    }
+
+    /// The groups whose members an edit from layout `before` moved, resized
+    /// or deleted are fitted to them again, the innermost first; one left
+    /// empty goes. Groups the edit did not touch keep the bounds they have.
+    fn refit_edited(&mut self, before: &Layout) {
+        let members = |l: &Layout, g: u64| -> BTreeMap<u64, Bounds> {
+            (l.objects.iter())
+                .filter(|o| o.parent == Some(g))
+                .map(|o| (o.id, o.bounds.clone()))
+                .collect()
+        };
+        let l = &mut self.layout;
+        let mut groups: Vec<(usize, u64)> = (l.objects.iter())
+            .filter(|o| o.kind == kind::GROUP && before.objects.iter().any(|b| b.id == o.id))
+            .map(|o| (ancestors(l, o).len(), o.id))
+            .collect();
+        groups.sort_by_key(|g| std::cmp::Reverse(g.0));
+        for (_, g) in groups {
+            let (was, now) = (members(before, g), members(l, g));
+            if was == now {
+                continue;
+            }
+            if now.is_empty() {
+                l.objects.retain(|o| o.id != g);
+                self.sel.remove(&g);
+            } else {
+                Self::refit_group(l, g);
+            }
         }
     }
 
@@ -3861,7 +4069,9 @@ impl Designer {
                 })
                 .map(|p| {
                     let pr = to_screen(rect_of(&l.absolute(p)));
-                    Rect::from_x_y_ranges(pr.left()..=(pr.right() - 31.0), pr.y_range())
+                    let lk = look::resolve(theme, &ObjectStyle::parse(&p.style_raw));
+                    let right = crate::chrome::portal_right(p, pr, lk.insets()[1]);
+                    Rect::from_x_y_ranges(pr.left()..=right, pr.y_range())
                 });
             let painter = clip.map_or(painter.clone(), |c| painter.with_clip_rect(c));
             // LAY-06 v1.7: a rotated object is drawn turned, text included.
@@ -4194,6 +4404,12 @@ impl Designer {
                 let edit = ui.put(r, egui::TextEdit::multiline(buf).desired_rows(1));
                 if !edit.has_focus() && !edit.lost_focus() {
                     edit.request_focus();
+                }
+                if let Some(at) = self.put_caret.take() {
+                    let mut st = egui::TextEdit::load_state(ui.ctx(), edit.id).unwrap_or_default();
+                    let at = egui::text::CCursorRange::one(egui::text::CCursor::new(at));
+                    st.cursor.set_char_range(Some(at));
+                    st.store(ui.ctx(), edit.id);
                 }
                 let (at, n) = crate::editing::selection(ui.ctx(), edit.id);
                 self.caret = Some((id, at, n));
@@ -5086,11 +5302,17 @@ impl Designer {
         let plain = theme::with_local_prop(&o.style_raw, SELF, NORMAL, prop::FONT_FAMILY, None);
         let plain = look::resolve(theme.as_deref(), &ObjectStyle::parse(&plain)).family;
         drop(theme);
+        // (LAY-04 T34: one that is the bold face itself is not kept.)
+        let drawn = |f: &str| {
+            let f = print::fonts::find(f, false, false);
+            f.and_then(|f| print::fonts::postscript_name(&f))
+        };
+        let regular = |p: &str| installed(p).is_none_or(|f| drawn(p) == drawn(&f));
         if font(&was) != font(&lk)
             && let Some(family) = &lk.family
         {
             let (b, i) = (lk.bold, lk.italic);
-            if !b && !i && plain.is_some_and(|p| same_family(&p, family)) {
+            if !b && !i && plain.is_some_and(|p| same_family(&p, family) && regular(&p)) {
                 set(&mut o, SELF, prop::FONT_FAMILY, None);
             } else if let Some(n) = self.face_font(doc, family, b, i) {
                 let n = theme::Value::Enum(i64::from(n));
@@ -5641,6 +5863,12 @@ impl Designer {
         if self.extra.scripts.as_slice() != scripts {
             self.extra.scripts = scripts.to_vec();
         }
+        self.compile_typed_calcs(doc);
+        if let Some(e) = &self.calc_error
+            && ok_alert(ctx, "text_calc_error", e)
+        {
+            self.calc_error = None;
+        }
         self.object_dialogs(ctx, doc);
         self.parts_dialogs(ctx, doc);
         self.controls_dialogs(ctx, doc);
@@ -5654,16 +5882,6 @@ impl Designer {
                 .iter()
                 .find(|t| t.id == id)
                 .map_or("?".to_string(), |t| t.name.clone())
-        };
-        let buttons = |ui: &mut egui::Ui, ok: bool, done: &mut bool, close: &mut bool| {
-            ui.horizontal(|ui| {
-                if ui.add_enabled(ok, egui::Button::new("OK")).clicked() {
-                    *done = true;
-                }
-                if ui.button(tr("Cancel")).clicked() {
-                    *close = true;
-                }
-            });
         };
         let fields_of = |to: u32| -> Vec<(u32, String)> {
             doc.db
@@ -5751,17 +5969,17 @@ impl Designer {
                                 }
                             });
                         wpf::check(ui, o, 11.0, 287.0, tr("Create label"), label, !merge);
-                        // ponytail: opening Manage Database from here is not built: greyed.
                         let r = at(o, [218.0, 283.0, 22.0, 22.0]);
-                        let s = if crate::i18n::french() {
-                            "Gérer la base de données"
-                        } else {
-                            "Manage Database"
-                        };
-                        wpf::button(ui, r, "", false, false);
-                        crate::chrome::region(ui, r, s);
+                        let s = tr("Manage Database");
+                        let on = self.can_manage;
+                        let b = wpf::button(ui, r, "", on, false);
+                        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, s));
+                        if b.on_hover_text(s).clicked() {
+                            self.want = Some(crate::menus::Act::ManageDatabase);
+                        }
                         // A database: a cylinder.
-                        let line = egui::Stroke::new(1.0, crate::chrome::rgb(0xADB2B5));
+                        let line = if on { 0x4A4A4A } else { 0xADB2B5 };
+                        let line = egui::Stroke::new(1.0, crate::chrome::rgb(line));
                         let c = r.shrink2(egui::vec2(6.0, 4.0));
                         ui.painter()
                             .rect_stroke(c, 3.0, line, egui::StrokeKind::Inside);
@@ -5795,11 +6013,7 @@ impl Designer {
                 }
             }
             Some(Dialog::Portal {
-                to,
-                rows,
-                fields,
-                adding: Some(pick),
-                ..
+                to, fields, pick, ..
             }) => {
                 use crate::wpf::{self, INK, ROW_INK, at};
                 let to = *to;
@@ -5811,6 +6025,9 @@ impl Designer {
                     wpf::text(ui, o, 11.0, 43.0, tr("Available Fields"), INK);
                     let name = occurrence(to);
                     let r = at(o, [11.0, 61.0, 196.0, 21.0]);
+                    // VIS-44 §4: three spaces before the name, selected as
+                    // the dialog opens.
+                    let name = format!("   {name}");
                     wpf::combo_look(
                         ui,
                         r,
@@ -5820,6 +6037,16 @@ impl Designer {
                         &[(to, name.as_str(), true)],
                         true,
                     );
+                    if pick.is_none() && fields.is_empty() {
+                        let g =
+                            ui.painter()
+                                .layout_no_wrap(name, crate::chrome::font(wpf::PX), INK);
+                        let p = r.left_center() + egui::vec2(5.0, -g.size().y / 2.0);
+                        let b = Rect::from_min_size(p, g.size());
+                        ui.painter()
+                            .rect_filled(b, 0.0, crate::chrome::rgb(0x99C9EF));
+                        ui.painter().galley(p, g, INK);
+                    }
                     wpf::text(ui, o, 299.0, 69.0, tr("Included Fields"), INK);
                     let line = crate::chrome::rgb(0x828790);
                     let lists = [
@@ -5907,37 +6134,6 @@ impl Designer {
                     fields.clear();
                     done = true;
                 }
-                let _ = rows;
-            }
-            Some(Dialog::Portal {
-                to, rows, adding, ..
-            }) => {
-                egui::Modal::new(egui::Id::NULL.with("portal_setup")).show(ctx, |ui| {
-                    ui.set_min_width(340.0);
-                    ui.heading(tr("Portal Setup"));
-                    ui.label(tr("Show related records from"));
-                    egui::ComboBox::from_id_salt("ps_to")
-                        .selected_text(if *to == 0 {
-                            tr("<Select>").to_string()
-                        } else {
-                            occurrence(*to)
-                        })
-                        .width(240.0)
-                        .show_ui(ui, |ui| {
-                            for (id, name) in related(doc, layout_to) {
-                                ui.selectable_value(to, id, name);
-                            }
-                        });
-                    ui.horizontal(|ui| {
-                        ui.label(tr("Number of rows"));
-                        ui.add(egui::DragValue::new(rows).range(1..=200));
-                    });
-                    buttons(ui, *to != 0, &mut done, &mut close);
-                });
-                // OK: the fields to add next (VIS-44).
-                if std::mem::take(&mut done) {
-                    *adding = Some(None);
-                }
             }
             Some(Dialog::PortalSetup {
                 to,
@@ -5950,7 +6146,8 @@ impl Designer {
                 alt_row,
                 active_row,
                 error,
-                sub,
+                sorting,
+                calc,
                 ..
             }) => {
                 use crate::wpf::{self, INK, at};
@@ -5965,43 +6162,46 @@ impl Designer {
                         let o = wpf::origin(ui);
                         wpf::text(ui, o, 13.0, 46.0, tr("Show related records from"), INK);
                         // Current Table, then the related and unrelated ones
-                        // under their headings (`None`: a heading).
+                        // under their greyed headings, and Manage Database…
+                        // (APP-07 §2.1).
                         let cur = format!("{} (“{}”)", tr("Current Table"), occurrence(layout_to));
-                        let rel = related(doc, layout_to);
-                        let unrel: Vec<(u32, String)> = doc
-                            .db
-                            .occurrences
-                            .iter()
-                            .filter(|o| o.id != layout_to && !rel.iter().any(|r| r.0 == o.id))
-                            .map(|o| (o.id, o.name.clone()))
-                            .collect();
-                        let mut items = vec![(Some(layout_to), cur.clone(), *to == layout_to)];
-                        for (head, list) in [
-                            (tr("Related Tables"), &rel),
-                            (tr("Unrelated Tables"), &unrel),
-                        ] {
-                            items.push((None, head.to_string(), false));
-                            if list.is_empty() {
-                                items.push((None, tr("<None>").to_string(), false));
-                            }
-                            for (id, name) in list {
-                                items.push((Some(*id), name.clone(), *to == *id));
-                            }
-                        }
-                        let shown = if *to == layout_to {
-                            cur
-                        } else {
-                            occurrence(*to)
+                        let others = doc.db.occurrences.iter().filter(|o| o.id != layout_to);
+                        let (rel, unrel): (Vec<_>, Vec<_>) =
+                            others.partition(|o| doc.db.is_related(layout_to, o.id));
+                        let shown = match *to {
+                            0 => tr("<Select>").to_string(),
+                            t if t == layout_to => cur.clone(),
+                            t => occurrence(t),
                         };
-                        let items: Vec<_> = items
-                            .iter()
-                            .map(|(v, n, on)| (*v, n.as_str(), *on))
-                            .collect();
                         let r = at(o, [120.0, 42.0, 287.0, 21.0]);
-                        if let Some(Some(id)) =
-                            wpf::combo_look(ui, r, "pe_to", &shown, true, &items, true)
-                            && id != *to
-                        {
+                        let mut picked = None;
+                        wpf::combo_menu(ui, r, "pe_to", &shown, true, true, |ui| {
+                            let head = |ui: &mut egui::Ui, s: &str| {
+                                ui.add_enabled(false, egui::Button::selectable(false, s));
+                            };
+                            if ui.selectable_label(*to == layout_to, &cur).clicked() {
+                                picked = Some(layout_to);
+                            }
+                            ui.separator();
+                            let related = (tr("Related Tables"), &rel);
+                            for (h, list) in [related, (tr("Unrelated Tables"), &unrel)] {
+                                head(ui, h);
+                                if list.is_empty() {
+                                    head(ui, tr("<None>"));
+                                }
+                                for x in list {
+                                    if ui.selectable_label(*to == x.id, &x.name).clicked() {
+                                        picked = Some(x.id);
+                                    }
+                                }
+                            }
+                            ui.separator();
+                            let b = egui::Button::selectable(false, tr("Manage Database…"));
+                            if ui.add_enabled(self.can_manage, b).clicked() {
+                                self.want = Some(crate::menus::Act::ManageDatabase);
+                            }
+                        });
+                        if let Some(id) = picked.filter(|id| id != to) {
                             *to = id;
                             sort.clear();
                         }
@@ -6010,36 +6210,27 @@ impl Designer {
                         let define = tr("Specify…");
                         let mut sorted = !sort.is_empty();
                         let r = at(o, [23.0, 75.0, 260.0, 19.0]);
-                        if wpf::check_in(ui, r, tr("Sort portal records"), true, &mut sorted, true)
-                            .clicked()
+                        let name = tr("Sort portal records");
+                        let hit = wpf::check_in(ui, r, name, true, &mut sorted, true).clicked();
+                        let r = at(o, [296.0, 73.0, 91.0, 22.0]);
+                        if wpf::button(ui, r, define, *to != 0, false).clicked()
+                            || hit && sorted && *to != 0
                         {
+                            let order = sort.iter().map(|k| (k.field, k.order)).collect();
+                            *sorting = Some(Box::new(crate::browse::SortDialog::new(order)));
+                        } else if hit {
                             sort.clear();
-                            if sorted && let Some(f) = fields_of(*to).first() {
-                                sort.push(ascending(*to, f.0));
-                                *sub = 1;
-                            }
-                        }
-                        if wpf::button(ui, at(o, [296.0, 73.0, 91.0, 22.0]), define, true, false)
-                            .clicked()
-                        {
-                            if sort.is_empty()
-                                && let Some(f) = fields_of(*to).first()
-                            {
-                                sort.push(ascending(*to, f.0));
-                            }
-                            *sub = 1;
                         }
                         let r = at(o, [23.0, 101.0, 265.0, 19.0]);
-                        if wpf::check_in(ui, r, tr("Filter portal records"), true, filter_on, true)
-                            .clicked()
-                            && *filter_on
-                        {
-                            *sub = 2;
-                        }
+                        let mut on = *filter_on;
+                        let name = tr("Filter portal records");
+                        let hit = wpf::check_in(ui, r, name, true, &mut on, true).clicked();
                         let r = at(o, [296.0, 99.0, 91.0, 22.0]);
-                        if wpf::button(ui, r, define, true, false).clicked() {
-                            *filter_on = true;
-                            *sub = 2;
+                        if wpf::button(ui, r, define, true, false).clicked() || hit && on {
+                            let context = if *to == 0 { layout_to } else { *to };
+                            *calc = Some((filter.clone(), context, String::new()));
+                        } else if hit {
+                            *filter_on = false;
                         }
                         // LAY-02 §2.6 v1.6: field 15.3 bits; `inv`: the box is
                         // checked when the bit is clear.
@@ -6113,9 +6304,6 @@ impl Designer {
                         wpf::check_in(ui, r, tr("Use alternate row state"), true, alt_row, true);
                         let r = at(o, [23.0, 272.0, 172.0, 19.0]);
                         wpf::check_in(ui, r, tr("Use active row state"), true, active_row, true);
-                        if let Some(e) = error {
-                            wpf::text(ui, o, 13.0, 308.0, e, Color32::RED);
-                        }
                         if wpf::button(
                             ui,
                             at(o, [302.0, 305.0, 60.0, 22.0]),
@@ -6138,88 +6326,33 @@ impl Designer {
                         {
                             close = true;
                         }
-                        // Its sort order or its filter, over it.
-                        let fields = fields_of(*to);
-                        let mut ok = false;
-                        match *sub {
-                            1 => {
-                                egui::Modal::new(egui::Id::NULL.with("portal_sort")).show(
-                                    ui.ctx(),
-                                    |ui| {
-                                        ui.set_min_width(360.0);
-                                        ui.heading(tr("Sort portal records"));
-                                        let mut drop = None;
-                                        for (i, k) in sort.iter_mut().enumerate() {
-                                            ui.horizontal(|ui| {
-                                                let field = k.field;
-                                                egui::ComboBox::from_id_salt(("pe_sort", i))
-                                                    .selected_text(
-                                                        fields
-                                                            .iter()
-                                                            .find(|f| f.0 == k.field)
-                                                            .map_or("", |f| f.1.as_str()),
-                                                    )
-                                                    .show_ui(ui, |ui| {
-                                                        for (id, n) in &fields {
-                                                            ui.selectable_value(
-                                                                &mut k.field,
-                                                                *id,
-                                                                n,
-                                                            );
-                                                        }
-                                                    });
-                                                // Another field: without this
-                                                // one's language and summary.
-                                                if k.field != field {
-                                                    *k = SortKey::new(*to, k.field, k.order);
-                                                }
-                                                let mut desc = k.order == SortOrder::Descending;
-                                                if ui
-                                                    .checkbox(&mut desc, tr("Descending order"))
-                                                    .changed()
-                                                {
-                                                    k.order = match desc {
-                                                        true => SortOrder::Descending,
-                                                        false => SortOrder::Ascending,
-                                                    };
-                                                }
-                                                if ui.button("−").clicked() {
-                                                    drop = Some(i);
-                                                }
-                                            });
-                                        }
-                                        if let Some(i) = drop {
-                                            sort.remove(i);
-                                        }
-                                        if ui.button("+").clicked()
-                                            && let Some(f) = fields.first()
-                                        {
-                                            sort.push(ascending(*to, f.0));
-                                        }
-                                        ok = ui.button(tr("OK")).clicked();
-                                    },
-                                );
+                        // Its sort order or its filter, over it: Cancel
+                        // there changes nothing.
+                        if let Some(mut st) = sorting.take() {
+                            match portal_sort_dialog(ui.ctx(), doc, *to, &mut st) {
+                                None => *sorting = Some(st),
+                                Some(false) => {}
+                                Some(true) => {
+                                    // A field still sorted by keeps its summary
+                                    // field and its language.
+                                    let old = std::mem::take(sort);
+                                    let key = |&(f, order): &(u32, SortOrder)| {
+                                        let was = old.iter().find(|k| k.field == f).copied();
+                                        let was = was.unwrap_or(SortKey::new(*to, f, order));
+                                        SortKey { order, ..was }
+                                    };
+                                    *sort = st.order.iter().map(key).collect();
+                                }
                             }
-                            2 => {
-                                egui::Modal::new(egui::Id::NULL.with("portal_filter")).show(
-                                    ui.ctx(),
-                                    |ui| {
-                                        ui.set_min_width(420.0);
-                                        ui.heading(tr("Filter portal records"));
-                                        ui.add(
-                                            egui::TextEdit::multiline(filter)
-                                                .id_salt("pe_filter")
-                                                .desired_rows(4)
-                                                .desired_width(f32::INFINITY),
-                                        );
-                                        ok = ui.button(tr("OK")).clicked();
-                                    },
-                                );
-                            }
-                            _ => {}
                         }
-                        if ok {
-                            *sub = 0;
+                        if let Some(s) = controls_ui::calc_dialog(ui.ctx(), doc, calc) {
+                            *filter_on = !s.trim().is_empty();
+                            *filter = s;
+                        }
+                        if let Some(e) = error
+                            && ok_alert(ui.ctx(), "portal_error", e)
+                        {
+                            *error = None;
                         }
                     },
                 );
@@ -6229,11 +6362,17 @@ impl Designer {
             }
             Some(Dialog::NewLayout {
                 report: Some(a), ..
-            }) => match a.show(ctx, doc, tr("New Layout/Report")) {
-                Some(true) => done = true,
-                Some(false) => close = true,
-                None => {}
-            },
+            }) => {
+                a.can_manage = self.can_manage;
+                match a.show(ctx, doc, tr("New Layout/Report")) {
+                    Some(true) => done = true,
+                    Some(false) => close = true,
+                    None => {}
+                }
+                if std::mem::take(&mut a.manage) {
+                    self.want = Some(crate::menus::Act::ManageDatabase);
+                }
+            }
             Some(Dialog::NewLayout {
                 name,
                 to,
@@ -6241,6 +6380,7 @@ impl Designer {
                 device,
                 ty,
                 report,
+                shown,
             }) => {
                 use crate::chrome::rgb;
                 use crate::wpf::{self, INK, at};
@@ -6284,22 +6424,14 @@ impl Designer {
                     }
                     let label = tr("Layout Name");
                     wpf::text(ui, o, 357.0, 59.0, &format!("{label} :"), INK);
-                    // The name selected, focus there (until something else has it).
+                    // The name selected, focus there as the dialog opens.
+                    if !std::mem::replace(shown, true) {
+                        wpf::select_all(ui, label);
+                    }
                     ui.visuals_mut().selection.bg_fill = rgb(0x99C9EF);
                     ui.visuals_mut().selection.stroke.color = INK;
                     let r = at(o, [454.0, 55.0, 169.0, 23.0]);
-                    let resp = wpf::text_box(ui, r, name, label, true);
-                    if ui.ctx().memory(|m| m.focused().is_none()) {
-                        resp.request_focus();
-                        let mut st =
-                            egui::TextEdit::load_state(ui.ctx(), resp.id).unwrap_or_default();
-                        let all = egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(0),
-                            egui::text::CCursor::new(name.chars().count()),
-                        );
-                        st.cursor.set_char_range(Some(all));
-                        st.store(ui.ctx(), resp.id);
-                    }
+                    wpf::text_box(ui, r, name, label, true);
                     // The devices: BaseCraft's own pictures, captions under them.
                     let devices = [
                         (55.0, 118.0, tr("Computer")),
@@ -6475,7 +6607,12 @@ impl Designer {
         let Some(s) = self.setup.as_mut() else {
             return;
         };
-        let Some(ok) = s.show(ctx, doc, scripts) else {
+        s.can_manage = self.can_manage;
+        let ok = s.show(ctx, doc, scripts);
+        if std::mem::take(&mut s.manage_menus) {
+            self.want = Some(crate::menus::Act::CustomMenus);
+        }
+        let Some(ok) = ok else {
             return;
         };
         if let Some(s) = self.setup.take().filter(|_| ok) {
@@ -6534,10 +6671,17 @@ impl Designer {
                 to,
                 rows,
                 fields,
+                set,
                 ..
-            } => self.insert_portal(doc, rect, to, rows, &fields),
+            } => {
+                self.insert_portal(doc, rect, to, rows, &fields);
+                if let (Some(set), Some(id)) = (set, self.portal_selected()) {
+                    self.give_portal(id, set);
+                }
+                self.settle();
+            }
             Dialog::PortalSetup {
-                id,
+                ref id,
                 to,
                 ref rows,
                 ref first,
@@ -6550,24 +6694,28 @@ impl Designer {
                 ..
             } => {
                 let n = |s: &str| {
-                    s.trim()
-                        .parse::<u32>()
-                        .ok()
-                        .filter(|n| (1..=1000).contains(n))
+                    let n = s.trim().parse::<u32>().ok();
+                    n.filter(|n| (1..=1000).contains(n))
+                        .ok_or_else(|| tr("The value must be between 1 and 1000 inclusive."))
                 };
-                let tokens = match (n(rows), n(first)) {
-                    (Some(_), Some(_)) => Ok(()),
-                    _ => Err(tr("The value must be between 1 and 1000 inclusive.").to_string()),
+                // A filter left as it was keeps its stored form.
+                let stored = (id.as_ref().ok())
+                    .and_then(|id| self.object(*id))
+                    .and_then(|o| o.portal_filter.clone());
+                let text = |t: &Vec<u8>| objects::calc_text(doc, t);
+                let tokens = if stored.as_ref().map(text).unwrap_or_default() == *filter {
+                    Ok(stored)
+                } else if filter.trim().is_empty() {
+                    Ok(None)
+                } else {
+                    objects::compile(doc, filter).map(Some)
                 };
-                let tokens = tokens.and_then(|_| {
-                    if filter.trim().is_empty() {
-                        Ok(None)
-                    } else {
-                        objects::compile(doc, filter).map(Some)
-                    }
-                });
-                let tokens = match tokens {
-                    Ok(t) => t,
+                let set = n(rows)
+                    .and_then(|r| Ok((to, r, n(first)?)))
+                    .map_err(String::from)
+                    .and_then(|at| Ok((at, tokens?)));
+                let (at, filter) = match set {
+                    Ok(x) => x,
                     Err(e) => {
                         let mut d = d;
                         if let Dialog::PortalSetup { error, .. } = &mut d {
@@ -6577,16 +6725,33 @@ impl Designer {
                         return;
                     }
                 };
-                let (rows, first) = (n(rows).unwrap_or(1), n(first).unwrap_or(1));
-                let sort = sort.clone();
-                self.set_portal(
-                    id,
-                    (to, rows, first),
-                    sort,
-                    filter_on && tokens.is_some(),
-                    tokens,
-                    (flags, alt_row, active_row),
-                );
+                let set = PortalSet {
+                    at,
+                    sort: sort.clone(),
+                    filter_on: filter_on && filter.is_some(),
+                    filter,
+                    flags,
+                    alt_row,
+                    active_row,
+                };
+                match id {
+                    Ok(id) => {
+                        self.checkpoint_as(Action::Format);
+                        self.give_portal(*id, set);
+                        self.settle();
+                    }
+                    // A new one: its fields next (VIS-44), then one step.
+                    Err(rect) => {
+                        self.dialog = Some(Dialog::Portal {
+                            rect: rect.clone(),
+                            to,
+                            rows: at.1,
+                            fields: Vec::new(),
+                            pick: None,
+                            set: Some(set),
+                        })
+                    }
+                }
             }
             Dialog::NewLayout {
                 name,
@@ -6595,12 +6760,16 @@ impl Designer {
                 device,
                 ty,
                 report,
+                ..
             } => {
                 let name = name.trim().to_string();
-                let table = (device, ty) == (Some(0), Some(2));
+                let computer = ty.filter(|_| device == Some(0));
                 self.pending = Some(Then::Op(match (kind, report) {
                     (_, Some(a)) => LayoutOp::Report { name, def: a.def() },
-                    (NewKind::Standard, None) if table => LayoutOp::Table { name, to },
+                    (NewKind::Standard, None) if computer == Some(1) => LayoutOp::List { name, to },
+                    (NewKind::Standard, None) if computer == Some(2) => {
+                        LayoutOp::Table { name, to }
+                    }
                     (NewKind::Standard, None) => LayoutOp::New { name, to },
                     (kind, None) => LayoutOp::Wizard { name, to, kind },
                 }));
@@ -6716,17 +6885,17 @@ impl Designer {
         if shown != stored {
             self.text_refs.push((shown.to_string(), stored.to_string()));
         }
-        if let Some(c) = calc
-            && let Some(o) = self.object_mut(id)
-        {
-            o.text_calcs.insert(rank.min(o.text_calcs.len()), c);
-        }
         let full = self
             .text_edit
             .as_ref()
             .map(|t| t.1.clone())
             .unwrap_or_default();
         self.end_text_edit();
+        if let Some(c) = calc
+            && let Some(x) = self.object_mut(id).and_then(|o| o.text_calcs.get_mut(rank))
+        {
+            *x = c;
+        }
         let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
         let theme = theme.as_deref();
         if let Some(o) = self.object_mut(id) {
@@ -7099,37 +7268,36 @@ impl Designer {
         self.reparent_moved();
     }
 
-    /// Portal Setup's OK: one « Formatage » step. The options (15.3) are
-    /// `flags` with the sort and filter bits from the settings; a filter
-    /// turned off keeps its calculation, as FileMaker does. The row states
-    /// go to the style (LAY-02 §2.6).
-    fn set_portal(
-        &mut self,
-        id: u64,
-        (to, rows, first): (u32, u32, u32),
-        sort: Vec<SortKey>,
-        filter_on: bool,
-        filter: Option<Vec<u8>>,
-        (flags, alt_row, active_row): (u64, bool, bool),
-    ) {
-        use fmp12::layouts::portal_flags as pf;
-        self.checkpoint_as(Action::Format);
+    /// Portal Setup's OK. The options (15.3) are the flags with the sort and
+    /// filter bits from the settings; a filter turned off keeps its
+    /// calculation, as FileMaker does. The row states go to the style
+    /// (LAY-02 §2.6).
+    fn give_portal(&mut self, id: u64, s: PortalSet) {
+        use fmp12::layouts::{portal_flags as pf, portal_rows};
         let Some(o) = self.object_mut(id) else { return };
-        let mut flags = flags & !(pf::SORT | pf::FILTER);
-        if !sort.is_empty() {
+        let was = o.portal_flags;
+        let mut flags = s.flags & !(pf::SORT | pf::FILTER);
+        if !s.sort.is_empty() {
             flags |= pf::SORT;
         }
-        if filter_on {
+        if s.filter_on {
             flags |= pf::FILTER;
         }
-        o.portal = Some((0x104000 | to as u64, rows.max(1), first.max(1)));
-        o.portal_sort = sort;
-        if filter.is_some() || !filter_on {
-            o.portal_filter = filter.or(o.portal_filter.take());
+        let (to, rows, first) = s.at;
+        let occ = match o.portal {
+            Some((t, ..)) if (t & 0xFFF) as u32 == to => t,
+            _ => 0x104000 | u64::from(to),
+        };
+        o.portal = Some((occ, rows, first));
+        // (An order stored with its box off stays so.)
+        if flags & pf::SORT != 0 || was & pf::SORT != 0 {
+            o.portal_sort = s.sort;
         }
+        o.portal_filter = s.filter.or(o.portal_filter.take());
         o.portal_flags = flags;
-        o.style_raw = fmp12::layouts::portal_rows::set(&o.style_raw, alt_row, active_row);
-        self.settle();
+        if portal_rows::get(&o.style_raw) != (s.alt_row, s.active_row) {
+            o.style_raw = portal_rows::set(&o.style_raw, s.alt_row, s.active_row);
+        }
     }
 
     /// The one portal selected (Format › Portal Setup…).
@@ -7167,7 +7335,8 @@ impl Designer {
             to,
             rows: 3,
             fields: Vec::new(),
-            adding: Some(None),
+            pick: None,
+            set: None,
         });
     }
 
@@ -7186,11 +7355,14 @@ impl Designer {
         };
         let (alt_row, active_row) = fmp12::layouts::portal_rows::get(&o.style_raw);
         self.dialog = Some(Dialog::PortalSetup {
-            id,
+            id: Ok(id),
             to: (to & 0xFFF) as u32,
             rows: rows.to_string(),
             first: first.to_string(),
-            sort: o.portal_sort.clone(),
+            sort: match o.portal_flags & pf::SORT {
+                0 => Vec::new(),
+                _ => o.portal_sort.clone(),
+            },
             filter_on: o.portal_flags & pf::FILTER != 0,
             filter: o
                 .portal_filter
@@ -7201,7 +7373,8 @@ impl Designer {
             alt_row,
             active_row,
             error: None,
-            sub: 0,
+            sorting: None,
+            calc: None,
         });
     }
 
@@ -7342,25 +7515,43 @@ fn resize_part(l: &mut Layout, i: usize, dy: f64) {
     }
 }
 
-/// Occurrences related to `to` (either side of a relationship), for
-/// portals; all others when there is none.
+/// The occurrences a relationship path leads to from `to`, for portals.
 fn related(doc: &Doc, to: u32) -> Vec<(u32, String)> {
-    let ids: BTreeSet<u32> = doc
-        .db
-        .relationships
-        .iter()
-        .filter_map(|r| match (r.left == to, r.right == to) {
-            (true, _) => Some(r.right),
-            (_, true) => Some(r.left),
-            _ => None,
-        })
-        .collect();
-    doc.db
-        .occurrences
-        .iter()
-        .filter(|o| o.id != to && (ids.is_empty() || ids.contains(&o.id)))
+    let all = doc.db.occurrences.iter();
+    all.filter(|o| doc.db.is_related(to, o.id))
         .map(|o| (o.id, o.name.clone()))
         .collect()
+}
+
+/// VIS-08's « Tri » on occurrence `to`'s fields, from Portal Setup: whether
+/// it closed on *Trier*.
+fn portal_sort_dialog(
+    ctx: &egui::Context,
+    doc: &Doc,
+    to: u32,
+    st: &mut crate::browse::SortDialog,
+) -> Option<bool> {
+    let table = doc.db.table_of(to);
+    let all = table.map_or(&[][..], |t| &t.fields);
+    let fields: Vec<(u32, String)> = all.iter().map(|f| (f.id, f.name.clone())).collect();
+    let greyed = crate::browse::summary_fields(Some(all));
+    let name = |k: u32| {
+        let f = fields.iter().find(|f| f.0 == k);
+        f.map_or(String::new(), |f| f.1.clone())
+    };
+    let occ = doc.db.occurrences.iter().find(|o| o.id == to);
+    let source = occ.map_or(String::new(), |o| o.name.clone());
+    let lists = doc.db.value_lists.iter();
+    let lists: Vec<(u32, String)> = lists.map(|v| (v.id, v.name.clone())).collect();
+    let mut end = None;
+    let size = crate::manage_db::SORT_SIZE;
+    let title = if crate::i18n::french() { "Tri" } else { "Sort" };
+    let shut = crate::wpf::dialog(ctx, "portal_sort", title, size, |ui| {
+        let from = [(true, source.clone())];
+        let e = crate::browse::sort_body(ui, st, &fields, &greyed, &name, &lists, &from, 0, true);
+        end = e.map(|e| matches!(e, crate::browse::SortEnd::Sort));
+    });
+    end.or(shut.then_some(false))
 }
 
 /// Paints one object as Layout mode shows it: theme look, field names in
@@ -7428,6 +7619,15 @@ fn paint_object(
                     crate::controls::paint_set(painter, lk, r, o.display, set, on);
                     return;
                 }
+            }
+            // LAY-13 §2.1 (I04): a set without its list says so.
+            if matches!(o.display, 3 | 4)
+                && o.value_list.is_none()
+                && !matches!(sample, Some(show::Sample::NoAccess))
+            {
+                let clip = crate::display::text_box(lk, o.kind, r);
+                lk.paint_name(painter, r, clip, tr("<Value List Missing>"));
+                return;
             }
             let name = o
                 .field
@@ -7656,6 +7856,26 @@ fn new_kind(ui: &mut egui::Ui, kind: &mut NewKind, fields: &[(u32, String)]) {
                 if ui.checkbox(&mut fixed, tr("Fixed page margins")).changed() {
                     format.margins = fixed.then_some(fmstore::labels::Margins::all(0.42));
                 }
+                // LAY-11 §2.1: each side's own.
+                let usual = fmstore::labels::Margins::all(0.42);
+                let mut m = format.margins.unwrap_or(usual);
+                ui.add_enabled_ui(fixed, |ui| {
+                    ui.horizontal(|ui| {
+                        for (name, v) in [
+                            (tr("Top"), &mut m.top),
+                            (tr("Left"), &mut m.left),
+                            (tr("Bottom"), &mut m.bottom),
+                            (tr("Right"), &mut m.right),
+                        ] {
+                            ui.label(name);
+                            let b = egui::DragValue::new(v).range(0.0..=30.0).speed(0.01);
+                            crate::chrome::named(ui.add(b), name);
+                        }
+                    });
+                });
+                if fixed {
+                    format.margins = Some(m);
+                }
             }
             content
         }
@@ -7739,10 +7959,19 @@ pub fn run_layout_op(d: &mut Doc, current: usize, op: &LayoutOp) -> Result<usize
             .unwrap_or_default()
     };
     let target = match op {
-        LayoutOp::New { name: n, to } | LayoutOp::Table { name: n, to } => {
+        LayoutOp::New { name: n, to }
+        | LayoutOp::List { name: n, to }
+        | LayoutOp::Table { name: n, to } => {
+            use fmstore::layouts::NewKind as Parts;
+            // LAY-12 §2.1, LAY-01 §2.3: each type's own parts.
+            let parts = match op {
+                LayoutOp::List { .. } => Parts::List,
+                LayoutOp::Table { .. } => Parts::Table,
+                _ => Parts::Form,
+            };
             let n = name(n, d);
             let id =
-                d.db.edit_schema(&mut d.file, |ed| ed.new_layout(*to, &n))
+                d.db.edit_schema(&mut d.file, |ed| ed.new_layout_of(*to, &n, parts))
                     .map_err(|x| e(&x))?;
             // (It has the file's default theme: LAY-04 §2.10.)
             if matches!(op, LayoutOp::Table { .. }) {

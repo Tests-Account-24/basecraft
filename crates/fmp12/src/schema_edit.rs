@@ -1453,7 +1453,7 @@ impl Editor {
         self.drop_uses([t], &[]);
         let node = [sp(&[3, 17, 5]), vec![to_elem(to)]].concat();
         self.set(node, 2, occurrence_def(&names, t));
-        let layout = self.add_layout(to, &made.name.name)?;
+        let layout = self.add_layout(to, &made.name.name, fmstore::layouts::NewKind::Form)?;
         Ok((t, to, Some(layout)))
     }
 
@@ -1514,14 +1514,14 @@ impl Editor {
     }
 
     /// An empty layout on occurrence `to`, at the end of the list, with the
-    /// default parts of a *Formulaire* (LAY-01 §2.3) and the file's default
+    /// default parts of `kind` (LAY-01 §2.3) and the file's default
     /// theme: nothing comes from the file's other layouts.
-    fn add_layout(&mut self, to: u32, name: &str) -> Res<u32> {
-        use fmstore::layouts::{NewKind, create_layout};
+    fn add_layout(&mut self, to: u32, name: &str, kind: fmstore::layouts::NewKind) -> Res<u32> {
+        use fmstore::layouts::create_layout;
         let occ = crate::valuelists::occ(to);
         // `04` layouts, `06` themes.
         let l = self.store(&[&[4], &[6]], |b, who| {
-            let l = create_layout(b, name, occ, NewKind::Form, true, None, who, storage())
+            let l = create_layout(b, name, occ, kind, true, None, who, storage())
                 .map_err(|e| EditError::Invalid(e.to_string()))?;
             Ok(crate::store_id(l))
         })?;
@@ -1535,11 +1535,21 @@ impl Editor {
     /// Layouts › New Layout: a blank layout (LAY-01 §2.3 default parts, no
     /// objects) on occurrence `to`.
     pub fn new_layout(&mut self, to: u32, name: &str) -> Res<u32> {
+        self.new_layout_of(to, name, fmstore::layouts::NewKind::Form)
+    }
+
+    /// [`Self::new_layout`] with the default parts of `kind`.
+    pub fn new_layout_of(
+        &mut self,
+        to: u32,
+        name: &str,
+        kind: fmstore::layouts::NewKind,
+    ) -> Res<u32> {
         Self::check_name(name)?;
         if !self.names().occurrences.iter().any(|o| o.id == to) {
             return Err(EditError::NotFound(format!("table occurrence {to}")));
         }
-        self.add_layout(to, name)
+        self.add_layout(to, name, kind)
     }
 
     fn next_layout_id(&self) -> u32 {

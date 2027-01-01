@@ -2388,10 +2388,19 @@ fn object_of(rec: &[u8], m: &Items, e: &[Key]) -> Result<Object, ScriptError> {
         entry_calc: calc_at(m, &join(&on, &[&[ENTRY_CALC]]))
             .filter(|_| r.int(1) == Some(OBJ_FIELD)),
         // ponytail: 🔸 only `00` is observed; a second calculation is
-        // taken to be `01`.
-        text_calcs: (0u8..=0x7F)
-            .map_while(|i| calc_at(m, &join(&on, &[&[TEXT_CALCS], &[i], &[0x05]])))
-            .collect(),
+        // taken to be `01`. One missing before another keeps its rank.
+        text_calcs: {
+            let all = match crate::tables::under(m, &join(&on, &[&[TEXT_CALCS]])).next() {
+                Some(_) => 0u8..=0x7F,
+                None => std::ops::RangeInclusive::new(1, 0),
+            };
+            let mut v: Vec<Calc> = all
+                .map(|i| calc_at(m, &join(&on, &[&[TEXT_CALCS], &[i], &[0x05]])))
+                .map(Option::unwrap_or_default)
+                .collect();
+            while v.pop_if(|c| c.source.is_empty()).is_some() {}
+            v
+        },
         conditions: conditions_of(m, &join(&on, &[&[CONDITIONS]])),
         tab_rank: get(m, join(&on, &[&[TAB_RANK]])).and_then(|v| match **v {
             [a, b] => Some(u16::from_be_bytes([a, b])),

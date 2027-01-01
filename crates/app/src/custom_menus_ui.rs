@@ -523,6 +523,12 @@ impl App {
         ctx.data_mut(|m| m.insert_temp(id, dlg));
     }
 
+    /// The dialog is open.
+    pub(crate) fn managing_menus(&self, ctx: &egui::Context) -> bool {
+        ctx.data(|m| m.get_temp::<Dialog>(dialog_id(self.wins.file)))
+            .is_some()
+    }
+
     /// « Définir un Raccourci » is open: the window's own keys wait.
     pub(crate) fn capturing(&self, ctx: &egui::Context) -> bool {
         ctx.data(|m| m.get_temp::<Dialog>(dialog_id(self.wins.file)))

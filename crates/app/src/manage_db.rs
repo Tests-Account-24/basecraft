@@ -4047,7 +4047,7 @@ fn op_label(op: SummaryOp) -> &'static str {
 
 /// « Modifier le lien »'s client area (VIS-21) and « Tri »'s (VIS-43).
 const REL_SIZE: [f32; 2] = [610.0, 555.0];
-const SORT_SIZE: [f32; 2] = [586.0, 439.0];
+pub(crate) const SORT_SIZE: [f32; 2] = [586.0, 439.0];
 
 fn occurrence_menu(ui: &mut egui::Ui, id: &str, db: &Database, to: &mut u32) {
     let cur = db

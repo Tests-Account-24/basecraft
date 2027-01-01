@@ -220,15 +220,20 @@ impl Designer {
         self.layout.parts = parts;
     }
 
-    /// Fixed kinds at their places (stable for the body and sub-summaries).
-    fn sort_parts(&mut self) {
+    /// Fixed kinds at their places (stable for the body and sub-summaries):
+    /// where part `i` is then.
+    fn sort_parts(&mut self, i: usize) -> usize {
         let mut order: Vec<usize> = (0..self.layout.parts.len()).collect();
         order.sort_by_key(|&i| fmp12::layouts::part_rank(self.layout.parts[i].kind));
-        self.arrange_parts(&order);
+        if !order.is_sorted() {
+            self.arrange_parts(&order);
+        }
+        order.iter().position(|x| *x == i).unwrap_or(i)
     }
 
     /// *Modifier…*: part `i` becomes `kind` (with its break field, and
-    /// with `options`: field 2 and *n*, PRN-01 v1.3 §2.6).
+    /// with `options`: field 2 and *n*, PRN-01 v1.3 §2.6), and is the one
+    /// selected at its new place.
     pub(crate) fn change_part(
         &mut self,
         i: usize,
@@ -246,19 +251,20 @@ impl Designer {
         if let Some((o, n)) = options {
             (p.options, p.every) = (o, n);
         }
-        self.sort_parts();
+        self.sel_part = Some(self.sort_parts(i));
+        self.sel.clear();
     }
 
     /// The ⬍ handle: movable part `from` goes before movable part `to`; a
-    /// sub-summary above the body leads, below it trails.
-    pub(crate) fn move_part(&mut self, from: usize, to: usize) {
+    /// sub-summary above the body leads, below it trails. Its new place.
+    pub(crate) fn move_part(&mut self, from: usize, to: usize) -> Option<usize> {
         let n = self.layout.parts.len();
         if from == to || from >= n || to >= n {
-            return;
+            return None;
         }
         let kinds: Vec<u64> = self.layout.parts.iter().map(|p| p.kind).collect();
         if !movable(kinds[from]) || !movable(kinds[to]) {
-            return;
+            return None;
         }
         self.checkpoint_as(Action::Format);
         let mut order: Vec<usize> = (0..n).filter(|i| *i != from).collect();
@@ -278,7 +284,9 @@ impl Designer {
                 };
             }
         }
-        self.sort_parts();
+        self.sel_part = Some(self.sort_parts(at));
+        self.sel.clear();
+        self.sel_part
     }
 
     /// Whether part `i` holds a top-level object.
@@ -417,11 +425,13 @@ impl Designer {
     /// Creates or changes a part from *Elément*.
     fn apply_edit(&mut self, e: &Edit, kind: u64, st: &mut Parts) {
         let bf = e.field.map(|f| (e.to, f));
-        // *n* as typed; kept as stored when not a number.
-        let old =
-            e.at.and_then(|i| self.layout.parts.get(i))
-                .map_or(0, |p| p.every);
-        let options = (e.options, e.every.trim().parse().unwrap_or(old));
+        // *n* as typed; kept as stored when not a number, and where nothing
+        // changed (0 shows as 1).
+        let was = e.at.and_then(|i| self.layout.parts.get(i));
+        let (kept, old) = was.map_or((None, 0), |p| (Some((p.options, p.every.max(1))), p.every));
+        let n = e.every.trim().parse().unwrap_or(old);
+        let same = kept == Some((e.options, n));
+        let options = (e.options, if same { old } else { n });
         match e.at {
             Some(i) => self.change_part(i, kind, bf, Some(options)),
             None => {
@@ -451,52 +461,62 @@ impl Designer {
                 at(o, [11.0, 42.0, 228.0, 191.0]),
                 crate::chrome::rgb(0xB7D9ED),
             );
-            for i in 0..n {
-                let y = 46.0 + 21.0 * i as f32;
-                let rr = at(o, [12.0, y - 2.0, 226.0, 20.0]);
-                if st.selected == Some(i) {
-                    let p = ui.painter();
-                    p.rect_filled(rr, 0.0, crate::chrome::rgb(0xDFF5FF));
-                    p.rect_stroke(
-                        rr,
-                        0.0,
-                        Stroke::new(1.0, crate::chrome::rgb(0x98DDFB)),
-                        egui::StrokeKind::Inside,
+            // More parts than it shows scroll in it.
+            let inside = at(o, [12.0, 43.0, 226.0, 189.0]);
+            let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(inside));
+            let area = egui::ScrollArea::vertical()
+                .id_salt("parts_rows")
+                .auto_shrink(false);
+            area.show(&mut rows, |ui| {
+                let size = egui::vec2(226.0, 2.0 + 21.0 * n as f32);
+                let o = ui.allocate_exact_size(size, Sense::hover()).0.min - egui::vec2(12.0, 43.0);
+                for i in 0..n {
+                    let y = 46.0 + 21.0 * i as f32;
+                    let rr = at(o, [12.0, y - 2.0, 226.0, 20.0]);
+                    if st.selected == Some(i) {
+                        let p = ui.painter();
+                        p.rect_filled(rr, 0.0, crate::chrome::rgb(0xDFF5FF));
+                        p.rect_stroke(
+                            rr,
+                            0.0,
+                            Stroke::new(1.0, crate::chrome::rgb(0x98DDFB)),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    let row = wpf::row(ui, rr, ("part", i));
+                    let icon = at(o, [17.0, y, 16.0, 16.0]);
+                    if movable(kinds[i]) {
+                        ui.interact(icon, ui.scope_id().with(("part_drag", i)), Sense::drag())
+                            .dnd_set_drag_payload(i);
+                        wpf::handle(ui, icon, wpf::INK);
+                    } else {
+                        padlock(ui.painter(), icon);
+                    }
+                    // The icon named as what it means, one per row.
+                    let mark = if movable(kinds[i]) { "⬍" } else { "🔒" };
+                    ui.interact(icon, ui.scope_id().with(("part_icon", i)), Sense::hover())
+                        .widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, mark)
+                        });
+                    let w = wpf::width(ui, &labels[i]).min(200.0);
+                    let name = wpf::text_in(
+                        ui,
+                        at(o, [35.0, y, w, 15.0]),
+                        &labels[i],
+                        &labels[i],
+                        wpf::ROW_INK,
                     );
+                    if row.clicked() || name.clicked() {
+                        st.selected = Some(i);
+                    }
+                    if row.double_clicked() || name.double_clicked() {
+                        st.edit = Some(self.edit_of(i));
+                    }
+                    if let Some(from) = row.dnd_release_payload::<usize>() {
+                        drop = Some((*from, i));
+                    }
                 }
-                let row = wpf::row(ui, rr, ("part", i));
-                let icon = at(o, [17.0, y, 16.0, 16.0]);
-                if movable(kinds[i]) {
-                    ui.interact(icon, ui.scope_id().with(("part_drag", i)), Sense::drag())
-                        .dnd_set_drag_payload(i);
-                    wpf::handle(ui, icon, wpf::INK);
-                } else {
-                    padlock(ui.painter(), icon);
-                }
-                // The icon named as what it means, one per row.
-                let mark = if movable(kinds[i]) { "⬍" } else { "🔒" };
-                ui.interact(icon, ui.scope_id().with(("part_icon", i)), Sense::hover())
-                    .widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::accesskit::Role::Image, true, mark)
-                    });
-                let w = wpf::width(ui, &labels[i]).min(200.0);
-                let name = wpf::text_in(
-                    ui,
-                    at(o, [35.0, y, w, 15.0]),
-                    &labels[i],
-                    &labels[i],
-                    wpf::ROW_INK,
-                );
-                if row.clicked() || name.clicked() {
-                    st.selected = Some(i);
-                }
-                if row.double_clicked() || name.double_clicked() {
-                    st.edit = Some(self.edit_of(i));
-                }
-                if let Some(from) = row.dnd_release_payload::<usize>() {
-                    drop = Some((*from, i));
-                }
-            }
+            });
             let b = |y: f32| at(o, [251.0, y, 75.0, 22.0]);
             if wpf::button(ui, b(42.0), t("Create…"), true, false).clicked() {
                 st.edit = Some(self.new_edit());
@@ -527,7 +547,7 @@ impl Designer {
             *done = true;
         }
         if let Some((from, to)) = drop {
-            self.move_part(from, to);
+            st.selected = self.move_part(from, to).or(st.selected);
         }
     }
 

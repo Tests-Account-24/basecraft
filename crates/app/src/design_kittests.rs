@@ -1525,7 +1525,11 @@ fn app07_portal_setup() {
         h.run_steps(2);
         h.get_all_by_label(tr("OK")).last().unwrap().click();
         h.run_steps(3);
+        // Its alert, over the dialog, which keeps what was typed.
         h.get_by_label(limit);
+        h.get_all_by_label(tr("OK")).last().unwrap().click();
+        h.run_steps(3);
+        assert!(h.query_by_label(limit).is_none());
         cur = bad.to_string();
     }
     // An empty box has no value to find: retype through the label.
@@ -1543,15 +1547,26 @@ fn app07_portal_setup() {
         .rect()
         .center();
     type_at(&mut h, empty, "4");
-    // Sort by Item, filter Qty > 1.
-    h.get_by_label(tr("Sort portal records")).click();
-    h.run_steps(2);
-    h.get_all_by_role(egui::accesskit::Role::ComboBox)
-        .find(|n| n.accesskit_node().value().as_deref() == Some("Item"))
-        .unwrap();
-    // The check box opened the sort order over the dialog: its OK.
-    h.get_all_by_label(tr("OK")).last().unwrap().click();
-    h.run_steps(2);
+    // Sort by Item, filter Qty > 1. The box ticked opens « Tri »; Cancel
+    // there leaves it off.
+    let sorted = |h: &Harness<'_, App>| {
+        h.get_by_label(tr("Sort portal records"))
+            .accesskit_node()
+            .toggled()
+            == Some(egui::accesskit::Toggled::True)
+    };
+    for end in ["Cancel", "OK"] {
+        h.get_by_label(tr("Sort portal records")).click();
+        h.run_steps(3);
+        h.get_all_by_label("Item").last().unwrap().click();
+        h.run_steps(2);
+        h.get_by_label(crate::browse::t("Move")).click();
+        h.run_steps(2);
+        let b = h.get_all_by_role_and_label(egui::accesskit::Role::Button, crate::browse::t(end));
+        b.last().unwrap().click();
+        h.run_steps(3);
+        assert_eq!(sorted(&h), end == "OK");
+    }
     h.get_by_label(tr("Filter portal records")).click();
     h.run_steps(2);
     let at = h
@@ -4704,4 +4719,293 @@ fn inspector_group_buttons_and_appearance_menus() {
     styles_menu(&mut h, "Style menu", "Revert Changes to Style");
     assert_eq!(local_prop(&h, 102, NORMAL, prop::BACKGROUND_COLOR), None);
     assert!(!red(&h));
+}
+
+/// The combo box that shows `now`, its item `item` picked.
+fn pick_from(h: &mut Harness<'_, App>, now: &str, item: &str) {
+    h.get_all_by_role(egui::accesskit::Role::ComboBox)
+        .find(|n| n.accesskit_node().value().as_deref() == Some(now))
+        .unwrap()
+        .click();
+    h.run_steps(2);
+    h.get_all_by_label(item).last().unwrap().click();
+    h.run_steps(3);
+}
+
+/// APP-07 §2.1: the portal tool opens « Table externe » itself, on
+/// FileMaker's defaults; with its fields, its settings make one step. Its
+/// list leaves the tables no link leads to under their own heading, and its
+/// last entry opens Manage Database, the dialog waiting under it.
+#[test]
+fn the_portal_tool_opens_portal_setup() {
+    use fmp12::layouts::{kind, portal_flags as pf};
+    let (mut app, lto, item, qty) = lines_app(false);
+    let d = app.doc.as_mut().unwrap();
+    d.db.add_table(&mut d.file, "Alone").unwrap();
+    let mut h = layout_mode_in(harness_for(app));
+    let n = designer(&h).layout.objects.len();
+    h.state_mut()
+        .designer
+        .as_mut()
+        .unwrap()
+        .set_tool(design::Tool::Portal);
+    h.run_steps(1);
+    drag_canvas(&mut h, (20.0, 300.0), (320.0, 420.0));
+    h.run_steps(2);
+    assert!(
+        h.get_all_by_label("OK")
+            .last()
+            .unwrap()
+            .accesskit_node()
+            .is_disabled()
+    );
+    pick_from(&mut h, tr("<Select>"), tr("Manage Database…"));
+    assert!(h.state().manage_db.is_some());
+    assert!(h.query_by_label(tr("Show vertical scroll bar")).is_none());
+    h.state_mut().manage_db = None;
+    h.run_steps(3);
+    pick_from(&mut h, tr("<Select>"), "Alone");
+    pick_from(&mut h, "Alone", "Lines");
+    h.get_by_label(tr("Show vertical scroll bar")).click();
+    h.run_steps(2);
+    h.get_all_by_label("OK").last().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label(tr("Move All")).click();
+    h.run_steps(2);
+    h.get_all_by_label("OK").last().unwrap().click();
+    h.run_steps(3);
+    let ds = designer(&h);
+    let o = ds
+        .layout
+        .objects
+        .iter()
+        .find(|o| o.kind == kind::PORTAL)
+        .unwrap();
+    assert_eq!(
+        o.portal.map(|p| (p.0 & 0xFFF, p.1, p.2)),
+        Some((lto.into(), 3, 1))
+    );
+    assert_eq!(o.portal_flags, pf::NEW | pf::SCROLL_BAR);
+    let row: Vec<u64> = (ds.layout.objects.iter())
+        .filter(|x| x.parent == Some(o.id))
+        .filter_map(|x| x.field.map(|f| f.1))
+        .collect();
+    assert!(row.contains(&item.into()) && row.contains(&qty.into()));
+    h.state_mut().designer.as_mut().unwrap().undo();
+    assert_eq!(designer(&h).layout.objects.len(), n, "one step");
+}
+
+/// Portal Setup's OK on a portal left as it was changes nothing, a stored
+/// order with its box off included.
+#[test]
+fn portal_setup_without_change_keeps_the_portal() {
+    use fmp12::layouts::portal_flags as pf;
+    let (app, lto, item, qty) = lines_app(false);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let (portal, _) = with_portal(&mut h, lto, &[item, qty]);
+    let app = h.state_mut();
+    let (ds, doc) = (app.designer.as_mut().unwrap(), app.doc.as_ref().unwrap());
+    let o = ds
+        .layout
+        .objects
+        .iter_mut()
+        .find(|o| o.id == portal)
+        .unwrap();
+    let key = fmp12::graph::SortKey::new(lto, item, fmp12::scripts::SortOrder::Descending);
+    o.portal_sort = vec![key];
+    o.portal_flags &= !pf::SORT;
+    let before = ds.layout.clone();
+    ds.open_portal_setup(portal, doc);
+    h.run_steps(3);
+    h.get_all_by_label(tr("OK")).last().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(designer(&h).layout, before);
+}
+
+/// A portal without a scroll bar shows its fields to its edge.
+#[test]
+fn portal_fields_reach_the_edge() {
+    let (app, lto, item, qty) = lines_app(false);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    let (portal, rect) = with_portal(&mut h, lto, &[item, qty]);
+    h.run_steps(2);
+    let right = designer(&h).canvas_origin.x + rect.right as f32;
+    for (bar, want) in [
+        (0, right),
+        (fmp12::layouts::portal_flags::SCROLL_BAR, right - 30.0),
+    ] {
+        let ds = h.state_mut().designer.as_mut().unwrap();
+        let o = ds
+            .layout
+            .objects
+            .iter_mut()
+            .find(|o| o.id == portal)
+            .unwrap();
+        o.portal_flags = bar;
+        h.run_steps(2);
+        let shapes = &h.output().shapes;
+        let clip = shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "::Qty" => Some(s.clip_rect.right()),
+            _ => None,
+        });
+        // (The field's own box may end before.)
+        let clip = clip.unwrap();
+        assert!(
+            clip <= want && (bar == 0 || clip <= right - 30.0),
+            "{clip} {want}"
+        );
+    }
+    let o = fmp12::layouts::LayoutObject::default();
+    let r = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 50.0));
+    assert_eq!(crate::chrome::portal_right(&o, r, 1.0), 99.0);
+}
+
+/// LAY-14 §2.7 (G16): the click elsewhere that ends the typing of Insert ›
+/// Text keeps the new text selected.
+#[test]
+fn a_click_ends_typing_and_keeps_the_text() {
+    let mut h = layout_mode();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.insert_text_point();
+    h.run_steps(2);
+    h.event(egui::Event::Text("Bonjjour".into()));
+    h.run_steps(3);
+    let id = designer(&h).selection()[0];
+    let at = designer(&h).canvas_origin + egui::vec2(200.0, 200.0);
+    click_at(&mut h, at);
+    h.run_steps(2);
+    let ds = designer(&h);
+    let o = ds.layout.objects.iter().find(|o| o.id == id).unwrap();
+    assert_eq!(o.text.as_deref(), Some("Bonjjour"));
+    assert_eq!(ds.selection(), [id]);
+    // The next one is an ordinary click.
+    click_at(&mut h, at + egui::vec2(60.0, 60.0));
+    assert!(designer(&h).selection().is_empty());
+}
+
+/// Ctrl+Alt with Y, Z, A, D or V is not the shortcut without Alt (V pastes
+/// the style only).
+#[test]
+fn layout_keys_ask_for_their_own_modifiers() {
+    use egui::{Key, Modifiers};
+    let mut h = layout_mode();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    let id = ds.insert_new_text("A".into(), 0);
+    ds.copy();
+    ds.undo();
+    let n = ds.layout.objects.len();
+    let alt = Modifiers::COMMAND | Modifiers::ALT;
+    for k in [Key::Y, Key::Z, Key::A, Key::D, Key::V] {
+        let ds = h.state_mut().designer.as_mut().unwrap();
+        ds.select([]);
+        h.event(egui::Event::ModifiersChanged(alt));
+        if k == Key::V {
+            h.event(egui::Event::Paste("x".into()));
+        }
+        h.key_press_modifiers(alt, k);
+        h.run_steps(2);
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(1);
+        let ds = designer(&h);
+        assert_eq!(
+            (ds.layout.objects.len(), ds.selection().len()),
+            (n, 0),
+            "{k:?}"
+        );
+    }
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Y);
+    h.run_steps(2);
+    assert!(designer(&h).layout.objects.iter().any(|o| o.id == id));
+}
+
+/// VIS-02 §2: the panes and their tabs are as they were left.
+#[test]
+fn the_panes_are_kept() {
+    let mut h = layout_mode();
+    assert!(designer(&h).show_objects && designer(&h).show_inspector);
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    (ds.show_objects, ds.objects_tab, ds.tab) = (false, 2, design::Tab::Data);
+    h.run_steps(2);
+    let d = h.state().doc.as_ref().unwrap();
+    let ds = design::Designer::new(d, 0);
+    assert_eq!(
+        (ds.show_objects, ds.show_inspector, ds.objects_tab, ds.tab),
+        (false, true, 2, design::Tab::Data)
+    );
+}
+
+/// VIS-02 §4: the toolbar's Field tool, Element tool, Format Painter and Aa
+/// work.
+#[test]
+fn the_last_tools_of_the_toolbar_work() {
+    let t = crate::layout_toolbar::t;
+    let mut h = layout_mode();
+    let press = |h: &mut Harness<'_, App>, l: &'static str| {
+        h.get_all_by_role(egui::accesskit::Role::Button)
+            .find(|n| n.accesskit_node().label().as_deref() == Some(l))
+            .unwrap()
+            .click();
+        h.run_steps(3);
+    };
+    press(&mut h, t("Format painter"));
+    assert!(designer(&h).painter_armed());
+    press(&mut h, t("Format painter"));
+    assert!(!designer(&h).painter_armed());
+    press(&mut h, t("Field tool"));
+    assert!(designer(&h).current_tool() == design::Tool::Field);
+    for mode in ["layout", "browse"] {
+        let was = h.state().menu_state.formatting_bar;
+        press(&mut h, "Aa");
+        assert_ne!(h.state().menu_state.formatting_bar, was, "{mode}");
+        h.state_mut().browse_mode();
+        h.run_steps(3);
+    }
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    h.run_steps(3);
+    press(&mut h, t("Element tool"));
+    assert!(designer(&h).parts_ui.is_some(), "a new part");
+}
+
+/// LAY-13 §2.1 (I04, I05): a check box or radio button set without a value
+/// list says so.
+#[test]
+fn a_set_without_its_list_says_so() {
+    let mut h = layout_mode();
+    let missing = tr("<Value List Missing>");
+    let n = |h: &Harness<'_, App>| painted(h).iter().filter(|p| p.0 == missing).count();
+    assert_eq!(n(&h), 0);
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    let mut fields = ds.layout.objects.iter_mut().filter(|o| o.kind == 1);
+    for d in [3, 4] {
+        let o = fields.next().unwrap();
+        (o.display, o.value_list) = (d, None);
+    }
+    h.run_steps(2);
+    assert_eq!(n(&h), 2);
+}
+
+/// Specify Field's database button opens Manage Database, for an account
+/// that has it.
+#[test]
+fn specify_field_opens_manage_database() {
+    let mut h = layout_mode();
+    let at = designer(&h).canvas_origin;
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.open_specify_field(at);
+    h.run_steps(3);
+    let b = |h: &Harness<'_, App>| {
+        let all = h.get_all_by_role(egui::accesskit::Role::Button);
+        let name = tr("Manage Database");
+        let mut b = all.filter(|n| n.accesskit_node().label().as_deref() == Some(name));
+        b.next().unwrap().rect().center()
+    };
+    let at = b(&h);
+    click_at(&mut h, at);
+    h.run_steps(2);
+    assert!(h.state().manage_db.is_some());
+    h.state_mut().manage_db = None;
+    h.run_steps(3);
+    assert_eq!(b(&h), at, "the dialog is back");
 }

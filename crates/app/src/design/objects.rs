@@ -4287,7 +4287,11 @@ impl Designer {
                 });
             });
         match done {
-            Some(true) => self.set_triggers(id, ts),
+            Some(true) => match layout_setup::refused_param(doc, &ts, &params) {
+                None => self.set_triggers(id, ts),
+                // Its message shows under the event's parameter.
+                Some((e, _)) => self.extra.trig = Some((id, ts, e, params)),
+            },
             Some(false) => {}
             None => self.extra.trig = Some((id, ts, event, params)),
         }

@@ -550,7 +550,8 @@ pub fn keys(ctx: &egui::Context) -> (bool, Option<Option<String>>) {
     }
     ctx.input(|i| {
         let mut out = (false, None);
-        for e in &i.events {
+        // (Ctrl+Alt+C and Ctrl+Alt+V are the styles'.)
+        for e in i.events.iter().filter(|_| !i.modifiers.alt) {
             match e {
                 egui::Event::Copy | egui::Event::Cut => out.0 = true,
                 egui::Event::Paste(t) => out.1 = Some(Some(t.clone())),

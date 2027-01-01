@@ -76,6 +76,16 @@ All notable changes to BaseCraft are listed here. The format follows
 - Inspector: sections can be folded, and the layout's width is shown when nothing is selected.
 - Inspector: the theme and style menus also work from the Appearance tab, and turn red when there are unsaved changes.
 - Inspector: the group buttons can add an object to a group or remove it.
+- Portal Setup: the Portal tool opens the whole dialog, and portals are sorted and filtered in the same dialogs as elsewhere.
+- Layout mode: a group follows the objects moved, resized or deleted inside it.
+- Layout mode: a calculation typed in a text object is stored. One that is not valid stays in the text, and a message says so.
+- Layout mode: the Field, Element, Format Painter and Aa buttons work, and the panes stay as you left them.
+- New Layout/Report: List and Table layouts have their own parts, labels have four page margins, and cancelling no longer moves another layout.
+- Manage Layouts: a layout can be opened while you are in Layout mode.
+- Manage Database and Manage Custom Menus open from the layout dialogs that list them.
+- Script triggers: a parameter that is not a valid calculation is no longer lost.
+- Part Setup: long lists scroll, and the part you changed stays selected.
+- A view set by a script stays, even if the layout does not offer it.
 - Functions: a variable that is given an error holds `?` and the error, instead of keeping its old value. If and Case take the text `?` as true.
 - TextEncode and TextDecode have all the characters of Shift_JIS, Big5, EUC-KR and GB18030.
 - JSONValueExists and JSONValueCount find decimals and large whole numbers.

@@ -1138,3 +1138,40 @@ fn a_typed_padding_moves_a_fields_text() {
     let raw = super::with_padding(Some(&th), &raw, NORMAL, 1, 20.5);
     assert_eq!(room(&th, &raw), ([0.0, 20.5, 0.0, 9.0], vec![TEXT]));
 }
+
+/// LAY-04 T34: bold off where the style itself is in the bold face names
+/// the regular face: the style's would still draw bold.
+#[test]
+fn plain_over_a_bold_style() {
+    crate::prefs::get();
+    if installed("Arial").is_none() {
+        return;
+    }
+    crate::i18n::set_french(Some(true));
+    // (With the layout's own styles.)
+    let look_of = |app: &App, id: u64| {
+        let l = &app.designer.as_ref().unwrap().layout;
+        let theme = fmp12::theme::of_layout(&app.doc.as_ref().unwrap().db.themes, l);
+        let o = l.objects.iter().find(|o| o.id == id).unwrap();
+        look::resolve(theme.as_deref(), &ObjectStyle::parse(&o.style_raw))
+    };
+    let ctx = egui::Context::default();
+    let mut app = layout_app();
+    let id = text(&mut app);
+    app.run_item(&ctx, &["Format", "Style", "Gras"]);
+    let ds = app.designer.as_mut().unwrap();
+    // The bold look saved to the layout's style, the object without its own.
+    let bold = ds.object(id).unwrap().style_raw.clone();
+    let style = fmstore::themes::with_style_change(&[], "", 70, &bold).unwrap();
+    ds.layout.styles_raw = style;
+    ds.object_mut(id).unwrap().style_raw = new_style(70);
+    assert!(look_of(&app, id).bold);
+    app.run_item(&ctx, &["Format", "Style", "Gras"]);
+    let lk = look_of(&app, id);
+    assert!(!lk.bold);
+    let f = print::fonts::find(lk.family.as_deref().unwrap(), false, false).unwrap();
+    assert_eq!(
+        print::fonts::postscript_name(&f).as_deref(),
+        Some("ArialMT")
+    );
+}

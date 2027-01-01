@@ -214,6 +214,9 @@ pub fn tr(key: &'static str) -> &'static str {
         "Width (cm)" => "Largeur (cm)",
         "Height (cm)" => "Hauteur (cm)",
         "Fixed page margins" => "Marges fixes",
+        "This calculation stays in the text, but is not valid:" => {
+            "Ce calcul reste dans le texte, mais n'est pas valide :"
+        }
         "Contents" => "Contenu",
         "Add Field" => "Ajouter une rubrique",
         "Layout width" => "Largeur du modèle",
@@ -375,6 +378,9 @@ pub fn tr(key: &'static str) -> &'static str {
         "Specify…" => "Définir...",
         "Current Table" => "Table active",
         "Related Tables" => "Tables liées",
+        "Manage Database" => "Gérer la base de données",
+        "Manage Database…" => "Gérer la base de données…",
+        "<Value List Missing>" => "<Liste de valeurs manquante>",
         "Unrelated Tables" => "Tables non liées",
         "Allow deletion of portal records" => {
             "Autoriser la suppression des enregistrements de la table externe"

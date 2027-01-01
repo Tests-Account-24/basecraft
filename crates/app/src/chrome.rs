@@ -404,6 +404,15 @@ pub fn field_bar(p: &egui::Painter, r: Rect) {
     p.line_segment([c + egui::vec2(0.0, 1.5), c + egui::vec2(3.0, -1.5)], s);
 }
 
+/// Where portal `o`'s rows end in its box `r`: inside its border, and left
+/// of the scroll column when it always shows one.
+pub fn portal_right(o: &fmp12::layouts::LayoutObject, r: Rect, border: f32) -> f32 {
+    use fmp12::layouts::portal_flags as pf;
+    let f = o.portal_flags;
+    let bar = f & pf::SCROLL_BAR != 0 && f & pf::WHEN_SCROLLING == 0;
+    r.right() - border - if bar { 30.0 } else { 0.0 }
+}
+
 /// A portal's scroll column as FileMaker draws it on Windows (VIS-01 §6):
 /// 30 pt inside the border at the right, ˄ and ˅ in light grey over the
 /// portal's own background (VIS-32 §4). Returns where the rows end.
@@ -414,13 +423,12 @@ pub fn portal_bar(
     r: Rect,
     border: f32,
 ) -> f32 {
-    use fmp12::layouts::portal_flags as pf;
-    let f = o.portal_flags;
-    if f & pf::SCROLL_BAR == 0 || f & pf::WHEN_SCROLLING != 0 {
-        return r.right() - border;
+    let left = portal_right(o, r, border);
+    if left == r.right() - border {
+        return left;
     }
     let col = Rect::from_x_y_ranges(
-        (r.right() - border - 30.0)..=(r.right() - border),
+        left..=(r.right() - border),
         (r.top() + border)..=(r.bottom() - border),
     );
     let s = Stroke::new(1.0, rgb(0xC0C0C0));

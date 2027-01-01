@@ -283,6 +283,67 @@ fn g07_g09_groups() {
     assert_eq!(bounds(&gr), [290.0, 467.0, 340.0, 907.0]);
 }
 
+/// LAY-14 §2.3: a member moved, resized or deleted fits its group again,
+/// and the group around it, in the same undo step; a group the edit does
+/// not touch keeps its bounds, one left empty goes.
+#[test]
+fn a_group_follows_its_members() {
+    let mut d = doc();
+    let o = |id, kind, parent, bounds| LayoutObject {
+        id,
+        kind,
+        parent,
+        bounds,
+        ..Default::default()
+    };
+    d.layouts[0].objects = vec![
+        o(3, 5, Some(2), at(0.0, 0.0, 50.0, 100.0)),
+        o(4, 5, Some(2), at(0.0, 170.0, 50.0, 270.0)),
+        o(2, kind::GROUP, Some(1), at(10.0, 10.0, 60.0, 280.0)),
+        o(5, 5, Some(1), at(0.0, 0.0, 20.0, 20.0)),
+        o(1, kind::GROUP, None, at(100.0, 100.0, 160.0, 380.0)),
+        // Its bounds are not its member's: left so.
+        o(7, 5, Some(6), at(0.0, 0.0, 10.0, 10.0)),
+        o(6, kind::GROUP, None, at(300.0, 0.0, 390.0, 90.0)),
+    ];
+    let mut ds = designer(&d);
+    let all = |ds: &Designer| ds.layout.objects.clone();
+    let abs = |ds: &Designer, id: u64| {
+        let b = ds.layout.absolute(ds.object(id).unwrap());
+        [b.top, b.left, b.bottom, b.right]
+    };
+    let start = all(&ds);
+    ds.select([4]);
+    ds.nudge(200.0, 0.0);
+    assert_eq!(ds.undo_steps().0, Some(Action::Move));
+    assert_eq!(abs(&ds, 4), [110.0, 480.0, 160.0, 580.0]);
+    assert_eq!(abs(&ds, 2), [110.0, 110.0, 160.0, 580.0]);
+    assert_eq!(abs(&ds, 1), [100.0, 100.0, 160.0, 580.0]);
+    assert_eq!(abs(&ds, 6), [300.0, 0.0, 390.0, 90.0]);
+    ds.undo();
+    assert_eq!(all(&ds), start, "one step");
+    // The Inspector's numbers and the delete key.
+    ds.touch("bounds");
+    ds.object_mut(3).unwrap().bounds.left = -30.0;
+    let ds2 = save(&mut d, &mut ds);
+    assert_eq!(abs(&ds2, 3), [110.0, 80.0, 160.0, 210.0]);
+    assert_eq!(abs(&ds2, 1), [100.0, 80.0, 160.0, 380.0], "saved fitted");
+    ds.undo();
+    assert_eq!(all(&ds), start);
+    ds.select([4]);
+    ds.delete_selection();
+    assert_eq!(ds.undo_steps().0, Some(Action::Delete));
+    assert_eq!(abs(&ds, 1), [100.0, 100.0, 160.0, 210.0]);
+    ds.select([3]);
+    ds.delete_selection();
+    ds.settle();
+    assert!(ds.object(2).is_none() && ds.object(1).is_some());
+    assert_eq!(abs(&ds, 1), [100.0, 100.0, 120.0, 120.0]);
+    ds.undo();
+    ds.undo();
+    assert_eq!(all(&ds), start);
+}
+
 /// G10–G11: Copy / Paste Object Style and the Format Painter copy the
 /// local overrides only; the painter applies once.
 #[test]

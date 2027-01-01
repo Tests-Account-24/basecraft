@@ -739,3 +739,74 @@ fn totals_not_asked_for() {
     click(&mut h, t("< Back"));
     assert!(h.query_by_label(t("Sort Records")).is_some());
 }
+
+/// VIS-45 §2: the name is selected as the dialog opens, and Enter presses
+/// Finish. LAY-12 §2.1: a list has its own parts.
+#[test]
+fn name_typed_and_enter() {
+    let (mut h, ..) = dialog();
+    h.event(egui::Event::Text("Liste clients".into()));
+    h.run_steps(2);
+    click(&mut h, tr("Computer"));
+    click(&mut h, t("List"));
+    let at = h.get_by_label(tr("Layout Name")).rect().center();
+    crate::design_kittests::click_at(&mut h, at);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let l = &h.state().designer.as_ref().unwrap().layout;
+    assert_eq!(l.name, "Liste clients");
+    let parts: Vec<(u64, f64)> = l.parts.iter().map(|p| (p.kind, p.height)).collect();
+    let want = [
+        (part::TOP_NAVIGATION, 110.0),
+        (part::BODY, 48.0),
+        (part::FOOTER, 22.0),
+    ];
+    assert_eq!(parts, want);
+    // Enter at once, on the name proposed.
+    let n = h.state().doc.as_ref().unwrap().layouts.len();
+    h.get_by_label(tr("Layouts")).click();
+    h.run_steps(2);
+    h.get_by_label_contains(tr("New Layout/Report…")).click();
+    h.run_steps(4);
+    h.event(egui::Event::Text("Z".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(h.state().doc.as_ref().unwrap().layouts.len(), n + 1);
+    assert_eq!(h.state().designer.as_ref().unwrap().layout.name, "Z");
+}
+
+/// LAY-11 §2.1 (E18): *Other label size*'s four fixed margins.
+#[test]
+fn fixed_margins_of_a_label() {
+    let (mut h, ..) = dialog();
+    click(&mut h, tr("Printer"));
+    click(&mut h, t("Labels"));
+    click(&mut h, tr("Other label size"));
+    let box_of = |h: &Harness<'_, App>, n: &str| {
+        // (The Inspector has boxes of these names.)
+        let y = h.get_by_label(tr("Fixed page margins")).rect().center().y;
+        h.get_all_by_role(egui::accesskit::Role::SpinButton)
+            .filter(|x| x.accesskit_node().label().as_deref() == Some(n))
+            .find(|x| (x.rect().center().y - y).abs() < 40.0)
+            .map(|x| (x.rect().center(), x.accesskit_node().is_disabled()))
+            .unwrap()
+    };
+    // (On to start with.)
+    click(&mut h, tr("Fixed page margins"));
+    assert!(box_of(&h, tr("Top")).1, "greyed while off");
+    click(&mut h, tr("Fixed page margins"));
+    for n in ["Top", "Left", "Bottom", "Right"] {
+        let (at, off) = box_of(&h, tr(n));
+        assert!(!off);
+        crate::design_kittests::click_at(&mut h, at);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("1".into()));
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+    }
+    click(&mut h, t("Continue"));
+    h.run_steps(3);
+    let m = h.state().designer.as_ref().unwrap().layout.margins;
+    assert!(m.iter().all(|m| (m - 28.35).abs() < 0.5), "{m:?}");
+}

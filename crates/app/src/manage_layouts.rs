@@ -227,6 +227,8 @@ struct State {
     /// « Modifier le dossier »: the folder renamed (`None`: a new one),
     /// the name, the 100-character message.
     folder_dialog: Option<(Option<u32>, String, bool)>,
+    /// That dialog was drawn: its name was selected as it opened.
+    folder_shown: bool,
     confirm_delete: bool,
     error: Option<String>,
     /// *Modèle/Rapport…*: the row the new layout goes after, and the ids
@@ -315,7 +317,8 @@ impl App {
                     return Err(t("A file needs at least one layout.").into());
                 }
                 // A folder goes with its end; what it held stays.
-                let gone: Vec<u32> = if is_layout || a == b {
+                let end = d.db.layouts[b].flags & setup::FOLDER_END != 0;
+                let gone: Vec<u32> = if is_layout || a == b || !end {
                     vec![id]
                 } else {
                     vec![id, d.db.layouts[b].id]
@@ -406,7 +409,8 @@ impl App {
         // A layout the wizard just made goes after the row selected then.
         let mut ops: Vec<Op> = Vec::new();
         if let Some((after, known)) = st.adopt.clone()
-            && let Some(new) = d.db.layouts.iter().find(|l| !known.contains(&l.id))
+            && let Some(new) =
+                (d.db.layouts.iter()).find(|l| l.is_layout() && !known.contains(&l.id))
         {
             let mut o: Vec<u32> = d.db.layouts.iter().map(|l| l.id).collect();
             o.retain(|x| *x != new.id);
@@ -418,9 +422,16 @@ impl App {
             st.adopt = None;
             ops.push(Op::Order(o));
         }
+        // The wizard was closed without making a layout.
+        let wizard_open = |ds: &design::Designer| ds.asking() || ds.pending.is_some();
+        if !self.designer.as_ref().is_some_and(wizard_open) {
+            st.adopt = None;
+        }
         let all = rows(&d.db.layouts);
         let by_id = |id: u32| d.db.layouts.iter().find(|l| l.id == id);
         let folders: Vec<&Row> = all.iter().filter(|r| r.kind == Kind::Folder).collect();
+        // (The folder shown may have been deleted.)
+        st.folder = st.folder.filter(|f| folders.iter().any(|r| r.id == *f));
         let q = st.search.to_lowercase();
         let shown: Vec<&Row> = all
             .iter()
@@ -448,7 +459,7 @@ impl App {
         let mut edit_layout = None;
         let mut open_window = None;
         let title = format!("{} ({})", t("Manage Layouts"), d.name);
-        let can_open = self.designer.is_none() && self.engine.is_some();
+        let can_open = self.engine.is_some();
         // SCH-08: a custom set by its name (`fmstore::menus`, read by the
         // script engine at load).
         let sets = self.engine.as_ref().map(|e| &e.menu_sets);
@@ -472,15 +483,23 @@ impl App {
                 .folder
                 .and_then(by_id)
                 .map_or(t("Show All").to_string(), |l| l.name.clone());
-            let mut items = vec![(None, t("Show All"), st.folder.is_none())];
-            for f in &folders {
-                let name = by_id(f.id).map_or("", |l| l.name.as_str());
-                items.push((Some(f.id), name, st.folder == Some(f.id)));
-            }
             let r = at(o, [11.0, 41.0, 194.0, 21.0]);
-            if let Some(v) = wpf::combo(ui, r, "ml_folder", &cur, true, &items) {
-                st.folder = v;
-            }
+            wpf::combo_menu(ui, r, "ml_folder", &cur, true, false, |ui| {
+                let all = st.folder.is_none();
+                if ui.selectable_label(all, t("Show All")).clicked() {
+                    st.folder = None;
+                }
+                for f in &folders {
+                    let name = by_id(f.id).map_or("", |l| l.name.as_str());
+                    if ui.selectable_label(st.folder == Some(f.id), name).clicked() {
+                        st.folder = Some(f.id);
+                    }
+                }
+                if folders.is_empty() {
+                    let none = egui::Button::selectable(false, t("(no folders defined)"));
+                    ui.add_enabled(false, none);
+                }
+            });
             // The search box: its magnifier outside its frame.
             magnifier(ui.painter(), at(o, [right - 206.0, 44.0, 16.0, 16.0]));
             let frame = at(o, [right - 183.0, 41.0, 172.0, 22.0]);
@@ -666,6 +685,7 @@ impl App {
                 }
                 if ui.button(t("Folder…")).clicked() {
                     st.folder_dialog = Some((None, t("New Folder").into(), false));
+                    st.folder_shown = false;
                     ui.close();
                 }
                 if ui.button(t("Separator")).clicked() {
@@ -683,6 +703,7 @@ impl App {
                 if r.kind == Kind::Folder {
                     let name = by_id(r.id).map_or(String::new(), |l| l.name.clone());
                     st.folder_dialog = Some((Some(r.id), name, false));
+                    st.folder_shown = false;
                 } else {
                     edit_layout = Some(r.id);
                 }
@@ -716,7 +737,7 @@ impl App {
             {
                 st.confirm_delete = true;
             }
-            // Ouvrir: a new Browse-mode window (not from Layout mode).
+            // Ouvrir: a new Browse-mode window.
             let r = at(o, [right - 76.0, by, 66.0, 22.0]);
             if wpf::icon_button(ui, r, t("Open"), layout && can_open, [9.0, 0.0], |p, r| {
                 let mark = [
@@ -759,6 +780,9 @@ impl App {
                     let o = wpf::origin(ui);
                     let label = t("Folder Name:");
                     wpf::text_right(ui, o, 103.0, 45.0, label);
+                    if !std::mem::replace(&mut st.folder_shown, true) {
+                        wpf::select_all(ui, label);
+                    }
                     wpf::text_box(
                         ui,
                         wpf::at(o, [109.0, 41.0, 228.0, 22.0]),
@@ -815,6 +839,7 @@ impl App {
         let edit_at = edit_layout.and_then(index_of);
         let open_at = open_window.and_then(index_of);
         for op in ops {
+            st.adopt = None;
             match self.manage_layouts_op(op) {
                 Ok(Some(id)) => {
                     st.selected = Some(id);
@@ -848,8 +873,17 @@ impl App {
             }
         }
         if let Some(i) = open_at {
+            let (from, editing) = (self.win.id, self.designer.is_some());
             self.new_window();
-            self.go_to_layout(i);
+            // From Layout mode the new window is in Browse mode; the other
+            // keeps its changes.
+            if editing && self.win.id != from {
+                self.designer = None;
+                self.mode = Some(crate::Mode::Browse);
+            }
+            if self.designer.is_none() {
+                self.go_to_layout(i);
+            }
         }
         ctx.data_mut(|m| {
             if open {
@@ -1213,6 +1247,98 @@ pub(crate) mod tests {
         i18n::set_french(None);
     }
 
+    /// A wizard cancelled is forgotten: what is made next goes after the
+    /// row selected then, and a folder stays before its end.
+    #[test]
+    fn a_cancelled_wizard_moves_nothing() {
+        let mut h = ml();
+        open(&mut h);
+        select(&mut h, "LC");
+        click(&mut h, "Nouveau");
+        click(&mut h, "Modèle/Rapport…");
+        assert!(h.state().designer.as_ref().unwrap().asking());
+        click(&mut h, "Annuler");
+        assert!(!h.state().designer.as_ref().unwrap().asking());
+        select(&mut h, "fnd");
+        click(&mut h, "Nouveau");
+        click(&mut h, "Dossier…");
+        with_state(&mut h, |s| {
+            s.folder_dialog.as_mut().unwrap().1 = "D1".into()
+        });
+        click(&mut h, "OK");
+        h.run_steps(3);
+        let d = h.state().doc.as_ref().unwrap();
+        let back = fmp12::layouts::layouts(&d.file).unwrap();
+        let back: Vec<&str> = back.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(back, ["fnd", "D1", "--", "P", "LC"]);
+        i18n::set_french(None);
+    }
+
+    /// Deleting a folder whose end is missing deletes nothing else.
+    #[test]
+    fn a_folder_without_its_end_goes_alone() {
+        let mut h = ml();
+        let app = h.state_mut();
+        let id = (app
+            .manage_layouts_op(Op::Folder(None, "D1".into()))
+            .unwrap())
+        .unwrap();
+        let d = app.doc.as_ref().unwrap();
+        let mut o: Vec<u32> = d.db.layouts.iter().map(|l| l.id).collect();
+        // Its end before it.
+        let n = o.len();
+        o.swap(n - 1, n - 2);
+        o.rotate_right(2);
+        app.manage_layouts_op(Op::Order(o)).unwrap();
+        app.manage_layouts_op(Op::Delete(id)).unwrap();
+        let left = names(&h);
+        assert_eq!(left, ["fnd", "P", "LC"]);
+        i18n::set_french(None);
+    }
+
+    /// Eléments: after *Modifier…*, the part changed is the one selected,
+    /// where it is now, whatever was selected on the canvas.
+    #[test]
+    fn a_part_changed_stays_selected() {
+        let mut h = ml();
+        h.state_mut().enter_layout();
+        let p = |kind, top, height| fmp12::layouts::Part {
+            kind,
+            top,
+            height,
+            ..Default::default()
+        };
+        let ds = h.state_mut().designer.as_mut().unwrap();
+        ds.layout.objects.clear();
+        ds.layout.parts = vec![p(part::HEADER, 0.0, 20.0), p(part::BODY, 20.0, 50.0)];
+        ds.open_parts();
+        h.run_steps(3);
+        click(&mut h, "Créer...");
+        click(&mut h, "Pied de page");
+        click(&mut h, "OK");
+        let list = |h: &Harness<'_, App>| {
+            let ds = h.state().designer.as_ref().unwrap();
+            ds.parts_ui.as_ref().unwrap().selected
+        };
+        assert_eq!(list(&h), Some(2));
+        click(&mut h, "En-tête");
+        let was = h.state().designer.as_ref().unwrap().layout.clone();
+        click(&mut h, "Modifier...");
+        click(&mut h, "OK");
+        assert_eq!(list(&h), Some(0));
+        let ds = h.state().designer.as_ref().unwrap();
+        assert_eq!(ds.layout, was, "OK without a change");
+        click(&mut h, "Modifier...");
+        click(&mut h, "Pied de page initial");
+        click(&mut h, "OK");
+        assert_eq!(
+            part_labels(&h),
+            ["Corps", "Pied de page", "Pied de page initial"]
+        );
+        assert_eq!(list(&h), Some(2), "at its new place");
+        i18n::set_french(None);
+    }
+
     /// Layout mode: a step that keeps the whole layout (Lock), then the
     /// layout renamed in Manage Layouts; Undo takes the step back, not
     /// the name.
@@ -1250,5 +1376,116 @@ pub(crate) mod tests {
                 .clone();
         i18n::set_french(None);
         assert_eq!((shown.as_str(), saved.as_str()), ("B", "B"));
+    }
+
+    /// The folder list without folders, a folder's name selected as its
+    /// dialog opens, and the folder shown deleted.
+    #[test]
+    fn folder_list_and_dialog() {
+        let mut h = ml();
+        open(&mut h);
+        let list = |h: &mut Harness<'_, App>| {
+            h.get_all_by_role(egui::accesskit::Role::ComboBox)
+                .find(|n| n.accesskit_node().value().as_deref() == Some("Afficher tout"))
+                .unwrap()
+                .click();
+            h.run_steps(2);
+        };
+        list(&mut h);
+        let none = h.get_by_label("(aucun dossier défini)");
+        assert!(none.accesskit_node().is_disabled());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        click(&mut h, "Nouveau");
+        click(&mut h, "Dossier…");
+        h.event(egui::Event::Text("D1".into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert!(names(&h).contains(&"D1".to_string()), "{:?}", names(&h));
+        list(&mut h);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "D1")
+            .click();
+        h.run_steps(3);
+        let d1 = id_of(&h, "D1");
+        assert_eq!(state(&h).unwrap().folder, Some(d1));
+        select(&mut h, "D1");
+        click(&mut h, "Supprimer");
+        click(&mut h, "Supprimer");
+        assert_eq!(state(&h).unwrap().folder, None);
+        h.run_steps(2);
+        assert!(h.query_all_by_label("LC").count() > 0);
+        i18n::set_french(None);
+    }
+
+    /// VIS-83s: Ouvrir from Layout mode: a Browse-mode window on the
+    /// layout, the first window's changes kept.
+    #[test]
+    fn open_from_layout_mode() {
+        let mut h = ml();
+        h.state_mut().enter_layout();
+        h.run_steps(2);
+        let ds = h.state_mut().designer.as_mut().unwrap();
+        ds.insert_new_text("Brouillon".into(), 0);
+        open(&mut h);
+        select(&mut h, "LC");
+        click(&mut h, "Ouvrir");
+        h.run_steps(4);
+        let app = h.state();
+        assert_eq!(app.window_names(), ["ml - 2", "ml"]);
+        assert_eq!(app.doc.as_ref().unwrap().layouts[app.layout].name, "LC");
+        assert_eq!(app.mode(), crate::Mode::Browse);
+        h.state_mut().select_window("ml");
+        let ds = h.state().designer.as_ref().unwrap();
+        let kept = ds
+            .layout
+            .objects
+            .iter()
+            .any(|o| o.text.as_deref() == Some("Brouillon"));
+        assert!(kept && ds.changed());
+        i18n::set_french(None);
+    }
+
+    /// VIS-17: twelve parts scroll in the list.
+    #[test]
+    fn many_parts_scroll() {
+        let mut h = ml();
+        h.state_mut().enter_layout();
+        let ds = h.state_mut().designer.as_mut().unwrap();
+        let part = |n: u32| fmp12::layouts::Part {
+            kind: if n == 0 {
+                part::BODY
+            } else {
+                part::TRAILING_SUB_SUMMARY
+            },
+            top: f64::from(n) * 20.0,
+            height: 20.0,
+            break_field: (n > 0).then_some((1, n)),
+            ..Default::default()
+        };
+        ds.layout.parts = (0..12).map(part).collect();
+        ds.layout.objects.clear();
+        ds.open_parts();
+        h.run_steps(3);
+        let rows = |h: &Harness<'_, App>| -> Vec<egui::Rect> {
+            h.query_all_by_label("⬍").map(|n| n.rect()).collect()
+        };
+        let first = rows(&h)[0];
+        // (The list's box: VIS-17, 189 px inside.)
+        let end = first.top() - 3.0 + 189.0;
+        let over = |h: &Harness<'_, App>| rows(h).iter().any(|r| r.bottom() > end);
+        assert!(over(&h), "twelve rows do not fit");
+        h.event(egui::Event::PointerMoved(first.center() + vec2(60.0, 0.0)));
+        h.run_steps(2);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(20);
+        assert!(!over(&h), "the last rows in view");
+        i18n::set_french(None);
     }
 }

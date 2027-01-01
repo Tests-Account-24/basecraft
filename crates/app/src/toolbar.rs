@@ -1734,7 +1734,7 @@ impl App {
             {
                 self.toggle_preview();
             }
-            // ponytail: no formatting bar yet; the toggle stays greyed.
+            let bar = self.formatting_bar_on();
             let aa = chrome::Look {
                 ink: chrome::rgb(0x272727),
                 ..chrome::BUTTON
@@ -1743,14 +1743,19 @@ impl App {
                 &ui,
                 at([w - 140.0, 4.0, 22.0, 18.0]),
                 "Aa",
-                false,
+                bar,
                 aa,
-                |p, r, _| {
-                    aa_glyph(p, r, chrome::ICON_OFF);
+                |p, r, c| {
+                    aa_glyph(p, r, if bar { c } else { chrome::ICON_OFF });
                 },
             );
             crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
-            r.on_disabled_hover_text(tx("Formatting Bar"));
+            let r = r
+                .on_hover_text(tx("Formatting Bar"))
+                .on_disabled_hover_text(tx("Formatting Bar"));
+            if r.clicked() {
+                self.run_menu(ui.ctx(), Act::FormattingBar);
+            }
             // Table view says « Modifier... » (VIS-33), for its columns.
             let table = self.view == View::Table;
             let (label, on) = match table {
