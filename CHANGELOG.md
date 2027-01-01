@@ -95,6 +95,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - Summary fields: the dialog shows the options that fit the operation (running, weighted, subtotaled, by population).
 - Number boxes can be emptied and typed in again.
 - Manage Security: the list of accounts scrolls.
+- A file renamed, moved or deleted while it is open: BaseCraft says so and asks for a name at the next save, instead of writing a new file at the old place. Thank you to [@rhaksw](https://github.com/rhaksw) (#154).
 - Functions: a variable that is given an error holds `?` and the error, instead of keeping its old value. If and Case take the text `?` as true.
 - TextEncode and TextDecode have all the characters of Shift_JIS, Big5, EUC-KR and GB18030.
 - JSONValueExists and JSONValueCount find decimals and large whole numbers.
