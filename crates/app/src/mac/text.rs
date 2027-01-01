@@ -106,15 +106,27 @@ pub(crate) fn watch(ctx: &egui::Context) -> bool {
 }
 
 /// Whether `key` opens macOS's emoji picker, as in every app: ⌃⌘Space, or E
-/// with the globe key, which is Fn.
+/// with the globe key ([`globe_e`]).
 pub(crate) fn opens_picker(key: &NSEvent) -> bool {
-    let held = key.modifierFlags() & Held::DeviceIndependentFlagsMask & !Held::CapsLock;
-    let typed = key.charactersIgnoringModifiers().map(|c| c.to_string());
-    match typed.as_deref() {
-        Some(" ") => held == Held::Control | Held::Command,
-        Some("e") => held == Held::Function,
-        _ => false,
-    }
+    let picker = held(key) == Held::Control | Held::Command;
+    picker && typed(key, " ") || globe_e(key)
+}
+
+/// Whether `key` is E with the globe key, which is Fn.
+pub(crate) fn globe_e(key: &NSEvent) -> bool {
+    held(key) == Held::Function && typed(key, "e")
+}
+
+/// The keys held with `key`, whatever Caps Lock is.
+fn held(key: &NSEvent) -> Held {
+    let keys = Held::Shift | Held::Control | Held::Option | Held::Command | Held::Function;
+    key.modifierFlags() & keys
+}
+
+/// Whether `key` writes `letter`, whatever is held with it.
+fn typed(key: &NSEvent, letter: &str) -> bool {
+    let typed = key.charactersIgnoringModifiers();
+    typed.is_some_and(|c| c.to_string().eq_ignore_ascii_case(letter))
 }
 
 /// Notes at the end of each frame whether there is a place to type.
