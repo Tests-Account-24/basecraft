@@ -103,13 +103,16 @@ pub fn list_files(main: &mut App) {
 }
 
 impl App {
-    /// The path of this window's file, open or waiting for its login.
+    /// The path of this window's file, open or waiting for its login; also
+    /// where it is now, when it was renamed or moved since.
     fn own_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
         let login = self.security.login.as_ref().filter(|l| l.source.is_none());
         [
             self.doc.as_ref().and_then(|d| d.path.clone()),
             login.and_then(|l| l.path.clone()),
             self.security.ear.as_ref().and_then(|e| e.path.clone()),
+            #[cfg(not(target_arch = "wasm32"))]
+            self.disk.moved(),
         ]
         .into_iter()
         .flatten()

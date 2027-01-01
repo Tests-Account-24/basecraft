@@ -482,6 +482,14 @@ struct Seen {
     file: Option<std::fs::File>,
 }
 
+/// What FileMaker says of a file that is open elsewhere.
+#[cfg(not(target_arch = "wasm32"))]
+fn in_use_message(p: &std::path::Path) -> (String, String) {
+    let name = p.file_name().unwrap_or_default().to_string_lossy();
+    let msg = tr("“{name}” is currently in use and could not be opened.");
+    (String::new(), msg.replace("{name}", &name))
+}
+
 /// Where the open file `f` is now, renamed or moved. `None` when it is gone,
 /// or in the trash, which would take what is written next with it.
 #[cfg(not(target_arch = "wasm32"))]
@@ -606,6 +614,14 @@ impl OnDisk {
         external_ui::let_go(path);
         s.path.clone_from(&new);
         Ok(new)
+    }
+
+    /// Where the open file is now, when it was renamed or moved since it was
+    /// opened.
+    fn moved(&self) -> Option<std::path::PathBuf> {
+        let seen = self.seen.as_ref()?;
+        let now = path_now(seen.file.as_ref()?)?;
+        (!same_file(&now, &seen.name)).then_some(now)
     }
 
     /// Whether the file read or written here at `path` is no longer there:
@@ -967,7 +983,14 @@ impl App {
             return;
         }
         if self.busy() {
-            if self.others.iter().chain([&*self]).any(|a| a.is_file(p)) {
+            let all = || self.others.iter().chain([&*self]);
+            if all().any(|a| a.is_file(p)) {
+                return;
+            }
+            // Renamed or moved since a window opened it: FileMaker refuses
+            // it, as any file in use.
+            if all().any(|a| a.disk.moved().is_some_and(|q| same_file(&q, p))) {
+                self.messages.push(in_use_message(p));
                 return;
             }
             self.open_other(|a| a.load_path(p));
@@ -1010,10 +1033,7 @@ impl App {
         self.disk.close();
         external_ui::let_go(p);
         if external_ui::in_use(p) {
-            let name = p.file_name().unwrap_or_default().to_string_lossy();
-            let msg = tr("“{name}” is currently in use and could not be opened.");
-            let msg = msg.replace("{name}", &name);
-            self.messages.push((String::new(), msg));
+            self.messages.push(in_use_message(p));
             return;
         }
         // A commit cut by a crash is undone first.
@@ -1371,7 +1391,7 @@ impl App {
         keep_open: bool,
     ) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        let open = self.open_paths();
+        let (open, now) = (self.open_paths(), self.disk.moved());
         let Some(d) = self.doc.as_mut() else {
             return false;
         };
@@ -1465,8 +1485,8 @@ impl App {
             let Some(t) = target else { return false };
             // A copy over an open file (this one or another window's), or
             // this file over another open one, would lose that file.
-            let own = d.path.as_deref();
-            if windows::is_open(&open, &t) && (as_copy || own.is_none_or(|p| !same_file(p, &t))) {
+            let own = || d.path.iter().chain(&now).any(|p| same_file(p, &t));
+            if windows::is_open(&open, &t) && (as_copy || !own()) {
                 self.error = Some(windows::open_already(&t));
                 return false;
             }

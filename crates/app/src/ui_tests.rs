@@ -5929,6 +5929,19 @@ fn open_files_are_not_replaced() {
     if cfg!(windows) {
         targets.push(dir.join("SHOP.FMP12"));
     }
+    // Nor does one renamed since, which is not opened again either.
+    let mut second = second;
+    if cfg!(unix) {
+        let to = dir.join("Renamed.fmp12");
+        std::fs::rename(&second, &to).unwrap();
+        targets[2].clone_from(&to);
+        second = to;
+        app.open_path(&second);
+        assert_eq!(app.others.len(), 1);
+        let said = tr("“{name}” is currently in use and could not be opened.");
+        let (_, got) = app.messages.pop().unwrap();
+        assert_eq!(got, said.replace("{name}", "Renamed.fmp12"));
+    }
     for t in targets {
         app.save_to(&ctx, true, Some(t.clone()), CopyKind::Clone, true);
         assert!(app.error.take().is_some(), "{}", t.display());
