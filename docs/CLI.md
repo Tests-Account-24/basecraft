@@ -148,8 +148,8 @@ basecraft-cli print-pdf Contacts.fmp12 "Contact List" -o list.pdf --paper a4 --l
 * `print-pdf` lays the layout out as Preview mode does (header and footer on every
   page, body per record, sub-summaries for the sorted break fields, grand summaries,
   summary fields). It uses the file's page setup, or the usual paper of your region,
-  with the layout's fixed margins or 12 points. `--paper letter|a4`, `--landscape` and
-  `--margin` override it.
+  with the layout's fixed margins, or on a Mac the file's, or 12 points. `--paper letter|a4`,
+  `--landscape` and `--margin` override it.
 
 ## MCP server (Claude and other AI agents)
 

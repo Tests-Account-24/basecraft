@@ -314,17 +314,20 @@ pub fn print_pdf(d: &Doc, layout: &str, o: &Opts) -> Res<Json> {
     for k in &mut sort {
         (k.from, k.key.to) = (to, to);
     }
-    // PRN-01 §2.8.1: the page setup is the file's; 12 points of margin
-    // (§2.3–2.4), or the layout's fixed ones.
+    // PRN-01 §2.8.1: the page setup is the file's, its margins too on a
+    // Mac; 12 points elsewhere (§2.3–2.4), or the layout's fixed ones.
+    let of_mac = fmstore::file_options::has_mac_page_setup(d.file.bytes());
     let mut setup = fmstore::file_options::read_page_setup(d.file.bytes())
-        .map_or_else(print::PageSetup::usual, |c| print::PageSetup::stored(&c));
+        .map_or_else(print::PageSetup::usual, |c| {
+            print::PageSetup::stored(&c, of_mac)
+        });
     if let Some(p) = o.paper.as_deref() {
-        let size = match p {
-            "letter" => print::Paper::letter(),
-            "a4" => print::Paper::a4(),
+        // Their places in `print::PAPER_SIZES`.
+        setup = match p {
+            "letter" => setup.on(1),
+            "a4" => setup.on(0),
             p => return Err(format!("unknown paper {p:?} (letter, a4)")),
         };
-        setup.custom = Some((size.width as u16, size.height as u16));
         setup.landscape = false;
     }
     setup.landscape |= o.landscape;
@@ -335,7 +338,7 @@ pub fn print_pdf(d: &Doc, layout: &str, o: &Opts) -> Res<Json> {
             let [t, l, b, r] = l.margins;
             [t, r, b, l]
         }
-        None => [12.0; 4],
+        None => setup.page_margins().unwrap_or([12.0; 4]),
     });
     let out = o.out.as_deref().ok_or("print-pdf needs -o <file.pdf>")?;
     // The layouts carry their charts (`fmstore::charts`).

@@ -359,9 +359,17 @@ fn page_setup_node() -> [Key; 2] {
 
 /// The file's page setup, key `02 87`: `None` when absent or damaged.
 pub fn read_page_setup(file: &[u8]) -> Option<PageComm> {
+    PageComm::of_value(&page_setup_value(file)?)
+}
+
+/// Whether the file's page setup is a Mac's ([`PageComm::of_mac`]).
+pub fn has_mac_page_setup(file: &[u8]) -> bool {
+    page_setup_value(file).is_some_and(|v| PageComm::of_mac(&v))
+}
+
+fn page_setup_value(file: &[u8]) -> Option<Vec<u8>> {
     let at = page_setup_node();
-    let v = read_cut(&items_under(file, &at).ok()?, &at).ok()??;
-    PageComm::of_value(&v)
+    read_cut(&items_under(file, &at).ok()?, &at).ok()?
 }
 
 /// Sets the file's paper (upright, `w` × `h` points) and orientation in
@@ -371,8 +379,20 @@ pub fn read_page_setup(file: &[u8]) -> Option<PageComm> {
 /// of FileMaker's). A paper of no possible size is not written.
 pub fn write_page_setup(
     file: &mut Vec<u8>,
+    size: (f32, f32),
+    landscape: bool,
+    layout: Layout,
+) -> Result<(), ScriptError> {
+    write_page_margins(file, size, landscape, None, layout)
+}
+
+/// [`write_page_setup`] with these [`PageComm::margins`]; `None`: those the
+/// file has. Margins that leave no room on the paper are not written.
+pub fn write_page_margins(
+    file: &mut Vec<u8>,
     (w, h): (f32, f32),
     landscape: bool,
+    margins: Option<[f32; 4]>,
     layout: Layout,
 ) -> Result<(), ScriptError> {
     let at = page_setup_node();
@@ -387,7 +407,10 @@ pub fn write_page_setup(
         .and_then(|i| PageComm::parse(&blocks[i].1))
         .unwrap_or_default()
         .with(w, h, landscape)
-        .ok_or(ScriptError::Malformed("paper size"))?
+        .ok_or(ScriptError::Malformed("paper size"))?;
+    let comm = margins
+        .and_then(|m| comm.with_margins(m))
+        .unwrap_or(comm)
         .encode();
     match old {
         Some(i) => blocks[i].1 = comm,

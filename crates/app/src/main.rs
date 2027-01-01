@@ -1136,8 +1136,11 @@ impl App {
                     .ok()
                     .flatten()
                     .is_some_and(|o| o.flags.hide_toolbars);
+                let of_mac = fmstore::file_options::has_mac_page_setup(file.bytes());
                 let page_setup = fmstore::file_options::read_page_setup(file.bytes())
-                    .map_or_else(print::PageSetup::usual, |c| print::PageSetup::stored(&c));
+                    .map_or_else(print::PageSetup::usual, |c| {
+                        print::PageSetup::stored(&c, of_mac)
+                    });
                 let win = script::Window {
                     name: name.clone(),
                     ..Default::default()

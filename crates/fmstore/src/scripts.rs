@@ -372,6 +372,12 @@ impl PageComm {
         v
     }
 
+    /// Whether a Mac wrote a value `87`: beside `Comm` it has the page
+    /// format of macOS. FileMaker on a Mac reads `Comm` in no other.
+    pub fn of_mac(v: &[u8]) -> bool {
+        print_blocks(v).is_some_and(|b| b.iter().any(|(t, _)| t == b"M_PM"))
+    }
+
     /// The setup of a value `87`: its `Comm` block.
     pub fn of_value(v: &[u8]) -> Option<Self> {
         let blocks = print_blocks(v)?;
@@ -389,6 +395,25 @@ impl PageComm {
     fn upright(&self) -> (f32, f32) {
         let [w, h] = self.printable;
         if self.landscape { (h, w) } else { (w, h) }
+    }
+
+    /// The margins around the printable area: top, right, bottom and left
+    /// of the upright paper, in points.
+    pub fn margins(&self) -> [f32; 4] {
+        let ([l, t, r, b], (w, h)) = (self.paper, self.upright());
+        [-t, r - w, b - h, -l]
+    }
+
+    /// This setup with other [`Self::margins`]. `None`: they leave no room.
+    pub fn with_margins(&self, [t, r, b, l]: [f32; 4]) -> Option<Self> {
+        let (w, h) = self.size();
+        let (pw, ph) = (w - l - r, h - t - b);
+        let c = Self {
+            paper: [-l, -t, w - l, h - t],
+            printable: if self.landscape { [ph, pw] } else { [pw, ph] },
+            ..*self
+        };
+        Self::parse(&c.encode())
     }
 
     /// This setup on an upright paper `w` × `h`, its margins kept, or 12

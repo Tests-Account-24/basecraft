@@ -85,15 +85,15 @@ pub(crate) fn pdf_paper(setup: print::PageSetup, layout: &Layout) -> print::Pape
     page_setup(setup, layout, [12.0; 4])
 }
 
-/// `setup`'s paper with `margins` (top, right, bottom, left), or the
-/// layout's fixed ones.
+/// `setup`'s paper with its own margins, or `margins` (top, right, bottom,
+/// left) when it has none, or the layout's fixed ones.
 fn page_setup(setup: print::PageSetup, layout: &Layout, margins: [f64; 4]) -> print::Paper {
     setup.paper(if layout.options & fmstore::labels::F1_FIXED_MARGINS != 0 {
         // Stored as top, left, bottom, right.
         let [t, l, b, r] = layout.margins;
         [t, r, b, l]
     } else {
-        margins
+        setup.page_margins().unwrap_or(margins)
     })
 }
 
@@ -348,6 +348,66 @@ mod tests {
             let preview = pages(super::paper(setup, &l));
             assert_eq!(preview, pages(super::pdf_paper(setup, &l)));
             assert_eq!(preview.1, 2, "two bodies of {body} on a page");
+        }
+    }
+
+    /// Where FileMaker Pro 26.0.1 on a Mac ends its pages: 90 rows of 12
+    /// points under a header of 30, on Letter, printed from files that
+    /// store other margins than macOS's own, or none.
+    #[test]
+    fn pages_end_at_the_margins_of_the_file() {
+        use fmp12::layouts::part;
+        let app = crate::ui_tests::shop_app();
+        let d = app.doc.as_ref().unwrap();
+        let mut l = d.layouts[app.layout].clone();
+        l.objects.clear();
+        let one = |kind, top, height| fmp12::layouts::Part {
+            kind,
+            top,
+            height,
+            ..Default::default()
+        };
+        l.parts = vec![one(part::HEADER, 0.0, 30.0), one(part::BODY, 30.0, 12.0)];
+        // The page's margins and the rows on the first one.
+        let page = |setup: print::PageSetup| {
+            let paper = super::pdf_paper(setup, &l);
+            assert_eq!(super::paper(setup, &l).margins, paper.margins);
+            let pages = print::paginate(&d.db, &l, &[0; 90], &[], &paper);
+            let rows = pages[0].bands.iter().filter(|b| b.part == 1).count();
+            (paper.margins, rows)
+        };
+        print::set_region(Some("US"));
+        let usual = print::PageSetup::usual();
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(usual.margins, mac.then_some([18.0, 18.0, 40.0, 18.0]));
+        if mac {
+            assert_eq!(page(usual), ([18.0, 18.0, 40.0, 18.0], 58));
+        }
+        let own = [50.0, 70.0, 90.0, 30.0];
+        for (landscape, margins, rows) in [(false, own, 51), (true, [30.0, 110.0, 50.0, 50.0], 41)]
+        {
+            let comm = fmstore::scripts::PageComm::default();
+            let comm = comm.with(612.0, 792.0, landscape).unwrap();
+            let comm = comm.with_margins(own.map(|p| p as f32)).unwrap();
+            let setup = print::PageSetup::stored(&comm, true);
+            assert_eq!(setup.margins, mac.then_some(own));
+            let setup = print::PageSetup {
+                margins: Some(own),
+                ..setup
+            };
+            assert_eq!(page(setup), (margins, rows));
+            // The layout's fixed margins come first.
+            let mut fixed = l.clone();
+            fixed.options |= fmstore::labels::F1_FIXED_MARGINS;
+            fixed.margins = [1.0, 2.0, 3.0, 4.0];
+            let paper = super::pdf_paper(setup, &fixed);
+            assert_eq!(paper.margins, [1.0, 4.0, 3.0, 2.0]);
+            // A setup no Mac wrote has macOS's margins, and so has
+            // another paper chosen in Print Setup.
+            let other = print::PageSetup::stored(&comm, false);
+            assert_eq!(other.margins, usual.margins);
+            let a4 = mac.then_some([18.0, 18.0, 41.0, 18.0]);
+            assert_eq!(setup.on(0).margins, a4);
         }
     }
 

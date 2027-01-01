@@ -99,7 +99,7 @@ pub enum PrintRecords {
 /// FileMaker's own controls of the Print dialog (PRN-01 v1.9 §2.8); the
 /// rest (printer, range, copies) is the Mac's own Print dialog, elsewhere the
 /// system viewer's.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PrintChoice {
     pub records: PrintRecords,
     /// The blank-record style: 0 *telles quelles* (default), 1
@@ -1109,7 +1109,8 @@ impl App {
         let mut b = d.file.bytes().to_vec();
         let lay = fmstore::update::Layout::default();
         let size = (w as f32, h as f32);
-        let r = fmstore::file_options::write_page_setup(&mut b, size, c.landscape, lay)
+        let margins = c.margins.map(|m| m.map(|p| p as f32));
+        let r = fmstore::file_options::write_page_margins(&mut b, size, c.landscape, margins, lay)
             .map_err(|e| e.to_string())
             .and_then(|()| d.file.replaced(b).map_err(|e| e.to_string()));
         match r {
@@ -1181,7 +1182,7 @@ impl App {
                 .collect();
             let r = at(o, [79.0, 203.0, 168.0, 21.0]);
             if let Some(v) = wpf::combo(ui, r, "page_size", &shown, true, &items) {
-                (c.size, c.custom) = (v, None);
+                *c = c.on(v);
             }
             label(ui, [22.0, 239.0, 54.0, 13.0], l("Source :", "Source:"));
             // ponytail: the sources are the printer's; one fixed entry.
