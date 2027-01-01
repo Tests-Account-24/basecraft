@@ -13,7 +13,7 @@ use fmp12::layouts::{
     Bounds, Column, Layout, LayoutObject, Part, Table, field_flags, kind, part, setup,
 };
 use fmp12::schema::DataType;
-use fmp12::theme::{self, Length, ObjectStyle, PropsExt, Rgba, Unit, Value, prop};
+use fmp12::theme::{self, Length, ObjectStyle, Rgba, Theme, Unit, Value, prop};
 
 use crate::chrome::{self, rgb};
 use crate::look::{self, Look};
@@ -150,12 +150,19 @@ fn table_fields(d: &Doc, layout: &Layout) -> Vec<(u32, u32)> {
 /// points higher than its neighbour, but further right, came before it; with
 /// every field in the top navigation, the table had no column.
 fn form_fields(layout: &Layout) -> Vec<(u32, u32)> {
-    let place = |o: &LayoutObject| {
-        let (to, f, _) = o.field.filter(|_| o.kind == 1)?;
+    let field = |o: &LayoutObject| o.field.map(|(to, f, _)| ((to & 0xFFF) as u32, f as u32));
+    form_objects(layout).into_iter().filter_map(field).collect()
+}
+
+/// The objects of [`form_fields`].
+fn form_objects(layout: &Layout) -> Vec<&LayoutObject> {
+    let place = |o| {
         let b = layout.absolute(o);
-        in_body(layout, o).then_some((b.top, b.left, ((to & 0xFFF) as u32, f as u32)))
+        (b.top, b.left, o)
     };
-    let mut form: Vec<_> = layout.objects.iter().filter_map(place).collect();
+    let fields =
+        (layout.objects.iter()).filter(|o| o.kind == 1 && o.field.is_some() && in_body(layout, o));
+    let mut form: Vec<_> = fields.map(place).collect();
     form.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     form.into_iter().map(|x| x.2).collect()
 }
@@ -227,10 +234,28 @@ fn made_column(d: &Doc, layout: &Layout, field: (u32, u32)) -> Column {
     }
 }
 
+/// How high FileMaker Pro 26.0.1 makes the headings and the rows of a table
+/// whose `columns` are like these fields: six points more than a line of the
+/// first one, three more than one of the largest.
+fn made_heights<'a>(
+    db: &engine::Database,
+    layout: &Layout,
+    columns: impl Iterator<Item = Option<&'a LayoutObject>>,
+) -> (f64, f64) {
+    let theme = theme::of_layout(&db.themes, layout);
+    let line = |o: Option<&LayoutObject>| {
+        let style = o.map(|o| ObjectStyle::parse(&o.style_raw));
+        let look = look::resolve(theme.as_deref(), &style.unwrap_or_default());
+        crate::display::line_height(&look)
+    };
+    let lines: Vec<f64> = columns.map(line).collect();
+    let largest = lines.iter().copied().fold(0.0, f64::max);
+    (lines.first().unwrap_or(&largest) + 6.0, largest + 3.0)
+}
+
 /// `layout`'s table as the file is to keep it, with a column of `field`: as
-/// it is there, else a new one with all its columns. Its rows are then as
-/// high as FileMaker Pro 26.0.1 makes them: two points more than the line of
-/// the largest type, the headings three more.
+/// it is there, else a new one with all its columns, as high as FileMaker
+/// makes them.
 fn kept_table(d: &Doc, layout: &Layout, field: (u32, u32)) -> Table {
     let mut table = layout.table.clone();
     let all = if table.columns.is_empty() {
@@ -244,20 +269,8 @@ fn kept_table(d: &Doc, layout: &Layout, field: (u32, u32)) -> Table {
         }
     }
     table.heights = table.heights.or_else(|| {
-        let theme = theme::of_layout(&d.db.themes, layout);
-        let line = |c: &Column| {
-            let style = front(d, layout, c.field).map(|o| ObjectStyle::parse(&o.style_raw));
-            let look = look::resolve(theme.as_deref(), &style.unwrap_or_default());
-            let borders = Look::default().borders;
-            let type_only = Look {
-                borders,
-                padding: [0.0; 4],
-                ..look
-            };
-            crate::display::one_line_height(&type_only)
-        };
-        let row = table.columns.iter().map(line).fold(0.0, f64::max) + 2.0;
-        Some((row + 3.0, row))
+        let like = table.columns.iter().map(|c| front(d, layout, c.field));
+        Some(made_heights(&d.db, layout, like))
     });
     table
 }
@@ -422,23 +435,25 @@ fn related_columns(d: &Doc, layout: &Layout) -> (Vec<(u32, u32, String)>, Vec<f3
 /// FileMaker: the titles on every page (a leading grand summary would print
 /// them once), the columns past the paper's width cut like a wide layout's,
 /// and the layout's own header and footer left out, as on screen.
-pub(crate) fn paper_rows(layout: &Layout) -> Layout {
-    let line = |side| paper_line(side).to_vec();
-    let fill = (theme::SELF, prop::BACKGROUND_COLOR, ink(0xE1E1E1));
-    let row = |kind, top: f32, height: f32, rules: Vec<Rule>| Part {
+pub(crate) fn paper_rows(db: &engine::Database, layout: &Layout) -> Layout {
+    let look = PaperLook::of(layout);
+    let edge = |side| paper_line(side, 0.5, look.title_line).to_vec();
+    let fill = (theme::SELF, prop::BACKGROUND_COLOR, ink(look.title_fill));
+    let row = |kind, top, height, rules: Vec<Rule>| Part {
         kind,
-        top: top.into(),
-        height: height.into(),
+        top,
+        height,
         style_raw: paper_style(&rules),
         ..Default::default()
     };
-    let (head, high) = heights(layout);
-    let titles = [line(0), line(2), vec![fill]].concat();
+    let made = || made_heights(db, layout, form_objects(layout).into_iter().map(Some));
+    let (head, high) = layout.table.heights.unwrap_or_else(made);
+    let titles = [edge(0), edge(2), vec![fill]].concat();
     Layout {
         width: 0.0,
         parts: vec![
             row(part::HEADER, 0.0, head, titles),
-            row(part::BODY, head, high, line(2)),
+            row(part::BODY, head, high, Vec::new()),
         ],
         objects: Vec::new(),
         // Its rows are as wide as the page, not in the layout's columns.
@@ -457,12 +472,135 @@ fn paper_style(rules: &[Rule]) -> Vec<u8> {
     })
 }
 
-/// The table's line on a side: 0 top, 1 right, 2 bottom, 3 left.
-fn paper_line(side: u32) -> [Rule; 2] {
+/// The room inside an object's sides, as [`Look::padding`].
+fn room(sides: [f64; 4]) -> [Rule; 4] {
+    let mut side = 0..;
+    sides.map(|w| {
+        let side = side.next().unwrap_or_default();
+        (theme::INNER_BORDER, prop::PADDING + side, points(w))
+    })
+}
+
+/// How an object in [`paper_style`] looks.
+fn printed(theme: Option<&Theme>, rules: &[Rule]) -> Look {
+    look::resolve(theme, &ObjectStyle::parse(&paper_style(rules)))
+}
+
+/// A line on a side: 0 top, 1 right, 2 bottom, 3 left.
+fn paper_line(side: u32, width: f64, hex: u32) -> [Rule; 2] {
     [
-        (theme::SELF, prop::BORDER_WIDTH + side, points(1.0)),
-        (theme::SELF, prop::BORDER_COLOR + side, ink(0xBABABA)),
+        (theme::SELF, prop::BORDER_WIDTH + side, points(width)),
+        (theme::SELF, prop::BORDER_COLOR + side, ink(hex)),
     ]
+}
+
+/// How FileMaker Pro 26.0.1 prints a table on a Mac, by the layout's Table
+/// View Properties. Without their System appearance a cell looks like its
+/// field, but for the room around its text. 🔸 So does one on Windows, where
+/// FileMaker has no such setting.
+struct PaperLook {
+    /// System appearance: no colours of the fields' own.
+    system: bool,
+    /// Comfortable formatting, a part of it: room around the texts, smaller
+    /// large type, bold titles.
+    roomy: bool,
+    line: u32,
+    title_line: u32,
+    title_fill: u32,
+}
+
+impl PaperLook {
+    fn of(layout: &Layout) -> Self {
+        let on = |bit| cfg!(target_os = "macos") && layout.usual_options() & bit != 0;
+        let system = on(setup::SYSTEM_APPEARANCE);
+        let [line, title_line, title_fill] = match system {
+            true => [0xDDDDDD, 0xDDDDDD, 0xF7F7F8],
+            // (The fill is darker, #D4D4D4, in its lower half.)
+            false => [0x808080, 0x9E9E9E, 0xE1E1E1],
+        };
+        Self {
+            system,
+            roomy: system && on(setup::COMFORTABLE),
+            line,
+            title_line,
+            title_fill,
+        }
+    }
+
+    /// The type of a title over a column like the field of `style`: the first
+    /// column's is the one of all titles.
+    fn title(&self, theme: Option<&Theme>, style: &ObjectStyle) -> Vec<Rule> {
+        let mut rules = self.type_of(theme, style, &[prop::UNDERLINE]);
+        if self.roomy {
+            let bold = |element| (element, prop::FONT_WEIGHT, Value::Enum(2));
+            rules.extend([theme::SELF, theme::TEXT].map(bold));
+        }
+        rules
+    }
+
+    /// What a cell takes of its field's `style` in a row `high`.
+    fn cell(&self, theme: Option<&Theme>, style: &ObjectStyle, high: f64) -> Vec<Rule> {
+        let own = [prop::UNDERLINE, prop::COLOR, prop::BACKGROUND_COLOR];
+        let (more, above, beside) = match (self.roomy, self.system) {
+            (true, _) => (&[][..], 3.0, 6.0),
+            (_, true) => (&own[..1], 0.0, 0.0),
+            _ => (&own[..], 0.0, 0.0),
+        };
+        let look = look::resolve(theme, style);
+        let down = if self.roomy { 0 } else { look.valign };
+        let mut rules = self.type_of(theme, style, more);
+        // (Less above in a low row: its letters stay whole.)
+        let line = crate::display::line_height(&printed(theme, &rules));
+        let above = f64::min(above, (high - 1.0 - line).max(0.0));
+        rules.extend(room([above, beside, 0.0, beside]));
+        let across = Value::Enum(1 + i64::from(look.align));
+        rules.push((theme::SELF, prop::TEXT_ALIGN, across));
+        rules.push((theme::SELF, prop::VERTICAL_ALIGN, Value::Enum(down.into())));
+        rules
+    }
+
+    /// The type of `style`, with its `more` properties.
+    fn type_of(&self, theme: Option<&Theme>, style: &ObjectStyle, more: &[u32]) -> Vec<Rule> {
+        let size = f64::from(look::resolve(theme, style).font_size);
+        let size = match self.roomy && size > 14.0 {
+            true => (size * 0.8).floor(),
+            false => size,
+        };
+        let mut rules = vec![
+            (theme::SELF, prop::FONT_SIZE, points(size)),
+            (theme::SELF, prop::COLOR, ink(0)),
+        ];
+        let face = [
+            prop::FONT_FAMILY,
+            prop::FONT_WEIGHT,
+            prop::FONT_STYLE,
+            prop::STRIKETHROUGH,
+        ];
+        for element in [theme::SELF, theme::TEXT] {
+            let all = theme
+                .map(|t| t.resolve(style, element, theme::NORMAL))
+                .unwrap_or_default();
+            let kept = all
+                .into_iter()
+                .filter(|(p, _)| face.contains(p) || more.contains(p));
+            rules.extend(kept.map(|(p, v)| (element, p, v)));
+        }
+        rules
+    }
+}
+
+/// `text`, its end left out for « … » where it is wider than `width`, as
+/// FileMaker Pro 26.0.1 prints a title.
+fn shortened(text: &str, lk: &Look, width: f64) -> String {
+    let fits = |s: &str| crate::display::one_line_width(lk, s) <= width;
+    if fits(text) {
+        return text.into();
+    }
+    let ends = text
+        .char_indices()
+        .rev()
+        .map(|(i, _)| format!("{}…", text[..i].trim_end()));
+    ends.into_iter().find(|s| fits(s)).unwrap_or_default()
 }
 
 fn points(value: f64) -> Value {
@@ -753,13 +891,15 @@ impl App {
     }
 
     /// `layout` as Preview, Print and PDF lay it out in Table view: the
-    /// table's columns, in their widths and fonts, on [`paper_rows`]. A cell
-    /// shows its value as entered, on one line.
+    /// table's columns, in their widths and as [`PaperLook`] says, on
+    /// [`paper_rows`].
     pub(crate) fn table_on_paper(&self, t: u32, layout: &Layout) -> Layout {
-        let mut paper = paper_rows(layout);
         let Some(d) = self.doc.as_ref() else {
-            return paper;
+            return layout.clone();
         };
+        let mut paper = paper_rows(&d.db, layout);
+        let as_printed = PaperLook::of(layout);
+        let mut title_type = None;
         let own = self.table_columns(t, layout).into_iter().map(|f| {
             let field = d.db.table(t).and_then(|x| x.field(f));
             let title = field.map(|x| x.name.clone()).unwrap_or_default();
@@ -768,34 +908,26 @@ impl App {
         });
         let (related, widths) = related_columns(d, layout);
         let theme = theme::of_layout(&d.db.themes, layout);
+        let [head, high] = [0, 1].map(|p| paper.parts[p].height);
         for ((to, f, title), width) in own.chain(related.into_iter().zip(widths)) {
             let like = column_object(layout, Some(f)).and_then(|i| layout.objects.get(i));
-            let look = like.zip(theme.as_deref()).map(|(o, th)| {
-                let style = ObjectStyle::parse(&o.style_raw);
-                [theme::SELF, theme::TEXT].map(|e| th.resolve(&style, e, theme::NORMAL))
-            });
-            let [look, text] = look.unwrap_or_default();
-            let size = (look.length(prop::FONT_SIZE)).map_or(12.0, |x| x.pt(12.0, 12.0));
-            let mut font = vec![
-                (theme::SELF, prop::FONT_SIZE, points(size)),
-                (theme::SELF, prop::COLOR, ink(0x282828)),
-            ];
-            let family = text.get(&prop::FONT_FAMILY);
-            if let Some(v) = family.or(look.get(&prop::FONT_FAMILY)) {
-                font.push((theme::SELF, prop::FONT_FAMILY, v.clone()));
-            }
-            // The cells' sides, as on the screen.
-            font.extend(
-                [1, 3].map(|side| (theme::INNER_BORDER, prop::PADDING + side, points(2.0))),
-            );
-            font.extend(paper_line(1));
-            if paper.width == 0.0 {
-                font.extend(paper_line(3));
-            }
+            let style = like
+                .map(|o| ObjectStyle::parse(&o.style_raw))
+                .unwrap_or_default();
             let (left, right) = (paper.width, paper.width + f64::from(width));
+            let first = paper.width == 0.0;
             paper.width = right;
-            let mut cell = |p: usize, own: &[Rule], o: LayoutObject| {
+            let mut cell = |p: usize, mut rules: Vec<Rule>, o: LayoutObject| {
                 let (top, height) = (paper.parts[p].top, paper.parts[p].height);
+                let hex = [as_printed.title_line, as_printed.line][p];
+                rules.extend(paper_line(1, 1.0, hex));
+                // (Over the cell's own fill.)
+                if p == 1 {
+                    rules.extend(paper_line(2, 1.0, hex));
+                }
+                if first {
+                    rules.extend(paper_line(3, 1.0, hex));
+                }
                 paper.objects.push(LayoutObject {
                     id: paper.objects.len() as u64 + 1,
                     bounds: Bounds {
@@ -804,25 +936,24 @@ impl App {
                         bottom: top + height,
                         right,
                     },
-                    style_raw: paper_style(&[&font, own].concat()),
+                    style_raw: paper_style(&rules),
                     ..o
                 });
             };
-            // The title's words that fit on one line, in the middle.
-            let line = look::resolve(theme.as_deref(), &ObjectStyle::parse(&paper_style(&font)));
-            let gap = (paper.parts[0].height - crate::display::line_height(&line)) / 2.0;
-            let room = |side, gap: f64| {
-                let gap = points(gap.max(0.0));
-                (theme::INNER_BORDER, prop::PADDING + side, gap)
-            };
-            let centre = (theme::SELF, prop::TEXT_ALIGN, Value::Enum(2));
+            // The title in the middle, on one line.
+            let in_type = || as_printed.title(theme.as_deref(), &style);
+            let mut rules = title_type.get_or_insert_with(in_type).clone();
+            let line = printed(theme.as_deref(), &rules);
+            let gap = (head - crate::display::line_height(&line)) / 2.0;
+            rules.extend(room([gap.max(0.0), 0.0, 0.0, 0.0]));
+            rules.push((theme::SELF, prop::VERTICAL_ALIGN, Value::Enum(0)));
+            rules.push((theme::SELF, prop::TEXT_ALIGN, Value::Enum(2)));
             let title = LayoutObject {
                 kind: kind::TEXT,
-                text: Some(title),
-                text_flags: Some(fmstore::layouts::TEXT_WRAP),
+                text: Some(shortened(&title, &line, f64::from(width) - 2.0)),
                 ..Default::default()
             };
-            cell(0, &[centre, room(0, gap), room(2, gap)], title);
+            cell(0, rules, title);
             // (A portal's column has no list on the screen either.)
             let own = to == (layout.table_occurrence & 0xFFF) as u32;
             let list = column_list(d, layout, (to, f)).filter(|_| own);
@@ -838,8 +969,7 @@ impl App {
                 format: Some(fmp12::formats::Format::new_default()),
                 ..Default::default()
             };
-            // The row's whole height: a low one would cut the letters.
-            cell(1, &[room(0, 0.0), room(2, 0.0)], value);
+            cell(1, as_printed.cell(theme.as_deref(), &style, high), value);
         }
         // Painted from the last to the first: read from left to right.
         paper.objects.reverse();
