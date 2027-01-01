@@ -1,7 +1,12 @@
 [advisories]
 # All advisories (vulnerabilities, unmaintained, unsound, yanked) fail the check,
 # except those listed here, each with its reason.
-ignore = []
+ignore = [
+    # Until 7 January 2027, when zbus 5.19.3 has waited its 7 days: take it
+    # then, and delete this line. Used on Linux only, for screen readers; the
+    # fault can block a service, not let anyone in.
+    { id = "RUSTSEC-2026-0752", reason = "zbus 5.19.3 is less than 7 days old" },
+]
 
 [licenses]
 allow = [
