@@ -5153,21 +5153,15 @@ pub(crate) fn calc_editor(
         // Functions and Get flags.
         let ui = &mut cols[1];
         ui.add(egui::TextEdit::singleline(search).hint_text(tr("Search functions")));
-        let (funcs, flags) = fmp12::calc::function_names();
+        let funcs = crate::manage_db::function_templates();
         let q = search.to_lowercase();
         egui::ScrollArea::vertical()
             .id_salt("calc_funcs")
             .max_height(150.0)
             .show(ui, |ui| {
                 for f in funcs.iter().filter(|f| f.to_lowercase().contains(&q)) {
-                    if ui.selectable_label(false, *f).double_clicked() {
-                        text.push_str(&format!("{f} ( )"));
-                    }
-                }
-                for f in flags.iter().filter(|f| f.to_lowercase().contains(&q)) {
-                    let g = format!("Get ( {f} )");
-                    if ui.selectable_label(false, &g).double_clicked() {
-                        text.push_str(&g);
+                    if ui.selectable_label(false, f).double_clicked() {
+                        text.push_str(f);
                     }
                 }
             });

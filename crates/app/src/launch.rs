@@ -383,11 +383,10 @@ pub(crate) fn blank_file(table: &str) -> Result<Vec<u8>, String> {
     let table = db.tables.first().map(|x| x.id).ok_or("no table")?;
     // APP-03 §2.3: the default fields only when the preference is on.
     let defaults = prefs::get().flag("default_fields");
-    for f in crate::manage_db::standard_fields()
-        .into_iter()
-        .filter(|_| defaults)
-    {
-        db.add_field(&mut file, table, &f).map_err(|x| e(&x))?;
+    if defaults {
+        let texts = crate::manage_db::standard_fields();
+        db.edit_schema(&mut file, |ed| ed.add_default_fields(table, &texts))
+            .map_err(|x| e(&x))?;
     }
     Ok(file.bytes().to_vec())
 }

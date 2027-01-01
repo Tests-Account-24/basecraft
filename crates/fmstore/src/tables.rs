@@ -51,7 +51,7 @@ pub const NAME_MAX: usize = 100;
 
 pub(crate) const HEADER: u8 = 0x01;
 pub(crate) const ENTRIES: u8 = 0x05;
-const LAST_ID: u8 = 0x00;
+pub(crate) const LAST_ID: u8 = 0x00;
 pub(crate) const COUNT: u8 = 0x04;
 pub(crate) const NAME_INDEX: u8 = 0x01;
 pub(crate) const ORDER_INDEX: u8 = 0x03;
@@ -712,7 +712,8 @@ pub fn create_table_in(
         })?;
     let key = key_number(id).ok_or(TableError::NoId)?;
     marker(&mut m, std::slice::from_ref(&key));
-    crate::fields::write_defaults(&mut m, &key, who, locale)?;
+    let lang = crate::options::IndexLang::from_code(fmlocale::default_index_language(locale));
+    crate::fields::write_defaults(&mut m, &key, who, lang)?;
     commit(file, &before, &m, layout)?;
     Ok(Created {
         id,

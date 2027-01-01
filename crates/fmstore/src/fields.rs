@@ -42,7 +42,7 @@ use crate::options::{AutoValue, IndexLang, Options, SummaryOptions};
 use crate::record::{MOD_COUNT_KEY, parse_field_key};
 use crate::stream::{EncodeError, FileError, FullKey, Key};
 use crate::tables::{
-    self, Author, COUNT, ENTRIES, FB, HEADER, Items, Meta, NAME, NAME_INDEX, NameError,
+    self, Author, COUNT, ENTRIES, FB, HEADER, Items, LAST_ID, Meta, NAME, NAME_INDEX, NameError,
     ORDER_INDEX, TABLES, TableError, check_name, collation_key, commit, get, get_text, id_value,
     join, key_number, marker, parse_id_value, read_cat, read_meta, remove_under, set_text, touch,
 };
@@ -635,7 +635,11 @@ pub fn default_options(id: u32) -> Options {
 /// locale's index language ([`fmlocale::default_index_language`]); the
 /// primary key is `Unicode` (2).
 pub fn default_options_in(id: u32, locale: &fmlocale::LocaleElements) -> Options {
-    let lang = IndexLang::from_code(fmlocale::default_index_language(locale));
+    let lang = fmlocale::default_index_language(locale);
+    default_options_lang(id, IndexLang::from_code(lang))
+}
+
+fn default_options_lang(id: u32, lang: IndexLang) -> Options {
     let base = Options::PLAIN
         .with_index_lang(lang)
         .with_prohibit_modification(true)
@@ -667,14 +671,14 @@ pub(crate) fn write_defaults(
     m: &mut Items,
     table: &Key,
     who: Author<'_>,
-    locale: &fmlocale::LocaleElements,
+    lang: IndexLang,
 ) -> Result<(), TableError> {
     for &(id, name, ty, comment, da) in crate::applang::current().default_fields {
         let def = Definition::new(
             Kind::Standard,
             ty,
             1,
-            default_options_in(id, locale).bytes(),
+            default_options_lang(id, lang).bytes(),
         );
         let got = add_field(
             m,
@@ -690,6 +694,25 @@ pub(crate) fn write_defaults(
         )?;
         debug_assert_eq!(got, id);
     }
+    Ok(())
+}
+
+/// The 5 default fields, ids 1 to 5, in `table`, just made without: as
+/// [`tables::create_table`] writes them, for text indexed in `lang`.
+pub fn create_default_fields(
+    file: &mut Vec<u8>,
+    table: u32,
+    lang: IndexLang,
+    who: Author<'_>,
+    layout: Layout,
+) -> Result<(), FieldError> {
+    let before = tables::items(file)?;
+    let mut m = before.clone();
+    let t = table_key(&m, table)?;
+    // (Ids are not given again after a deletion: the table is as new.)
+    m.remove(&ItemKey::value(join(&base(&t), &[&[HEADER], &[LAST_ID]])));
+    write_defaults(&mut m, &t, who, lang)?;
+    commit(file, &before, &m, layout)?;
     Ok(())
 }
 

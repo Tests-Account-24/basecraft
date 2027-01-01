@@ -86,6 +86,15 @@ All notable changes to BaseCraft are listed here. The format follows
 - Script triggers: a parameter that is not a valid calculation is no longer lost.
 - Part Setup: long lists scroll, and the part you changed stays selected.
 - A view set by a script stays, even if the layout does not offer it.
+- New tables and blank files get the same five default fields as FileMaker, and a duplicated record gets its own primary key.
+- Field options: turning global storage on or off warns first. The field's values are then erased when you confirm Manage Database, and kept if you cancel.
+- Relationships graph: a link that would make a second path between two tables now offers to add another table occurrence.
+- Field options: a validation message made by a calculation stays a calculation, and lookups can keep the current value or use a constant.
+- Specify Calculation: a wrong formula is reported at once and your text is kept. The field list and long formulas scroll.
+- Custom functions are shown and typed in the language of the interface, and checked when you press OK.
+- Summary fields: the dialog shows the options that fit the operation (running, weighted, subtotaled, by population).
+- Number boxes can be emptied and typed in again.
+- Manage Security: the list of accounts scrolls.
 - Functions: a variable that is given an error holds `?` and the error, instead of keeping its old value. If and Case take the text `?` as true.
 - TextEncode and TextDecode have all the characters of Shift_JIS, Big5, EUC-KR and GB18030.
 - JSONValueExists and JSONValueCount find decimals and large whole numbers.

@@ -98,6 +98,8 @@ fn to_of(id: u32) -> u32 {
         .unwrap_or(0)
 }
 
+const NO_TABLE: &str = "La table indiquée est introuvable.";
+
 fn compile_error(src: &str, e: Error) -> CompileError {
     match e {
         Error::Syntax(s) => CompileError {
@@ -111,7 +113,7 @@ fn compile_error(src: &str, e: Error) -> CompileError {
         Error::Unresolved(n) => CompileError {
             at: src.find(&n).map_or(0, |p| src[..p].chars().count()),
             len: src.find(&n).map_or(0, |_| n.chars().count()),
-            message: "La table indiquée est introuvable.".into(),
+            message: NO_TABLE.into(),
         },
         e => CompileError {
             at: 0,
@@ -287,7 +289,14 @@ pub fn compile_function(
     params: &[String],
     names: &dyn Resolve,
 ) -> Result<Compiled, CompileError> {
-    compile_with(src, 0, params, names)
+    compile_with(src, 0, params, names).map_err(|mut e| {
+        // SCH-07 §2.2: a name alone that is no function is a parameter's.
+        let name: String = src.chars().skip(e.at).take(e.len).collect();
+        if e.message == NO_TABLE && !name.contains("::") {
+            e.message = "Le paramètre indiqué est introuvable.".into();
+        }
+        e
+    })
 }
 
 fn compile_with(

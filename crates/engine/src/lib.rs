@@ -1516,6 +1516,21 @@ impl Database {
         Ok(())
     }
 
+    /// Erases every value of field `field` of `table`, global or in the
+    /// records (GLB-D1 R10, R11): in the file at the next save.
+    pub fn erase_field(&mut self, table: u32, field: u32) {
+        let Some(t) = self.tables.iter_mut().find(|t| t.id == table) else {
+            return;
+        };
+        let kept = |k: &u32| split_rep_key(*k).0 != field;
+        for r in t.records.iter_mut() {
+            r.values.retain(|k, _| kept(k));
+            r.styles.retain(|k, _| kept(k));
+        }
+        t.globals.retain(|k, _| kept(k));
+        t.global_styles.retain(|k, _| kept(k));
+    }
+
     /// Adds a custom function; returns its id.
     pub fn add_custom_function(
         &mut self,

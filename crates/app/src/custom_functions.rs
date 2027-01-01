@@ -103,6 +103,28 @@ struct Dialog {
     search: String,
 }
 
+/// Function `id`'s formula in the interface's language and the computer's
+/// separators.
+fn shown_formula(cf: &engine::CustomFunctions, id: u32, loc: calc::value::Locale) -> String {
+    let s = cf.formulas.get(&id).map_or("", String::as_str);
+    crate::fr_names::display(&calc::parser::localize(s, loc))
+}
+
+/// Why the formula of row `i` is refused, its functions those of the
+/// dialog, as they are there (SCH-07 §2.2).
+fn refused(dlg: &Dialog, i: usize, d: &crate::Doc) -> Option<String> {
+    let spec = dlg.rows.get(i)?.spec();
+    let mut names = fmp12::calc::FileNames::load(&d.file).ok()?;
+    // (Ids of functions not made yet: only the names and counts matter.)
+    names.custom_functions = (dlg.rows.iter().zip(1..))
+        .map(|(r, id)| (id, r.name.trim().to_string(), r.spec().params.len()))
+        .collect();
+    let e = script::text::typed(&crate::fr_names::english(&spec.formula), &d.db)
+        .and_then(|s| fmp12::calc::compile_function(&s, &spec.params, &names))
+        .err()?;
+    Some(i18n::calc_error(&e))
+}
+
 fn dialog_id() -> egui::Id {
     egui::Id::NULL.with("manage_custom_functions")
 }
@@ -129,10 +151,7 @@ impl App {
                     folder: folders.last().cloned(),
                     name: f.name.clone(),
                     params: f.params.join(" ; "),
-                    formula: cf
-                        .formulas
-                        .get(&f.id)
-                        .map_or_else(String::new, |s| calc::parser::localize(s, loc)),
+                    formula: shown_formula(cf, f.id, loc),
                     full_access_only: f.full_access_only,
                     changed: false,
                 }),
@@ -163,7 +182,9 @@ impl App {
             [784.0, 301.0],
             |ui| {
                 close = list(ui, &mut dlg).or(close);
-                editor(ui, &mut dlg);
+                if let Some(d) = self.doc.as_ref() {
+                    editor(ui, &mut dlg, d);
+                }
             },
         );
         if shut {
@@ -216,10 +237,7 @@ impl App {
                             id: Some(f.id),
                             name: f.name.clone(),
                             params: f.params.join(" ; "),
-                            formula: cf
-                                .formulas
-                                .get(&f.id)
-                                .map_or_else(String::new, |s| calc::parser::localize(s, loc)),
+                            formula: shown_formula(cf, f.id, loc),
                             full_access_only: f.full_access_only,
                             ..Default::default()
                         });
@@ -268,7 +286,8 @@ impl App {
                 let mut failed = Vec::new();
                 for (id, r) in pending {
                     let mut spec = r.spec();
-                    let set = script::text::typed(&spec.formula, &d.db)
+                    let typed = crate::fr_names::english(&spec.formula);
+                    let set = script::text::typed(&typed, &d.db)
                         .map_err(fmp12::schema_edit::EditError::Calc)
                         .and_then(|en| {
                             spec.formula = en;
@@ -483,7 +502,7 @@ fn list(ui: &mut egui::Ui, dlg: &mut Dialog) -> Option<bool> {
 
 /// Name, parameters, calculation and availability of the function being
 /// edited, over the list.
-fn editor(ui: &mut egui::Ui, dlg: &mut Dialog) {
+fn editor(ui: &mut egui::Ui, dlg: &mut Dialog, d: &crate::Doc) {
     let Some((i, before)) = dlg.editing.clone() else {
         return;
     };
@@ -535,6 +554,9 @@ fn editor(ui: &mut egui::Ui, dlg: &mut Dialog) {
                 .changed();
         });
         r.changed |= changed;
+        if let Some(e) = &dlg.error {
+            ui.colored_label(Color32::from_rgb(190, 40, 40), e);
+        }
         ui.horizontal(|ui| {
             if ui.button(t("Cancel")).clicked() {
                 done = Some(false);
@@ -545,7 +567,18 @@ fn editor(ui: &mut egui::Ui, dlg: &mut Dialog) {
         });
     });
     match done {
-        Some(true) => dlg.editing = None,
+        Some(true) => {
+            // A formula not accepted stays open with its text (one left as
+            // the file has it is not questioned).
+            let r = &dlg.rows[i];
+            let kept = before
+                .as_ref()
+                .is_some_and(|b| b.formula == r.formula && b.params == r.params);
+            dlg.error = (!kept).then(|| refused(dlg, i, d)).flatten();
+            if dlg.error.is_none() {
+                dlg.editing = None;
+            }
+        }
         Some(false) => {
             match before {
                 Some(b) => dlg.rows[i] = b,
@@ -554,7 +587,7 @@ fn editor(ui: &mut egui::Ui, dlg: &mut Dialog) {
                     dlg.selected = (!dlg.rows.is_empty()).then(|| i.min(dlg.rows.len() - 1));
                 }
             }
-            dlg.editing = None;
+            (dlg.editing, dlg.error) = (None, None);
         }
         None => {}
     }
@@ -626,5 +659,62 @@ mod tests {
             "42"
         );
         assert!(h.state().dirty);
+    }
+
+    /// A formula is shown and typed in the interface's language; one that
+    /// names an unknown parameter keeps the editor open with its text.
+    #[test]
+    fn a_function_is_checked_in_the_interface_language() {
+        let mut file =
+            fmp12::File::from_bytes(fmp12::schema_edit::new_file("Notes").unwrap()).unwrap();
+        let mut db = engine::Database::load(&file).unwrap();
+        let spec = fmp12::schema_edit::CustomFunctionSpec {
+            name: "Half".into(),
+            params: vec!["x".into()],
+            formula: "Round ( x * 0.5 ; 0 )".into(),
+            full_access_only: false,
+        };
+        db.edit_schema(&mut file, |ed| ed.add_custom_function(&spec))
+            .unwrap();
+        let mut app = App::default();
+        app.open("cf".into(), file.bytes().to_vec());
+        let mut h = crate::ui_tests::harness_for(app);
+        i18n::set_french(Some(true));
+        let ctx = h.ctx.clone();
+        h.state_mut().open_custom_functions(&ctx);
+        h.run_steps(3);
+        let read = |h: &Harness<'_, App>| {
+            let d = h.ctx.data(|m| m.get_temp::<Dialog>(dialog_id())).unwrap();
+            (d.rows[0].formula.clone(), d.editing.is_some(), d.error)
+        };
+        let shown = read(&h).0;
+        assert!(shown.starts_with("Arrondi"), "{shown}");
+        let edit = |h: &mut Harness<'_, App>, text: &str| {
+            let mut d = h.ctx.data(|m| m.get_temp::<Dialog>(dialog_id())).unwrap();
+            d.editing = Some((0, Some(d.rows[0].clone())));
+            d.rows[0].formula = text.into();
+            d.rows[0].changed = true;
+            h.ctx.data_mut(|m| m.insert_temp(dialog_id(), d));
+            h.run_steps(3);
+            h.get_all_by_label("OK").last().unwrap().click();
+            h.run_steps(3);
+        };
+        edit(&mut h, "Arrondi ( y ; 0 )");
+        let (text, open, error) = read(&h);
+        assert_eq!((text.as_str(), open), ("Arrondi ( y ; 0 )", true));
+        let error = error.unwrap();
+        assert!(
+            error.contains("Le paramètre indiqué est introuvable."),
+            "{error}"
+        );
+        // A call of itself is fine.
+        edit(&mut h, "Arrondi ( Half ( x ) ; 0 )");
+        assert_eq!((read(&h).1, read(&h).2), (false, None));
+        h.get_all_by_label("OK").last().unwrap().click();
+        h.run_steps(3);
+        let d = h.state().doc.as_ref().unwrap();
+        let f = &d.db.custom_functions;
+        assert_eq!(f.formulas[&f.list[0].id], "Round ( Half ( x ) ; 0 )");
+        i18n::set_french(None);
     }
 }

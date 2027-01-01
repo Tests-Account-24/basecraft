@@ -190,6 +190,10 @@ const TEXTS: &[(&str, &str)] = &[
         "The specified table cannot be found.",
     ),
     (
+        "Le paramètre indiqué est introuvable.",
+        "The specified parameter cannot be found.",
+    ),
+    (
         "La rubrique indiquée est introuvable.",
         "The specified field cannot be found.",
     ),

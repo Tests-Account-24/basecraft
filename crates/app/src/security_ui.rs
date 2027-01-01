@@ -1274,76 +1274,81 @@ fn accounts_list(ui: &mut egui::Ui, o: egui::Pos2, m: &mut Manage) {
         .iter()
         .map(|s| (s.id, shown(&s.name), s.full_access()))
         .collect();
-    let mut y = 91.0;
-    for (i, a) in m.sec.accounts.iter_mut().enumerate() {
-        let row = at(o, [12.0, y, 822.0, 24.0]);
-        if m.account == Some(a.id) {
-            ui.painter().rect_filled(row, 0.0, rgb(0xCCE8FF));
-        }
-        let mut hits = vec![wpf::row(&ui, row, ("sec_row", a.id))];
-        let n = (i + 1).to_string();
-        hits.push(wpf::text(&ui, o, 18.0, y + 5.0, &n, INK));
-        let r = at(o, [60.0, y + 4.0, 16.0, 16.0]);
-        wpf::check_bare(&ui, r, t("Active"), &mut a.active, true);
-        hits.push(wpf::text(&ui, o, 89.0, y + 5.0, t("FileMaker File"), INK));
-        let nm = shown(&a.name);
-        let w = wpf::styled_width(&ui, &nm, [true, false]);
-        let r = at(o, [190.0, y + 5.0, w.min(100.0), 15.0]);
-        hits.push(wpf::styled(&ui, r, &nm, INK, [true, false]));
-        // The set: a drop-down look, its border while hovered.
-        let (set, full) = sets
-            .iter()
-            .find(|s| s.0 == a.privilege_set)
-            .map_or((String::new(), false), |s| (s.1.clone(), s.2));
-        let r = at(o, [299.0, y + 1.0, 153.0, 22.0]);
-        let resp = ui.interact(
-            r,
-            ui.scope_id().with(("sec_set", a.id)),
-            egui::Sense::click(),
-        );
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &set));
-        let p = ui.painter();
-        if resp.hovered() {
-            p.rect_stroke(
-                r,
-                0.0,
-                egui::Stroke::new(1.0, rgb(0x7EB4EA)),
-                egui::StrokeKind::Inside,
-            );
-        }
-        let ink = if full { egui::Color32::RED } else { INK };
-        let font = chrome::font(wpf::PX);
-        p.text(
-            r.left_center() + egui::vec2(4.0, -1.0),
-            egui::Align2::LEFT_CENTER,
-            &set,
-            font,
-            ink,
-        );
-        if resp.hovered() {
-            let c = egui::pos2(r.right() - 10.0, r.center().y);
-            let s = egui::Stroke::new(1.0, rgb(0x606060));
-            p.line_segment([c + egui::vec2(-4.0, -2.0), c + egui::vec2(0.0, 2.0)], s);
-            p.line_segment([c + egui::vec2(0.0, 2.0), c + egui::vec2(4.0, -2.0)], s);
-        }
-        egui::Popup::menu(&resp).show(|ui| {
-            for (sid, n, _) in &sets {
-                if ui.selectable_label(a.privilege_set == *sid, n).clicked() {
-                    a.privilege_set = *sid;
-                }
+    // The rows between the header and the bar of buttons.
+    let list = at(o, [12.0, 91.0, width - 2.0, 339.0]);
+    wpf::scrolled(&mut ui, list, "sec_accounts", |ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        for (i, a) in m.sec.accounts.iter_mut().enumerate() {
+            let size = egui::vec2(ui.available_width(), 24.0);
+            let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            let (o, y) = (row.min - egui::vec2(12.0, 0.0), 0.0);
+            if m.account == Some(a.id) {
+                ui.painter().rect_filled(row, 0.0, rgb(0xCCE8FF));
             }
-        });
-        let r = at(o, [462.0, y + 5.0, 0.0, 15.0]);
-        hits.push(wpf::cell(&ui, r, 290.0, &a.description, INK));
-        if hits.iter().any(egui::Response::clicked) {
-            m.account = if m.account == Some(a.id) {
-                None
-            } else {
-                Some(a.id)
-            };
+            let mut hits = vec![wpf::row(ui, row, ("sec_row", a.id))];
+            let n = (i + 1).to_string();
+            hits.push(wpf::text(ui, o, 18.0, y + 5.0, &n, INK));
+            let r = at(o, [60.0, y + 4.0, 16.0, 16.0]);
+            wpf::check_bare(ui, r, t("Active"), &mut a.active, true);
+            hits.push(wpf::text(ui, o, 89.0, y + 5.0, t("FileMaker File"), INK));
+            let nm = shown(&a.name);
+            let w = wpf::styled_width(ui, &nm, [true, false]);
+            let r = at(o, [190.0, y + 5.0, w.min(100.0), 15.0]);
+            hits.push(wpf::styled(ui, r, &nm, INK, [true, false]));
+            // The set: a drop-down look, its border while hovered.
+            let (set, full) = sets
+                .iter()
+                .find(|s| s.0 == a.privilege_set)
+                .map_or((String::new(), false), |s| (s.1.clone(), s.2));
+            let r = at(o, [299.0, y + 1.0, 153.0, 22.0]);
+            let resp = ui.interact(
+                r,
+                ui.scope_id().with(("sec_set", a.id)),
+                egui::Sense::click(),
+            );
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &set));
+            let p = ui.painter();
+            if resp.hovered() {
+                p.rect_stroke(
+                    r,
+                    0.0,
+                    egui::Stroke::new(1.0, rgb(0x7EB4EA)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            let ink = if full { egui::Color32::RED } else { INK };
+            let font = chrome::font(wpf::PX);
+            p.text(
+                r.left_center() + egui::vec2(4.0, -1.0),
+                egui::Align2::LEFT_CENTER,
+                &set,
+                font,
+                ink,
+            );
+            if resp.hovered() {
+                let c = egui::pos2(r.right() - 10.0, r.center().y);
+                let s = egui::Stroke::new(1.0, rgb(0x606060));
+                p.line_segment([c + egui::vec2(-4.0, -2.0), c + egui::vec2(0.0, 2.0)], s);
+                p.line_segment([c + egui::vec2(0.0, 2.0), c + egui::vec2(4.0, -2.0)], s);
+            }
+            egui::Popup::menu(&resp).show(|ui| {
+                for (sid, n, _) in &sets {
+                    if ui.selectable_label(a.privilege_set == *sid, n).clicked() {
+                        a.privilege_set = *sid;
+                    }
+                }
+            });
+            let r = at(o, [462.0, y + 5.0, 0.0, 15.0]);
+            hits.push(wpf::cell(ui, r, 290.0, &a.description, INK));
+            if hits.iter().any(egui::Response::clicked) {
+                m.account = if m.account == Some(a.id) {
+                    None
+                } else {
+                    Some(a.id)
+                };
+            }
         }
-        y += 24.0;
-    }
+    });
     // + New, duplicate (greyed: BaseCraft copies no account), − Delete.
     let bar = [rgb(0xDDDDDD), rgb(0xB4B4B4)];
     let strip = at(o, [12.0, 430.0, width - 2.0, 18.0]);
@@ -2974,5 +2979,40 @@ mod tests {
         // changes beat 20 with 5.
         assert_eq!(quality("lsZfYcMMDk*tXP"), "Modérée");
         assert_eq!(quality("tfq7xkwo886vompzom75"), "Faible");
+    }
+
+    /// Every account can be reached, none drawn over the bar of buttons.
+    #[test]
+    fn a_long_list_of_accounts_scrolls() {
+        let mut h = advanced();
+        let m = manage(&mut h);
+        m.advanced = false;
+        for i in 0..30 {
+            m.sec
+                .add_account(Account::new(&format!("user{i:02}"), "test123", 2));
+        }
+        h.run_steps(4);
+        let row = |h: &Harness<'static, App>, n: &str| {
+            let v: Vec<_> = h.query_all_by_label(n).map(|n| n.rect()).collect();
+            v.first().copied().unwrap()
+        };
+        let bar = row(&h, t("New"));
+        let first = row(&h, "user00");
+        h.event(egui::Event::PointerMoved(first.center()));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(8);
+        let last = row(&h, "user29");
+        assert!(last.bottom() <= bar.top() + 1.0, "{last:?} {bar:?}");
+        h.get_by_label("user29").click();
+        h.run_steps(3);
+        let m = manage(&mut h);
+        let id = m.sec.account_named("user29").unwrap().id;
+        assert_eq!(m.account, Some(id));
     }
 }

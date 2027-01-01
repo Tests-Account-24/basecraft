@@ -161,6 +161,10 @@ enum Then {
     Field(u32),
     Table(u32),
     Tab(Tab),
+    /// Rubriques' « Table : » on another table.
+    FieldTable(u32),
+    /// Coller.
+    Paste(fmstore::clipboard::Target),
 }
 
 /// A question before an edit.
@@ -199,15 +203,21 @@ pub(crate) struct Options {
     /// The auto-enter or validation calculation in Specify Calculation.
     draft: String,
     value_lists: Vec<(u32, String)>,
-    /// Entrée automatique's Définir... open: 0 calculation, 1 lookup.
+    /// `draft`'s « Pas de calcul si toutes les rubriques… » box.
+    draft_skip: bool,
+    /// Définir... open: 0 the auto-enter calculation, 1 the lookup, 2 the
+    /// validation calculation, 4 the validation message (3: a calculation
+    /// field's storage).
     define: Option<u8>,
     /// The formula's faulty part (characters), selected once the syntax
     /// error's alert is closed (SCH-03 §2.7).
     select: Option<(usize, usize)>,
     /// « Gérer les liens… » picked in the field list's table menu.
     manage_links: bool,
-    /// The validation message's formula when it is not a plain text.
-    message_formula: Option<String>,
+    /// The validation message is a formula, not a plain text.
+    message_formula: bool,
+    /// Global storage just ticked or unticked: its question is asked.
+    ask_global: bool,
 }
 
 /// The operators in the order « Modifier le lien » lists them (SCH-04 §2.3).
@@ -368,8 +378,6 @@ pub(crate) struct Dialog {
     ty: Ty,
     comment: String,
     options: Option<Options>,
-    occ_table: u32,
-    occ_name: String,
     /// The relationship selected in the list.
     rel_sel: Option<u32>,
     /// « Modifier le lien » while it is open.
@@ -388,6 +396,11 @@ pub(crate) struct Dialog {
     /// The calculation dialog left for « Gérer les liens… » and its table,
     /// back when Rubriques is shown again.
     parked: Option<(u32, Options)>,
+    /// What was asked for, once the edit it waits for is written.
+    next: Option<Then>,
+    /// « Ajouter un lien » (SCH-04 §2.4): a relationship that would make a
+    /// second path, and the name of the occurrence to make for it.
+    link_again: Option<(RelationshipSpec, String)>,
     /// The last edit's formula error, for its faulty part.
     calc_err: Option<fmp12::calc::CompileError>,
 }
@@ -693,19 +706,9 @@ fn cancel_all_message() -> &'static str {
 }
 
 /// APP-05 §2.2: a name awkward in calculation formulas.
+/// (A function's name is not one: `Abs` and `Get` did not warn, SCH-01.)
 pub(crate) fn odd_name(name: &str) -> bool {
-    let n = name.trim();
-    n.starts_with(|c: char| c.is_ascii_digit() || c == '.')
-        || n.contains(|c| "+-*/^&=≠<>≤≥(,;)[]\":$}".contains(c))
-        || n.split_whitespace().any(|w| {
-            ["and", "or", "xor", "not"]
-                .iter()
-                .any(|r| w.eq_ignore_ascii_case(r))
-        })
-        || {
-            let (f, g) = fmp12::calc::function_names();
-            f.iter().chain(g.iter()).any(|x| x.eq_ignore_ascii_case(n))
-        }
+    fmstore::tables::warns(name.trim())
 }
 
 /// A formula typed in the active locale with the UI's function names, as
@@ -722,8 +725,8 @@ pub(crate) fn quote(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// The text of `formula` when it is one string literal ([`quote`]'s
-/// inverse).
+/// The text of `formula` when it is one string literal that [`quote`]
+/// writes back the same.
 fn unquote(formula: &str) -> Option<String> {
     let inner = formula.trim().strip_prefix('"')?.strip_suffix('"')?;
     let mut out = String::new();
@@ -735,49 +738,47 @@ fn unquote(formula: &str) -> Option<String> {
             c => out.push(c),
         }
     }
-    Some(out)
+    (quote(&out) == formula.trim()).then_some(out)
 }
 
-/// The five fields a new table gets (APP-05 §2.3). 🔸 Their options are
-/// FileMaker's usual ones (UUID key, creation and modification stamps);
-/// their comments are not known.
-pub(crate) fn standard_fields() -> Vec<FieldSpec> {
-    let mut key = FieldSpec::new(l("Clé primaire", "PrimaryKey"), DataType::Text);
-    key.auto_enter.calculation = Some("Get ( UUID )".into());
-    // LOC-02 G06: Unicode, whatever the file's language.
-    key.index_language = Some(2);
-    key.auto_enter.prohibit_modification = true;
-    key.validation.not_empty = true;
-    key.validation.unique = true;
-    key.validation.always = true;
-    key.validation.allow_override = false;
-    let stamp = |n: &str, d: DataType, s: AutoStamp| {
-        let mut f = FieldSpec::new(n, d);
-        f.auto_enter.stamp = Some(s);
-        f.auto_enter.prohibit_modification = true;
-        f
-    };
-    vec![
-        key,
-        stamp(
+/// The names and comments of the five fields a new table gets (SCH-02
+/// §2.6, 🔸 the English ones are BaseCraft's words).
+pub(crate) fn standard_fields() -> [(&'static str, &'static str); 5] {
+    [
+        (
+            l("Clé primaire", "PrimaryKey"),
+            l(
+                "Identifiant unique de chaque enregistrement figurant dans cette table.",
+                "Unique identifier of each record in this table.",
+            ),
+        ),
+        (
             l("Horodatage de création", "CreationTimestamp"),
-            DataType::Timestamp,
-            AutoStamp::CreationTimestamp,
+            l(
+                "Date et heure de création de chaque enregistrement.",
+                "Date and time each record was created.",
+            ),
         ),
-        stamp(
+        (
             l("Créé par", "CreatedBy"),
-            DataType::Text,
-            AutoStamp::CreationAccountName,
+            l(
+                "Nom de compte de l'utilisateur qui a créé chaque enregistrement.",
+                "Account name of the user who created each record.",
+            ),
         ),
-        stamp(
+        (
             l("Horodatage de modification", "ModificationTimestamp"),
-            DataType::Timestamp,
-            AutoStamp::ModificationTimestamp,
+            l(
+                "Date et heure de dernière modification de chaque enregistrement.",
+                "Date and time each record was last modified.",
+            ),
         ),
-        stamp(
+        (
             l("Modifié par", "ModifiedBy"),
-            DataType::Text,
-            AutoStamp::ModificationAccountName,
+            l(
+                "Nom de compte de l'utilisateur qui a modifié chaque enregistrement en dernier.",
+                "Account name of the user who last modified each record.",
+            ),
         ),
     ]
 }
@@ -967,7 +968,18 @@ impl Dialog {
     fn then(&mut self, then: Then) {
         match then {
             Then::Field(f) => self.select_field(f),
-            Then::Table(t) => self.select_table(t),
+            Then::Table(t) => {
+                self.select_table(t);
+                self.focus_name = true;
+            }
+            Then::FieldTable(t) => {
+                self.table = t;
+                self.field_sel = None;
+                self.name.clear();
+                self.comment.clear();
+                self.ty = Ty::Text;
+            }
+            Then::Paste(target) => self.paste(target),
             Then::Tab(t) => {
                 // The boxes go back to the selection's values.
                 if let Some(f) = self.field_sel {
@@ -977,7 +989,21 @@ impl Dialog {
                     self.select_table(x);
                 }
                 self.tab = t;
+                self.focus_name = t == Tab::Tables;
             }
+        }
+    }
+
+    /// The edit of the boxes was written (`done`), refused, or waits for a
+    /// question or the options: goes where [`Self::go`] was asked to once
+    /// it is written, nowhere when it is refused.
+    fn saved(&mut self, done: bool) {
+        if done {
+            if let Some(then) = self.next.take() {
+                self.then(then);
+            }
+        } else if self.ask.is_none() && self.options.is_none() {
+            self.next = None;
         }
     }
 
@@ -997,18 +1023,22 @@ impl Dialog {
         if let FieldType::Calculated { formula, .. } = &mut spec.field_type {
             *formula = display(formula);
         }
-        if let Some(c) = &mut spec.auto_enter.calculation {
+        let (a, v) = (&mut spec.auto_enter, &mut spec.validation);
+        for c in [&mut a.calculation, &mut v.calculation]
+            .into_iter()
+            .flatten()
+        {
             *c = display(c);
         }
         // The message box holds the message's text; a message made by a
         // calculation in FileMaker is shown, and kept, as its formula.
-        let mut message_formula = None;
+        let mut message_formula = false;
         if let Some(m) = &mut spec.validation.message {
             match unquote(m) {
                 Some(text) => *m = text,
                 None => {
                     *m = display(m);
-                    message_formula = Some(m.clone());
+                    message_formula = true;
                 }
             }
         }
@@ -1035,11 +1065,13 @@ impl Dialog {
             search: String::new(),
             find: String::new(),
             draft: String::new(),
+            draft_skip: false,
             value_lists,
             define: None,
             select: None,
             manage_links: false,
             message_formula,
+            ask_global: false,
         });
     }
 
@@ -1130,7 +1162,9 @@ impl Dialog {
         ] {
             wpf::header_cell(ui, at(o, [x, 137.0, w, 20.0]), region);
             let tw = wpf::width(ui, title).min(w - 6.0);
-            wpf::text_in(ui, at(o, [x + 2.0, 139.0, tw, 15.0]), title, title, INK);
+            // ponytail: tables have no comment to switch to: greyed.
+            let ink = if title == details { wpf::INK_OFF } else { INK };
+            wpf::text_in(ui, at(o, [x + 2.0, 139.0, tw, 15.0]), title, title, ink);
         }
         let mut pick = None;
         // A vertical scroll area clips its rows across to its parent's
@@ -1203,15 +1237,19 @@ impl Dialog {
         let b = |x: f32, y: f32| at(o, [x, y, 75.0, 22.0]);
         wpf::text_right(ui, o, 108.0, 406.0, l("Nom :", "Name:"));
         let r = at(o, [113.0, 402.0, 328.0, 22.0]);
+        if std::mem::take(&mut self.focus_name) {
+            wpf::select_all(ui, l("Nom", "Name"));
+        }
         wpf::text_box(ui, r, &mut self.table_name, l("Nom", "Name"), true);
         // Its text box ends with a space, as on Rubriques (VIS-03).
         let s = l("Commentaire :", "Comment:");
         let w = wpf::width(ui, s) + 3.0;
         wpf::text_in(ui, at(o, [108.0 - w, 439.0, w, 15.0]), s, s, INK);
-        // ponytail: tables have no comment in BaseCraft; the box is inert.
+        // ponytail: where a file holds a table's comment is not known:
+        // greyed.
         let mut comment = String::new();
         let r = at(o, [113.0, 435.0, 328.0, 22.0]);
-        wpf::text_box(ui, r, &mut comment, l("Commentaire", "Comment"), true);
+        wpf::text_box(ui, r, &mut comment, l("Commentaire", "Comment"), false);
         let sel = self.table_sel;
         if wpf::button(ui, b(447.0, 402.0), l("Créer", "Create"), true, false).clicked() {
             self.create_table(false);
@@ -1247,7 +1285,7 @@ impl Dialog {
         // VIS-03, VIS-22: greyed with nothing to paste.
         let can = crate::fmclip::snippet(None).is_some();
         if wpf::button(ui, b(528.0, 435.0), l("Coller", "Paste"), can, false).clicked() {
-            self.paste(fmstore::clipboard::Target::File);
+            self.go(Then::Paste(fmstore::clipboard::Target::File));
         }
         // ponytail: Importer... is not built: greyed.
         wpf::button(
@@ -1273,8 +1311,8 @@ impl Dialog {
             .is_none_or(|o| o.flags.default_fields);
         let made = self.edit(move |ed| {
             let (t, _, _) = ed.add_table(&name)?;
-            for f in standard_fields().into_iter().filter(|_| defaults) {
-                ed.add_field(t, &f)?;
+            if defaults {
+                ed.add_default_fields(t, &standard_fields())?;
             }
             Ok(t)
         });
@@ -1435,11 +1473,7 @@ impl Dialog {
         self.column = column;
         self.order = order;
         if table != self.table {
-            self.table = table;
-            self.field_sel = None;
-            self.name.clear();
-            self.comment.clear();
-            self.ty = Ty::Text;
+            self.go(Then::FieldTable(table));
         }
         if let Some(f) = pick
             && Some(f) != self.field_sel
@@ -1541,7 +1575,8 @@ impl Dialog {
         // VIS-03, VIS-22: greyed with nothing to paste.
         let can = crate::fmclip::snippet(None).is_some();
         if wpf::button(ui, b(607.0, 435.0), l("Coller", "Paste"), can, false).clicked() {
-            self.paste(fmstore::clipboard::Target::Table(self.table));
+            let t = fmstore::clipboard::Target::Table(self.table);
+            self.go(Then::Paste(t));
         }
     }
 
@@ -1990,12 +2025,13 @@ impl Dialog {
                     )
                 })
                 .collect();
-            let fields: Vec<(String, bool)> = table
+            let used = |f: u32| keys.get(&to.id).is_some_and(|k| k.contains(&f));
+            let fields: Vec<(String, bool, bool)> = table
                 .filter(|_| st == 0)
                 .map(|t| {
                     t.fields
                         .iter()
-                        .map(|x| (x.name.clone(), x.kind == FieldKind::Summary))
+                        .map(|x| (x.name.clone(), x.kind == FieldKind::Summary, used(x.id)))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -2007,7 +2043,7 @@ impl Dialog {
             );
             let name = format!("occurrence {}", to.name);
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, &name));
-            occurrence_box(&mut g, b, &to.name, &k, &fields, off, selected, st);
+            occurrence_box(&mut g, b, to, &k, &fields, off, selected);
             // The button at the top right: 0 → 1 → 2 → 0 (§2.7).
             let toggle = g.interact(
                 egui::Rect::from_min_size(b.min + vec2(b.width() - 14.0, 5.0), vec2(10.0, 9.0)),
@@ -2105,7 +2141,7 @@ impl Dialog {
         // The link being drawn: a line from the press to the pointer.
         if let (Some((_, _, from)), Some(p)) = (self.graph.link, pointer) {
             g.painter()
-                .line_segment([from, p], Stroke::new(1.0, rgb(0x646464)));
+                .line_segment([from, p], Stroke::new(1.0, rgb(0x404040)));
         }
         if let Some((id, r, st)) = set_box {
             self.graph.live = None;
@@ -2122,7 +2158,7 @@ impl Dialog {
             self.edit(move |ed| ed.occurrence_to_front(id));
         }
         if let Some(spec) = linked {
-            self.edit(move |ed| ed.add_relationship(&spec));
+            self.link(spec);
         }
         let to_name = |db: &Database, id: u32| {
             db.occurrences
@@ -2189,7 +2225,7 @@ impl Dialog {
             let resp = g.interact(hit, g.scope_id().with(("md_rel", r.id)), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &text));
             let on = self.rel_sel == Some(r.id);
-            let ink = if on { rgb(0x0078D7) } else { rgb(0x646464) };
+            let ink = if on { rgb(0x0078D7) } else { rgb(0x404040) };
             // The drawn parts, named as VIS-23 measures them (hover only:
             // the relationship's own area above takes the clicks).
             let part = |rect: egui::Rect, name: &str| {
@@ -2282,36 +2318,17 @@ impl Dialog {
         let plain = [rgb(0xDDDDDD), rgb(0x707070)];
         let light = [rgb(0xDDDDDD), rgb(0xD3D3D3)];
         let b = |x: f32, w: f32| at(o, [x, 434.0, w, 22.0]);
-        let tables: Vec<(u32, String)> = self
-            .db
-            .tables
-            .iter()
-            .map(|t| (t.id, t.name.clone()))
-            .collect();
         let add = wpf::tool_button(
             ui,
             b(32.0, 30.0),
             l("Ajouter une table", "Add Table"),
-            !tables.is_empty(),
+            true,
             plain,
             |p, r, i| graph_icon(p, r, i, Icon::AddTable),
         );
-        let mut picked = None;
-        egui::Popup::menu(&add).show(|ui| {
-            for (id, name) in &tables {
-                if ui.button(name).clicked() {
-                    picked = Some(*id);
-                }
-            }
-        });
-        if let Some(t) = picked {
-            self.occ_table = t;
-            let base = tables
-                .iter()
-                .find(|x| x.0 == t)
-                .map_or("", |x| x.1.as_str());
-            self.occ_name = unique(base, self.db.occurrences.iter().map(|o| o.name.as_str()));
-            self.add_occurrence();
+        if add.clicked() {
+            self.specify = Some((0, String::new(), 0));
+            self.specify_source = 0;
         }
         let any = !self.db.occurrences.is_empty();
         if wpf::tool_button(
@@ -2338,12 +2355,8 @@ impl Dialog {
         .clicked()
             && let Some(to) = to_sel.and_then(|t| self.db.occurrences.iter().find(|o| o.id == t))
         {
-            self.occ_table = to.base_table;
-            self.occ_name = unique(
-                &to.name,
-                self.db.occurrences.iter().map(|o| o.name.as_str()),
-            );
-            self.add_occurrence();
+            let (t, n) = (to.base_table, self.unique_occurrence_name(&to.name, 0));
+            self.edit(move |ed| ed.add_occurrence(t, &n));
         }
         if wpf::tool_button(
             ui,
@@ -2398,8 +2411,7 @@ impl Dialog {
             plain,
             |p, r, i| graph_icon(p, r, i, Icon::Colour),
         );
-        // ponytail: the text-note tool, zoom, fit and the page tools are
-        // drawn but do nothing yet (the graph shows at 100 %).
+        // ponytail: no text note, zoom, fit nor page tools yet: greyed.
         let blue = [rgb(0xDDDDDD), rgb(0x0000FF)];
         for (x, name, look, on, icon) in [
             (
@@ -2413,28 +2425,28 @@ impl Dialog {
                 378.0,
                 l("Mode Remarque texte", "Text Note Mode"),
                 light,
-                true,
+                false,
                 Icon::Note,
             ),
             (
                 399.0,
                 l("Agrandir", "Zoom In"),
                 light,
-                true,
+                false,
                 Icon::Zoom(true),
             ),
             (
                 420.0,
                 l("Réduire", "Zoom Out"),
                 light,
-                true,
+                false,
                 Icon::Zoom(false),
             ),
             (
                 444.0,
                 l("Aligner pour ajuster", "Zoom to Fit"),
                 plain,
-                true,
+                false,
                 Icon::Fit,
             ),
             (
@@ -2448,14 +2460,14 @@ impl Dialog {
                 557.0,
                 l("Guides de page", "Page Guides"),
                 plain,
-                true,
+                false,
                 Icon::Pages,
             ),
             (
                 581.0,
                 l("Mise en page", "Page Setup"),
                 plain,
-                true,
+                false,
                 Icon::PageSetup,
             ),
         ] {
@@ -2464,39 +2476,12 @@ impl Dialog {
             });
         }
         // SCH-04 §2.7: the zoom is not stored; the dialog opens at 100 %.
-        // ponytail: the zoom is kept for the session but the graph is
-        // drawn at 100 %; scale the boxes and lines when it is applied.
-        let zoom = self.graph.zoom.get_or_insert_with(|| "100".into());
-        wpf::text_box(ui, b(492.0, 36.0), zoom, "Zoom", true);
+        // ponytail: always drawn at 100 %; scale the boxes and lines when
+        // the zoom tools are built.
+        wpf::text_box(ui, b(492.0, 36.0), &mut "100".into(), "Zoom", false);
         wpf::text(ui, o, 533.0, 437.0, "%", INK);
         if let Some(r) = open_rel {
             self.open_relationship(r);
-        }
-    }
-
-    /// « <table> 2 » (the next free number).
-    fn occurrence_name(&self) -> String {
-        let base = self
-            .db
-            .tables
-            .iter()
-            .find(|x| x.id == self.occ_table)
-            .map_or(String::new(), |x| x.name.clone());
-        let used = self.db.occurrences.iter().map(|o| o.name.as_str());
-        (2..)
-            .map(|n| format!("{base} {n}"))
-            .find(|n| !used.clone().any(|u| u.eq_ignore_ascii_case(n)))
-            .unwrap_or_default()
-    }
-
-    fn add_occurrence(&mut self) {
-        let t = self.occ_table;
-        let name = match self.occ_name.trim() {
-            "" => self.occurrence_name(),
-            n => n.to_string(),
-        };
-        if self.edit(move |ed| ed.add_occurrence(t, &name)).is_some() {
-            self.occ_name = self.occurrence_name();
         }
     }
 
@@ -2517,12 +2502,73 @@ impl Dialog {
         }
     }
 
-    /// « Modifier le lien » for a new relationship.
+    /// « Modifier le lien » for a new relationship: both tables
+    /// `<inconnu>` at first.
     fn new_relationship(&mut self) {
-        let mut tos = self.db.occurrences.iter().map(|o| o.id);
-        let left = tos.next().unwrap_or(0);
-        let right = tos.next().unwrap_or(left);
-        self.rel_edit = Some(RelEdit::new(None, empty_spec(left, right)));
+        self.rel_edit = Some(RelEdit::new(None, empty_spec(0, 0)));
+    }
+
+    /// Adds the relationship `spec`; whether it is added, or asked about:
+    /// one that would make a second path opens « Ajouter un lien ».
+    fn link(&mut self, spec: RelationshipSpec) -> bool {
+        let second = Editor::open(&self.file)
+            .map_err(EditError::from)
+            .and_then(|mut ed| ed.add_relationship(&spec));
+        if matches!(second, Err(EditError::Cycle)) {
+            let name = self.db.occurrences.iter().find(|o| o.id == spec.right);
+            let name = name.map_or("", |o| o.name.as_str());
+            self.link_again = Some((spec, self.unique_occurrence_name(name, 0)));
+            return true;
+        }
+        self.edit(move |ed| ed.add_relationship(&spec)).is_some()
+    }
+
+    /// « Ajouter un lien » (SCH-04 §2.4): OK adds another occurrence of the
+    /// right-hand table under the name given, and links it instead.
+    fn link_again_dialog(&mut self, ctx: &egui::Context) {
+        let Some((spec, mut name)) = self.link_again.take() else {
+            return;
+        };
+        let mut answer = None;
+        egui::Modal::new(egui::Id::NULL.with("md_link_again")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.heading(l("Ajouter un lien", "Add Relationship"));
+            ui.label(message(&EditError::Cycle, false));
+            ui.horizontal(|ui| {
+                let label = ui.label(l("Nom :", "Name:"));
+                ui.add(egui::TextEdit::singleline(&mut name).desired_width(240.0))
+                    .labelled_by(label.id);
+            });
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button(l("Annuler", "Cancel")).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if answer == Some(false) {
+            return;
+        }
+        if answer == Some(true) {
+            let table = self.db.occurrences.iter().find(|o| o.id == spec.right);
+            let (t, n) = (table.map_or(0, |o| o.base_table), name.trim().to_string());
+            let link = spec.clone();
+            let made = self.edit(move |ed| {
+                let to = ed.add_occurrence(t, &n)?;
+                let mut link = link.clone();
+                let was = std::mem::replace(&mut link.right, to);
+                for k in link.right_options.sort.iter_mut().filter(|k| k.to == was) {
+                    k.to = to;
+                }
+                ed.add_relationship(&link)
+            });
+            if made.is_some() {
+                return;
+            }
+        }
+        self.link_again = Some((spec, name));
     }
 
     /// « Modifier le lien » on relationship `id`: its tables are fixed.
@@ -2909,7 +2955,7 @@ impl Dialog {
                 }
                 let spec = e.spec.clone();
                 let written = match e.id {
-                    None => self.edit(move |ed| ed.add_relationship(&spec)).is_some(),
+                    None => self.link(spec),
                     Some(id) => self
                         .edit(move |ed| ed.set_relationship(id, &spec))
                         .is_some(),
@@ -2976,7 +3022,8 @@ impl Dialog {
     /// file (the base table selected), *Nom*. Picking another table puts
     /// its name, made unique, in *Nom*. OK gives the occurrence that source,
     /// table and name in the working copy
-    /// ([`Editor::set_occurrence_source`]), or renames it.
+    /// ([`Editor::set_occurrence_source`]), or renames it. Occurrence 0: a
+    /// new one, made by OK and selected (*Ajouter une table*).
     fn specify_dialog(&mut self, ctx: &egui::Context, file: &str) {
         let Some((to, mut name, mut table)) = self.specify.take() else {
             return;
@@ -3041,9 +3088,7 @@ impl Dialog {
                                 table = 0;
                             }
                         }
-                        if sources.is_empty() {
-                            ui.separator();
-                        }
+                        ui.separator();
                         for (fr, en) in [
                             ("Ajouter source de données FileMaker...", "Add FileMaker Data Source..."),
                             ("Ajouter source de données ODBC...", "Add ODBC Data Source..."),
@@ -3092,7 +3137,15 @@ impl Dialog {
             Some(true) if table != 0 => {
                 let n = name.trim().to_string();
                 let same = before.is_some_and(|o| o.name == n);
-                let done = if table != base || source != was {
+                let done = if to == 0 {
+                    let t = match source {
+                        0 => table,
+                        s => fmp12::graph::external_id(s, table),
+                    };
+                    let made = self.edit(move |ed| ed.add_occurrence(t, &n));
+                    self.graph.to_sel = made.or(self.graph.to_sel);
+                    made.map(drop)
+                } else if table != base || source != was {
                     self.edit(move |ed| ed.set_occurrence_source(to, source, table, &n))
                 } else if !same {
                     self.edit(move |ed| ed.rename_occurrence(to, &n))
@@ -3158,16 +3211,15 @@ impl Dialog {
                 0 => self.then(then),
                 2 => {}
                 _ => {
+                    self.next = Some(then);
                     let saved = match self.tab {
                         Tab::Fields => self.modify_field(false, false),
                         _ => self.rename_table(false),
                     };
-                    if saved {
-                        self.then(then);
-                    }
+                    self.saved(saved);
                 }
             },
-            _ if !go => {}
+            _ if !go => self.next = None,
             Ask::DeleteTable(t, occurrences) => {
                 let tos = self.db.occurrences.iter().filter(|o| o.base_table == t);
                 let tos: Vec<Gone> = tos.map(|o| Gone::Occurrence(o.id)).collect();
@@ -3212,14 +3264,17 @@ impl Dialog {
             }
             Ask::OddName(Target::CreateField) => self.create_field(true),
             Ask::OddName(Target::ModifyField) => {
-                self.modify_field(true, false);
+                let saved = self.modify_field(true, false);
+                self.saved(saved);
             }
             Ask::OddName(Target::CreateTable) => self.create_table(true),
             Ask::OddName(Target::RenameTable) => {
-                self.rename_table(true);
+                let saved = self.rename_table(true);
+                self.saved(saved);
             }
             Ask::DateSwitch | Ask::ContentLost { .. } => {
-                self.modify_field(true, true);
+                let saved = self.modify_field(true, true);
+                self.saved(saved);
             }
             Ask::CancelAll => self.discard = true,
         }
@@ -3274,7 +3329,13 @@ impl Dialog {
             [553.0, 360.0]
         };
         let (db, table, alert) = (&self.db, self.table, &mut self.alert);
+        let file = &self.file;
         let shut = wpf::dialog(ctx, "md_options", &title, size, |ui| {
+            if alert.is_none()
+                && let Some(sel) = o.select.take()
+            {
+                ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with(CALC_SELECT), sel));
+            }
             let o_ = wpf::origin(ui);
             let page = wpf::at(o_, [11.0, 61.0, 434.0, 428.0]);
             if normal {
@@ -3290,23 +3351,20 @@ impl Dialog {
                 }
                 match o.page {
                     0 => auto_enter_page(ui, o_, &mut o, db, table),
-                    1 => validation_page(ui, o_, &mut o, db, table),
-                    2 => storage_page(ui, o_, &mut o.spec),
+                    1 => validation_page(ui, o_, &mut o),
+                    2 => storage_page(ui, o_, &mut o),
                     // ponytail: no Japanese text, nothing to set.
                     _ => {}
                 }
+                specify_calc(ui.ctx(), &mut o, db, file, table, alert);
             } else if calc {
                 // (A 33 px title bar over this one.)
                 let oc = ui.max_rect().min - egui::vec2(1.0, 33.0);
-                if alert.is_none()
-                    && let Some(sel) = o.select.take()
-                {
-                    ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with(CALC_SELECT), sel));
-                }
                 calc_page(ui, oc, &mut o, db, table);
             } else {
                 summary_page(ui, o_, &mut o, db, table);
             }
+            global_question(ui.ctx(), &mut o);
             let (w, h) = (size[0], size[1]);
             // VIS-13: 60 px wide, 10 px apart; else 75 px, 5 px apart.
             let (bw, ok_x, cancel_x, y) = if calc {
@@ -3337,12 +3395,13 @@ impl Dialog {
         if std::mem::take(&mut o.manage_links) {
             // « Gérer les liens… »: the graph, the dialog back with Rubriques.
             self.parked = Some((self.table, o));
+            self.next = None;
             self.tab = Tab::Relationships;
             return;
         }
         match done {
             None => self.options = Some(o),
-            Some(false) => {}
+            Some(false) => self.next = None,
             Some(true) => {
                 let mut spec = o.spec.clone();
                 // Positions in the compiled text back to the typed one.
@@ -3357,7 +3416,8 @@ impl Dialog {
                     delocalize(&mut spec.validation.calculation, &self.db)?;
                     // The typed message is text: a calculation of one string.
                     match &mut spec.validation.message {
-                        Some(m) if Some(&*m) != o.message_formula.as_ref() => *m = quote(m),
+                        // (The formula's text emptied: no text.)
+                        Some(m) if !o.message_formula || m.trim().is_empty() => *m = quote(m),
                         m => delocalize(m, &self.db)?,
                     }
                     Ok(())
@@ -3381,17 +3441,15 @@ impl Dialog {
                         FieldType::Calculated { formula, .. } => formula.chars().count(),
                         _ => 0,
                     };
-                    let src = |i: usize| map.get(i).copied().unwrap_or(n);
-                    let a = src(e.at);
-                    let b = if e.len == 0 { a } else { src(e.at + e.len) };
-                    o.select = Some((a, b.max(a)));
+                    o.select = Some(faulty(&map, n, &e));
                 }
                 self.calc_err = None;
                 match written {
                     Some(f) => {
                         let stored = self.field(f).is_none_or(|x| x.def.stored());
                         self.alert = asked.filter(|_| !stored).map(|n| unstored_message(&n));
-                        self.select_field(f)
+                        self.select_field(f);
+                        self.saved(true);
                     }
                     None => self.options = Some(o),
                 }
@@ -3417,12 +3475,11 @@ fn drawn_height(state: u32, h: f32, keys: usize) -> f32 {
 /// The relationships graph's view state, in memory only: the box being
 /// moved or resized (graph points; its stored box and state are written
 /// when the mouse is released, SCH-04 §2.7), the scroll offset (🔸 the
-/// spec says nothing of it), each box's field list scroll, the occurrence
-/// selected and the zoom typed (not stored: 100 % on opening).
+/// spec says nothing of it), each box's field list scroll and the
+/// occurrence selected.
 #[derive(Default)]
 pub(crate) struct Graph {
     live: Option<(u32, egui::Rect)>,
-    zoom: Option<String>,
     /// The graph's corner seen at the view's top left.
     scroll: egui::Vec2,
     /// Each box's field list scrolled by (px).
@@ -3555,7 +3612,8 @@ fn scroll_bars(
 /// `s` in the graph's font (the installed Tahoma, 11 px) from `x`, its
 /// baseline at `y`, cut with « … » to `max` px; a label named `s` over
 /// its ink and `with` (the header's arrow), as the sheet measures the
-/// graph's text.
+/// graph's text; in `italics` (slanted: Tahoma has none).
+#[allow(clippy::too_many_arguments)]
 fn graph_text(
     ui: &egui::Ui,
     x: f32,
@@ -3564,6 +3622,7 @@ fn graph_text(
     ink: egui::Color32,
     with: Option<egui::Rect>,
     max: f32,
+    italics: bool,
 ) {
     let font = crate::fonts::tahoma(ui.ctx(), 11.0);
     // Whole-pixel advances, no kerning: GDI's hinted Tahoma.
@@ -3577,6 +3636,7 @@ fn graph_text(
                     font_id: font.clone(),
                     color: ink,
                     extra_letter_spacing: adv.round() - adv,
+                    italics,
                     ..Default::default()
                 };
                 job.append(c.encode_utf8(&mut buf), 0.0, fmt);
@@ -3615,21 +3675,21 @@ fn graph_text(
     }
 }
 
-/// An occurrence's box at `b` (VIS-23 §4, 131 × 113 by default): the
-/// grey header with its ↗ and display button (« − » when the box shows
-/// its name only, `state` 2), the key rows (`keys`: name, circle on the
-/// left), a grey band, then the fields (name, summary: grey).
-#[allow(clippy::too_many_arguments)]
+/// Occurrence `to`'s box at `b` (VIS-23 §4, 131 × 113 by default): the
+/// header in its colour, with its ↗ and display button (« − » when the box
+/// shows its name only, state 2), the key rows (`keys`: name, circle on the
+/// left), a grey band, then the fields (name, summary: grey, used by a
+/// relationship: in italics). Another file's table has its name in italics.
 fn occurrence_box(
     ui: &mut egui::Ui,
     b: egui::Rect,
-    name: &str,
+    to: &fmp12::graph::TableOccurrence,
     keys: &[(String, bool)],
-    fields: &[(String, bool)],
+    fields: &[(String, bool, bool)],
     off: f32,
     selected: bool,
-    state: u32,
 ) {
+    let state = to.state;
     use egui::{Color32, Stroke, vec2};
     let rgb = crate::chrome::rgb;
     let (w, h) = (b.width(), b.height());
@@ -3638,8 +3698,19 @@ fn occurrence_box(
         egui::Rect::from_min_size(b.min + vec2(dx, dy), vec2(w, h))
     };
     let line = |r: egui::Rect, c: u32| p.rect_filled(r, 0.0, rgb(c));
-    p.rect_filled(b, 4.0, rgb(0xC9C9C9));
-    wpf::gradient(p, x(3.0, 0.0, w - 6.0, 6.0), rgb(0xE4E4E4), rgb(0xD0D0D0));
+    // 🔸 The stored colour lightened as the default one, 0x787878, is:
+    // no other colour was measured.
+    let grey = to.rgba[..3] == [0x78; 3] || to.rgba == [0; 4];
+    let light = |c: u8| 255 - ((255 - c) / 5 * 2);
+    let [red, green, blue, _] = to.rgba.map(light);
+    let fill = match grey {
+        true => rgb(0xC9C9C9),
+        false => Color32::from_rgb(red, green, blue),
+    };
+    p.rect_filled(b, 4.0, fill);
+    if grey {
+        wpf::gradient(p, x(3.0, 0.0, w - 6.0, 6.0), rgb(0xE4E4E4), rgb(0xD0D0D0));
+    }
     line(x(0.0, 4.0, 1.0, h - 8.0), 0xD7D7D7);
     line(x(2.0, 5.0, 1.0, h - 11.0), 0xD0D0D0);
     line(x(w - 3.0, 5.0, 1.0, h - 11.0), 0xBFBFBF);
@@ -3669,10 +3740,11 @@ fn occurrence_box(
         ui,
         b.left() + 9.0,
         b.top() + 15.0,
-        name,
+        &to.name,
         ink,
         Some(arrow),
         w - 25.0,
+        to.source() != 0,
     );
     let c = x(w - 13.0, 6.0, 8.0, 7.0);
     if state < 2 {
@@ -3716,6 +3788,7 @@ fn occurrence_box(
                 ink,
                 None,
                 w - 23.0,
+                false,
             );
         }
         top += 14.0 * keys.len() as f32;
@@ -3747,11 +3820,10 @@ fn occurrence_box(
     let body = x(5.0, top + 7.0, w - 9.0, h - 13.0 - top);
     p.rect_filled(body, 0.0, Color32::WHITE);
     bottom(p);
-    // ponytail: no italics for the key fields (Tahoma has none
-    // installed). The list scrolled by `off`; rows outside: not drawn.
+    // The list scrolled by `off`; rows outside: not drawn.
     let mut clip = ui.new_child(egui::UiBuilder::new().max_rect(body));
     clip.set_clip_rect(body.intersect(ui.clip_rect()));
-    for (i, (f, summary)) in fields.iter().enumerate() {
+    for (i, (f, summary, key)) in fields.iter().enumerate() {
         let y = body.top() + 11.0 + 13.0 * i as f32 - off;
         if y + 4.0 < body.top() {
             continue;
@@ -3760,7 +3832,7 @@ fn occurrence_box(
             break;
         }
         let ink = if *summary { rgb(0x808080) } else { ink };
-        graph_text(&clip, b.left() + 11.0, y, f, ink, None, w - 19.0);
+        graph_text(&clip, b.left() + 11.0, y, f, ink, None, w - 19.0, *key);
     }
     if selected {
         p.rect_stroke(
@@ -3999,9 +4071,8 @@ fn describe(f: &engine::Field, fields: &[&engine::Field], db: &Database) -> Stri
                     d.auto_stamp().is_some(),
                     l("Création/Modification", "Creation/Modification"),
                 ),
-                (d.auto_last_visited(), l("Dernier enr.", "Last visited")),
+                (d.auto_constant(), l("Donnée", "Data")),
                 (d.auto_calculation(), l("Calcul auto", "Auto-calc")),
-                (d.auto_lookup(), l("Référence", "Lookup")),
             ]
             .into_iter()
             .filter_map(|(on, s)| on.then_some(s))
@@ -4013,6 +4084,34 @@ fn describe(f: &engine::Field, fields: &[&engine::Field], db: &Database) -> Stri
                     auto.join(", ")
                 ));
             }
+            // SCH-03 §2.8 to §2.11.
+            let calc = d.auto_calculation();
+            let more = [
+                (
+                    calc && d.auto_overwrite(),
+                    l("remplace la valeur existante", "replaces existing value"),
+                ),
+                (
+                    calc && d.auto_always_evaluate(),
+                    l("Evaluation systématique", "Always evaluated"),
+                ),
+                (d.auto_lookup(), l("Référence externe", "Lookup")),
+                (
+                    d.auto_last_visited(),
+                    l(
+                        "Entrée auto dernier enregistrement consulté",
+                        "Auto-enter last visited record",
+                    ),
+                ),
+                (
+                    d.prohibit_modification(),
+                    l(
+                        "Entrées automatiques non modifiables",
+                        "Auto-entered values cannot be modified",
+                    ),
+                ),
+            ];
+            parts.extend(more.iter().filter(|m| m.0).map(|m| m.1.to_string()));
         }
     }
     if d.global() {
@@ -4155,48 +4254,81 @@ fn summary_page(ui: &mut egui::Ui, o_: egui::Pos2, o: &mut Options, db: &Databas
     let list = |ui: &mut egui::Ui, x: f32, pick: &mut u32, salt: &str| {
         let r = at(o_, [x, 104.0, 214.0, 171.0]);
         wpf::list_box(ui, r, crate::chrome::rgb(0x828790));
-        for (i, (id, n)) in fields.iter().enumerate() {
-            let row = at(o_, [x + 2.0, 106.0 + 20.0 * i as f32, 210.0, 19.0]);
-            let off = Some(*id) == me;
-            if *pick == *id {
-                let p = ui.painter();
-                p.rect_filled(row, 0.0, crate::chrome::rgb(0xEFEFEF));
-                let line = egui::Stroke::new(1.0, crate::chrome::rgb(0xCFCFCF));
-                p.rect_stroke(row, 0.0, line, egui::StrokeKind::Inside);
+        wpf::scrolled(ui, at(o_, [x + 1.0, 105.0, 212.0, 169.0]), salt, |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            ui.add_space(1.0);
+            for (i, (id, n)) in fields.iter().enumerate() {
+                let w = ui.available_width();
+                let (row, _) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::hover());
+                let o_ = row.min - egui::vec2(x + 1.0, 106.0);
+                let row = at(o_, [x + 2.0, 106.0, w - 2.0, 19.0]);
+                let off = Some(*id) == me;
+                if *pick == *id {
+                    let p = ui.painter();
+                    p.rect_filled(row, 0.0, crate::chrome::rgb(0xEFEFEF));
+                    let line = egui::Stroke::new(1.0, crate::chrome::rgb(0xCFCFCF));
+                    p.rect_stroke(row, 0.0, line, egui::StrokeKind::Inside);
+                }
+                let ink = if off {
+                    crate::chrome::rgb(0x6D6D6D)
+                } else {
+                    wpf::ROW_INK
+                };
+                let t = at(o_, [x + 12.0, 108.0, w - 22.0, 15.0]);
+                let hits = [
+                    wpf::row(ui, row, (salt, i)),
+                    wpf::cell(ui, t, w - 22.0, n, ink),
+                ];
+                if !off && hits.iter().any(|h| h.clicked()) {
+                    *pick = *id;
+                }
             }
-            let ink = if off {
-                crate::chrome::rgb(0x6D6D6D)
-            } else {
-                wpf::ROW_INK
-            };
-            let t = at(o_, [x + 12.0, 108.0 + 20.0 * i as f32, 190.0, 15.0]);
-            let hits = [
-                wpf::row(ui, row, (salt, i)),
-                wpf::cell(ui, t, 190.0, n, ink),
-            ];
-            if !off && hits.iter().any(|h| h.clicked()) {
-                *pick = *id;
-            }
-        }
+        });
     };
     list(ui, 188.0, field, "md_sum_field");
     // The second list (sort field, weight): 🔸 not measured, beside the first.
     if let Some(b) = by {
+        let s = match op {
+            SummaryOp::Average => l("Pondérée par", "Weighted by"),
+            _ => l("Après tri sur", "When sorted by"),
+        };
+        wpf::text(ui, o_, 410.0, 86.0, s, wpf::INK);
         list(ui, 410.0, b, "md_sum_by");
     }
+    // FND-06 §2.1: the check box follows the operation.
+    let second = || fields.iter().find(|f| Some(f.0) != me).map_or(0, |f| f.0);
     let r = at(o_, [188.0, 287.0, 180.0, 15.0]);
-    let label = l("Progressif", "Running total");
-    if wpf::check_in(ui, r, label, true, running, true).clicked() && !*running {
-        *by = None;
-    }
-    let mut restart = by.is_some();
-    let r = at(o_, [188.0, 305.0, 307.0, 15.0]);
-    let label = l(
-        "Recommencer les statistiques pour chaque groupe trié",
-        "Restart summary for each sorted group",
-    );
-    if wpf::check_in(ui, r, label, true, &mut restart, *running).clicked() {
-        *by = restart.then(|| fields.iter().find(|f| Some(f.0) != me).map_or(0, |f| f.0));
+    match op {
+        SummaryOp::Total | SummaryOp::Count => {
+            let label = l("Progressif", "Running total");
+            if wpf::check_in(ui, r, label, true, running, true).clicked() && !*running {
+                *by = None;
+            }
+            let mut restart = by.is_some();
+            let r = at(o_, [188.0, 305.0, 307.0, 15.0]);
+            let label = l(
+                "Recommencer les statistiques pour chaque groupe trié",
+                "Restart summary for each sorted group",
+            );
+            if wpf::check_in(ui, r, label, true, &mut restart, *running).clicked() {
+                *by = restart.then(second);
+            }
+        }
+        SummaryOp::StandardDeviation => {
+            let label = l("par population", "by population");
+            wpf::check_in(ui, r, label, true, running, true);
+        }
+        SummaryOp::Average | SummaryOp::FractionOfTotal => {
+            let label = match op {
+                SummaryOp::Average => l("Moyenne pondérée", "Weighted average"),
+                _ => l("Sous-total", "Subtotaled"),
+            };
+            let mut on = by.is_some();
+            if wpf::check_in(ui, r, label, true, &mut on, true).clicked() {
+                *by = on.then(second);
+            }
+        }
+        SummaryOp::Minimum | SummaryOp::Maximum | SummaryOp::List => {}
     }
     wpf::text_right(
         ui,
@@ -4242,17 +4374,33 @@ fn search_box(ui: &mut egui::Ui, r: egui::Rect, glass: egui::Rect, s: &mut Strin
         .accesskit_node_builder(resp.id, |n| n.set_label(name));
 }
 
-/// A 16 px icon named `name` (hover only): rising bars, a sort button.
-fn sort_icon(ui: &egui::Ui, r: egui::Rect, name: &str) {
-    region_named(ui, r, name, egui::accesskit::Role::Button);
+/// A 16 px icon named `name`: rising bars, a sort button (greyed unless
+/// `enabled`); whether it is clicked.
+fn sort_icon(ui: &egui::Ui, r: egui::Rect, name: &str, enabled: bool) -> bool {
+    let (sense, ink) = match enabled {
+        true => (egui::Sense::click(), 0x757575),
+        false => (egui::Sense::hover(), 0xC0C0C0),
+    };
+    let resp = ui.interact(r, ui.scope_id().with(("calc_region", name)), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, name));
     for (i, h) in [4.0, 8.0, 12.0].into_iter().enumerate() {
         let x = r.left() + 3.0 + 4.0 * i as f32;
         let bar = egui::Rect::from_min_max(
             egui::pos2(x, r.bottom() - 2.0 - h),
             egui::pos2(x + 2.0, r.bottom() - 2.0),
         );
-        ui.painter().rect_filled(bar, 0.0, chrome::rgb(0x757575));
+        ui.painter().rect_filled(bar, 0.0, chrome::rgb(ink));
     }
+    resp.clicked()
+}
+
+/// A switch of the calculation dialogs' panes, off at first and kept while
+/// BaseCraft runs; `turn` turns it.
+fn pane_switch(ui: &egui::Ui, name: &str, turn: bool) -> bool {
+    let id = egui::Id::NULL.with(("calc_pane", name));
+    let on = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) ^ turn;
+    ui.data_mut(|d| d.insert_temp(id, on));
+    on
 }
 
 /// `r` named `name` with role `role`, hover only.
@@ -4305,18 +4453,13 @@ fn calc_page(ui: &mut egui::Ui, o: egui::Pos2, opts: &mut Options, db: &Database
     }
     let s = l("Nombre de répétitions :", "Number of repetitions:");
     wpf::text(ui, o, 11.0, 429.0, s, INK);
-    let mut n = opts.spec.storage.repetitions.to_string();
+    let mut n = u32::from(opts.spec.storage.repetitions);
     let s = l("Nombre de répétitions", "Number of repetitions");
-    wpf::text_box(ui, at(o, [141.0, 428.0, 32.0, 20.0]), &mut n, s, true);
-    if let Ok(x) = n.trim().parse::<u16>() {
-        opts.spec.storage.repetitions = x.clamp(1, 32000);
-    }
+    let r = at(o, [141.0, 428.0, 32.0, 20.0]);
+    wpf::number_box(ui, r, &mut n, 1..=32000, s, true);
+    opts.spec.storage.repetitions = n as u16;
     // W5 `0020` (SCH-03 §2.4), written when the formula references a field.
-    let s = l(
-        "Pas de calcul si toutes les rubriques de la formule sont vides",
-        "Do not evaluate if all referenced fields are empty",
-    );
-    wpf::check(ui, o, 196.0, 432.0, s, skip_empty, true);
+    wpf::check(ui, o, 196.0, 432.0, skip_empty_label(), skip_empty, true);
     if opts.define != Some(3) {
         return;
     }
@@ -4455,19 +4598,23 @@ pub(crate) fn calc_panes(
         }
         *c = (id != first).then_some(id);
     }
-    // The functions pane's toggle (shown, not hidden: 🔸 always open).
+    // The functions pane's toggle.
     let r = at(o, [859.0, 37.0, 26.0, 26.0]);
     let s = l(
         "Afficher/masquer le volet Fonctions",
         "Show/hide the Functions pane",
     );
-    region_named(ui, r, s, egui::accesskit::Role::Button);
+    let toggle = ui.interact(r, ui.scope_id().with("calc_toggle"), Sense::click());
+    toggle.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, s));
+    let hidden = pane_switch(ui, "functions", toggle.clicked());
     let blue = chrome::rgb(0x2E83D1);
     let icon = r.shrink2(vec2(5.0, 6.0));
     ui.painter()
         .rect_stroke(icon, 1.0, Stroke::new(1.5, blue), egui::StrokeKind::Inside);
     let bar = icon.with_min_x(icon.right() - 5.0);
-    ui.painter().rect_filled(bar, 0.0, blue);
+    if !hidden {
+        ui.painter().rect_filled(bar, 0.0, blue);
+    }
     for y in [65.0, 395.0] {
         chrome::line(ui, at(o, [1.0, y, 890.0, 1.0]), line);
     }
@@ -4529,76 +4676,92 @@ pub(crate) fn calc_panes(
         find,
         s,
     );
-    sort_icon(
+    // 🔸 A click goes from the creation order to the names' and back.
+    let sort = sort_icon(
         ui,
         at(o, [197.0, 102.0, 16.0, 16.0]),
         l("Trier rubriques", "Sort fields"),
+        true,
     );
+    let by_name = pane_switch(ui, "fields", sort);
     let to_name = occ(*to);
     let q = find.to_lowercase();
-    let fields = db
+    let mut fields: Vec<&engine::Field> = db
         .table_of(*to)
         .map(|t| t.fields.as_slice())
         .unwrap_or_default()
         .iter()
-        .filter(|f| f.name.to_lowercase().contains(&q));
-    for (i, f) in fields.enumerate() {
-        let y = 128.0 + 24.0 * i as f32;
-        if y > 380.0 {
-            break;
-        }
-        let glyph = match Ty::of(f) {
-            Ty::Text => "Tt",
-            Ty::Number => "#",
-            Ty::Calc => "fx",
-            Ty::Summary => "Σ",
-            _ => "◷",
-        };
-        let ir = at(o, [11.0, y + 2.0, 20.0, 20.0]);
-        ui.painter().text(
-            ir.center(),
-            egui::Align2::CENTER_CENTER,
-            glyph,
-            chrome::font(16.0),
-            chrome::rgb(0x767676),
-        );
-        let row = wpf::text_in(
-            ui,
-            at(o, [34.0, y + 5.0, 184.0, 15.0]),
-            &f.name,
-            &f.name,
-            INK,
-        );
-        if row.double_clicked() {
-            let table = (*to != context).then_some(to_name.as_str());
-            ins = Some(crate::fr_names::display(&fmp12::calc::field_text(
-                table, &f.name,
-            )));
-        }
+        .filter(|f| f.name.to_lowercase().contains(&q))
+        .collect();
+    if by_name {
+        fields.sort_by_key(|f| f.name.to_lowercase());
     }
+    let list = at(o, [1.0, 127.0, 216.0, 268.0]);
+    wpf::scrolled(ui, list, "calc_fields", |ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        ui.add_space(1.0);
+        for f in fields {
+            let (row, _) = ui.allocate_exact_size(vec2(199.0, 24.0), Sense::hover());
+            let (o, y) = (row.min - vec2(1.0, 0.0), 0.0);
+            let glyph = match Ty::of(f) {
+                Ty::Text => "Tt",
+                Ty::Number => "#",
+                Ty::Calc => "fx",
+                Ty::Summary => "Σ",
+                _ => "◷",
+            };
+            let ir = at(o, [11.0, y + 2.0, 20.0, 20.0]);
+            ui.painter().text(
+                ir.center(),
+                egui::Align2::CENTER_CENTER,
+                glyph,
+                chrome::font(16.0),
+                chrome::rgb(0x767676),
+            );
+            let row = wpf::text_in(
+                ui,
+                at(o, [34.0, y + 5.0, 166.0, 15.0]),
+                &f.name,
+                &f.name,
+                INK,
+            );
+            if row.double_clicked() {
+                let table = (*to != context).then_some(to_name.as_str());
+                ins = Some(crate::fr_names::display(&fmp12::calc::field_text(
+                    table, &f.name,
+                )));
+            }
+        }
+    });
     // The splitter, then the formula in Consolas 13 px, 10 px in.
     chrome::line(ui, at(o, [219.0, 66.0, 1.0, 329.0]), line);
     let fr = at(o, [221.0, 66.0, 413.0, 329.0]);
     ui.painter().rect_filled(fr, 0.0, Color32::WHITE);
     let (mono, ..) = crate::fonts::family(Some("Consolas"), false, false);
-    let edit = ui.put(
-        fr,
-        egui::TextEdit::multiline(formula)
-            .id_salt("calc_formula")
-            .font(egui::FontId::new(13.0, mono))
-            .text_color(INK)
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(9, 10)))
-            .desired_width(fr.width())
-            .min_size(fr.size()),
-    );
+    let edit = wpf::scrolled(ui, fr, "calc_formula", |ui| {
+        ui.add(
+            egui::TextEdit::multiline(formula)
+                .id_salt("calc_formula")
+                .font(egui::FontId::new(13.0, mono))
+                .text_color(INK)
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(9, 10)))
+                .desired_width(f32::INFINITY)
+                .min_size(vec2(0.0, fr.height())),
+        )
+    });
     let s = l("Formule", "Formula");
     ui.ctx()
         .accesskit_node_builder(edit.id, |n| n.set_label(s.to_owned()));
     crate::fonts::note(ui.ctx(), edit.id, "Consolas", 13.0);
+    // VIS-13: the insertion point is at the start as the dialog opens (not
+    // drawn in the frame before).
+    let (seen, now) = (edit.id.with("seen"), ui.ctx().cumulative_pass_nr());
+    let last = ui.data(|d| d.get_temp::<u64>(seen));
+    ui.data_mut(|d| d.insert_temp(seen, now));
+    let opened = last.is_none_or(|l| l + 1 < now).then_some((0, 0));
     // A syntax error's faulty part, selected once its alert is closed.
-    if let Some((a, b)) =
-        ui.data_mut(|d| d.remove_temp::<(usize, usize)>(egui::Id::NULL.with(CALC_SELECT)))
-    {
+    let part = ui.data_mut(|d| d.remove_temp(egui::Id::NULL.with(CALC_SELECT)));
+    if let Some((a, b)) = part.or(opened) {
         use egui::text::{CCursor, CCursorRange};
         let mut st = egui::TextEdit::load_state(ui.ctx(), edit.id).unwrap_or_default();
         let r = CCursorRange::two(CCursor::new(a), CCursor::new(b));
@@ -4656,7 +4819,44 @@ pub(crate) fn calc_panes(
             ins = Some(text);
         }
     }
-    // Functions: a search box, the call templates by name, 22 px rows.
+    if !hidden && let Some(f) = functions_pane(ui, o, search, db) {
+        ins = Some(f);
+    }
+    if let Some(t) = ins {
+        insert_at_cursor(ui.ctx(), edit.id, formula, &t);
+    }
+    links
+}
+
+/// The call templates of the built-in functions, by name: FileMaker's in
+/// French (CAL-01 §2.7).
+pub(crate) fn function_templates() -> Vec<String> {
+    if crate::i18n::french() {
+        return crate::fr_names::templates();
+    }
+    let (_, flags) = fmp12::calc::function_names();
+    let mut v: Vec<String> = calc::functions::REFERENCE
+        .lines()
+        .map(|f| f.trim().to_string())
+        .filter(|f| !f.is_empty())
+        .chain(flags.iter().map(|f| format!("Get ( {f} )")))
+        .collect();
+    v.sort_by_key(|f| f.to_lowercase());
+    v
+}
+
+/// Specify Calculation's functions; the template double-clicked.
+fn functions_pane(
+    ui: &mut egui::Ui,
+    o: egui::Pos2,
+    search: &mut String,
+    db: &Database,
+) -> Option<String> {
+    use egui::{Color32, Sense, vec2};
+    use wpf::{INK, at};
+    let line = chrome::rgb(0xC0C0C0);
+    let mut ins = None;
+    // A search box, the call templates by name, 22 px rows.
     let s = l("Fonctions de recherche", "Search functions");
     search_box(
         ui,
@@ -4669,6 +4869,8 @@ pub(crate) fn calc_panes(
         ui,
         at(o, [871.0, 74.0, 16.0, 16.0]),
         l("Fonctions de tri", "Sort functions"),
+        // ponytail: by name only, no categories.
+        false,
     );
     let q = search.to_lowercase();
     // The file's custom functions, their own category first.
@@ -4684,18 +4886,8 @@ pub(crate) fn calc_panes(
         .collect();
     customs.sort_by_key(|f| f.to_lowercase());
     customs.retain(|f| f.to_lowercase().contains(&q));
-    // French: FileMaker's templates (CAL-01 §2.7), already by name.
-    let mut funcs: Vec<String> = if crate::i18n::french() {
-        crate::fr_names::templates()
-    } else {
-        let mut v: Vec<String> = calc::functions::REFERENCE
-            .lines()
-            .map(|f| f.trim().to_string())
-            .collect();
-        v.sort_by_key(|f| f.to_lowercase());
-        v
-    };
-    funcs.retain(|f| !f.is_empty() && f.to_lowercase().contains(&q));
+    let mut funcs = function_templates();
+    funcs.retain(|f| f.to_lowercase().contains(&q));
     let list = at(o, [671.0, 100.0, 220.0, 189.0]);
     let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(list));
     egui::ScrollArea::vertical()
@@ -4749,10 +4941,7 @@ pub(crate) fn calc_panes(
     );
     let s = l("Aucune description", "No description");
     wpf::text(ui, o, 730.0, 345.0, s, chrome::rgb(0xCECFD9));
-    if let Some(t) = ins {
-        insert_at_cursor(ui.ctx(), edit.id, formula, &t);
-    }
-    links
+    ins
 }
 
 /// Where the calculation dialog finds the part of the formula to select.
@@ -4852,12 +5041,9 @@ fn auto_enter_page(
         serial,
     );
     wpf::text(ui, o, 273.0, 222.0, l("incrément", "increment"), INK);
-    let mut step = a.serial_increment.to_string();
     let r = at(o, [338.0, 218.0, 71.0, 22.0]);
-    wpf::text_box(ui, r, &mut step, l("incrément", "increment"), serial);
-    if let Ok(n) = step.trim().parse::<u32>() {
-        a.serial_increment = n.max(1);
-    }
+    let (n, s) = (&mut a.serial_increment, l("incrément", "increment"));
+    wpf::number_box(ui, r, n, 1..=u32::MAX, s, serial);
     let s = l(
         "Valeur du dernier enregistrement consulté",
         "Value from last visited record",
@@ -4893,7 +5079,8 @@ fn auto_enter_page(
     }
     let define = l("Définir...", "Specify...");
     if wpf::button(ui, at(o, [150.0, 350.0, 79.0, 22.0]), define, true, false).clicked() {
-        opts.draft = a.calculation.get_or_insert_with(String::new).clone();
+        opts.draft = a.calculation.clone().unwrap_or_default();
+        opts.draft_skip = !a.always_evaluate;
         opts.define = Some(0);
     }
     let mut keep = !a.replace_existing;
@@ -4950,14 +5137,7 @@ fn auto_enter_page(
         "Prohibit modification of value during data entry",
     );
     check(ui, o, 26.0, 451.0, s, &mut a.prohibit_modification, true);
-    let Some(page) = opts.define else { return };
-    if page == 0 {
-        if let Some(ok) = specify_calc(ui.ctx(), opts, db, table) {
-            if ok {
-                opts.spec.auto_enter.calculation = Some(std::mem::take(&mut opts.draft));
-            }
-            opts.define = None;
-        }
+    if opts.define != Some(1) {
         return;
     }
     let mut close = false;
@@ -4970,6 +5150,13 @@ fn auto_enter_page(
                 field_menu(ui, "md_lookup_field", db, lk.from, &mut lk.field);
             });
             lookup_no_match(ui, lk);
+            let mut keep = !lk.copy_empty;
+            let s = l(
+                "Si la rubrique est vide, laisser la rubrique active intacte",
+                "If the source field is empty, leave the current field as it is",
+            );
+            ui.checkbox(&mut keep, s);
+            lk.copy_empty = !keep;
         }
         close = ui.button("OK").clicked();
     });
@@ -4985,24 +5172,32 @@ fn lookup_no_match(ui: &mut egui::Ui, lk: &mut Lookup) {
         (NoMatch::Lower, l("valeur inférieure", "next lower value")),
         (NoMatch::Higher, l("valeur supérieure", "next higher value")),
     ];
-    let cur = opts.iter().find(|x| x.0 == lk.no_match).map_or("", |x| x.1);
+    let constant = l("copier", "use");
+    let cur = opts
+        .iter()
+        .find(|x| x.0 == lk.no_match)
+        .map_or(constant, |x| x.1);
     egui::ComboBox::from_id_salt("md_lookup_nomatch")
         .selected_text(cur)
         .show_ui(ui, |ui| {
             for (v, s) in opts {
                 ui.selectable_value(&mut lk.no_match, v, s);
             }
+            let on = matches!(lk.no_match, NoMatch::Constant(_));
+            if ui.selectable_label(on, constant).clicked() && !on {
+                lk.no_match = NoMatch::Constant(String::new());
+            }
         });
+    if let NoMatch::Constant(text) = &mut lk.no_match {
+        ui.horizontal(|ui| {
+            let label = ui.label(l("Valeur :", "Value:"));
+            ui.text_edit_singleline(text).labelled_by(label.id);
+        });
+    }
 }
 
 /// Validation at VIS-11's rectangles (capture pixels from `o`).
-fn validation_page(
-    ui: &mut egui::Ui,
-    o: egui::Pos2,
-    opts: &mut Options,
-    db: &Database,
-    table: u32,
-) {
+fn validation_page(ui: &mut egui::Ui, o: egui::Pos2, opts: &mut Options) {
     use wpf::{INK, at, check, check_in};
     let grey = chrome::rgb(0x6D6D6D);
     let lists = &opts.value_lists;
@@ -5146,7 +5341,7 @@ fn validation_page(
     }
     let define = l("Définir...", "Specify...");
     if wpf::button(ui, at(o, [197.0, 295.0, 79.0, 22.0]), define, true, false).clicked() {
-        opts.draft = v.calculation.get_or_insert_with(String::new).clone();
+        opts.draft = v.calculation.clone().unwrap_or_default();
         opts.define = Some(2);
     }
     let mut on = v.max_chars.is_some();
@@ -5157,17 +5352,13 @@ fn validation_page(
     if check(ui, o, 47.0, 333.0, s, &mut on, true).clicked() {
         v.max_chars = on.then_some(1);
     }
-    let mut n = v.max_chars.unwrap_or(1).to_string();
+    let on = v.max_chars.is_some();
+    let n = v.max_chars.get_or_insert(1);
     let s = l("Nombre maximal", "Maximum number of characters");
-    wpf::text_box(
-        ui,
-        at(o, [245.0, 329.0, 58.0, 22.0]),
-        &mut n,
-        s,
-        v.max_chars.is_some(),
-    );
-    if let (Some(m), Ok(x)) = (v.max_chars.as_mut(), n.trim().parse::<u32>()) {
-        *m = x.clamp(1, 65535);
+    let r = at(o, [245.0, 329.0, 58.0, 22.0]);
+    wpf::number_box(ui, r, n, 1..=65535, s, on);
+    if !on {
+        v.max_chars = None;
     }
     chrome::line(ui, at(o, [35.0, 367.0, 386.0, 1.0]), sep);
     // The message goes with a requirement.
@@ -5186,33 +5377,106 @@ fn validation_page(
     );
     if check(ui, o, 47.0, 375.0, s, &mut on, any).clicked() {
         v.message = on.then(String::new);
+        opts.message_formula = false;
     }
     let msg = any && v.message.is_some();
-    wpf::button(ui, at(o, [342.0, 373.0, 79.0, 22.0]), define, msg, false);
+    if wpf::button(ui, at(o, [342.0, 373.0, 79.0, 22.0]), define, msg, false).clicked() {
+        opts.draft = match v.message.as_deref().unwrap_or_default() {
+            "" => String::new(),
+            m if opts.message_formula => m.into(),
+            m => quote(m),
+        };
+        opts.define = Some(4);
+    }
     let mut none = String::new();
     let text = v.message.as_mut().unwrap_or(&mut none);
     let s = l("Message", "Message");
     wpf::text_box(ui, at(o, [47.0, 404.0, 375.0, 71.0]), text, s, msg);
-    if opts.define != Some(2) {
-        return;
-    }
-    if let Some(ok) = specify_calc(ui.ctx(), opts, db, table) {
-        if ok {
-            opts.spec.validation.calculation = Some(std::mem::take(&mut opts.draft));
-        }
-        opts.define = None;
-    }
 }
 
-/// Specify Calculation for an auto-enter or validation calculation (the
-/// panes of a calculation field's, VIS-13) over Options for Field; edits
-/// `opts.draft`. OK: `Some(true)`, Cancel or the close box: `Some(false)`.
+/// The part of a formula of `n` characters a compiler's error is about:
+/// its positions brought back by `map` ([`crate::fr_names::english_map`]).
+fn faulty(map: &[usize], n: usize, e: &fmp12::calc::CompileError) -> (usize, usize) {
+    let src = |i: usize| map.get(i).copied().unwrap_or(n);
+    let a = src(e.at);
+    let b = if e.len == 0 { a } else { src(e.at + e.len) };
+    (a, b.max(a))
+}
+
+/// Why the formula `src`, typed for a field of table `table`, is refused,
+/// and its faulty part; an empty one is taken as no formula.
+fn refused(
+    src: &str,
+    db: &Database,
+    file: &fmp12::File,
+    table: u32,
+) -> Option<(String, (usize, usize))> {
+    if src.trim().is_empty() {
+        return None;
+    }
+    let to = db.occurrences.iter().find(|o| o.base_table == table);
+    let (en, map) = crate::fr_names::english_map(src);
+    let e = script::text::typed(&en, db)
+        .and_then(|s| {
+            // (A file that cannot be read says so when it is written.)
+            let Ok(names) = fmp12::calc::FileNames::load(file) else {
+                return Ok(());
+            };
+            fmp12::calc::compile(&s, to.map_or(0, |o| o.id), &names).map(drop)
+        })
+        .err()?;
+    let part = faulty(&map, src.chars().count(), &e);
+    Some((i18n::shown(&e.message), part))
+}
+
+/// CAL-03 §2.4, GLB-D1 R10: the question as global storage is ticked or
+/// unticked; the box changes on OK only. The values go when Manage
+/// Database is confirmed ([`App::commit_schema`]).
+fn global_question(ctx: &egui::Context, opts: &mut Options) {
+    if !opts.ask_global {
+        return;
+    }
+    let text = l(
+        "L'activation ou la désactivation du stockage global entraînera la perte de toutes les données existantes de la rubrique. Poursuivre malgré tout ?",
+        "Turning global storage on or off will erase all the existing data of the field. Continue anyway?",
+    );
+    egui::Modal::new(egui::Id::NULL.with("md_global")).show(ctx, |ui| {
+        ui.set_max_width(480.0);
+        ui.label(text);
+        ui.horizontal(|ui| {
+            if ui.button("OK").clicked() {
+                opts.spec.storage.global ^= true;
+                opts.ask_global = false;
+            }
+            if ui.button(l("Annuler", "Cancel")).clicked() {
+                opts.ask_global = false;
+            }
+        });
+    });
+}
+
+fn skip_empty_label() -> &'static str {
+    l(
+        "Pas de calcul si toutes les rubriques de la formule sont vides",
+        "Do not evaluate if all referenced fields are empty",
+    )
+}
+
+/// Specify Calculation for an auto-enter or validation calculation or a
+/// validation message (the panes of a calculation field's, VIS-13) over
+/// Options for Field, while `opts.define` says so: `opts.draft` is its
+/// formula. OK takes one that compiles; of another it says why in `alert`.
 fn specify_calc(
     ctx: &egui::Context,
     opts: &mut Options,
     db: &Database,
+    file: &fmp12::File,
     table: u32,
-) -> Option<bool> {
+    alert: &mut Option<String>,
+) {
+    let Some(which @ (0 | 2 | 4)) = opts.define else {
+        return;
+    };
     let mut done = None;
     let title = l("Indiquer le calcul", "Specify Calculation");
     let shut = wpf::dialog(ctx, "md_specify_calc", title, [890.0, 421.0], |ui| {
@@ -5220,6 +5484,10 @@ fn specify_calc(
         let o = ui.max_rect().min - egui::vec2(1.0, 33.0);
         let p = (&mut opts.to, &mut opts.search, &mut opts.find);
         calc_panes(ui, o, &mut opts.draft, p, None, db, table);
+        if which == 0 {
+            let on = &mut opts.draft_skip;
+            wpf::check(ui, o, 196.0, 432.0, skip_empty_label(), on, true);
+        }
         let b = |x: f32| {
             egui::Rect::from_min_size(
                 ui.max_rect().min + egui::vec2(x, 393.0),
@@ -5233,15 +5501,42 @@ fn specify_calc(
             done = Some(false);
         }
     });
-    if shut { Some(false) } else { done }
+    match if shut { Some(false) } else { done } {
+        None => return,
+        Some(false) => {}
+        Some(true) => {
+            if let Some((why, part)) = refused(&opts.draft, db, file, table) {
+                (*alert, opts.select) = (Some(why), Some(part));
+                return;
+            }
+            let draft = Some(std::mem::take(&mut opts.draft)).filter(|s| !s.trim().is_empty());
+            let (a, v) = (&mut opts.spec.auto_enter, &mut opts.spec.validation);
+            match which {
+                0 => {
+                    a.calculation = draft;
+                    a.always_evaluate = !opts.draft_skip;
+                }
+                2 => v.calculation = draft,
+                _ => {
+                    let text = draft.as_deref().and_then(unquote);
+                    opts.message_formula = draft.is_some() && text.is_none();
+                    v.message = text.or(draft);
+                }
+            }
+        }
+    }
+    opts.define = None;
 }
 
 /// Autres options (storage) at VIS-12's rectangles.
-fn storage_page(ui: &mut egui::Ui, o: egui::Pos2, spec: &mut FieldSpec) {
+fn storage_page(ui: &mut egui::Ui, o: egui::Pos2, opts: &mut Options) {
     use egui::Color32;
     use wpf::{INK, at, check_in};
-    let text = spec.data_type == DataType::Text;
-    let s = &mut spec.storage;
+    let text = opts.spec.data_type == DataType::Text;
+    let v = &opts.spec.validation;
+    // GLB-D1 R8: no global field is unique or existing.
+    let may = opts.spec.storage.global || !(v.unique || v.existing);
+    let s = &mut opts.spec.storage;
     let w = Color32::WHITE;
     wpf::group(
         ui,
@@ -5259,14 +5554,11 @@ fn storage_page(ui: &mut egui::Ui, o: egui::Pos2, spec: &mut FieldSpec) {
         "Utiliser le stockage global (une seule val. pour tous les enreg.)",
         "Use global storage (one value for all records)",
     );
-    check_in(
-        ui,
-        at(o, [45.0, 162.0, 350.0, 15.0]),
-        t,
-        true,
-        &mut s.global,
-        true,
-    );
+    let r = at(o, [45.0, 162.0, 350.0, 15.0]);
+    if check_in(ui, r, t, true, &mut s.global, may).clicked() && opts.field.is_some() {
+        s.global ^= true;
+        opts.ask_global = true;
+    }
     wpf::group(
         ui,
         o,
@@ -5279,11 +5571,10 @@ fn storage_page(ui: &mut egui::Ui, o: egui::Pos2, spec: &mut FieldSpec) {
         "Maximum number of repetitions:",
     );
     wpf::text(ui, o, 45.0, 220.0, t, INK);
-    let mut n = s.repetitions.to_string();
-    wpf::text_box(ui, at(o, [232.0, 216.0, 44.0, 22.0]), &mut n, t, true);
-    if let Ok(x) = n.trim().parse::<u16>() {
-        s.repetitions = x.clamp(1, 32000);
-    }
+    let mut n = u32::from(s.repetitions);
+    let r = at(o, [232.0, 216.0, 44.0, 22.0]);
+    wpf::number_box(ui, r, &mut n, 1..=32000, t, true);
+    s.repetitions = n as u16;
     wpf::group(
         ui,
         o,
@@ -5410,8 +5701,6 @@ impl App {
             ty: Ty::Text,
             comment: String::new(),
             options: None,
-            occ_table: first,
-            occ_name: String::new(),
             rel_sel: None,
             rel_edit: None,
             graph: Graph::default(),
@@ -5423,10 +5712,11 @@ impl App {
             base,
             log: Vec::new(),
             parked: None,
+            next: None,
+            link_again: None,
             calc_err: None,
         };
         dlg.select_table(first);
-        dlg.occ_name = dlg.occurrence_name();
         self.manage_db = Some(Box::new(dlg));
     }
 
@@ -5466,13 +5756,15 @@ impl App {
             }
             let b = |x: f32| wpf::at(o, [x, 483.0, 75.0, 22.0]);
             wpf::button(ui, b(11.0), l("Imprimer...", "Print..."), false, false);
-            if wpf::button(ui, b(550.0), "OK", true, false).clicked() {
+            // VIS-22, VIS-23: the default button on Tables only.
+            if wpf::button(ui, b(550.0), "OK", true, dlg.tab == Tab::Tables).clicked() {
                 close = Some(true);
             }
             if wpf::button(ui, b(630.0), l("Annuler", "Cancel"), true, false).clicked() {
                 close = Some(false);
             }
             dlg.relationship_dialog(ui.ctx());
+            dlg.link_again_dialog(ui.ctx());
             dlg.specify_dialog(ui.ctx(), file);
             dlg.ask_dialog(ui.ctx());
             if dlg.options.is_none() {
@@ -5549,7 +5841,7 @@ impl App {
             let new: Vec<u32> = (t.fields.iter())
                 .filter(|f| match before {
                     Some(b) => !b.contains(&f.id),
-                    None => !standard.iter().any(|s| s.name == f.name),
+                    None => !standard.iter().any(|s| s.0 == f.name),
                 })
                 .map(|f| f.id)
                 .collect();
@@ -5701,8 +5993,31 @@ impl App {
         // The last sort is known of those not shown yet too.
         let known = self.found.keys().chain(self.kept_sorts.keys());
         let was: Vec<_> = known.map(|o| (*o, table(d, *o))).collect();
-        d.db.reload_schema(&mut d.file, new.bytes().to_vec())
+        // GLB-D1 R10, R11: a field made global or no longer global loses
+        // its values (the user agreed to it: [`global_question`]).
+        let global = |db: &Database, t: u32, f: u32| {
+            let f = db.table(t)?.field(f)?;
+            let calc = matches!(f.kind, FieldKind::Calculated | FieldKind::Summary);
+            (!calc).then(|| f.def.global())
+        };
+        let turned: Vec<(u32, u32)> = (dlg.db.tables.iter())
+            .flat_map(|t| t.fields.iter().map(|f| (t.id, f.id)))
+            .filter(|&(t, f)| {
+                let (was, is) = (global(&d.db, t, f), global(&dlg.db, t, f));
+                was.is_some() && is.is_some() && was != is
+            })
+            .collect();
+        // What the fields were before the edits is in the file these were
+        // made on: with the changes not written yet, `base`.
+        let mut file = base
+            .replaced(base.bytes().to_vec())
             .map_err(|e| e.to_string())?;
+        d.db.reload_schema(&mut file, new.bytes().to_vec())
+            .map_err(|e| e.to_string())?;
+        d.file = file;
+        for (t, f) in turned {
+            d.db.erase_field(t, f);
+        }
         crate::design::reload_layouts(d);
         // An occurrence now on another table loses its found set and sort.
         for (o, _) in was.into_iter().filter(|(o, t)| table(d, *o) != *t) {
@@ -5978,7 +6293,7 @@ mod tests {
             fields,
             standard_fields()
                 .iter()
-                .map(|f| f.name.clone())
+                .map(|f| f.0.to_string())
                 .collect::<Vec<_>>()
         );
         // G16: T2 → T3 renames its occurrence too.
@@ -6007,16 +6322,15 @@ mod tests {
         );
         click(&mut h, l("Annuler", "Cancel"));
         assert_eq!(dlg(&mut h).db.tables.len(), 2);
-        // G19: an occurrence of the first table: « <table> 2 ».
+        // G19: another occurrence of the first table.
         click(&mut h, l("Liens", "Relationships"));
-        assert_eq!(dlg(&mut h).occ_name, format!("{first} 2"));
-        // « Ajouter une table » lists the tables; the first is picked.
+        // « Ajouter une table » opens « Spécifier la table »: nothing is
+        // added before its OK.
         click(&mut h, l("Ajouter une table", "Add Table"));
-        h.get_all_by_label(&first)
-            .rfind(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
-            .unwrap()
-            .click();
-        h.run_steps(12);
+        assert_eq!(dlg(&mut h).db.occurrences.len(), 2);
+        click(&mut h, &first);
+        click(&mut h, "OK");
+        assert!(alert(&mut h).is_none(), "{:?}", alert(&mut h));
         let occ2 = dlg(&mut h)
             .db
             .occurrences
@@ -6472,9 +6786,9 @@ mod tests {
 
     /// SCH-04 §2.7, G06: a box moved and resized and a state set are
     /// written on OK and read back when the dialog and the file are
-    /// opened again; the zoom typed is not kept (100 %).
+    /// opened again.
     #[test]
-    fn graph_boxes_saved_zoom_not() {
+    fn graph_boxes_saved() {
         let mut h = harness();
         let p = std::env::temp_dir().join(format!("bc_mdb_graph_{}.fmp12", std::process::id()));
         std::fs::write(&p, h.state().doc.as_ref().unwrap().file.bytes()).unwrap();
@@ -6506,8 +6820,10 @@ mod tests {
         );
         let a = dlg(&mut h).db.occurrences[0].name.clone();
         click(&mut h, &format!("{} {a}", l("afficher", "display")));
-        dlg(&mut h).graph.zoom = Some("75".into());
-        h.run_steps(2);
+        // The graph's tools that do nothing yet are greyed.
+        for t in ["Zoom", l("Mode Remarque texte", "Text Note Mode")] {
+            assert!(disabled(&h, t), "{t}");
+        }
         click(&mut h, "OK");
         assert!(h.state().manage_db.is_none(), "{:?}", h.state().error);
         h.state_mut().open_manage_database();
@@ -6516,7 +6832,6 @@ mod tests {
         let kept = |o: &fmp12::graph::TableOccurrence| (o.left, o.top, o.width, o.height, o.state);
         assert_eq!(kept(&occ(&mut h, "B")), kept(&b));
         assert_eq!(occ(&mut h, &a).state, 1);
-        assert_eq!(dlg(&mut h).graph.zoom.as_deref(), Some("100"));
         drop(h);
         let file = fmp12::File::open(&p).unwrap();
         let tos = fmp12::graph::table_occurrences(&file).unwrap();
@@ -7085,8 +7400,8 @@ mod tests {
         let t = &dlg.db.tables[0];
         assert_eq!((t.id, t.name.as_str()), (dlg.table, "Z3"));
         let got: Vec<_> = t.fields.iter().map(|f| f.name.clone()).collect();
-        let want: Vec<_> = standard_fields().into_iter().map(|f| f.name).collect();
-        assert_eq!((got.len(), got), (5, want));
+        let want = standard_fields().map(|f| f.0.to_string());
+        assert_eq!(got, want);
         drop(app);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -7746,10 +8061,22 @@ mod tests {
         h.get_by_label("&").click();
         h.run_steps(4);
         assert_eq!(opts(&mut h).draft, "+&");
+        // No formula: said at once, the text kept open.
+        click(&mut h, "OK");
+        assert!(alert(&mut h).is_some());
+        assert_eq!(opts(&mut h).define, Some(0));
+        assert_eq!(opts(&mut h).draft, "+&");
+        click(&mut h, "OK");
+        assert!(alert(&mut h).is_none());
+        opts(&mut h).draft = "Amount".into();
+        h.run_steps(1);
+        let skip = opts(&mut h).draft_skip;
+        click(&mut h, skip_empty_label());
         click(&mut h, "OK");
         let o = opts(&mut h);
         assert_eq!(o.define, None);
-        assert_eq!(o.spec.auto_enter.calculation.as_deref(), Some("+&"));
+        assert_eq!(o.spec.auto_enter.calculation.as_deref(), Some("Amount"));
+        assert_eq!(o.spec.auto_enter.always_evaluate, skip);
         // Validation's Specify... opens the same dialog; Cancel keeps it.
         o.page = 1;
         o.spec.validation.calculation = Some("1".into());
@@ -7769,7 +8096,8 @@ mod tests {
             (None, Some("1"))
         );
         // A selection taken in one formula is not reused in the next one:
-        // the operator goes at the end of « x > 0 », not over « x > ».
+        // the operator goes at the start of « x > 0 », where the insertion
+        // point is, not over « x > ».
         o.spec.auto_enter.calculation = Some("Amount * 2".into());
         o.page = 0;
         h.run_steps(4);
@@ -7790,7 +8118,7 @@ mod tests {
         h.run_steps(12);
         h.get_by_label("+").click();
         h.run_steps(4);
-        assert_eq!(opts(&mut h).draft, "x > 0+");
+        assert_eq!(opts(&mut h).draft, "+x > 0");
     }
 
     /// G22: an open record is committed when the dialog opens, its value
@@ -7835,7 +8163,7 @@ mod tests {
             cancel_all_message(),
             "Souhaitez-vous supprimer TOUTES les modifications apportées dans cette boîte de dialogue aux tables, aux rubriques et aux liens ?"
         );
-        let names: Vec<String> = standard_fields().into_iter().map(|f| f.name).collect();
+        let names = standard_fields().map(|f| f.0.to_string());
         assert_eq!(
             names,
             [
@@ -7856,7 +8184,9 @@ mod tests {
         assert!(odd_name("a::b"));
         assert!(odd_name("1abc"));
         assert!(odd_name(".a"));
-        assert!(odd_name("Left"));
+        assert!(odd_name("a\\b"));
+        // SCH-01: a function's name does not warn.
+        assert!(!odd_name("Left") && !odd_name("Abs"));
         assert!(!odd_name("Horodatage de création"));
     }
 
@@ -8349,5 +8679,553 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// SCH-03 §2.5: the five fields of a table made here are those the
+    /// store makes: options, comments, and a key of its own for each
+    /// record, a copy included.
+    #[test]
+    fn a_new_tables_fields_are_the_stores() {
+        let mut h = harness();
+        click(&mut h, "Tables");
+        dlg(&mut h).table_name = "T2".into();
+        h.run_steps(1);
+        click(&mut h, l("Créer", "Create"));
+        let t = dlg(&mut h).table_sel.unwrap();
+        click(&mut h, "OK");
+        assert!(h.state().manage_db.is_none(), "{:?}", h.state().error);
+        let d = h.state().doc.as_ref().unwrap();
+        let fields = fmstore::fields::read_fields(d.file.bytes(), t).unwrap();
+        assert_eq!(
+            fields.fields.keys().copied().collect::<Vec<_>>(),
+            [1, 2, 3, 4, 5]
+        );
+        let table = d.db.table(t).unwrap();
+        for (f, (name, comment)) in table.fields.iter().zip(standard_fields()) {
+            assert_eq!((f.name.as_str(), f.def.comment.as_str()), (name, comment));
+        }
+        // What the store writes, the key with a formula besides.
+        let lang = fields.fields[&2].definition.unwrap().options().index_lang();
+        let want = |id| {
+            let o = fmstore::fields::default_options(id);
+            if id == 1 { o } else { o.with_index_lang(lang) }
+        };
+        for (id, f) in &fields.fields {
+            assert_eq!(f.definition.unwrap().options(), want(*id), "field {id}");
+        }
+        let key = &table.fields[0];
+        assert!(key.def.auto_overwrite() && key.def.prohibit_modification());
+        let d = h.state_mut().doc.as_mut().unwrap();
+        let a = d.db.new_record(t).unwrap();
+        let b = d.db.duplicate_record(t, a).unwrap();
+        let of = |r| d.db.value(t, r, 1).to_text();
+        assert!(!of(a).is_empty() && of(a) != of(b), "{} {}", of(a), of(b));
+    }
+
+    /// SCH-04 §2.4: a link that would make a second path asks for another
+    /// occurrence of the right-hand table; Cancel adds nothing.
+    #[test]
+    fn a_second_path_gets_another_occurrence() {
+        let mut h = harness();
+        let first = dlg(&mut h).db.tables[0].id;
+        let (k, b_to, kb) = dlg(&mut h)
+            .edit(move |ed| {
+                let k = ed.add_field(first, &FieldSpec::new("k", DataType::Text))?;
+                let (b, b_to, _) = ed.add_table("B")?;
+                let kb = ed.add_field(b, &FieldSpec::new("kb", DataType::Text))?;
+                Ok((k, b_to, kb))
+            })
+            .unwrap();
+        let a_to = dlg(&mut h).db.occurrences[0].id;
+        click(&mut h, l("Liens", "Relationships"));
+        let spec = || {
+            let mut s = empty_spec(a_to, b_to);
+            s.predicates.push(Predicate {
+                op: JoinOp::Equal,
+                left_field: k,
+                right_field: kb,
+            });
+            s
+        };
+        assert!(dlg(&mut h).link(spec()));
+        assert!(dlg(&mut h).link_again.is_none());
+        assert!(dlg(&mut h).link(spec()));
+        h.run_steps(4);
+        assert!(shown(&h, &message(&EditError::Cycle, false)));
+        click(&mut h, l("Annuler", "Cancel"));
+        assert_eq!(dlg(&mut h).db.relationships.len(), 1);
+        assert_eq!(dlg(&mut h).db.occurrences.len(), 2);
+        assert!(dlg(&mut h).link(spec()));
+        h.run_steps(4);
+        click(&mut h, "OK");
+        assert_eq!(alert(&mut h), None);
+        let db = &dlg(&mut h).db;
+        let new = db.occurrences.iter().find(|o| o.name == "B 2").unwrap().id;
+        assert_eq!(db.relationships.len(), 2);
+        assert!(
+            db.relationships
+                .iter()
+                .any(|r| r.right == new || r.left == new)
+        );
+    }
+
+    /// Changing the table of Rubriques or pasting asks for the changes of
+    /// the boxes first, and goes there once every question is answered.
+    #[test]
+    fn what_was_asked_for_follows_the_questions() {
+        let mut h = harness();
+        create(&mut h, "a", Ty::Text);
+        create(&mut h, "b", Ty::Text);
+        let t2 = dlg(&mut h).edit(|ed| ed.add_table("B")).unwrap().0;
+        let b = dlg(&mut h).field_by("b");
+        click(&mut h, "a");
+        boxes(&mut h, "x+y", Ty::Text);
+        click(&mut h, "b");
+        click(&mut h, l("Enregistrer", "Save"));
+        assert!(matches!(dlg(&mut h).ask, Some(Ask::OddName(_))));
+        click(&mut h, "OK");
+        assert_eq!(names(&mut h), ["x+y", "b"]);
+        assert_eq!(dlg(&mut h).field_sel, Some(b));
+        // Another table of the drop-down.
+        boxes(&mut h, "b2", Ty::Text);
+        let was = dlg(&mut h).db.tables[0].name.clone();
+        // (The layouts' menu of the window behind has that name too.)
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .rfind(|n| n.accesskit_node().value().as_deref() == Some(&was))
+            .unwrap()
+            .click();
+        h.run_steps(4);
+        click(&mut h, "B");
+        assert_eq!(dlg(&mut h).ask, Some(Ask::SaveFirst(Then::FieldTable(t2))));
+        click(&mut h, l("Annuler", "Cancel"));
+        assert_eq!(dlg(&mut h).name, "b2");
+        assert_eq!(dlg(&mut h).next, None);
+        let to = Then::Paste(fmstore::clipboard::Target::Table(t2));
+        dlg(&mut h).go(to);
+        assert_eq!(dlg(&mut h).ask, Some(Ask::SaveFirst(to)));
+    }
+
+    /// A serial number advanced since the last save stays when the edits
+    /// were made over unsaved changes.
+    #[test]
+    fn serials_advanced_over_unsaved_changes_stay() {
+        let mut h = harness();
+        let t = dlg(&mut h).table;
+        create(&mut h, "No", Ty::Number);
+        let no = dlg(&mut h).field_sel.unwrap();
+        click(&mut h, l("Options...", "Options…"));
+        click(&mut h, l("Numéro de série", "Serial number"));
+        click(&mut h, "OK");
+        click(&mut h, "OK");
+        let d = |h: &mut Harness<'static, App>| {
+            let d = h.state_mut().doc.as_mut().unwrap();
+            let r = d.db.new_record(t).unwrap();
+            d.db.value(t, r, no).to_text()
+        };
+        assert_eq!((d(&mut h), d(&mut h)), ("1".into(), "2".into()));
+        h.state_mut().dirty = true;
+        h.state_mut().open_manage_database();
+        h.run_steps(4);
+        assert!(dlg(&mut h).base.is_some(), "over unsaved changes");
+        // « Valeur suivante » back to 1, set here: it is what is kept.
+        dlg(&mut h).select_field(no);
+        h.run_steps(1);
+        click(&mut h, l("Options...", "Options…"));
+        let o = dlg(&mut h).options.as_mut().unwrap();
+        assert_eq!(o.spec.auto_enter.serial.as_deref(), Some("3"));
+        o.spec.auto_enter.serial = Some("1".into());
+        h.run_steps(1);
+        click(&mut h, "OK");
+        click(&mut h, "OK");
+        assert!(h.state().manage_db.is_none(), "{:?}", h.state().error);
+        assert_eq!(d(&mut h), "1");
+    }
+
+    /// CAL-03 §2.4: the values of a field go when its global storage is
+    /// turned on, once the question, the options and Manage Database are
+    /// all confirmed; Cancel at any of them keeps every value.
+    #[test]
+    fn global_storage_erases_once_all_is_confirmed() {
+        let mut h = harness();
+        let t = dlg(&mut h).table;
+        create(&mut h, "v", Ty::Text);
+        let f = dlg(&mut h).field_sel.unwrap();
+        create(&mut h, "w", Ty::Text);
+        let w = dlg(&mut h).field_sel.unwrap();
+        click(&mut h, "OK");
+        let d = h.state_mut().doc.as_mut().unwrap();
+        for v in ["one", "two"] {
+            let r = d.db.new_record(t).unwrap();
+            d.db.set_values(t, r, &[(f, v.into()), (w, v.into())]);
+        }
+        let values = |db: &Database, f: u32| [0, 1].map(|r| db.value(t, r, f).to_text());
+        let kept =
+            |h: &Harness<'_, App>| values(&h.state().doc.as_ref().unwrap().db, f) == ["one", "two"];
+        let global = l(
+            "Utiliser le stockage global (une seule val. pour tous les enreg.)",
+            "Use global storage (one value for all records)",
+        );
+        let tick = |h: &mut Harness<'static, App>| {
+            dlg(h).select_field(f);
+            h.run_steps(1);
+            click(h, l("Options...", "Options…"));
+            dlg(h).options.as_mut().unwrap().page = 2;
+            h.run_steps(4);
+            click(h, global);
+            let o = dlg(h).options.as_ref().unwrap();
+            assert!(o.ask_global && !o.spec.storage.global);
+        };
+        let on =
+            |h: &mut Harness<'static, App>| dlg(h).options.as_ref().unwrap().spec.storage.global;
+        h.state_mut().open_manage_database();
+        h.run_steps(4);
+        // Cancel in the question: not ticked.
+        tick(&mut h);
+        click(&mut h, l("Annuler", "Cancel"));
+        assert!(!on(&mut h));
+        // Cancel in the options.
+        click(&mut h, global);
+        click(&mut h, "OK");
+        assert!(on(&mut h));
+        click(&mut h, l("Annuler", "Cancel"));
+        assert!(!dlg(&mut h).spec(f).unwrap().storage.global);
+        // Cancel in Manage Database.
+        tick(&mut h);
+        click(&mut h, "OK");
+        click(&mut h, "OK");
+        assert!(dlg(&mut h).spec(f).unwrap().storage.global);
+        assert!(kept(&h));
+        click(&mut h, l("Annuler", "Cancel"));
+        assert_eq!(dlg(&mut h).ask, Some(Ask::CancelAll));
+        h.state_mut().manage_db = None;
+        assert!(kept(&h));
+        assert_eq!(values(&reopened(&mut h), f), ["one", "two"]);
+        // All confirmed: empty, here and in the file; the rest stays.
+        h.state_mut().open_manage_database();
+        h.run_steps(4);
+        tick(&mut h);
+        click(&mut h, "OK");
+        click(&mut h, "OK");
+        assert!(kept(&h));
+        click(&mut h, "OK");
+        assert!(h.state().manage_db.is_none(), "{:?}", h.state().error);
+        assert_eq!(values(&h.state().doc.as_ref().unwrap().db, f), ["", ""]);
+        let saved = reopened(&mut h);
+        assert!(saved.table(t).unwrap().field(f).unwrap().def.global());
+        assert_eq!(values(&saved, f), ["", ""]);
+        assert_eq!(values(&saved, w), ["one", "two"]);
+        // Turned off again: the value of all the records goes too.
+        let d = h.state_mut().doc.as_mut().unwrap();
+        d.db.set_values(t, 0, &[(f, "all".into())]);
+        h.state_mut().open_manage_database();
+        h.run_steps(4);
+        dlg(&mut h).select_field(f);
+        h.run_steps(1);
+        click(&mut h, l("Options...", "Options…"));
+        dlg(&mut h).options.as_mut().unwrap().page = 2;
+        h.run_steps(4);
+        click(&mut h, global);
+        assert!(on(&mut h));
+        click(&mut h, "OK");
+        assert!(!on(&mut h));
+        click(&mut h, "OK");
+        let now = |h: &Harness<'_, App>| values(&h.state().doc.as_ref().unwrap().db, f);
+        assert_eq!(now(&h), ["all", "all"]);
+        click(&mut h, "OK");
+        assert!(h.state().manage_db.is_none(), "{:?}", h.state().error);
+        assert_eq!(now(&h), ["", ""]);
+    }
+
+    /// A validation message made by a calculation stays one: shown, edited
+    /// in the box and through Définir..., never made a plain text.
+    #[test]
+    fn a_calculated_message_stays_a_calculation() {
+        let mut h = harness();
+        let t = dlg(&mut h).table;
+        let mut s = FieldSpec::new("n", DataType::Text);
+        s.validation.not_empty = true;
+        s.validation.message = Some("\"No \" & Get ( AccountName )".into());
+        let f = dlg(&mut h).edit(move |ed| ed.add_field(t, &s)).unwrap();
+        let message = |h: &mut Harness<'static, App>| dlg(h).spec(f).unwrap().validation.message;
+        let was = message(&mut h);
+        let open = |h: &mut Harness<'static, App>| {
+            dlg(h).select_field(f);
+            h.run_steps(1);
+            click(h, l("Options...", "Options…"));
+            dlg(h).options.as_mut().unwrap().page = 1;
+            h.run_steps(4);
+        };
+        open(&mut h);
+        click(&mut h, "OK");
+        assert_eq!(message(&mut h), was);
+        // Edited in the box: a formula still.
+        open(&mut h);
+        let o = dlg(&mut h).options.as_mut().unwrap();
+        assert!(o.message_formula);
+        let m = o.spec.validation.message.as_mut().unwrap();
+        *m = m.replace("No ", "Not ");
+        h.run_steps(1);
+        click(&mut h, "OK");
+        assert_eq!(alert(&mut h), None);
+        let now = message(&mut h).unwrap();
+        assert!(now.starts_with("\"Not \" &"), "{now}");
+        // Définir... on it: a text alone is a plain message again.
+        open(&mut h);
+        click(&mut h, l("Définir...", "Specify..."));
+        let o = dlg(&mut h).options.as_mut().unwrap();
+        assert_eq!(o.define, Some(4));
+        assert!(o.draft.contains("Not "));
+        o.draft = "\"Too short\"".into();
+        h.run_steps(1);
+        click(&mut h, "OK");
+        let o = dlg(&mut h).options.as_ref().unwrap();
+        assert_eq!(o.spec.validation.message.as_deref(), Some("Too short"));
+        click(&mut h, "OK");
+        assert_eq!(message(&mut h).as_deref(), Some("\"Too short\""));
+        // A literal the box could not write back stays a formula.
+        assert_eq!(unquote("\"a\" & \"b\""), None);
+        assert_eq!(unquote(&quote("a\"b")).as_deref(), Some("a\"b"));
+    }
+
+    /// Définir... cancelled adds no empty calculation.
+    #[test]
+    fn a_cancelled_calculation_changes_nothing() {
+        let mut h = harness();
+        create(&mut h, "n", Ty::Text);
+        click(&mut h, l("Options...", "Options…"));
+        let was = dlg(&mut h).options.as_ref().unwrap().spec.clone();
+        for (page, which) in [(0, 0), (1, 2)] {
+            dlg(&mut h).options.as_mut().unwrap().page = page;
+            h.run_steps(4);
+            h.get_all_by_label(l("Définir...", "Specify..."))
+                .next()
+                .unwrap()
+                .click();
+            h.run_steps(12);
+            assert_eq!(dlg(&mut h).options.as_ref().unwrap().define, Some(which));
+            click(&mut h, l("Annuler", "Cancel"));
+            let o = dlg(&mut h).options.as_ref().unwrap();
+            assert_eq!(o.define, None);
+            assert_eq!(format!("{:?}", o.spec), format!("{was:?}"));
+        }
+    }
+
+    /// Every field can be reached in the calculation's list and the
+    /// insertion point is at the start of the formula.
+    #[test]
+    fn calculation_panes_scroll_and_start() {
+        let mut h = harness();
+        let t = dlg(&mut h).table;
+        dlg(&mut h)
+            .edit(move |ed| {
+                for i in 0..30 {
+                    ed.add_field(t, &FieldSpec::new(&format!("f{i:02}"), DataType::Text))?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        create(&mut h, "c", Ty::Calc);
+        *calc_of(&mut h).0 = "\n".repeat(60) + "1";
+        h.run_steps(4);
+        let at = |h: &Harness<'_, App>, n: &str| {
+            let v: Vec<_> = h.query_all_by_label(n).map(|n| n.rect()).collect();
+            v.last().copied()
+        };
+        let list = at(&h, "f01").unwrap();
+        h.event(egui::Event::PointerMoved(list.center()));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -600.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(8);
+        let last = at(&h, "f29").unwrap();
+        assert!(last.top() < list.top() + 268.0, "{last:?} {list:?}");
+        // The names' order, then the functions hidden.
+        h.get_by_label("+").click();
+        h.run_steps(4);
+        assert!(calc_of(&mut h).0.starts_with('+'), "{}", calc_of(&mut h).0);
+        // Closed and opened again: at the start again.
+        click(&mut h, l("Annuler", "Cancel"));
+        let c = FieldSpec::calculated("c", DataType::Text, "1 + 1");
+        let c = dlg(&mut h).edit(move |ed| ed.add_field(t, &c)).unwrap();
+        dlg(&mut h).select_field(c);
+        h.run_steps(2);
+        click(&mut h, l("Options...", "Options…"));
+        h.event(egui::Event::Text("2".into()));
+        h.run_steps(2);
+        assert_eq!(calc_of(&mut h).0, "21 + 1");
+    }
+
+    /// The check box of a summary follows its operation (FND-06 §2.1), and
+    /// a field past the eighth can be chosen.
+    #[test]
+    fn a_summary_page_follows_its_operation() {
+        let mut h = harness();
+        let t = dlg(&mut h).table;
+        let n = dlg(&mut h)
+            .edit(move |ed| {
+                for i in 0..12 {
+                    ed.add_field(t, &FieldSpec::new(&format!("n{i:02}"), DataType::Number))?;
+                }
+                ed.add_field(t, &FieldSpec::new("last", DataType::Number))
+            })
+            .unwrap();
+        let s = FieldSpec::summary("s", SummaryOp::Total, n);
+        let f = dlg(&mut h).edit(move |ed| ed.add_field(t, &s)).unwrap();
+        dlg(&mut h).select_field(f);
+        h.run_steps(2);
+        click(&mut h, l("Options...", "Options…"));
+        let has = |h: &Harness<'_, App>, s: &str| h.query_by_label(s).is_some();
+        let running = l("Progressif", "Running total");
+        let weighted = l("Moyenne pondérée", "Weighted average");
+        assert!(has(&h, running) && !has(&h, weighted));
+        click(&mut h, op_label(SummaryOp::Minimum));
+        assert!(!has(&h, running));
+        click(&mut h, op_label(SummaryOp::StandardDeviation));
+        assert!(has(&h, l("par population", "by population")));
+        click(&mut h, op_label(SummaryOp::Average));
+        click(&mut h, weighted);
+        assert!(
+            has(&h, l("Pondérée par", "Weighted by")) || {
+                shown(&h, l("Pondérée par", "Weighted by"))
+            }
+        );
+        click(&mut h, "OK");
+        assert_eq!(alert(&mut h), None);
+        let FieldType::Summary { op, by, .. } = dlg(&mut h).spec(f).unwrap().field_type else {
+            panic!("not a summary");
+        };
+        assert_eq!(op, SummaryOp::Average);
+        assert!(by.is_some());
+    }
+
+    /// A number box can be emptied and typed in again, and is kept in its
+    /// range.
+    #[test]
+    fn a_number_box_takes_what_is_typed() {
+        let mut h = harness();
+        create(&mut h, "n", Ty::Number);
+        click(&mut h, l("Options...", "Options…"));
+        dlg(&mut h).options.as_mut().unwrap().page = 2;
+        h.run_steps(4);
+        fn edit<'a>(h: &'a Harness<'_, App>) -> egui_kittest::Node<'a> {
+            h.get_by_role_and_label(
+                egui::accesskit::Role::TextInput,
+                l(
+                    "Nombre maximal de répétitions :",
+                    "Maximum number of repetitions:",
+                ),
+            )
+        }
+        edit(&h).click();
+        h.run_steps(2);
+        let reps = |h: &mut Harness<'static, App>| {
+            dlg(h).options.as_ref().unwrap().spec.storage.repetitions
+        };
+        h.key_press(egui::Key::End);
+        h.key_press(egui::Key::Backspace);
+        h.run_steps(2);
+        assert_eq!(edit(&h).accesskit_node().value().as_deref(), Some(""));
+        edit(&h).type_text("25");
+        h.run_steps(2);
+        assert_eq!(reps(&mut h), 25);
+        edit(&h).type_text("9999");
+        h.run_steps(2);
+        assert_eq!(reps(&mut h), 32000);
+    }
+
+    /// The Options column's words (SCH-03 §2.8 to §2.11).
+    #[test]
+    fn the_options_column_says_every_auto_entry() {
+        let mut h = harness();
+        let t = dlg(&mut h).table;
+        let mut s = FieldSpec::new("n", DataType::Text);
+        s.auto_enter.calculation = Some("1".into());
+        s.auto_enter.replace_existing = true;
+        s.auto_enter.prohibit_modification = true;
+        let f = dlg(&mut h).edit(move |ed| ed.add_field(t, &s)).unwrap();
+        let d = dlg(&mut h);
+        let text = describe(d.field(f).unwrap(), &d.listed(), &d.db);
+        assert!(text.contains(l("Calcul auto", "Auto-calc")), "{text}");
+        assert!(
+            text.contains(l("remplace la valeur", "replaces existing")),
+            "{text}"
+        );
+        assert!(
+            text.ends_with(l("non modifiables", "cannot be modified")),
+            "{text}"
+        );
+    }
+
+    /// The functions offered are those of the interface's language.
+    #[test]
+    fn function_templates_follow_the_language() {
+        let has = |t: &str| function_templates().iter().any(|f| f.starts_with(t));
+        i18n::set_french(Some(true));
+        assert!(has("Arrondi (") && !has("Round ("));
+        i18n::set_french(Some(false));
+        assert!(has("Round (") && has("Get ( AccountName )"));
+        i18n::set_french(None);
+    }
+
+    /// The lookup's « Si la rubrique est vide… » and constant are shown and
+    /// written.
+    #[test]
+    fn a_lookup_gives_a_constant_without_a_match() {
+        let mut h = harness();
+        let first = dlg(&mut h).db.tables[0].id;
+        let (k, b_to, kb) = dlg(&mut h)
+            .edit(move |ed| {
+                let k = ed.add_field(first, &FieldSpec::new("k", DataType::Text))?;
+                let (b, b_to, _) = ed.add_table("B")?;
+                let kb = ed.add_field(b, &FieldSpec::new("kb", DataType::Text))?;
+                Ok((k, b_to, kb))
+            })
+            .unwrap();
+        let mut spec = empty_spec(dlg(&mut h).db.occurrences[0].id, b_to);
+        spec.predicates.push(Predicate {
+            op: JoinOp::Equal,
+            left_field: k,
+            right_field: kb,
+        });
+        assert!(dlg(&mut h).link(spec));
+        dlg(&mut h).select_field(k);
+        h.run_steps(1);
+        click(&mut h, l("Options...", "Options…"));
+        click(&mut h, l("Définir...", "Specify..."));
+        assert_eq!(dlg(&mut h).options.as_ref().unwrap().define, Some(1));
+        let keep = l(
+            "Si la rubrique est vide, laisser la rubrique active intacte",
+            "If the source field is empty, leave the current field as it is",
+        );
+        click(&mut h, keep);
+        open_combo(&mut h, l("ne rien copier", "don't copy"));
+        click(&mut h, l("copier", "use"));
+        let value = l("Valeur :", "Value:");
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, value)
+            .click();
+        h.run_steps(2);
+        h.event(egui::Event::Text("none".into()));
+        h.run_steps(4);
+        click(&mut h, "OK");
+        click(&mut h, "OK");
+        assert_eq!(alert(&mut h), None);
+        let lk = dlg(&mut h).spec(k).unwrap().auto_enter.lookup.unwrap();
+        assert!(lk.copy_empty);
+        assert_eq!(lk.no_match, NoMatch::Constant("none".into()));
+    }
+
+    /// On Tables, a table's name is selected, ready to be typed over
+    /// (VIS-22).
+    #[test]
+    fn a_tables_name_is_typed_over() {
+        let mut h = harness();
+        click(&mut h, "Tables");
+        h.event(egui::Event::Text("New".into()));
+        h.run_steps(2);
+        assert_eq!(dlg(&mut h).table_name, "New");
     }
 }

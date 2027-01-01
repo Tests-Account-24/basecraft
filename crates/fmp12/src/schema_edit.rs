@@ -2631,6 +2631,32 @@ impl Editor {
         Ok(f)
     }
 
+    /// The five default fields of table `t`, which has no field, as
+    /// FileMaker makes them (SCH-03 §2.5): ids 1 to 5, under the names and
+    /// comments of `texts`.
+    pub fn add_default_fields(&mut self, t: u32, texts: &[(&str, &str); 5]) -> Res<()> {
+        Self::check_own(t)?;
+        if self
+            .own_tables()
+            .iter()
+            .any(|x| x.id == t && !x.fields.is_empty())
+        {
+            return Err(EditError::Invalid(format!("table {t} has fields")));
+        }
+        let lang = fmstore::options::IndexLang::from_code(self.language as u16);
+        self.store(&[&[3, 16], &[t, 3]], |b, who| {
+            fmstore::fields::create_default_fields(b, t, lang, who, storage())?;
+            Ok(())
+        })?;
+        for (f, (name, comment)) in (1..).zip(texts) {
+            self.label_field(t, f, name, Some(comment))?;
+        }
+        // The key's formula, which fmstore does not write.
+        let mut key = self.field_spec(t, 1)?;
+        key.auto_enter.calculation = Some("Get ( UUID )".into());
+        self.set_field(t, 1, &key)
+    }
+
     /// Replaces the definition of field `f` (name, type and options).
     pub fn set_field(&mut self, t: u32, f: u32, spec: &FieldSpec) -> Res<()> {
         Self::check_own(t)?;
@@ -2899,7 +2925,8 @@ impl Editor {
                     op: s.op,
                     field: s.field,
                     running: x.summary_running() || x.summary_population(),
-                    by: x.summary_by(),
+                    // (A weight that names no field is none.)
+                    by: x.summary_by().filter(|f| *f != 0),
                 }
             }
             _ => FieldType::Normal,

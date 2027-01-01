@@ -729,9 +729,38 @@ pub fn text_box(ui: &mut Ui, r: Rect, s: &mut String, label: &str, enabled: bool
     resp
 }
 
+/// A [`text_box`] on a number: `n` follows what is typed as soon as it
+/// reads as one, kept within `range`, and the text typed stays as it is
+/// (empty too) until the box loses the focus.
+pub fn number_box(
+    ui: &mut Ui,
+    r: Rect,
+    n: &mut u32,
+    range: std::ops::RangeInclusive<u32>,
+    label: &str,
+    enabled: bool,
+) -> Response {
+    let id = ui.scope_id().with(("wpf_box", label));
+    let key = id.with("typed");
+    let typed = ui.data(|d| d.get_temp::<String>(key));
+    let mut s = typed
+        .filter(|_| ui.memory(|m| m.has_focus(id)))
+        .unwrap_or_else(|| n.to_string());
+    let resp = text_box(ui, r, &mut s, label, enabled);
+    if resp.changed()
+        && let Ok(x) = s.trim().parse::<u64>()
+    {
+        *n = u32::try_from(x)
+            .unwrap_or(u32::MAX)
+            .clamp(*range.start(), *range.end());
+    }
+    ui.data_mut(|d| d.insert_temp(key, s));
+    resp
+}
+
 /// What `add` draws, scrolled up and down in `r`, with Windows' 17 px
 /// scroll bar when it is higher.
-fn scrolled<R>(ui: &mut Ui, r: Rect, salt: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn scrolled<R>(ui: &mut Ui, r: Rect, salt: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let place = egui::UiBuilder::new()
         .id_salt(("wpf_scroll", salt))
         .max_rect(r)

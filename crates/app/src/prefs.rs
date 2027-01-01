@@ -573,12 +573,10 @@ impl App {
                     );
                     // `Show Recent Files` and `Recent Files Max` (§2.2).
                     let recent = flag(ui, p, 115.0, "show_recent", t("Recent files list:"), 33.0);
-                    let mut n = p.recent_max.to_string();
+                    let mut n = p.recent_max.min(30) as u32;
                     let r = at(o, [209.0, 111.0, 30.0, 22.0]);
-                    wpf::text_box(ui, r, &mut n, t("Recent files count"), recent);
-                    if let Ok(n) = n.trim().parse::<usize>() {
-                        p.recent_max = n.min(30);
-                    }
+                    wpf::number_box(ui, r, &mut n, 0..=30, t("Recent files count"), recent);
+                    p.recent_max = n as usize;
                     let label = t("Use Manage Database dialog to create files");
                     flag(ui, p, 138.0, "manage_db_new", label, 33.0);
                     wpf::text(
