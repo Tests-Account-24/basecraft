@@ -1875,17 +1875,17 @@ impl Database {
             }
         }
         // (Names differ by more than their case on no common disk.)
-        let files = |s: &Stored| -> Vec<(std::path::PathBuf, Option<(u64, [u8; 16])>)> {
-            let content = s.external().and_then(|x| match x.path() {
-                Some(p) => Some((x.base, p, Some((x.size, x.md5)))),
-                None => Some((x.base, s.secure_path()?, None)),
+        // With what the file holds, unless it is a secure one.
+        let files = |s: &Stored| {
+            let previews = s.outside_previews().into_iter().map(|(_, x)| x);
+            let named = (s.external().into_iter().chain(previews)).filter_map(|x| {
+                let (path, open) = match x.path() {
+                    Some(p) => (p, true),
+                    None => (s.secure_path()?, false),
+                };
+                Some((places.at(x.base, &path).ok()?, Some(x).filter(|_| open)))
             });
-            let previews = s.outside_previews().into_iter();
-            let previews =
-                previews.filter_map(|(_, x)| Some((x.base, x.path()?, Some((x.size, x.md5)))));
-            (content.into_iter().chain(previews))
-                .filter_map(|(base, p, is)| Some((places.at(base, &p).ok()?, is)))
-                .collect()
+            named.collect::<Vec<_>>()
         };
         let name = |p: &std::path::Path| p.to_string_lossy().to_lowercase();
         if gone.is_empty() {
@@ -1905,8 +1905,8 @@ impl Database {
                     continue;
                 };
                 let same = match (is, &s.external_data) {
-                    (Some((size, md5)), _) => {
-                        there.len() as u64 == size && fmstore::containers::md5(&there) == md5
+                    (Some(x), _) => {
+                        there.len() as u64 == x.size && fmstore::containers::md5(&there) == x.md5
                     }
                     (None, Some(data)) => s.decrypt_secure(&there).as_ref() == Some(data),
                     // A secure file never read: its MD5 is the encrypted one's.

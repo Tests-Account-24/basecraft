@@ -127,6 +127,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - Ranges in braces, such as `{2019...2021}`, can be used in date and time finds. Thank you to [@rhaksw](https://github.com/rhaksw) (#165).
 - A text is sorted by its first word: what stands before it, such as a bracket or a dash, no longer counts. Values without any word stand with the empty ones, and values that are no date or number come last. Subtotals, GetSummary and sorts by a value list follow the same rules. Thank you to [@rhaksw](https://github.com/rhaksw) (#166).
 - Signs in quotes, such as `"@"`, find the texts that contain them. A `?` beside a word gives an error, and `=` also finds fields that only look empty. Thank you to [@rhaksw](https://github.com/rhaksw) (#168).
+- On a Mac, pages are printed with the margins stored in the file, or with the usual ones of the paper, as in FileMaker. Long lists break at the same rows. Thank you to [@rhaksw](https://github.com/rhaksw) (#167).
 - Deleting a record, or emptying a container, also deletes its file when it is kept outside the database, as FileMaker does. This cannot be undone. The file stays while another record uses it, or when somebody changed it since.
 - In Layout mode, double-clicking a popover button shows its popover and opens its setup, and only one popover is shown at a time, as in FileMaker.
 - Large files with charts open much faster and take much less memory, and a clone is saved without reading the records first. Thank you to [@GuenterBorg](https://github.com/GuenterBorg) for finding both (#2).
