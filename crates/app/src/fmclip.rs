@@ -439,7 +439,8 @@ fn paste_xml(
         .collect();
     let theme = fmp12::theme::of_layout(&d.db.themes, &ds.layout);
     for o in &mut new {
-        o.style_raw = crate::design::without_idle_none(theme.as_deref(), &o.style_raw);
+        o.style_raw =
+            crate::design::without_idle_none(theme.as_deref(), &o.style_raw, fmp12::theme::NORMAL);
         // An icon the paste added to the copy's library, in this file's.
         if let Some(i) = &mut o.icon
             && let Some(icon) = icons.get(&i.picture)

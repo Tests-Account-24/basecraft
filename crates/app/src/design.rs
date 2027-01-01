@@ -738,6 +738,12 @@ pub struct Designer {
     /// LAY-14 §2.4: the local overrides Edit › Copy Object Style took
     /// (`Some(None)`: a source without any).
     style_clip: Option<Option<Vec<u8>>>,
+    /// The overrides the Inspector's *Copier l'état* took
+    /// ([`theme::state_rules`]).
+    state_clip: Option<Vec<u8>>,
+    /// The state whose look the Inspector shows and edits, and the
+    /// selection it was last seen with ([`Designer::look_state`]).
+    look: (u32, BTreeSet<u64>),
     /// LAY-14 §2.4: Format › Format Painter armed with these overrides.
     painter: Option<Option<Vec<u8>>>,
     /// LAY-14 §2.3: a group member was just picked by a second click
@@ -884,35 +890,36 @@ pub(crate) fn local_changes(style_raw: &[u8]) -> (bool, bool) {
 }
 
 /// The property of the outer (`i` 0) or inner (1) shadow an object of style
-/// `raw` draws, and the values it keeps while unticked (LAY-08 v1.3.1
+/// `raw` draws in `state`, and the values it keeps while unticked (LAY-08 v1.3.1
 /// §2.8.1).
 fn shadow_of(
     theme: Option<&theme::Theme>,
     raw: &[u8],
+    state: u32,
     i: usize,
 ) -> (Option<theme::Value>, Option<theme::Value>) {
     let none = theme::Theme::default();
     let (theme, style) = (theme.unwrap_or(&none), ObjectStyle::parse(raw));
-    let [own, inner] = [SELF, INNER_BORDER].map(|e| theme.resolve(&style, e, NORMAL));
+    let [own, inner] = [SELF, INNER_BORDER].map(|e| theme.resolve(&style, e, state));
     let kept = [&own, &inner][i].get(&prop::BOX_SHADOW_PERSIST).cloned();
     let kept =
         kept.filter(|v| matches!(v, theme::Value::Shadow { inset, .. } if *inset == (i == 1)));
     (print::look::shadow_prop(&own, &inner, i).cloned(), kept)
 }
 
-/// Style `raw` without a `box-shadow: none` that takes nothing off: it is
-/// not stored (LAY-08 v1.3.1 §2.8.1).
-pub(crate) fn without_idle_none(theme: Option<&theme::Theme>, raw: &[u8]) -> Vec<u8> {
+/// Style `raw` without a `box-shadow: none` of `state` that takes nothing
+/// off: it is not stored (LAY-08 v1.3.1 §2.8.1).
+pub(crate) fn without_idle_none(theme: Option<&theme::Theme>, raw: &[u8], state: u32) -> Vec<u8> {
     let mut raw = raw.to_vec();
     for e in [SELF, INNER_BORDER] {
         let local = ObjectStyle::parse(&raw).local;
         let own = local
-            .get(&(e, NORMAL))
+            .get(&(e, state))
             .and_then(|p| p.get(&prop::BOX_SHADOW));
         if own != Some(&theme::Value::None) {
             continue;
         }
-        let less = theme::with_local_prop(&raw, e, NORMAL, prop::BOX_SHADOW, None);
+        let less = theme::with_local_prop(&raw, e, state, prop::BOX_SHADOW, None);
         // It takes off the theme's shadow of the other states too.
         let none = theme::Theme::default();
         let states = fmstore::themes::STATES.map(|s| s.0 as u32);
@@ -926,7 +933,7 @@ pub(crate) fn without_idle_none(theme: Option<&theme::Theme>, raw: &[u8]) -> Vec
         };
         if [0, 1]
             .iter()
-            .all(|&i| shadow_of(theme, &less, i).0 == shadow_of(theme, &raw, i).0)
+            .all(|&i| shadow_of(theme, &less, state, i).0 == shadow_of(theme, &raw, state, i).0)
             && states.iter().all(|&s| drawn(&less, s) == drawn(&raw, s))
         {
             raw = less;
@@ -935,20 +942,26 @@ pub(crate) fn without_idle_none(theme: Option<&theme::Theme>, raw: &[u8]) -> Vec
     raw
 }
 
-/// Style `raw` with its outer (`i` 0) or inner (1) shadow ticked, with the
-/// values it kept, or unticked, its values kept.
-fn with_shadow(theme: Option<&theme::Theme>, raw: &[u8], i: usize, on: bool) -> Vec<u8> {
-    let (drawn, kept) = shadow_of(theme, raw, i);
+/// Style `raw` with its outer (`i` 0) or inner (1) shadow in `state` ticked,
+/// with the values it kept, or unticked, its values kept.
+fn with_shadow(
+    theme: Option<&theme::Theme>,
+    raw: &[u8],
+    state: u32,
+    i: usize,
+    on: bool,
+) -> Vec<u8> {
+    let (drawn, kept) = shadow_of(theme, raw, state, i);
     if drawn.is_some() == on {
         return raw.to_vec();
     }
     let set =
-        |raw: &[u8], p, v| theme::with_local_prop(raw, [SELF, INNER_BORDER][i], NORMAL, p, Some(v));
+        |raw: &[u8], p, v| theme::with_local_prop(raw, [SELF, INNER_BORDER][i], state, p, Some(v));
     let Some(drawn) = drawn else {
         // The outer one takes the place of an inner one on `.self`.
-        let raw = &match shadow_of(theme, raw, 1).0.filter(|_| i == 0) {
+        let raw = &match shadow_of(theme, raw, state, 1).0.filter(|_| i == 0) {
             Some(inner) => {
-                theme::with_local_prop(raw, INNER_BORDER, NORMAL, prop::BOX_SHADOW, Some(&inner))
+                theme::with_local_prop(raw, INNER_BORDER, state, prop::BOX_SHADOW, Some(&inner))
             }
             None => raw.to_vec(),
         };
@@ -968,25 +981,40 @@ fn with_shadow(theme: Option<&theme::Theme>, raw: &[u8], i: usize, on: bool) -> 
         return set(raw, prop::BOX_SHADOW, &kept.unwrap_or(first));
     };
     let raw = set(raw, prop::BOX_SHADOW_PERSIST, &drawn);
-    without_idle_none(theme, &set(&raw, prop::BOX_SHADOW, &theme::Value::None))
+    without_idle_none(
+        theme,
+        &set(&raw, prop::BOX_SHADOW, &theme::Value::None),
+        state,
+    )
 }
 
 /// Style `raw` with its text `v` points from side `i` (top, right, bottom,
 /// left). A padding moves nothing where the theme gives a field's `.text` a
 /// place of its own: FileMaker's Inspector stores the four margins of `.text`
 /// there (FileMaker Pro 26.0.1 on a Mac, an edit box).
-fn with_padding(theme: Option<&theme::Theme>, raw: &[u8], i: usize, v: f64) -> Vec<u8> {
-    let own = theme.and_then(|th| print::look::text_margins(th, &ObjectStyle::parse(raw)));
+fn with_padding(theme: Option<&theme::Theme>, raw: &[u8], state: u32, i: usize, v: f64) -> Vec<u8> {
+    let style = ObjectStyle::parse(raw);
+    let own = theme.and_then(|th| {
+        let (place, mut margins) = print::look::text_margins(th, &style)?;
+        // (Those are the normal state's.)
+        let p = th.resolve(&style, theme::TEXT, state);
+        for (id, m) in (prop::MARGIN..).zip(&mut margins) {
+            if let Some(l) = p.length(id).filter(|_| state != NORMAL) {
+                *m = l.pt(12.0, 0.0);
+            }
+        }
+        Some((place, margins))
+    });
     let Some((place, mut margins)) = own else {
         let id = prop::PADDING + i as u32;
-        return theme::with_local_prop(raw, INNER_BORDER, NORMAL, id, Some(&pt(v)));
+        return theme::with_local_prop(raw, INNER_BORDER, state, id, Some(&pt(v)));
     };
     margins[i] = v - place[i];
     (prop::MARGIN..)
         .zip(margins)
         .fold(raw.to_vec(), |s, (id, m)| {
             let m = pt((m * 100.0).round() / 100.0);
-            theme::with_local_prop(&s, theme::TEXT, NORMAL, id, Some(&m))
+            theme::with_local_prop(&s, theme::TEXT, state, id, Some(&m))
         })
 }
 
@@ -995,11 +1023,12 @@ fn with_padding(theme: Option<&theme::Theme>, raw: &[u8], i: usize, v: f64) -> V
 fn with_shadow_edit(
     theme: Option<&theme::Theme>,
     raw: &[u8],
+    state: u32,
     i: usize,
     was: &print::look::Shadow,
     now: &print::look::Shadow,
 ) -> Vec<u8> {
-    let Some(mut v) = shadow_of(theme, raw, i).0 else {
+    let Some(mut v) = shadow_of(theme, raw, state, i).0 else {
         return raw.to_vec();
     };
     if let theme::Value::Shadow {
@@ -1036,7 +1065,7 @@ fn with_shadow_edit(
     theme::with_local_prop(
         raw,
         [SELF, INNER_BORDER][i],
-        NORMAL,
+        state,
         prop::BOX_SHADOW,
         Some(&v),
     )
@@ -1175,6 +1204,8 @@ impl Designer {
             show_page_breaks: view[0],
             kept_view: view,
             style_clip: None,
+            state_clip: None,
+            look: (NORMAL, BTreeSet::new()),
             painter: None,
             member_pick: false,
             canvas_origin: Pos2::ZERO,
@@ -4269,25 +4300,6 @@ impl Designer {
                 return;
             }
             ui.label(tr("No objects selected"));
-            if self.tab == Tab::Position {
-                ui.horizontal(|ui| {
-                    ui.label(tr("Layout width"));
-                    let mut w = self.layout.width;
-                    if crate::chrome::named(
-                        ui.add(
-                            egui::DragValue::new(&mut w)
-                                .range(1.0..=32000.0)
-                                .clamp_existing_to_range(false),
-                        ),
-                        tr("Layout width"),
-                    )
-                    .changed()
-                    {
-                        self.touch("width");
-                        self.layout.width = w;
-                    }
-                });
-            }
             return;
         }
         if ids.len() > 1 {
@@ -4311,18 +4323,9 @@ impl Designer {
         ui.label(format!("{}: {}", tr("Part"), part_name(p.kind)));
         ui.horizontal(|ui| {
             ui.label(tr("Height"));
-            let mut h = p.height;
-            if crate::chrome::named(
-                ui.add(
-                    egui::DragValue::new(&mut h)
-                        .range(1.0..=10000.0)
-                        .clamp_existing_to_range(false)
-                        .suffix(" pt"),
-                ),
-                tr("Height"),
-            )
-            .changed()
-            {
+            let mut h = panes::shown(p.height);
+            let height = panes::drag(&mut h).range(1.0..=10000.0).suffix(" pt");
+            if crate::chrome::named(ui.add(height), tr("Height")).changed() {
                 self.touch("part-height");
                 resize_part(&mut self.layout, i, h - p.height);
             }
@@ -4494,17 +4497,19 @@ impl Designer {
 
     /// LAY-14 §2.2: *Rayon d'angle* `v` on the corners of `bits` (1
     /// top-right, 2 bottom-right, 4 bottom-left, 8 top-left): local
-    /// properties 32–35, the value a pair of lengths in field 13.
+    /// properties 32–35, the value a pair of lengths in field 13, in the
+    /// state the Inspector shows.
     pub(crate) fn set_radius(&mut self, ids: &[u64], bits: u8, v: f64) {
         let l = Length {
             value: v.max(0.0),
             unit: Unit::Pt,
         };
         let pv = theme::Value::Pair(l, l);
+        let state = self.look_state();
         self.set_styles(ids, "radius", |s| {
             let mut s = s.to_vec();
             for i in (0..4).filter(|i| bits & (1 << i) != 0) {
-                s = theme::with_local_prop(&s, SELF, NORMAL, prop::BORDER_RADIUS + i, Some(&pv));
+                s = theme::with_local_prop(&s, SELF, state, prop::BORDER_RADIUS + i, Some(&pv));
             }
             s
         });
@@ -4516,6 +4521,64 @@ impl Designer {
         self.set_styles(ids, what, |s| {
             theme::with_local_prop(s, SELF, NORMAL, id, v.as_ref())
         });
+    }
+
+    /// [`Designer::set_prop`] in the state the Inspector shows.
+    fn set_look(&mut self, ids: &[u64], what: &'static str, id: u32, v: &theme::Value) {
+        let state = self.look_state();
+        self.set_styles(ids, what, |s| {
+            theme::with_local_prop(s, SELF, state, id, Some(v))
+        });
+    }
+
+    /// Whether the Inspector offers the states *Survolé*, *Cliqué* and
+    /// *Sélectionné* for every object selected (LAY-D3 R19).
+    // ponytail: the parts (a button's icon, a portal's rows) and the states
+    // of tabs, dots and button bar segments are not offered: *Normal* alone.
+    fn has_states(&self) -> bool {
+        use fmp12::layouts::kind as k;
+        // (4 to 7: line and shapes.)
+        let plain = |x| {
+            matches!(
+                x,
+                k::FIELD | k::TEXT | 4
+                    ..=7 | k::PORTAL | k::BUTTON | k::EXTERNAL | k::POPOVER_BUTTON
+            )
+        };
+        let mut sel = self.sel.iter();
+        !self.sel.is_empty() && sel.all(|i| self.object(*i).is_some_and(|o| plain(o.kind)))
+    }
+
+    /// The state whose look the Inspector shows and edits: *Normal* for a
+    /// selection it has not shown yet.
+    pub(crate) fn look_state(&self) -> u32 {
+        if self.look.1 == self.sel && self.has_states() {
+            self.look.0
+        } else {
+            NORMAL
+        }
+    }
+
+    /// LAY-D3 R22: an object newly selected alone is shown in its normal
+    /// state; the state stays for the others that have it.
+    fn follow_selection(&mut self) {
+        if self.look.1 == self.sel {
+            return;
+        }
+        let new = self.sel.len() == 1 && !self.sel.is_subset(&self.look.1);
+        if new || !self.has_states() {
+            self.look.0 = NORMAL;
+        }
+        self.look.1 = self.sel.clone();
+        // The same setting on other objects is an undo step of its own.
+        self.touched = None;
+    }
+
+    /// The Inspector shows `state` from now on; the next edit is an undo
+    /// step of its own.
+    fn show_state(&mut self, state: u32) {
+        self.look = (state, self.sel.clone());
+        self.touched = None;
     }
 
     fn styles_tab(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
@@ -4588,9 +4651,10 @@ impl Designer {
         let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
         let theme = theme.as_deref();
         let style = ObjectStyle::parse(&o.style_raw);
-        let lk = look::resolve(theme, &style);
+        let state = self.look_state();
+        let lk = look::resolve_in(theme, &style, state);
         let props = theme
-            .map(|t| t.resolve(&style, SELF, NORMAL))
+            .map(|t| t.resolve(&style, SELF, state))
             .unwrap_or_default();
         egui::Grid::new("appearance_text")
             .num_columns(2)
@@ -4618,26 +4682,19 @@ impl Designer {
                     });
                 crate::chrome::named(r.response, tr("Font"));
                 if let Some(i) = pick {
-                    self.set_prop(ids, "font", prop::FONT_FAMILY, Some(theme::Value::Enum(i)));
+                    self.set_look(ids, "font", prop::FONT_FAMILY, &theme::Value::Enum(i));
                 }
                 ui.end_row();
                 ui.label(tr("Size"));
-                let mut sz = lk.font_size as f64;
-                let r = crate::chrome::named(
-                    ui.add(
-                        egui::DragValue::new(&mut sz)
-                            .range(4.0..=500.0)
-                            .clamp_existing_to_range(false)
-                            .suffix(" pt"),
-                    ),
-                    tr("Size"),
-                );
+                let mut sz = panes::shown(lk.font_size.into());
+                let size = panes::drag(&mut sz).range(4.0..=500.0).suffix(" pt");
+                let r = crate::chrome::named(ui.add(size), tr("Size"));
                 if r.changed() {
-                    self.set_prop(ids, "size", prop::FONT_SIZE, Some(pt(sz)));
+                    self.set_look(ids, "size", prop::FONT_SIZE, &pt(sz));
                 }
                 // Once dragged: a box keeps the height of any size it had.
                 let dragged = r.drag_stopped() && self.touched == Some("size");
-                if r.changed() && !r.dragged() || dragged {
+                if state == NORMAL && (r.changed() && !r.dragged() || dragged) {
                     self.fit_spelled(doc, ids, false);
                 }
                 ui.end_row();
@@ -4663,7 +4720,7 @@ impl Designer {
                         let r = crate::chrome::named(r, tr(tip));
                         if r.on_hover_text(tr(tip)).clicked() {
                             let v = if on { no } else { yes };
-                            self.set_prop(ids, what, p, Some(theme::Value::Enum(v)));
+                            self.set_look(ids, what, p, &theme::Value::Enum(v));
                         }
                     }
                 });
@@ -4673,8 +4730,8 @@ impl Designer {
                 if crate::chrome::named(ui.color_edit_button_srgba(&mut c), tr("Color")).changed() {
                     let v = theme::Value::Color(rgba(c));
                     self.set_styles(ids, "text", |s| {
-                        let s = theme::with_local_prop(s, TEXT, NORMAL, prop::COLOR, None);
-                        theme::with_local_prop(&s, SELF, NORMAL, prop::COLOR, Some(&v))
+                        let s = theme::with_local_prop(s, TEXT, state, prop::COLOR, None);
+                        theme::with_local_prop(&s, SELF, state, prop::COLOR, Some(&v))
                     });
                 }
                 ui.end_row();
@@ -4689,12 +4746,8 @@ impl Designer {
                     ] {
                         let r = crate::chrome::named(ui.selectable_label(cur == v, label), tr(tip));
                         if r.on_hover_text(tr(tip)).clicked() {
-                            self.set_prop(
-                                ids,
-                                "align",
-                                prop::TEXT_ALIGN,
-                                Some(theme::Value::Enum(v)),
-                            );
+                            let v = theme::Value::Enum(v);
+                            self.set_look(ids, "align", prop::TEXT_ALIGN, &v);
                         }
                     }
                 });
@@ -5322,9 +5375,46 @@ impl Designer {
             self.data_extra(ui, doc, ids, true);
             return;
         }
+        self.field_rows(ui, doc, ids);
+        if o.field.is_none() {
+            self.data_extra(ui, doc, ids, true);
+            return;
+        }
+        // FND-07 §2.1: Behavior › « Inclure la rubrique dans la recherche
+        // rapide » and « Réinitialiser la recherche rapide »; Formatage.
+        ui.separator();
+        ui.label(setup_t("Behavior"));
+        let mut qf = crate::layout_setup::in_quick_find(&o);
+        if ui
+            .checkbox(&mut qf, setup_t("Include field for Quick Find"))
+            .changed()
+        {
+            self.touch("quickfind");
+            for x in self
+                .layout
+                .objects
+                .iter_mut()
+                .filter(|x| ids.contains(&x.id) && x.kind == kind::FIELD)
+            {
+                crate::layout_setup::set_quick_find(x, qf);
+            }
+        }
+        if crate::layout_setup::reset_quick_find_button(ui, &self.layout.objects) {
+            self.touch("quickfind_reset");
+            crate::layout_setup::reset_quick_find(&mut self.layout.objects);
+        }
+        ui.separator();
+        self.data_extra(ui, doc, ids, true);
+    }
+
+    /// Inspector › Data › Field: the field shown, its control style, value
+    /// list and options.
+    pub(super) fn field_rows(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
+        let Some(o) = self.object(ids[0]).cloned() else {
+            return;
+        };
         let Some((to_ref, field, rep)) = o.field else {
             ui.label(tr("No field selected"));
-            self.data_extra(ui, doc, ids, true);
             return;
         };
         let to = (to_ref & 0xFFF) as u32;
@@ -5485,31 +5575,6 @@ impl Designer {
                 });
             }
         }
-        // FND-07 §2.1: Behavior › « Inclure la rubrique dans la recherche
-        // rapide » and « Réinitialiser la recherche rapide »; Formatage.
-        ui.separator();
-        ui.label(setup_t("Behavior"));
-        let mut qf = crate::layout_setup::in_quick_find(&o);
-        if ui
-            .checkbox(&mut qf, setup_t("Include field for Quick Find"))
-            .changed()
-        {
-            self.touch("quickfind");
-            for x in self
-                .layout
-                .objects
-                .iter_mut()
-                .filter(|x| ids.contains(&x.id) && x.kind == kind::FIELD)
-            {
-                crate::layout_setup::set_quick_find(x, qf);
-            }
-        }
-        if crate::layout_setup::reset_quick_find_button(ui, &self.layout.objects) {
-            self.touch("quickfind_reset");
-            crate::layout_setup::reset_quick_find(&mut self.layout.objects);
-        }
-        ui.separator();
-        self.data_extra(ui, doc, ids, true);
     }
 
     fn portal_data(&mut self, ui: &mut egui::Ui, doc: &Doc, o: &LayoutObject) {

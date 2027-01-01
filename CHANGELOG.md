@@ -68,6 +68,14 @@ All notable changes to BaseCraft are listed here. The format follows
 - Web Viewer Setup: the options can be changed in the dialog.
 - Number, date and time formats: scientific notation, the symbol's position, the colour of negative numbers, and the system's time format.
 - Chart Setup: pie and bubble charts show their own settings, a new series is added after the current one, and the window can be resized. A new chart is 400 × 200 points.
+- Inspector: pasting a style keeps the object's named style and its rotation.
+- Inspector: you can set how an object looks when the mouse is over it, when it is pressed and when it is in focus.
+- Inspector: a line style, width or colour set on several objects no longer changes their other line settings.
+- Inspector: numbers keep three decimals, and use a comma in French.
+- Inspector: the pencil buttons open the formula window for tooltips and "Hide object when".
+- Inspector: sections can be folded, and the layout's width is shown when nothing is selected.
+- Inspector: the theme and style menus also work from the Appearance tab, and turn red when there are unsaved changes.
+- Inspector: the group buttons can add an object to a group or remove it.
 - Functions: a variable that is given an error holds `?` and the error, instead of keeping its old value. If and Case take the text `?` as true.
 - TextEncode and TextDecode have all the characters of Shift_JIS, Big5, EUC-KR and GB18030.
 - JSONValueExists and JSONValueCount find decimals and large whole numbers.

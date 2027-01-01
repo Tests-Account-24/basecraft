@@ -976,8 +976,11 @@ fn import_personal_theme() {
         ds.import_themes_from("Source.fmp12".into(), theme_source());
         h.run_steps(2);
         assert!(h.query_by_label(tr("Import Themes")).is_some());
+        let asked = window(h, tr("Import Themes")).unwrap();
         assert_eq!(
-            h.get_all_by_role(egui::accesskit::Role::CheckBox).count(),
+            asked
+                .get_all_by_role(egui::accesskit::Role::CheckBox)
+                .count(),
             1
         );
         h.get_by_label("Serein").click();
@@ -2844,11 +2847,7 @@ fn layout_mode_controls_have_names() {
         let kind = |i: &u64| designer(&h).layout.objects.iter().find(|o| o.id == *i);
         let what: Vec<u64> = ids.iter().filter_map(kind).map(|o| o.kind).collect();
         for tab in ["Position", "Styles", "Appearance", "Data"] {
-            let ds = h.state_mut().designer.as_mut().unwrap();
-            ds.select(ids.clone());
-            h.run_steps(2);
-            h.get_by_label(crate::design::panes::t(tab)).click();
-            h.run_steps(3);
+            inspect(&mut h, &ids, tab);
             let bad = crate::ui_tests::unnamed(&h);
             found.extend(bad.into_iter().map(|b| format!("{what:?} {tab}: {b}")));
         }
@@ -4318,4 +4317,391 @@ fn layout_shortcuts_under_a_custom_menu_set() {
     h.run_steps(2);
     assert!(h.state().mode() == Mode::Layout);
     assert_eq!(designer(&h).movable_count(), 0, "locked");
+}
+
+/// Objects `ids` selected, the Inspector on `tab`.
+fn inspect(h: &mut Harness<'_, App>, ids: &[u64], tab: &'static str) {
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select(ids.iter().copied());
+    ds.tab = match tab {
+        "Position" => design::Tab::Position,
+        "Styles" => design::Tab::Styles,
+        "Appearance" => design::Tab::Appearance,
+        _ => design::Tab::Data,
+    };
+    h.run_steps(3);
+}
+
+fn object(h: &Harness<'_, App>, id: u64) -> fmp12::layouts::LayoutObject {
+    let l = &designer(h).layout;
+    l.objects.iter().find(|o| o.id == id).unwrap().clone()
+}
+
+/// The local value of property `p` of object `id`, in `state`.
+fn local_prop(h: &Harness<'_, App>, id: u64, state: u32, p: u32) -> Option<fmp12::theme::Value> {
+    let s = fmp12::theme::ObjectStyle::parse(&object(h, id).style_raw);
+    s.local.get(&(fmp12::theme::SELF, state))?.get(&p).cloned()
+}
+
+/// A local value given to object `id` behind the Inspector's back.
+fn give_prop(h: &mut Harness<'_, App>, id: u64, state: u32, p: u32, v: &fmp12::theme::Value) {
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    let o = ds.layout.objects.iter_mut().find(|o| o.id == id).unwrap();
+    o.style_raw =
+        fmp12::theme::with_local_prop(&o.style_raw, fmp12::theme::SELF, state, p, Some(v));
+}
+
+fn flat(r: f32, g: f32, b: f32) -> fmp12::theme::Value {
+    fmp12::theme::Value::Color(fmp12::theme::Rgba { r, g, b, a: 1.0 })
+}
+
+/// The Inspector's `button`, clicked.
+fn press(h: &mut Harness<'_, App>, button: &str) {
+    h.get_by_label(button).click();
+    h.run_steps(3);
+}
+
+/// `item` chosen in the Inspector's list `list`.
+fn choose(h: &mut Harness<'_, App>, list: &str, item: &str) {
+    use egui::accesskit::Role;
+    h.get_by_role_and_label(Role::ComboBox, list).click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, item).click();
+    h.run_steps(3);
+}
+
+/// Every box of the Inspector entered and left with Tab, for one object
+/// and for two, leaves the layout byte for byte as it was.
+#[test]
+fn looking_in_the_inspector_changes_nothing() {
+    use egui::accesskit::Role;
+    use fmp12::theme::{Length, NORMAL, Unit, Value, prop};
+    let mut h = layout_mode_fast();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    for o in &mut ds.layout.objects {
+        o.bounds.left += 0.123_456;
+        o.bounds.bottom += 0.345_678;
+    }
+    let odd = |v| Length {
+        value: v,
+        unit: Unit::Pt,
+    };
+    give_prop(
+        &mut h,
+        100,
+        NORMAL,
+        prop::FONT_SIZE,
+        &Value::Length(odd(11.123_456)),
+    );
+    for i in 0..4 {
+        let v = Value::Pair(odd(3.123_456), odd(3.123_456));
+        give_prop(&mut h, 100, NORMAL, prop::BORDER_RADIUS + i, &v);
+    }
+    let was = designer(&h).layout.clone();
+    let mut boxes = 0;
+    for ids in [&[100][..], &[100, 101], &[]] {
+        for tab in ["Position", "Appearance", "Data"] {
+            inspect(&mut h, ids, tab);
+            for role in [Role::TextInput, Role::SpinButton] {
+                for i in 0..h.query_all_by_role(role).count() {
+                    let Some(n) = h.query_all_by_role(role).nth(i) else {
+                        continue;
+                    };
+                    if n.accesskit_node().is_disabled() {
+                        continue;
+                    }
+                    n.focus();
+                    h.run_steps(2);
+                    h.key_press(egui::Key::Tab);
+                    h.run_steps(2);
+                    boxes += 1;
+                    assert_eq!(designer(&h).layout, was, "{ids:?} {tab} {role:?} {i}");
+                }
+            }
+        }
+    }
+    assert!(boxes > 20, "{boxes}");
+}
+
+/// The Inspector's Copy Style and Paste Style take the object's own
+/// changes alone: the other keeps its named style and its rotation.
+#[test]
+fn inspector_pastes_a_style_over_the_changes_alone() {
+    use fmp12::theme::{NORMAL, ObjectStyle, Value, prop};
+    let t = design::panes::t;
+    let mut h = layout_mode_fast();
+    let red = flat(1.0, 0.0, 0.0);
+    give_prop(&mut h, 100, NORMAL, prop::BACKGROUND_COLOR, &red);
+    give_prop(&mut h, 101, NORMAL, prop::FONT_WEIGHT, &Value::Enum(7));
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select([101]);
+    ds.rotate();
+    let o = ds.layout.objects.iter_mut().find(|o| o.id == 101).unwrap();
+    o.style_raw = fmp12::theme::with_style_name(&o.style_raw, "X9", "X9");
+    let turned = fmstore::themes::style_rotation(&o.style_raw);
+    let was = object(&h, 101);
+    inspect(&mut h, &[100], "Appearance");
+    press(&mut h, t("Copy style"));
+    inspect(&mut h, &[101], "Appearance");
+    press(&mut h, t("Paste style"));
+    let now = object(&h, 101);
+    assert_eq!(ObjectStyle::parse(&now.style_raw).name, "X9");
+    assert_eq!(fmstore::themes::style_rotation(&now.style_raw), turned);
+    assert_ne!(turned, 0);
+    assert_eq!(
+        local_prop(&h, 101, NORMAL, prop::BACKGROUND_COLOR),
+        Some(red)
+    );
+    assert_eq!(local_prop(&h, 101, NORMAL, prop::FONT_WEIGHT), None);
+    h.state_mut().designer.as_mut().unwrap().undo();
+    assert_eq!(object(&h, 101), was, "one step");
+    assert_eq!(local_prop(&h, 100, NORMAL, 613), None, "no rotation given");
+}
+
+/// *Hover* chosen in the Inspector: edits go to it alone, the other
+/// states keep theirs; its copy pasted replaces that state alone; another
+/// object is shown in its normal state.
+#[test]
+fn inspector_edits_one_state() {
+    use crate::look::HOVER;
+    use fmp12::theme::{NORMAL, prop};
+    let t = design::panes::t;
+    let mut h = layout_mode_fast();
+    let (red, blue) = (flat(1.0, 0.0, 0.0), flat(0.0, 0.0, 1.0));
+    for id in [100, 101] {
+        give_prop(&mut h, id, NORMAL, prop::BACKGROUND_COLOR, &red);
+    }
+    give_prop(&mut h, 101, HOVER, prop::COLOR, &blue);
+    let fill = |h: &Harness<'_, App>, id, state| local_prop(h, id, state, prop::BACKGROUND_COLOR);
+    inspect(&mut h, &[100], "Appearance");
+    choose(&mut h, t("Object state"), t("Hover"));
+    assert_eq!(designer(&h).look_state(), HOVER);
+    choose(&mut h, t("Fill"), tr("None"));
+    choose(&mut h, t("Line width"), "3");
+    let none = fill(&h, 100, HOVER);
+    shot(&mut h, "inspector_hover");
+    assert!(none.is_some());
+    assert_eq!(fill(&h, 100, NORMAL), Some(red.clone()));
+    assert_eq!(local_prop(&h, 100, NORMAL, prop::BORDER_WIDTH), None);
+    assert!(local_prop(&h, 100, HOVER, prop::BORDER_WIDTH).is_some());
+    press(&mut h, t("Copy state"));
+    inspect(&mut h, &[101], "Appearance");
+    assert_eq!(designer(&h).look_state(), NORMAL);
+    choose(&mut h, t("Object state"), t("Hover"));
+    let was = object(&h, 101);
+    press(&mut h, t("Paste state"));
+    assert_eq!(fill(&h, 101, HOVER), none);
+    assert_eq!(local_prop(&h, 101, HOVER, prop::COLOR), None);
+    assert_eq!(fill(&h, 101, NORMAL), Some(red));
+    h.state_mut().designer.as_mut().unwrap().undo();
+    assert_eq!(object(&h, 101), was, "one step");
+}
+
+/// A line width set on two objects leaves each its own line colour.
+#[test]
+fn inspector_sets_one_line_setting_of_several_objects() {
+    use fmp12::theme::{NORMAL, Value, prop};
+    let t = design::panes::t;
+    let mut h = layout_mode_fast();
+    let colors = [flat(1.0, 0.0, 0.0), flat(0.0, 0.0, 1.0)];
+    for (id, c) in [100, 101].into_iter().zip(&colors) {
+        for i in 0..4 {
+            give_prop(&mut h, id, NORMAL, prop::BORDER_COLOR + i, c);
+            give_prop(&mut h, id, NORMAL, prop::BORDER_STYLE + i, &Value::Enum(6));
+        }
+    }
+    inspect(&mut h, &[100, 101], "Appearance");
+    choose(&mut h, t("Line width"), "3");
+    for (id, c) in [100, 101].into_iter().zip(colors) {
+        for i in 0..4 {
+            let of = |p| local_prop(&h, id, NORMAL, p + i);
+            assert_eq!(of(prop::BORDER_COLOR), Some(c.clone()));
+            assert_eq!(of(prop::BORDER_STYLE), Some(Value::Enum(6)));
+            assert!(matches!(of(prop::BORDER_WIDTH), Some(Value::Length(l)) if l.value == 3.0));
+        }
+    }
+    // The same on one of them alone is undone alone.
+    let was = object(&h, 101);
+    inspect(&mut h, &[101], "Appearance");
+    choose(&mut h, t("Line width"), "5");
+    assert_ne!(object(&h, 101), was);
+    h.state_mut().designer.as_mut().unwrap().undo();
+    assert_eq!(object(&h, 101), was);
+}
+
+/// The pencil of *Hide object when* opens the formula dialog on the text
+/// typed, one that does not compile included; *Cancel* keeps it.
+#[test]
+fn inspector_pencil_keeps_a_formula_that_does_not_compile() {
+    let t = design::panes::t;
+    let mut h = layout_mode_fast();
+    inspect(&mut h, &[101], "Data");
+    retype(&mut h, tr("Hide object when"), "1 + (");
+    let was = object(&h, 101);
+    h.get_all_by_label(t("Pencil")).next().unwrap().click();
+    h.run_steps(3);
+    let shown = |h: &Harness<'_, App>| {
+        let of = |n: egui_kittest::Node<'_>| n.accesskit_node().value();
+        (h.get_all_by_role(egui::accesskit::Role::MultilineTextInput)
+            .map(of))
+        .any(|v| v.as_deref() == Some("1 + ("))
+    };
+    assert!(shown(&h));
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(shown(&h), "refused, the text kept");
+    h.get_by_label(tr("Cancel")).click();
+    h.run_steps(3);
+    assert_eq!(object(&h, 101), was);
+    let boxed = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .find(|n| n.accesskit_node().label().as_deref() == Some(tr("Hide object when")))
+        .and_then(|n| n.accesskit_node().value());
+    assert_eq!(boxed.as_deref(), Some("1 + ("));
+    // A good one is stored, and undone in one step.
+    retype(&mut h, tr("Hide object when"), "1 + 1");
+    assert!(object(&h, 101).hide.is_some());
+}
+
+/// The tooltip's pencil stores the formula written in the dialog.
+#[test]
+fn inspector_tooltip_pencil_stores_the_formula() {
+    use egui::accesskit::Role;
+    let mut h = layout_mode_fast();
+    inspect(&mut h, &[101], "Position");
+    let was = object(&h, 101);
+    press(&mut h, design::panes::t("Edit tooltip"));
+    h.get_all_by_role(Role::MultilineTextInput)
+        .next()
+        .unwrap()
+        .focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text("1 + 2".into()));
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(object(&h, 101).tooltip.is_some());
+    h.state_mut().designer.as_mut().unwrap().undo();
+    assert_eq!(object(&h, 101), was, "one step");
+}
+
+/// In French, positions are shown with three decimals and a comma, and
+/// typed with one.
+#[test]
+fn inspector_numbers_take_a_comma_in_french() {
+    let mut h = layout_mode_fast();
+    // After the start, which sets the preferences' language.
+    crate::i18n::set_french(Some(true));
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    let o = ds.layout.objects.iter_mut().find(|o| o.id == 101).unwrap();
+    o.bounds.left = 28.346_456;
+    inspect(&mut h, &[101], "Position");
+    let left = |h: &Harness<'_, App>| {
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .find(|n| n.accesskit_node().label().as_deref() == Some(tr("Left")))
+            .and_then(|n| n.accesskit_node().value())
+    };
+    assert_eq!(left(&h).as_deref(), Some("28,346"));
+    retype(&mut h, tr("Left"), "12,25");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(object(&h, 101).bounds.left, 12.25);
+    assert_eq!(left(&h).as_deref(), Some("12,25"));
+    crate::i18n::set_french(None);
+}
+
+/// With nothing selected, Position shows the layout's width, which can be
+/// typed; its sections fold and stay so for an object selected next.
+#[test]
+fn inspector_without_selection_and_folded_sections() {
+    use egui::accesskit::Role;
+    let t = design::panes::t;
+    let mut h = layout_mode_fast();
+    inspect(&mut h, &[], "Position");
+    let width = designer(&h).layout.width + 50.0;
+    retype(&mut h, tr("Width"), &width.to_string());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(designer(&h).layout.width, width);
+    shot(&mut h, "inspector_nothing");
+    let has = |h: &Harness<'_, App>, name: &str| {
+        h.query_all_by_role(Role::TextInput)
+            .any(|n| n.accesskit_node().label().as_deref() == Some(name))
+    };
+    assert!(has(&h, tr("Left")));
+    let fold = |h: &mut Harness<'_, App>, title: &str| {
+        // (Under the tab of the same name.)
+        let all = h.get_all_by_role_and_label(Role::Button, title);
+        let low = all.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+        low.unwrap().click();
+        h.run_steps(3);
+    };
+    fold(&mut h, tr("Position"));
+    assert!(!has(&h, tr("Left")));
+    inspect(&mut h, &[101], "Position");
+    assert!(!has(&h, tr("Left")));
+    fold(&mut h, tr("Position"));
+    assert!(has(&h, tr("Left")));
+    // *Field* opens above the other sections, which stay.
+    inspect(&mut h, &[100], "Data");
+    assert!(
+        h.query_by_role_and_label(Role::ComboBox, t("In Browse mode"))
+            .is_some()
+    );
+    fold(&mut h, t("Field"));
+    shot(&mut h, "inspector_data");
+    assert!(
+        h.query_by_role_and_label(Role::ComboBox, t("In Browse mode"))
+            .is_some()
+    );
+    assert!(
+        h.query_by_role_and_label(Role::ComboBox, t("Field format"))
+            .is_none()
+    );
+    // A text field's formats are greyed.
+    inspect(&mut h, &[101], "Data");
+    let n = h.get_by_role_and_label(Role::ComboBox, t("Field format"));
+    assert!(n.accesskit_node().is_disabled());
+}
+
+/// The third and fourth group buttons run Add to Group and Remove from
+/// Group; the red menus of Appearance run the style's commands.
+#[test]
+fn inspector_group_buttons_and_appearance_menus() {
+    use fmp12::theme::{NORMAL, prop};
+    let t = design::panes::t;
+    let mut h = layout_mode_fast();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    ds.select([100, 101]);
+    ds.group();
+    let g = ds.layout.objects.iter().find(|o| o.id == 100).unwrap();
+    let g = g.parent.unwrap();
+    inspect(&mut h, &[g, 102], "Position");
+    let button = |i: usize, name| match crate::i18n::french() {
+        true => format!("{} {i}", t("Group")),
+        false => t(name).to_owned(),
+    };
+    press(&mut h, &button(3, "Add to Group"));
+    assert_eq!(object(&h, 102).parent, Some(g));
+    inspect(&mut h, &[102], "Position");
+    press(&mut h, &button(4, "Remove from Group"));
+    assert_eq!(object(&h, 102).parent, None);
+    give_prop(
+        &mut h,
+        102,
+        NORMAL,
+        prop::BACKGROUND_COLOR,
+        &flat(1.0, 0.0, 0.0),
+    );
+    inspect(&mut h, &[102], "Appearance");
+    let red = |h: &Harness<'_, App>| {
+        (all_shapes(h).iter()).any(|s| {
+            matches!(s, egui::Shape::Circle(c)
+            if c.fill == egui::Color32::from_rgb(0xE8, 0x11, 0x23))
+        })
+    };
+    assert!(red(&h));
+    styles_menu(&mut h, "Style menu", "Revert Changes to Style");
+    assert_eq!(local_prop(&h, 102, NORMAL, prop::BACKGROUND_COLOR), None);
+    assert!(!red(&h));
 }

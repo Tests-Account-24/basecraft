@@ -993,7 +993,9 @@ fn an_unticked_shadow_is_property_618() {
         let doc = app.doc.as_ref().unwrap();
         let ds = app.designer.as_mut().unwrap();
         let theme = fmp12::theme::of_layout(&doc.db.themes, &ds.layout).map(|t| t.into_owned());
-        ds.set_styles(&[id], "shadow", |s| with_shadow(theme.as_ref(), s, 0, on));
+        ds.set_styles(&[id], "shadow", |s| {
+            with_shadow(theme.as_ref(), s, NORMAL, 0, on)
+        });
     };
     let pair = |app: &App| (local(app, id, 122), local(app, id, 618));
     tick(&mut app, false);
@@ -1095,16 +1097,16 @@ fn shadows_of_the_other_kind_and_states() {
     if let theme::Value::Shadow { inset, .. } = &mut inside {
         *inset = true;
     }
-    let raw = with_shadow(None, &set(&[], &inside), 0, true);
-    assert_eq!(shadow_of(None, &raw, 1).0, Some(inside), "inner");
-    assert!(shadow_of(None, &raw, 0).0.is_some(), "outer");
+    let raw = with_shadow(None, &set(&[], &inside), NORMAL, 0, true);
+    assert_eq!(shadow_of(None, &raw, NORMAL, 1).0, Some(inside), "inner");
+    assert!(shadow_of(None, &raw, NORMAL, 0).0.is_some(), "outer");
 
     const HOVER: u32 = 2;
     let mut th = theme::Theme::default();
     let rules = th.styles.entry((0, String::new())).or_default();
     rules.entry((SELF, HOVER)).or_default().insert(122, outer);
     let raw = set(&[], &theme::Value::None);
-    let kept = without_idle_none(Some(&th), &raw);
+    let kept = without_idle_none(Some(&th), &raw, NORMAL);
     let look = th.resolve(&ObjectStyle::parse(&kept), SELF, HOVER);
     assert_eq!(look.get(&122), Some(&theme::Value::None));
 }
@@ -1122,7 +1124,7 @@ fn a_typed_padding_moves_a_fields_text() {
         let parts: Vec<u32> = style.local.keys().map(|k| k.0).collect();
         (print::look::resolve(Some(th), &style).padding, parts)
     };
-    let raw = super::with_padding(Some(&th), &list, 3, 9.0);
+    let raw = super::with_padding(Some(&th), &list, NORMAL, 3, 9.0);
     assert_eq!(room(&th, &raw), ([0.0, 0.0, 0.0, 9.0], vec![INNER_BORDER]));
     let rules = [
         (prop::POSITION, Value::Enum(3)),
@@ -1132,7 +1134,7 @@ fn a_typed_padding_moves_a_fields_text() {
     let own = [((TEXT, NORMAL), rules.into())].into();
     th.styles = [((62, String::new()), own)].into();
     assert_eq!(room(&th, &list), ([0.0, 17.0, 0.0, 6.0], vec![]));
-    let raw = super::with_padding(Some(&th), &list, 3, 9.0);
-    let raw = super::with_padding(Some(&th), &raw, 1, 20.5);
+    let raw = super::with_padding(Some(&th), &list, NORMAL, 3, 9.0);
+    let raw = super::with_padding(Some(&th), &raw, NORMAL, 1, 20.5);
     assert_eq!(room(&th, &raw), ([0.0, 20.5, 0.0, 9.0], vec![TEXT]));
 }

@@ -825,10 +825,42 @@ pub fn with_local_rules(style_raw: &[u8], rules: Option<&[u8]>) -> Vec<u8> {
         style.0.insert(0, (1, Field::Bytes(r.to_vec())));
     }
     let out = style.encode();
-    match rotation {
-        Some(v) => with_local_prop(&out, SELF, NORMAL, 613, Some(&v)),
-        None => out,
+    with_local_prop(&out, SELF, NORMAL, 613, rotation.as_ref())
+}
+
+/// Whether `block` of a list of local rules is for `state`.
+fn of_state(block: &(u32, Field), state: u32) -> bool {
+    matches!(block, (1, Field::Bytes(b))
+        if Msg::parse(b).and_then(|m| m.uint(2)) == Some(u64::from(state)))
+}
+
+/// The local overrides of `style_raw` for `state` alone, every part's, the
+/// rotation (613) left out: what the Inspector's *Copier l'état* copies.
+pub fn state_rules(style_raw: &[u8], state: u32) -> Vec<u8> {
+    let raw = with_local_prop(style_raw, SELF, NORMAL, 613, None);
+    let mut rules = MsgBuf::parse(&raw).unwrap_or_default().msg(1);
+    rules.0.retain(|r| of_state(r, state));
+    rules.encode()
+}
+
+/// `style_raw` with its local overrides for `state` replaced by `copied`
+/// ([`state_rules`] of any state); the other states' and the rotation kept.
+pub fn with_state_rules(style_raw: &[u8], state: u32, copied: &[u8]) -> Vec<u8> {
+    let mut rules = MsgBuf::parse(style_raw).unwrap_or_default().msg(1);
+    rules.0.retain(|r| !of_state(r, state));
+    let mut new = MsgBuf::parse(copied).unwrap_or_default().0;
+    for (_, block) in &mut new {
+        if let Field::Bytes(b) = block
+            && let Some(mut m) = MsgBuf::parse(b)
+        {
+            m.set(2, Field::Varint(u64::from(state)));
+            *b = m.encode();
+        }
     }
+    // The normal state's blocks come first, as FileMaker stores them.
+    let at = if state == NORMAL { 0 } else { rules.0.len() };
+    rules.0.splice(at..at, new);
+    with_local_rules(style_raw, Some(&rules.encode()))
 }
 
 /// `style_raw` with object type `ty` (field 3), e.g. 62 when a field
@@ -1114,5 +1146,30 @@ mod gradient_tests {
         assert!((g.stops[0].1.r - 0.863).abs() < 1e-3);
         assert!((g.stops[1].1.r - 0.502).abs() < 1e-3);
         assert_eq!(Value::Raw(12, vec![]).gradient(), None);
+    }
+
+    /// A state's overrides replace those of the same state alone, whatever
+    /// state they were copied from; the rotation goes nowhere.
+    #[test]
+    fn state_rules_replace_one_state() {
+        let num = |v| Value::Enum(v);
+        let with = |s: &[u8], e, st, p, v| with_local_prop(s, e, st, p, Some(&num(v)));
+        let from = with(&[], SELF, NORMAL, 613, 900);
+        let from = with(&from, SELF, 2, prop::FONT_WEIGHT, 7);
+        let from = with(&from, TEXT, 2, prop::FONT_WEIGHT, 4);
+        let to = with(&[], SELF, NORMAL, prop::FONT_WEIGHT, 1);
+        let to = with(&to, SELF, NORMAL, 613, 1800);
+        let to = with(&to, SELF, 3, prop::TEXT_ALIGN, 2);
+        let out = with_state_rules(&to, 3, &state_rules(&from, 2));
+        let (was, now) = (ObjectStyle::parse(&to), ObjectStyle::parse(&out));
+        assert_eq!(now.local[&(SELF, NORMAL)], was.local[&(SELF, NORMAL)]);
+        let source = ObjectStyle::parse(&from).local;
+        assert_eq!(now.local[&(SELF, 3)], source[&(SELF, 2)]);
+        assert_eq!(now.local[&(TEXT, 3)], source[&(TEXT, 2)]);
+        // A state without any clears the other's, the rotation kept.
+        let out = with_state_rules(&to, NORMAL, &state_rules(&from, NORMAL));
+        let own = &ObjectStyle::parse(&out).local[&(SELF, NORMAL)];
+        assert_eq!(own.len(), 1);
+        assert!(own.contains_key(&613));
     }
 }

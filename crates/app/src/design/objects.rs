@@ -61,6 +61,9 @@ pub(super) struct Extra {
     /// LAY-02 v1.19 §2.11: Specify Calculation open for *Défini par
     /// calcul* of these field objects.
     pub(super) entry_calc: Option<(Vec<u64>, super::controls_ui::CalcEdit)>,
+    /// Specify Calculation open from the pencil of a calculation box of the
+    /// Inspector: the object, the box's slot in `calcs`.
+    pub(super) box_calc: Option<(u64, &'static str, super::controls_ui::CalcEdit)>,
     /// LAY-09 v1.11 §2.1.4: *Insertion › Calcul du modèle…* open.
     pub(super) layout_calc: Option<super::controls_ui::CalcEdit>,
     /// LAY-09 v1.12 §2.1.5: its « Le résultat du calcul est » choice, an
@@ -1106,7 +1109,7 @@ pub(crate) fn calc_shown(doc: &Doc, tokens: &[u8]) -> String {
 }
 
 /// The data type of the field object `o` shows; text for other objects.
-fn field_type(doc: &Doc, o: Option<&LayoutObject>) -> DataType {
+pub(super) fn field_type(doc: &Doc, o: Option<&LayoutObject>) -> DataType {
     o.and_then(|o| o.field)
         .and_then(|(to, f, _)| {
             let t = doc.db.table_of((to & 0xFFF) as u32)?;
@@ -2858,13 +2861,69 @@ impl Designer {
         if let Err(e) = &result {
             ui.colored_label(Color32::from_rgb(190, 40, 40), e);
         }
-        if r.changed()
-            && let Ok(tokens) = result
-        {
+        let Ok(tokens) = result else { return };
+        if r.changed() {
             self.touch(slot);
             if let Some(o) = self.object_mut(id) {
                 set(o, tokens);
             }
+        } else if !r.has_focus()
+            && !(popover && tokens.is_none())
+            && self.object(id).is_some_and(|o| get(o) != tokens.as_ref())
+        {
+            // Changed elsewhere (an undo): shown again as stored.
+            self.extra.calcs.remove(&(id, slot));
+        }
+    }
+
+    /// The pencil beside the calculation box `slot` of object `id`: opens
+    /// Specify Calculation on what the box shows, a text that does not
+    /// compile included.
+    pub(super) fn open_box_calc(
+        &mut self,
+        doc: &Doc,
+        id: u64,
+        slot: &'static str,
+        stored: Option<&Vec<u8>>,
+    ) {
+        let typed = self.extra.calcs.get(&(id, slot)).cloned();
+        let text = typed.unwrap_or_else(|| stored.map(|t| calc_text(doc, t)).unwrap_or_default());
+        let to = (self.layout.table_occurrence & 0xFFF) as u32;
+        self.extra.box_calc = Some((id, slot, (text, to, String::new())));
+    }
+
+    /// The dialog of [`Designer::open_box_calc`]; *OK* on a text left as it
+    /// was changes nothing.
+    fn box_calc_dialog(&mut self, ctx: &egui::Context, doc: &Doc) {
+        let Some((id, slot, c)) = self.extra.box_calc.take() else {
+            return;
+        };
+        let calc = |o: &mut LayoutObject| match slot {
+            "hide" => std::mem::take(&mut o.hide),
+            _ => std::mem::take(&mut o.tooltip),
+        };
+        let Some(stored) = self.object(id).map(|o| calc(&mut o.clone())) else {
+            return;
+        };
+        let mut open = Some(c);
+        if let Some(text) = super::controls_ui::calc_dialog(ctx, doc, &mut open) {
+            let was = (stored.as_ref()).map_or(String::new(), |t| calc_text(doc, t));
+            // (The dialog takes only what compiles.)
+            let tokens = Some(&text).filter(|t| !t.trim().is_empty());
+            let tokens = tokens.and_then(|t| compile(doc, t).ok());
+            self.extra.calcs.remove(&(id, slot));
+            if text != was {
+                self.checkpoint_as(fmstore::undo::Action::Format);
+                if let Some(o) = self.object_mut(id) {
+                    match slot {
+                        "hide" => o.hide = tokens,
+                        _ => o.tooltip = tokens,
+                    }
+                }
+            }
+        }
+        if let Some(c) = open {
+            self.extra.box_calc = Some((id, slot, c));
         }
     }
 
@@ -2975,16 +3034,16 @@ impl Designer {
                 }
                 let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
                 let theme = theme.as_deref();
-                let mut size = crate::look::resolve(theme, &ObjectStyle::parse(&o.style_raw)).dot;
-                let before = size;
+                let look = crate::look::resolve(theme, &ObjectStyle::parse(&o.style_raw));
+                let before = super::panes::shown(look.dot.into());
+                let mut size = before;
                 ui.add_enabled_ui(flags & ly::slide::NO_DOTS == 0, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(tr("Navigation dot size"));
                         crate::chrome::named(
                             ui.add(
-                                egui::DragValue::new(&mut size)
+                                super::panes::drag(&mut size)
                                     .range(2.0..=40.0)
-                                    .clamp_existing_to_range(false)
                                     .suffix(" pt"),
                             ),
                             tr("Navigation dot size"),
@@ -2992,7 +3051,7 @@ impl Designer {
                     });
                 });
                 if size != before {
-                    self.set_dot_size(id, size);
+                    self.set_dot_size(id, size as f32);
                 }
                 ui.label(tr("Panel names"));
                 let panels: Vec<(u64, String)> = self
@@ -3059,9 +3118,9 @@ impl Designer {
         }
     }
 
-    /// Inspector › Data additions: placeholder, "hide object when", and the
-    /// data formats of a field.
-    pub(super) fn data_extra(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64], hide: bool) {
+    /// Inspector › Data additions: placeholder, icon and triggers; with
+    /// `all`, "hide object when" and the data formats of a field too.
+    pub(super) fn data_extra(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64], all: bool) {
         let Some(o) = self.object(ids[0]).cloned() else {
             return;
         };
@@ -3097,7 +3156,7 @@ impl Designer {
                 });
             }
         }
-        if ids.len() == 1 && hide {
+        if ids.len() == 1 && all {
             ui.label(tr("Hide object when"));
             self.calc_field(
                 ui,
@@ -3119,11 +3178,18 @@ impl Designer {
             self.icon_section(ui, doc, o.id);
             self.triggers_section(ui, doc, o.id);
         }
-        if o.kind != kind::FIELD {
-            return;
+        if o.kind == kind::FIELD && all {
+            ui.separator();
+            ui.label(tr("Data formatting"));
+            self.format_rows(ui, doc, ids);
         }
-        ui.separator();
-        ui.label(tr("Data formatting"));
+    }
+
+    /// The data formats of the fields `ids`, the first's shown.
+    pub(super) fn format_rows(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
+        let Some(o) = self.object(ids[0]) else {
+            return;
+        };
         let Some(mut f) = o.format.clone() else {
             if ui.button(tr("Set data formats")).clicked() {
                 self.touch("format");
@@ -3428,6 +3494,7 @@ impl Designer {
         self.web_dialog(ctx, doc);
         self.chart_dialog(ctx, doc);
         self.entry_calc_dialog(ctx, doc);
+        self.box_calc_dialog(ctx, doc);
         self.layout_calc_dialog(ctx, doc);
         self.symbol_dialog(ctx, doc);
         self.accessibility_dialogs(ctx, doc);

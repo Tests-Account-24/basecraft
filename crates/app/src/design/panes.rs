@@ -6,6 +6,7 @@
 use super::kind;
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke};
 use fmp12::layouts::anchor;
+use fmp12::theme::NORMAL;
 
 use super::{Align, Designer, Tab};
 use crate::Doc;
@@ -110,6 +111,9 @@ pub(crate) fn t(key: &'static str) -> &'static str {
         "Copy state" => "Copier l'état",
         "Paste state" => "Coller l'état",
         "Normal" => "Normal",
+        "Hover" => "Survolé",
+        "Pressed" => "Cliqué",
+        "In Focus" => "Sélectionné",
         "Graphic" => "Graphismes",
         "Fill" => "Fond",
         "Solid Color" => "Couleur unie",
@@ -322,20 +326,120 @@ fn edit_box(
     resp
 }
 
-/// A section header: grey band, ▾ and the title (17 pt).
-fn header(ui: &egui::Ui, r: Rect, title: &str) {
+/// The value `v` of a number box: three decimals, as FileMaker shows them
+/// (VIS-100 §4, « 28,346 »).
+pub(super) fn shown(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+/// [`shown`] as text, with the interface's decimal separator.
+fn number(v: f64) -> String {
+    let s = (shown(v) + 0.0).to_string();
+    if french() { s.replace('.', ",") } else { s }
+}
+
+/// A number typed, with a dot or a comma.
+fn parse_number(s: &str) -> Option<f64> {
+    let v: f64 = s.trim().replace(',', ".").parse().ok()?;
+    v.is_finite().then_some(v)
+}
+
+/// A drag box on `v` ([`shown`] beforehand, so that leaving the box gives
+/// the same number back).
+pub(super) fn drag(v: &mut f64) -> egui::DragValue<'_> {
+    egui::DragValue::new(v)
+        .max_decimals(3)
+        .clamp_existing_to_range(false)
+        .custom_formatter(|v, _| number(v))
+        .custom_parser(parse_number)
+}
+
+/// The Inspector's section `title`, `h` points high with its 17 pt header;
+/// `y`: the header's place in the sheets. Its body and the sheets' origin,
+/// `None` when folded (at first unless `first`). Sections fold one by one
+/// and stay so from one object to the next (VIS-29 §2, §7), in both
+/// Inspectors.
+// ponytail: for the session; FileMaker keeps them in its preferences.
+fn section(
+    ui: &mut egui::Ui,
+    title: &str,
+    [y, h]: [f32; 2],
+    first: bool,
+) -> Option<(egui::Ui, Pos2)> {
+    let key = egui::Id::NULL.with(("bc_section", title));
+    let open: bool = ui.data(|d| d.get_temp(key)).unwrap_or(first);
+    let w = ui.max_rect().width();
+    let r = stacked(ui, egui::vec2(w, if open { h } else { 17.0 }));
+    let o = r.min - egui::vec2(1.0, y);
+    if header(ui, at(o, [1.0, y, 256.0, 17.0]), title, open) {
+        ui.data_mut(|d| d.insert_temp(key, !open));
+    }
+    let body = egui::UiBuilder::new().id_salt(("bc_body", title));
+    open.then(|| (ui.new_child(body.max_rect(r)), o))
+}
+
+/// [`section`] of the look of `state`: one other than *Normal* is named in
+/// the header, in the colour that marks it.
+fn look_section(
+    ui: &mut egui::Ui,
+    title: &str,
+    place: [f32; 2],
+    state: u32,
+) -> Option<(egui::Ui, Pos2)> {
+    let top = ui.cursor().min;
+    let body = section(ui, title, place, true);
+    if state != NORMAL
+        && let Some((_, name)) = look_states().into_iter().find(|s| s.0 == state)
+    {
+        let r = Rect::from_min_size(top, egui::vec2(256.0, 17.0));
+        let p = ui.painter();
+        let g = p.layout_no_wrap(name.to_owned(), chrome::font(9.0), Color32::WHITE);
+        let tag = Rect::from_min_max(r.right_top() - egui::vec2(g.size().x + 12.0, 0.0), r.max);
+        p.rect_filled(tag, 0.0, STATE_INK);
+        let pos = Align2::CENTER_CENTER.align_size_within_rect(g.size(), tag);
+        p.galley(pos.min, g, Color32::WHITE);
+    }
+    body
+}
+
+/// Room of `size` right under what is above it.
+fn stacked(ui: &mut egui::Ui, size: egui::Vec2) -> Rect {
+    let space = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
+    let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    ui.spacing_mut().item_spacing.y = space;
+    r
+}
+
+/// A section header: grey band, ▼ open or ▶ closed, and the title (17 pt);
+/// whether it was clicked.
+fn header(ui: &egui::Ui, r: Rect, title: &str, open: bool) -> bool {
     let p = ui.painter();
     p.rect_filled(r, 0.0, rgb(0x979797));
     p.hline(r.x_range(), r.top() + 0.5, Stroke::new(1.0, rgb(0xCFCFCF)));
-    chrome::arrow(
-        p,
-        r.left_center() + egui::vec2(6.0, 0.0),
-        7.0,
-        Color32::BLACK,
+    let c = r.left_center() + egui::vec2(6.0, 0.0);
+    if open {
+        chrome::arrow(p, c, 7.0, Color32::BLACK);
+    } else {
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                c + egui::vec2(-2.0, -3.5),
+                c + egui::vec2(2.0, 0.0),
+                c + egui::vec2(-2.0, 3.5),
+            ],
+            Color32::BLACK,
+            Stroke::NONE,
+        ));
+    }
+    let resp = ui.interact(
+        r,
+        ui.scope_id().with(("bc_fold", title)),
+        egui::Sense::click(),
     );
-    let id = ui.scope_id().with(("bc_header", title));
-    let resp = ui.interact(r, id, egui::Sense::hover());
-    resp.widget_info(|| words(title));
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, true, title);
+        info.selected = Some(open);
+        info
+    });
     crate::fonts::note(ui.ctx(), resp.id, "Segoe UI", 9.0);
     p.text(
         r.left_center() + egui::vec2(15.0, 0.0),
@@ -344,6 +448,7 @@ fn header(ui: &egui::Ui, r: Rect, title: &str) {
         chrome::font(9.0),
         Color32::BLACK,
     );
+    resp.clicked()
 }
 
 /// The Inspector's small icon buttons (23 × 24): `icon` drawn in grey,
@@ -508,14 +613,14 @@ impl Designer {
             ui,
             at(o, [246.0, 43.0, 20.0, 20.0]),
             t("Change view style"),
-            true,
+            false,
             chrome::FLAT,
             |p, r, _| {
                 for i in 0..4 {
                     p.hline(
                         (r.left() + 1.0)..=(r.right() - 1.0),
                         r.top() + 4.5 + 4.0 * i as f32,
-                        Stroke::new(1.5, rgb(0x4B4B4B)),
+                        Stroke::new(1.5, rgb(0xB6B6B6)),
                     );
                 }
             },
@@ -810,7 +915,8 @@ impl Designer {
                     .filter(|o| self.sel.contains(&o.id))
                     .map(|o| o.id)
                     .collect();
-                if self.tab == Tab::Position && !ids.is_empty() {
+                self.follow_selection();
+                if self.tab == Tab::Position && (!ids.is_empty() || self.sel_part.is_none()) {
                     self.position_fm(ui, doc, &ids);
                 } else if self.tab == Tab::Styles && ids.len() == 1 {
                     self.styles_fm(ui, doc, &ids);
@@ -831,23 +937,54 @@ impl Designer {
 
     /// Inspector › Position as FileMaker lays it out: Name, Tooltip, the
     /// six boxes in points, the autosizing anchors, Arrange & Align, then
-    /// Sliding & visibility.
+    /// Sliding & visibility and the grid. With nothing selected, the
+    /// layout's size, the rest greyed (APP-13 §2.4).
     fn position_fm(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
-        let (o, w) = (
-            ui.max_rect().min - egui::vec2(1.0, 34.0),
-            ui.max_rect().width(),
-        );
-        // The fixed part, down to the fourth header (583 pt and the item
-        // spacing), in a child: placed widgets move the cursor.
-        let (fixed, _) = ui.allocate_exact_size(egui::vec2(w, 583.0), egui::Sense::hover());
-        let outer = ui;
-        let ui = &mut outer.new_child(egui::UiBuilder::new().max_rect(fixed));
-        let id = ids[0];
-        let Some(obj) = self.object(id).cloned() else {
-            return;
-        };
-        let one = ids.len() == 1;
-        header(ui, at(o, [1.0, 34.0, 256.0, 17.0]), tr("Position"));
+        let first = ids.first().and_then(|i| self.object(*i)).cloned();
+        let any = first.is_some();
+        let obj = first.unwrap_or_default();
+        if let Some((mut ui, o)) = section(ui, tr("Position"), [34.0, 205.0], true) {
+            self.position_boxes(&mut ui, o, doc, ids, &obj);
+        }
+        // VIS-100: the sections at FileMaker's places.
+        if let Some((mut ui, o)) = section(ui, t("Autosizing"), [239.0, 145.0], true) {
+            if !any {
+                ui.disable();
+            }
+            self.anchors(&ui, o, ids, &obj);
+        }
+        if let Some((ui, o)) = section(ui, t("Arrange & Align"), [384.0, 236.0], true) {
+            self.arrange_buttons(&ui, o, ids.len());
+        }
+        if let Some((mut ui, o)) = section(ui, t("Sliding & visibility"), [620.0, 191.0], true) {
+            if !any {
+                ui.disable();
+            }
+            self.sliding_fm(&mut ui, o, ids, &obj);
+        }
+        if let Some((mut ui, o)) = section(ui, tr("Grid"), [811.0, 149.0], true) {
+            self.grid_fm(&mut ui, o);
+        }
+        if let [id] = ids {
+            let w = ui.max_rect().width();
+            let (h, _) = ui.allocate_exact_size(egui::vec2(w, 300.0), egui::Sense::hover());
+            let mut below =
+                ui.new_child(egui::UiBuilder::new().max_rect(h.translate(egui::vec2(10.0, 0.0))));
+            below.style_mut().override_font_id = Some(chrome::font(9.0));
+            self.control_options(&mut below, doc, *id);
+        }
+    }
+
+    /// The Position section: name, tooltip and the six boxes.
+    fn position_boxes(
+        &mut self,
+        ui: &mut egui::Ui,
+        o: Pos2,
+        doc: &Doc,
+        ids: &[u64],
+        obj: &fmp12::layouts::LayoutObject,
+    ) {
+        let (id, one) = (obj.id, ids.len() == 1);
         text(
             ui,
             at(o, [11.0, 65.0, 29.0, 12.0]),
@@ -856,14 +993,11 @@ impl Designer {
             Align2::LEFT_CENTER,
         );
         let mut name = if one { obj.name.clone() } else { String::new() };
-        let r = edit_box(
-            ui,
-            at(o, [55.0, 62.0, 195.0, 18.0]),
-            &mut name,
-            "bc_obj_name",
-            Color32::BLACK,
-        );
-        let r = chrome::named(r, t("Object name"));
+        let r = at(o, [55.0, 62.0, 195.0, 18.0]);
+        let r = ui.add_enabled_ui(one, |ui| {
+            edit_box(ui, r, &mut name, "bc_obj_name", Color32::BLACK)
+        });
+        let r = chrome::named(r.inner, t("Object name"));
         if r.on_hover_text(t("Object name")).changed() && one {
             self.touch("name");
             if let Some(x) = self.object_mut(id) {
@@ -882,7 +1016,8 @@ impl Designer {
         // Its calculation is shown in the Inspector's 9 px.
         let tip_id = ui.scope_id().with(("bc_region", t("Tooltip")));
         crate::fonts::note(ui.ctx(), tip_id, "Segoe UI", 9.0);
-        ui.painter().rect_filled(tip, 0.0, Color32::WHITE);
+        let fill = if one { Color32::WHITE } else { rgb(0xF0F0F0) };
+        ui.painter().rect_filled(tip, 0.0, fill);
         ui.painter().rect_stroke(
             tip,
             0.0,
@@ -908,25 +1043,22 @@ impl Designer {
         let pencil = chrome::Look {
             fill: chrome::PANE,
             border: rgb(0xA0A0A0),
-            ink: rgb(0x7F7F7F),
+            ink: rgb(if one { 0x7F7F7F } else { 0xB6B6B6 }),
         };
-        chrome::button(
-            ui,
-            at(o, [225.0, 87.0, 25.0, 18.0]),
-            t("Tooltip"),
-            false,
-            pencil,
-            |p, r, c| {
-                let s = Stroke::new(1.5, c);
-                p.line_segment(
-                    [
-                        r.center() + egui::vec2(-4.0, 5.0),
-                        r.center() + egui::vec2(4.0, -5.0),
-                    ],
-                    s,
-                );
-            },
-        );
+        let r = at(o, [225.0, 87.0, 25.0, 18.0]);
+        let b = chrome::button(ui, r, t("Edit tooltip"), one, pencil, |p, r, c| {
+            let s = Stroke::new(1.5, c);
+            p.line_segment(
+                [
+                    r.center() + egui::vec2(-4.0, 5.0),
+                    r.center() + egui::vec2(4.0, -5.0),
+                ],
+                s,
+            );
+        });
+        if b.clicked() {
+            self.open_box_calc(doc, id, "tooltip", obj.tooltip.as_ref());
+        }
         // Left, top, right, bottom, width, height (points), as shown.
         let six = |b: &fmp12::layouts::Bounds| {
             [
@@ -937,12 +1069,18 @@ impl Designer {
                 b.right - b.left,
                 b.bottom - b.top,
             ]
-            .map(|v| (v * 10.0).round() / 10.0)
+            .map(shown)
         };
         // FileMaker 26: those of the rectangle around the objects.
         let each = ids.iter().filter_map(|i| self.object(*i));
         let each: Vec<_> = each.map(|o| self.layout.absolute(o)).collect();
-        let vals = six(&super::union(each.iter().cloned()).unwrap_or_default());
+        let vals = match super::union(each.iter().cloned()) {
+            Some(b) => six(&b),
+            None => {
+                let high: f64 = self.layout.parts.iter().map(|p| p.height).sum();
+                [0.0, 0.0, 0.0, 0.0, self.layout.width, high].map(shown)
+            }
+        };
         let names = ["Left", "Top", "Right", "Bottom", "Width", "Height"];
         let rows = [(117.0, "Position"), (155.0, ""), (198.0, "Size")];
         let mut set = None;
@@ -969,10 +1107,13 @@ impl Designer {
                 // Kept once something is typed: the number shown can be
                 // typed too, for every object.
                 let typed: Option<String> = ui.data(|d| d.get_temp(key));
-                let mut buf = typed.clone().unwrap_or_else(|| vals[i].to_string());
+                let mut buf = typed.clone().unwrap_or_else(|| number(vals[i]));
                 let r = at(o, [x, y, 55.0, 18.0]);
-                let r = edit_box(ui, r, &mut buf, ("bc_pos", i), ink);
-                let r = chrome::named(r, tr(names[i]));
+                // With nothing selected, the layout's width alone.
+                let r = ui.add_enabled_ui(!ids.is_empty() || i == 4, |ui| {
+                    edit_box(ui, r, &mut buf, ("bc_pos", i), ink)
+                });
+                let r = chrome::named(r.inner, tr(names[i]));
                 let typed = typed.is_some() || r.changed();
                 if typed && r.has_focus() {
                     ui.data_mut(|d| d.insert_temp(key, buf.clone()));
@@ -981,7 +1122,7 @@ impl Designer {
                 }
                 if typed
                     && r.lost_focus()
-                    && let Ok(v) = buf.trim().replace(',', ".").parse::<f64>()
+                    && let Some(v) = parse_number(&buf)
                 {
                     set = Some((i, v));
                 }
@@ -1002,28 +1143,22 @@ impl Designer {
             }
         }
         if let Some((i, v)) = set {
-            // FileMaker 26: each object gets the number, except a locked one.
-            for (id, _) in self.selected_boxes() {
-                self.set_position(id, i, v);
+            // FileMaker 26: each object gets the number, except a locked one;
+            // one that shows it already keeps its own decimals.
+            for (id, b) in self.selected_boxes() {
+                if six(&b)[i] != v {
+                    self.set_position(id, i, v);
+                }
+            }
+            if ids.is_empty() && vals[4] != v {
+                self.touch("width");
+                self.layout.width = v.clamp(1.0, 32000.0);
             }
         }
-        header(ui, at(o, [1.0, 239.0, 256.0, 17.0]), t("Autosizing"));
-        self.anchors(ui, o, ids, &obj);
-        header(ui, at(o, [1.0, 384.0, 256.0, 17.0]), t("Arrange & Align"));
-        self.arrange_buttons(ui, o, ids.len());
-        // VIS-100: Sliding & visibility and Grid at FileMaker's places
-        // (the New Inspector shows them; the main one scrolls to them).
-        let ui = outer;
-        let (rest, _) = ui.allocate_exact_size(egui::vec2(w, 340.0), egui::Sense::hover());
-        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(rest));
-        let o = rest.min - egui::vec2(0.0, 620.0);
-        header(
-            ui,
-            at(o, [1.0, 620.0, 256.0, 17.0]),
-            t("Sliding & visibility"),
-        );
-        self.sliding_fm(ui, o, ids, &obj);
-        header(ui, at(o, [1.0, 811.0, 256.0, 17.0]), tr("Grid"));
+    }
+
+    /// The Grid section (VIS-100).
+    fn grid_fm(&mut self, ui: &mut egui::Ui, o: Pos2) {
         let mut show = self.show_grid;
         check(
             ui,
@@ -1068,30 +1203,15 @@ impl Designer {
             9.0,
             Align2::LEFT_CENTER,
         );
-        if let [id] = ids {
-            let (h, _) = ui.allocate_exact_size(egui::vec2(w, 300.0), egui::Sense::hover());
-            let mut below =
-                ui.new_child(egui::UiBuilder::new().max_rect(h.translate(egui::vec2(10.0, 0.0))));
-            below.style_mut().override_font_id = Some(chrome::font(9.0));
-            self.control_options(&mut below, doc, *id);
-        }
     }
 
-    /// Inspector › Styles as FileMaker lays it out (VIS-27): the theme's
-    /// name, « Styles : » and Show All, then the list of the theme's
-    /// styles for the object's type, 25 pt rows under a grey header.
-    fn styles_fm(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
-        let (o, w) = (
-            ui.max_rect().min - egui::vec2(1.0, 34.0),
-            ui.max_rect().width(),
-        );
-        let Some(obj) = self.object(ids[0]).cloned() else {
-            return;
-        };
-        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
-        let theme = theme.as_deref();
-        let style = fmp12::theme::ObjectStyle::parse(&obj.style_raw);
-        let ty = style.object_type;
+    /// The styles of `theme` for objects of type `ty`: name shown, style
+    /// key, class; *Default* first.
+    fn style_names(
+        &self,
+        theme: Option<&fmp12::theme::Theme>,
+        ty: u32,
+    ) -> Vec<(String, String, u32)> {
         // Named styles of the object's type (shapes share type 54), by
         // name; those the layout deleted (LAY-04 v1.4 §2.9) left out.
         let deleted = self.deleted_styles();
@@ -1112,6 +1232,24 @@ impl Designer {
         names.sort_by_cached_key(|n| (fmstore::tables::collation_key(&n.0).0, n.clone()));
         names.dedup_by(|a, b| (&a.0, &a.1) == (&b.0, &b.1));
         names.insert(0, (tr("Default").to_string(), String::new(), ty));
+        names
+    }
+
+    /// Inspector › Styles as FileMaker lays it out (VIS-27): the theme's
+    /// name, « Styles : » and Show All, then the list of the theme's
+    /// styles for the object's type, 25 pt rows under a grey header.
+    fn styles_fm(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
+        let (o, w) = (
+            ui.max_rect().min - egui::vec2(1.0, 34.0),
+            ui.max_rect().width(),
+        );
+        let Some(obj) = self.object(ids[0]).cloned() else {
+            return;
+        };
+        let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
+        let theme = theme.as_deref();
+        let style = fmp12::theme::ObjectStyle::parse(&obj.style_raw);
+        let names = self.style_names(theme, style.object_type);
         let rows = names.len() as f32;
         let (_, _) = ui.allocate_exact_size(
             egui::vec2(w, 90.0 + 23.0 + 25.0 * rows.max(28.0) - 34.0),
@@ -1134,7 +1272,12 @@ impl Designer {
             9.0,
             Align2::LEFT_CENTER,
         );
-        let menu = round_menu(ui, at(o, [226.0, 37.0, 16.0, 17.0]), t("Theme menu"));
+        let menu = round_menu(
+            ui,
+            at(o, [226.0, 37.0, 16.0, 17.0]),
+            t("Theme menu"),
+            self.theme_dirty(),
+        );
         egui::Popup::menu(&menu).show(|ui| self.theme_menu(ui, name));
         text(
             ui,
@@ -1143,16 +1286,12 @@ impl Designer {
             9.0,
             Align2::LEFT_CENTER,
         );
-        let key = ui.scope_id().with("bc_styles_all");
-        let mut all: bool = ui.data(|d| d.get_temp(key)).unwrap_or(false);
-        if check(
-            ui,
-            at(o, [175.0, 64.0, 69.0, 15.0]),
-            tr("Show All"),
-            &mut all,
-        ) {
-            ui.data_mut(|d| d.insert_temp(key, all));
-        }
+        // ponytail: greyed, the list has the object's type only; what a style
+        // of another type does to an object is not known.
+        ui.add_enabled_ui(false, |ui| {
+            let r = at(o, [175.0, 64.0, 69.0, 15.0]);
+            check(ui, r, tr("Show All"), &mut false);
+        });
         // The list: a white box, its header naming the object's type.
         let list = at(o, [11.0, 90.0, 240.0, 25.0 * rows.max(28.0)]);
         let p = ui.painter();
@@ -1267,16 +1406,21 @@ impl Designer {
         } else {
             self.style_shown(theme, &style.name)
         };
-        for (y, cw, cap, name, menu) in [
-            (
-                40.0,
-                35.0,
-                t("Theme:"),
-                theme.map_or("", |t| t.name.as_str()),
-                t("Theme menu"),
-            ),
-            (64.0, 33.0, t("Style:"), shown.as_str(), t("Style menu")),
-        ] {
+        // LAY-04 §2.9, LAY-14 §2.2: an asterisk and a red button with
+        // changes not saved in the theme, or of the objects' own.
+        let (own, _) = super::local_changes(&obj.style_raw);
+        let local = (ids.iter().filter_map(|i| self.object(*i)))
+            .any(|o| super::local_changes(&o.style_raw).1);
+        let theme_name = theme.map_or("", |t| t.name.as_str());
+        let dirty = self.theme_dirty();
+        for (i, (y, cw, cap, name, menu, changed)) in [
+            (40.0, 35.0, t("Theme:"), theme_name, t("Theme menu"), dirty),
+            (64.0, 33.0, t("Style:"), &shown, t("Style menu"), local),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let star = if changed { "*" } else { "" };
             text(
                 ui,
                 at(o, [11.0, y, cw, 12.0]),
@@ -1287,19 +1431,35 @@ impl Designer {
             text(
                 ui,
                 at(o, [51.0, y, 165.0, 12.0]),
-                name,
+                &format!("{name}{star}"),
                 9.0,
                 Align2::LEFT_CENTER,
             );
-            round_menu(ui, at(o, [226.0, y - 3.0, 16.0, 17.0]), menu);
+            let r = at(o, [226.0, y - 3.0, 16.0, 17.0]);
+            let b = round_menu(ui, r, menu, changed);
+            egui::Popup::menu(&b).show(|ui| {
+                if i == 0 {
+                    return self.theme_menu(ui, theme_name);
+                }
+                let names = self.style_names(theme, style.object_type);
+                let class = names.iter().find(|n| n.1 == style.name);
+                let class = class.map_or(style.object_type, |n| n.2);
+                let row = (style.name.as_str(), class);
+                self.style_menu(ui, ids, row, &names, true, (local, own));
+            });
         }
-        let key = egui::Id::NULL.with("bc_copied_style");
-        let copied: Option<Vec<u8>> = ui.data(|d| d.get_temp(key));
+        let state = self.look_state();
+        let states = look_states();
+        let now = states.iter().find(|i| i.0 == state).map_or("", |i| i.1);
+        let clips = [
+            (self.can_copy_style(), self.can_paste_style()),
+            (ids.len() == 1, self.state_clip.is_some()),
+        ];
         // VIS-28 measures a straight apostrophe here (VIS-27's list header
         // a typographic one).
         let part = type_name(obj.kind).replace('\u{2019}', "'");
         let part = part.as_str();
-        for (y, list, item, copy, paste) in [
+        for (i, (y, list, item, copy, paste)) in [
             (
                 90.0,
                 ("bc_part", t("Object part")),
@@ -1310,12 +1470,28 @@ impl Designer {
             (
                 118.0,
                 ("bc_state", t("Object state")),
-                t("Normal"),
+                now,
                 t("Copy state"),
                 t("Paste state"),
             ),
-        ] {
-            pane_combo(ui, at(o, [11.0, y, 188.0, 20.0]), list, item, &[(0, item)]);
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let r = at(o, [11.0, y, 188.0, 20.0]);
+            let picked = if i == 1 && self.has_states() {
+                pane_combo(ui, r, list, item, &states)
+            } else {
+                pane_combo(ui, r, list, item, &[(state, item)])
+            };
+            if let Some(s) = picked.filter(|s| *s != state) {
+                self.show_state(s);
+            }
+            if i == 1 && state != NORMAL {
+                let s = Stroke::new(2.0, STATE_INK);
+                ui.painter()
+                    .rect_stroke(r, 0.0, s, egui::StrokeKind::Inside);
+            }
             let pipette = |p: &egui::Painter, r: Rect, c: Color32| {
                 let s = Stroke::new(1.5, c);
                 p.line_segment(
@@ -1328,46 +1504,80 @@ impl Designer {
                 p.circle_filled(r.center() + egui::vec2(4.0, -4.0), 2.5, c);
             };
             let r = at(o, [204.0, y - 2.0, 21.0, 24.0]);
-            if icon_button(ui, r, copy, true, pipette) {
-                ui.data_mut(|d| d.insert_temp(key, obj.style_raw.clone()));
+            let (can_copy, can_paste) = clips[i];
+            if icon_button(ui, r, copy, can_copy, pipette) {
+                if i == 0 {
+                    self.copy_style();
+                } else {
+                    self.state_clip = Some(fmp12::theme::state_rules(&obj.style_raw, state));
+                }
             }
             let r = at(o, [225.0, y - 2.0, 21.0, 24.0]);
-            if icon_button(ui, r, paste, copied.is_some(), pipette)
-                && let Some(s) = copied.clone()
-            {
-                self.set_styles(ids, "style", |_| s.clone());
+            if icon_button(ui, r, paste, can_paste, pipette) {
+                // LAY-14 §2.4: the overrides alone, as Edit › Paste Object
+                // Style; for the second, those of the state shown.
+                if i == 0 {
+                    self.paste_style();
+                } else if let Some(copied) = self.state_clip.clone() {
+                    self.touched = None;
+                    self.set_styles(ids, "paste state", |s| {
+                        fmp12::theme::with_state_rules(s, state, &copied)
+                    });
+                }
             }
         }
     }
 
     /// Inspector › Data of one field as FileMaker lays it out (VIS-29):
-    /// *Field* closed (open, BaseCraft's full data tab), *Behavior*, then
-    /// *Data Formatting*; the placeholder, triggers and formats after.
+    /// *Field*, closed at first, *Behavior*, then *Data Formatting*; the
+    /// placeholder, icon and triggers after.
     fn data_fm(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
-        let (o, w) = (
-            ui.max_rect().min - egui::vec2(1.0, 34.0),
-            ui.max_rect().width(),
-        );
-        let key = egui::Id::NULL.with("bc_data_field_open");
-        let open: bool = ui.data(|d| d.get_temp(key)).unwrap_or(false);
-        let (h, _) = ui.allocate_exact_size(egui::vec2(w, 17.0), egui::Sense::hover());
-        let r = Rect::from_min_size(h.min, egui::vec2(256.0, 17.0));
-        if fold_header(ui, r, t("Field"), open) {
-            ui.data_mut(|d| d.insert_temp(key, !open));
-        }
-        if open {
+        if section(ui, t("Field"), [34.0, 17.0], false).is_some() {
             egui::Frame::NONE
                 .inner_margin(egui::Margin::symmetric(8, 6))
-                .show(ui, |ui| self.data_tab(ui, doc, ids));
-            return;
+                .show(ui, |ui| self.field_rows(ui, doc, ids));
         }
+        if let Some((mut ui, o)) = section(ui, t("Behavior"), [51.0, 422.0], true) {
+            self.behavior_fm(&mut ui, o, doc, ids);
+        }
+        // VIS-29: nothing to choose for a text field; the others' formats.
+        let of = super::objects::field_type(doc, self.object(ids[0]));
+        let text = of == fmstore::fields::DataType::Text;
+        let high = if text { 130.0 } else { 17.0 };
+        match section(ui, t("Data Formatting"), [473.0, high], true) {
+            Some((mut ui, o)) if text => no_format_fm(&mut ui, o),
+            Some(_) => {
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.style_mut().override_font_id = Some(chrome::font(9.0));
+                        self.format_rows(ui, doc, ids);
+                    });
+            }
+            None => {}
+        }
+        egui::Frame::NONE
+            .inner_margin(egui::Margin {
+                left: 10,
+                right: 8,
+                top: 4,
+                bottom: 8,
+            })
+            .show(ui, |ui| {
+                ui.style_mut().override_font_id = Some(chrome::font(9.0));
+                if crate::layout_setup::reset_quick_find_button(ui, &self.layout.objects) {
+                    self.touch("quickfind_reset");
+                    crate::layout_setup::reset_quick_find(&mut self.layout.objects);
+                }
+                self.data_extra(ui, doc, ids, false);
+            });
+    }
+
+    /// The Behavior section (VIS-29).
+    fn behavior_fm(&mut self, ui: &mut egui::Ui, o: Pos2, doc: &Doc, ids: &[u64]) {
         let Some(obj) = self.object(ids[0]).cloned() else {
             return;
         };
-        let (fixed, _) = ui.allocate_exact_size(egui::vec2(w, 549.0), egui::Sense::hover());
-        let outer = ui;
-        let ui = &mut outer.new_child(egui::UiBuilder::new().max_rect(fixed));
-        header(ui, at(o, [1.0, 51.0, 256.0, 17.0]), t("Behavior"));
         // Masquer objet quand: the calculation and Apply in Find mode.
         group(ui, at(o, [11.0, 79.0, 240.0, 65.0]), t("Hide object when"));
         let calc = at(o, [17.0, 95.0, 193.0, 18.0]);
@@ -1386,13 +1596,10 @@ impl Designer {
             |o| o.hide.as_ref(),
             |o, t| o.hide = t,
         );
-        pencil(
-            ui,
-            at(o, [216.0, 95.0, 25.0, 18.0]),
-            rgb(0x7F7F7F),
-            0,
-            false,
-        );
+        let r = at(o, [216.0, 95.0, 25.0, 18.0]);
+        if pencil(ui, r, rgb(0x7F7F7F), 0, true) {
+            self.open_box_calc(doc, obj.id, "hide", obj.hide.as_ref());
+        }
         let mut find = obj.options & fmp12::layouts::HIDE_IN_FIND != 0;
         let r = at(o, [17.0, 119.0, 165.0, 15.0]);
         if check(ui, r, t("Apply in Find mode"), &mut find) {
@@ -1557,126 +1764,87 @@ impl Designer {
         ) {
             self.each_field(ids, "keyboard", |x| x.keyboard = Some(v));
         }
-        header(ui, at(o, [1.0, 473.0, 256.0, 17.0]), t("Data Formatting"));
-        // The kinds of format; BaseCraft's format editor follows below
-        // for the fields that take one.
-        for (i, (x, name)) in [
-            (80.0, t("Number format")),
-            (106.0, t("Date format")),
-            (132.0, t("Time format")),
-            (159.0, t("Image format")),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let look = chrome::Look {
-                fill: chrome::PANE,
-                border: rgb(0xA0A0A0),
-                ink: rgb(0x838383),
-            };
-            chrome::button(
-                ui,
-                at(o, [x, 502.0, 25.0, 24.0]),
-                name,
-                false,
-                look,
-                |p, r, c| {
-                    let s = ["0.1", "12", "1:00", "▣"][i];
-                    p.text(r.center(), Align2::CENTER_CENTER, s, chrome::font(8.0), c);
-                },
-            );
-        }
-        text(
-            ui,
-            at(o, [11.0, 541.0, 31.0, 15.0]),
-            t("Format"),
-            9.0,
-            Align2::LEFT_CENTER,
-        );
-        let asis = t("As entered");
-        ui.scope(|ui| {
-            ui.disable();
-            pane_combo(
-                ui,
-                at(o, [51.0, 538.0, 194.0, 20.0]),
-                ("bc_format", t("Field format")),
-                asis,
-                &[(0, asis)],
-            );
-        });
-        text(
-            ui,
-            at(o, [14.0, 568.0, 113.0, 15.0]),
-            t("No options available"),
-            9.0,
-            Align2::LEFT_CENTER,
-        );
-        let ui = outer;
-        egui::Frame::NONE
-            .inner_margin(egui::Margin {
-                left: 10,
-                right: 8,
-                top: 4,
-                bottom: 8,
-            })
-            .show(ui, |ui| {
-                ui.style_mut().override_font_id = Some(chrome::font(9.0));
-                if crate::layout_setup::reset_quick_find_button(ui, &self.layout.objects) {
-                    self.touch("quickfind_reset");
-                    crate::layout_setup::reset_quick_find(&mut self.layout.objects);
-                }
-                self.data_extra(ui, doc, ids, false);
-            });
     }
 
     /// Inspector › Appearance as FileMaker lays it out (VIS-28): Graphic
     /// (fill, line, corner radius), Advanced Graphic (effects, padding),
     /// then the text settings.
     fn appearance_fm(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
-        use fmp12::theme::{self as th, NORMAL, PropsExt, SELF, prop};
-        let (o, w) = (
-            ui.max_rect().min - egui::vec2(1.0, 34.0),
-            ui.max_rect().width(),
-        );
-        let (fixed, _) = ui.allocate_exact_size(egui::vec2(w, 680.0), egui::Sense::hover());
-        let outer = ui;
-        let ui = &mut outer.new_child(egui::UiBuilder::new().max_rect(fixed));
         let Some(obj) = self.object(ids[0]).cloned() else {
             return;
         };
         let theme = fmp12::theme::of_layout(&doc.db.themes, &self.layout);
         let theme = theme.as_deref();
+        let w = ui.max_rect().width();
+        let top = stacked(ui, egui::vec2(w, 114.0));
+        let rows = egui::UiBuilder::new()
+            .id_salt("bc_theme_rows")
+            .max_rect(top);
+        let o = top.min - egui::vec2(1.0, 34.0);
+        self.theme_rows(&mut ui.new_child(rows), doc, ids, o);
+        // (The state just chosen in those rows, the style just pasted.)
+        let state = self.look_state();
+        let obj = self.object(ids[0]).cloned().unwrap_or(obj);
+        if let Some((mut ui, o)) = look_section(ui, t("Graphic"), [148.0, 296.0], state) {
+            self.graphic_fm(&mut ui, o, theme, ids, &obj);
+        }
+        if let Some((mut ui, o)) = look_section(ui, t("Advanced Graphic"), [444.0, 273.0], state) {
+            self.effects_fm(&mut ui, o, theme, ids, &obj);
+        }
+        if look_section(ui, tr("Text"), [717.0, 17.0], state).is_some() {
+            egui::Frame::NONE
+                .inner_margin(egui::Margin {
+                    left: 10,
+                    right: 8,
+                    top: 4,
+                    bottom: 8,
+                })
+                .show(ui, |ui| {
+                    ui.style_mut().override_font_id = Some(chrome::font(9.0));
+                    self.appearance_text(ui, doc, ids);
+                });
+        }
+    }
+
+    /// The Graphic section: fill, line and corner radius, in the state shown.
+    fn graphic_fm(
+        &mut self,
+        ui: &mut egui::Ui,
+        o: Pos2,
+        theme: Option<&fmp12::theme::Theme>,
+        ids: &[u64],
+        obj: &fmp12::layouts::LayoutObject,
+    ) {
+        use fmp12::theme::{self as th, PropsExt, SELF, prop};
+        let state = self.look_state();
         let style = th::ObjectStyle::parse(&obj.style_raw);
-        let lk = crate::look::resolve(theme, &style);
+        let lk = crate::look::resolve_in(theme, &style, state);
         let props = theme
-            .map(|t| t.resolve(&style, SELF, NORMAL))
+            .map(|t| t.resolve(&style, SELF, state))
             .unwrap_or_default();
-        self.theme_rows(ui, doc, ids, o);
-        header(ui, at(o, [1.0, 148.0, 256.0, 17.0]), t("Graphic"));
         // Fond: none or a solid colour, its swatch.
         group(ui, at(o, [11.0, 177.0, 240.0, 135.0]), t("Fill"));
         let fill = lk.background.filter(|c| c.a() > 0);
         let items = [(0, tr("None")), (1, t("Solid Color"))];
         let cur = items[usize::from(fill.is_some())].1;
-        let set_fill = |ds: &mut Self, c: Color32| {
+        let r = at(o, [19.0, 192.0, 224.0, 20.0]);
+        if let Some(solid) = pane_combo(ui, r, ("bc_fill", t("Fill")), cur, &items) {
+            let c = [Color32::TRANSPARENT, Color32::WHITE][solid];
             let v = th::Value::Color(super::rgba(c));
-            ds.set_prop(ids, "fill", prop::BACKGROUND_COLOR, Some(v));
-        };
-        match pane_combo(
-            ui,
-            at(o, [19.0, 192.0, 224.0, 20.0]),
-            ("bc_fill", t("Fill")),
-            cur,
-            &items,
-        ) {
-            Some(0) if fill.is_some() => set_fill(self, Color32::TRANSPARENT),
-            Some(1) if fill.is_none() => set_fill(self, Color32::WHITE),
-            _ => {}
+            self.set_styles(ids, "fill kind", |s| {
+                // An object that is so already keeps its own fill.
+                let was = crate::look::resolve_in(theme, &th::ObjectStyle::parse(s), state);
+                if was.background.is_some_and(|c| c.a() > 0) == (solid == 1) {
+                    return s.to_vec();
+                }
+                th::with_local_prop(s, SELF, state, prop::BACKGROUND_COLOR, Some(&v))
+            });
         }
         let mut c = fill.unwrap_or(Color32::TRANSPARENT);
         let r = at(o, [24.0, 222.0, 90.0, 83.0]);
         if swatch(ui, r, t("Fill color swatch"), &mut c) {
-            set_fill(self, c);
+            let v = th::Value::Color(super::rgba(c));
+            self.set_look(ids, "fill", prop::BACKGROUND_COLOR, &v);
         }
         // Ligne: style, width and colour on the chosen sides.
         group(ui, at(o, [11.0, 320.0, 240.0, 114.0]), t("Line"));
@@ -1704,39 +1872,27 @@ impl Designer {
             label,
             &names,
         ) {
-            line = Some((s, if s != 1 && w0 == 0.0 { 1.0 } else { w0 }, c0));
+            line = Some(Line::Style(s));
         }
         let widths: Vec<(u32, String)> = (0..=10).map(|i| (i, i.to_string())).collect();
         let witems: Vec<(u32, &str)> = widths.iter().map(|(i, s)| (*i, s.as_str())).collect();
-        let shown = format!("{}", (w0 * 10.0).round() / 10.0);
+        let shown = number(w0.into());
         let r = at(o, [151.0, 341.0, 61.0, 20.0]);
         if let Some(v) = pane_combo(ui, r, ("bc_line_w", t("Line width")), &shown, &witems) {
-            line = Some((if st == 1 && v > 0 { 5 } else { st }, v as f32, c0));
+            line = Some(Line::Width(v));
         }
         let mut lc = c0;
         let r = at(o, [216.0, 341.0, 33.0, 21.0]);
         if swatch(ui, r, t("Line color swatch"), &mut lc) {
-            line = Some((st, w0, lc));
+            line = Some(Line::Color(lc));
         }
-        if let Some((s, wd, c)) = line {
-            let (cv, wv, sv) = (
-                th::Value::Color(super::rgba(c)),
-                super::pt(f64::from(wd)),
-                th::Value::Enum(s),
-            );
-            self.set_styles(ids, "border", |b| {
-                let mut b = b.to_vec();
-                for i in (0..4).filter(|i| sides & (1 << i) != 0) {
-                    for (p, v) in [
-                        (prop::BORDER_COLOR, &cv),
-                        (prop::BORDER_STYLE, &sv),
-                        (prop::BORDER_WIDTH, &wv),
-                    ] {
-                        b = th::with_local_prop(&b, SELF, NORMAL, p + i, Some(v));
-                    }
-                }
-                b
-            });
+        if let Some(line) = line {
+            let what = match line {
+                Line::Style(_) => "line style",
+                Line::Width(_) => "line width",
+                Line::Color(_) => "line color",
+            };
+            self.set_styles(ids, what, |b| with_line(theme, b, state, sides, line));
         }
         // The sides the line applies to: all, left, top, right, bottom
         // (bits top 1, right 2, bottom 4, left 8).
@@ -1792,7 +1948,14 @@ impl Designer {
             if oval {
                 ui.disable();
             }
-            if let Some(v) = spin(ui, o, [91.0, 399.0], t("Corner radius"), most as f64) {
+            if let Some(v) = spin(
+                ui,
+                o,
+                [91.0, 399.0],
+                t("Corner radius"),
+                most as f64,
+                ids.len() > 1,
+            ) {
                 set = Some((corners, v));
             }
             for (x, y, name, bit) in [
@@ -1811,7 +1974,21 @@ impl Designer {
         if let Some((bits, v)) = set {
             self.set_radius(ids, bits, v);
         }
-        header(ui, at(o, [1.0, 444.0, 256.0, 17.0]), t("Advanced Graphic"));
+    }
+
+    /// The Advanced Graphic section: shadows and padding, in the state
+    /// shown.
+    fn effects_fm(
+        &mut self,
+        ui: &mut egui::Ui,
+        o: Pos2,
+        theme: Option<&fmp12::theme::Theme>,
+        ids: &[u64],
+        obj: &fmp12::layouts::LayoutObject,
+    ) {
+        let state = self.look_state();
+        let style = fmp12::theme::ObjectStyle::parse(&obj.style_raw);
+        let lk = crate::look::resolve_in(theme, &style, state);
         group(ui, at(o, [11.0, 473.0, 240.0, 72.0]), t("Effects"));
         // LAY-08 v1.3 §2.8: the outer shadow on `.self`, the inner one on
         // `.inner_border`.
@@ -1843,12 +2020,14 @@ impl Designer {
                 }
             });
             if ticked {
-                self.set_styles(ids, "shadow", |s| super::with_shadow(theme, s, i, on));
+                self.set_styles(ids, "shadow", |s| {
+                    super::with_shadow(theme, s, state, i, on)
+                });
             } else if let (Some(was), Some(now)) = (now, edited)
                 && was != now
             {
                 self.set_styles(ids, "shadow", |s| {
-                    super::with_shadow_edit(theme, s, i, &was, &now)
+                    super::with_shadow_edit(theme, s, state, i, &was, &now)
                 });
             }
         }
@@ -1861,9 +2040,9 @@ impl Designer {
             (2, 100.0, 653.0, "Bottom"),
         ] {
             let v = lk.padding[i as usize] as f64;
-            if let Some(v) = spin(ui, o, [x, y], t(name), v) {
+            if let Some(v) = spin(ui, o, [x, y], t(name), v, ids.len() > 1) {
                 self.set_styles(ids, "padding", |s| {
-                    super::with_padding(theme, s, i as usize, v.max(0.0))
+                    super::with_padding(theme, s, state, i as usize, v.max(0.0))
                 });
             }
             if i != 2 {
@@ -1876,24 +2055,6 @@ impl Designer {
                 );
             }
         }
-        let ui = outer;
-        let (h, _) = ui.allocate_exact_size(egui::vec2(w, 17.0), egui::Sense::hover());
-        header(
-            ui,
-            Rect::from_min_size(h.min, egui::vec2(256.0, 17.0)),
-            tr("Text"),
-        );
-        egui::Frame::NONE
-            .inner_margin(egui::Margin {
-                left: 10,
-                right: 8,
-                top: 4,
-                bottom: 8,
-            })
-            .show(ui, |ui| {
-                ui.style_mut().override_font_id = Some(chrome::font(9.0));
-                self.appearance_text(ui, doc, ids);
-            });
     }
 
     /// Box `i` (left, top, right, bottom, width, height) of object `id`
@@ -2149,18 +2310,20 @@ impl Designer {
         let groups: [(&str, bool, bool); 4] = [
             ("Group objects", n >= 2, true),
             ("Ungroup", grouped, false),
-            ("Group 3", false, true),
-            ("Group 4", false, false),
+            // LAY-14 §2.3, in the Arrange menu's order (🔸 VIS-02 §7 did
+            // not read their names).
+            ("Add to Group", self.can_add_to_group(), true),
+            ("Remove from Group", self.can_remove_from_group(), false),
         ];
         for (i, (name, on, plus)) in groups.into_iter().enumerate() {
             let x = [10.0, 32.0, 55.0, 77.0][i];
-            // The third and fourth have no command yet: named by rank.
             let label = if i >= 2 {
                 ranked("Group", i, name)
             } else {
                 t(name).to_owned()
             };
-            let clicked = icon_button(ui, g(x, 527.0), &label, on, |p, r, c| {
+            let hint = (i >= 2).then(|| t(name));
+            let clicked = icon_button_hint(ui, g(x, 527.0), &label, hint, on, |p, r, c| {
                 let s = Stroke::new(1.0, c);
                 p.rect_stroke(
                     r.shrink2(egui::vec2(5.0, 6.0)),
@@ -2176,10 +2339,12 @@ impl Designer {
                     );
                 }
             });
-            if clicked && i == 0 {
-                self.group();
-            } else if clicked && i == 1 {
-                self.ungroup();
+            match i {
+                _ if !clicked => {}
+                0 => self.group(),
+                1 => self.ungroup(),
+                2 => self.add_to_group(),
+                _ => self.remove_from_group(),
             }
         }
         let arrange = [
@@ -2316,6 +2481,79 @@ impl Designer {
     }
 }
 
+/// A text field's *Data Formatting* (VIS-29): the four kinds of format and
+/// the list, greyed.
+fn no_format_fm(ui: &mut egui::Ui, o: Pos2) {
+    for (i, (x, name)) in [
+        (80.0, t("Number format")),
+        (106.0, t("Date format")),
+        (132.0, t("Time format")),
+        (159.0, t("Image format")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let look = chrome::Look {
+            fill: chrome::PANE,
+            border: rgb(0xA0A0A0),
+            ink: rgb(0x838383),
+        };
+        chrome::button(
+            ui,
+            at(o, [x, 502.0, 25.0, 24.0]),
+            name,
+            false,
+            look,
+            |p, r, c| {
+                let s = ["0.1", "12", "1:00", "▣"][i];
+                p.text(r.center(), Align2::CENTER_CENTER, s, chrome::font(8.0), c);
+            },
+        );
+    }
+    text(
+        ui,
+        at(o, [11.0, 541.0, 31.0, 15.0]),
+        t("Format"),
+        9.0,
+        Align2::LEFT_CENTER,
+    );
+    let asis = t("As entered");
+    ui.scope(|ui| {
+        ui.disable();
+        pane_combo(
+            ui,
+            at(o, [51.0, 538.0, 194.0, 20.0]),
+            ("bc_format", t("Field format")),
+            asis,
+            &[(0, asis)],
+        );
+    });
+    text(
+        ui,
+        at(o, [14.0, 568.0, 113.0, 15.0]),
+        t("No options available"),
+        9.0,
+        Align2::LEFT_CENTER,
+    );
+}
+
+/// The states the Inspector shows (LAY-D3 R19, R20), in its order.
+// ponytail: without *Texte de l'espace réservé*, of which BaseCraft draws
+// the colour alone.
+fn look_states() -> [(u32, &'static str); 4] {
+    use crate::look::{FOCUS, HOVER, PRESSED};
+    [
+        (NORMAL, t("Normal")),
+        (HOVER, t("Hover")),
+        (PRESSED, t("Pressed")),
+        (FOCUS, t("In Focus")),
+    ]
+}
+
+/// What marks a state other than *Normal*: its list and the headers of the
+/// sections that edit it.
+const STATE_INK: Color32 = Color32::from_rgb(0xC4, 0x3E, 0x00);
+
 /// The header colour of the Inspector's lists.
 const PANE_HEADER: Color32 = chrome::PANE;
 
@@ -2329,22 +2567,22 @@ fn type_name(k: u64) -> &'static str {
     }
 }
 
-/// The round ▾ menu button (16 × 17) named `name`.
-fn round_menu(ui: &egui::Ui, r: Rect, name: &str) -> egui::Response {
+/// The round ▾ menu button (16 × 17) named `name`, red with `changed`.
+fn round_menu(ui: &egui::Ui, r: Rect, name: &str, changed: bool) -> egui::Response {
     let resp = ui.interact(
         r,
         ui.scope_id().with(("bc_round_menu", name)),
         egui::Sense::click(),
     );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let (fill, line, ink) = if changed {
+        (rgb(0xE81123), rgb(0xE81123), Color32::WHITE)
+    } else {
+        (rgb(0xFCFCFC), rgb(0xC8C8C8), rgb(0x787878))
+    };
     let p = ui.painter();
-    p.circle(
-        r.center(),
-        7.5,
-        rgb(0xFCFCFC),
-        Stroke::new(1.0, rgb(0xC8C8C8)),
-    );
-    chrome::arrow(p, r.center() + egui::vec2(0.0, 1.0), 7.0, rgb(0x787878));
+    p.circle(r.center(), 7.5, fill, Stroke::new(1.0, line));
+    chrome::arrow(p, r.center() + egui::vec2(0.0, 1.0), 7.0, ink);
     resp
 }
 
@@ -2356,7 +2594,8 @@ fn check(ui: &egui::Ui, r: Rect, label: &str, on: &mut bool) -> bool {
         ui.scope_id().with(("bc_check", label)),
         egui::Sense::click(),
     );
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, label));
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, *on, label));
     crate::fonts::note(ui.ctx(), resp.id, "Segoe UI", 9.0);
     let b = Rect::from_min_size(
         egui::pos2(r.left(), (r.center().y - 6.5).floor()),
@@ -2532,14 +2771,14 @@ fn shadow_values(ui: &mut egui::Ui, s: &mut print::look::Shadow) {
         ] {
             ui.label(t(name));
             // A value stored past the limits stays while another is edited.
-            let d = egui::DragValue::new(&mut *v)
-                .range(range.clone())
-                .clamp_existing_to_range(false)
+            let mut new = shown((*v).into());
+            let d = drag(&mut new)
+                .range(f64::from(*range.start())..=f64::from(*range.end()))
                 .speed(0.2)
                 .suffix(unit);
             if chrome::named(ui.add(d), t(name)).changed() {
                 // egui leaves out a value set through accessibility.
-                *v = v.clamp(*range.start(), *range.end());
+                *v = (new as f32).clamp(*range.start(), *range.end());
             }
             ui.end_row();
         }
@@ -2659,25 +2898,34 @@ fn corner_button(ui: &egui::Ui, r: Rect, name: &str, on: bool, bit: u8) -> bool 
 }
 
 /// A 41 × 21 number box at `[x, y]` named `name` showing `v`, its ▲▼
-/// arrows after it; the new value when typed or stepped.
-fn spin(ui: &mut egui::Ui, o: Pos2, [x, y]: [f32; 2], name: &str, v: f64) -> Option<f64> {
+/// arrows after it; the new value when typed or stepped. Of `several`
+/// objects, the number shown counts too when typed: the others may differ.
+fn spin(
+    ui: &mut egui::Ui,
+    o: Pos2,
+    [x, y]: [f32; 2],
+    name: &str,
+    v: f64,
+    several: bool,
+) -> Option<f64> {
     let key = ui.scope_id().with(("bc_spin", name));
-    let shown = format!("{}", (v * 10.0).round() / 10.0);
-    let mut buf: String = ui
-        .data(|d| d.get_temp(key))
-        .unwrap_or_else(|| shown.clone());
+    let v = shown(v);
+    let typed: Option<String> = ui.data(|d| d.get_temp(key));
+    let mut buf = typed.clone().unwrap_or_else(|| number(v));
     let r = at(o, [x, y, 41.0, 21.0]);
     let r = edit_box(ui, r, &mut buf, ("bc_spin", name), Color32::BLACK);
     let r = chrome::named(r, name);
     let mut out = None;
-    if r.has_focus() {
+    let typed = typed.is_some() || r.changed();
+    if typed && r.has_focus() {
         ui.data_mut(|d| d.insert_temp(key, buf.clone()));
     } else {
         ui.data_mut(|d| d.remove::<String>(key));
     }
-    if r.lost_focus()
-        && let Ok(n) = buf.trim().replace(',', ".").parse::<f64>()
-        && n != v
+    if typed
+        && r.lost_focus()
+        && let Some(n) = parse_number(&buf)
+        && (several || n != v)
     {
         out = Some(n);
     }
@@ -2716,42 +2964,6 @@ fn spin(ui: &mut egui::Ui, o: Pos2, [x, y]: [f32; 2], name: &str, v: f64) -> Opt
     out
 }
 
-/// A section header that folds (▼ open, ▶ closed); whether it was clicked.
-fn fold_header(ui: &egui::Ui, r: Rect, title: &str, open: bool) -> bool {
-    let p = ui.painter();
-    p.rect_filled(r, 0.0, rgb(0x979797));
-    p.hline(r.x_range(), r.top() + 0.5, Stroke::new(1.0, rgb(0xCFCFCF)));
-    let c = r.left_center() + egui::vec2(6.0, 0.0);
-    if open {
-        chrome::arrow(p, c, 7.0, Color32::BLACK);
-    } else {
-        p.add(egui::Shape::convex_polygon(
-            vec![
-                c + egui::vec2(-2.0, -3.5),
-                c + egui::vec2(2.0, 0.0),
-                c + egui::vec2(-2.0, 3.5),
-            ],
-            Color32::BLACK,
-            Stroke::NONE,
-        ));
-    }
-    let resp = ui.interact(
-        r,
-        ui.scope_id().with(("bc_fold", title)),
-        egui::Sense::click(),
-    );
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
-    crate::fonts::note(ui.ctx(), resp.id, "Segoe UI", 9.0);
-    p.text(
-        r.left_center() + egui::vec2(15.0, 0.0),
-        Align2::LEFT_CENTER,
-        title,
-        chrome::font(9.0),
-        Color32::BLACK,
-    );
-    resp.clicked()
-}
-
 /// A calculation box's frame named `name` (white, greyed #F0F0F0).
 fn calc_box(ui: &egui::Ui, r: Rect, name: &str, enabled: bool) {
     chrome::region(ui, r, name);
@@ -2771,6 +2983,58 @@ fn calc_box(ui: &egui::Ui, r: Rect, name: &str, enabled: bool) {
         Stroke::new(1.0, chrome::BOX_BORDER),
         egui::StrokeKind::Inside,
     );
+}
+
+/// One setting of the Inspector's *Ligne*.
+#[derive(Clone, Copy)]
+enum Line {
+    /// As `border-style` numbers it (1 none).
+    Style(i64),
+    Width(u32),
+    Color(Color32),
+}
+
+/// Style `raw` with `line` on its `sides` (bits top 1, right 2, bottom 4,
+/// left 8) in `state`, the other settings kept: but a style chosen where
+/// the line has no width makes it 1 pt, and a width where there is no line
+/// makes it solid. A side that is so already keeps its bytes.
+fn with_line(
+    theme: Option<&fmp12::theme::Theme>,
+    raw: &[u8],
+    state: u32,
+    sides: u8,
+    line: Line,
+) -> Vec<u8> {
+    use fmp12::theme::{self as th, PropsExt, SELF, Value, prop};
+    let p = theme
+        .map(|t| t.resolve(&th::ObjectStyle::parse(raw), SELF, state))
+        .unwrap_or_default();
+    let mut out = raw.to_vec();
+    for i in (0..4u32).filter(|i| sides & (1 << i) != 0) {
+        let mut set = |id, v: Value| {
+            if p.get(&(id + i)) != Some(&v) {
+                out = th::with_local_prop(&out, SELF, state, id + i, Some(&v));
+            }
+        };
+        match line {
+            Line::Style(s) => {
+                set(prop::BORDER_STYLE, Value::Enum(s));
+                let width = p.length(prop::BORDER_WIDTH + i);
+                if s != 1 && width.is_none_or(|l| l.value == 0.0) {
+                    set(prop::BORDER_WIDTH, super::pt(1.0));
+                }
+            }
+            Line::Width(v) => {
+                set(prop::BORDER_WIDTH, super::pt(v.into()));
+                let style = p.enum_value(prop::BORDER_STYLE + i);
+                if v > 0 && style.is_none_or(|s| s == 1) {
+                    set(prop::BORDER_STYLE, Value::Enum(5));
+                }
+            }
+            Line::Color(c) => set(prop::BORDER_COLOR, Value::Color(super::rgba(c))),
+        }
+    }
+    out
 }
 
 /// The ✎ button beside a calculation box, drawn in `ink`; clicked.

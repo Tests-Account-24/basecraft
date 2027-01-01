@@ -1515,7 +1515,8 @@ fn inspector_change_undoes_as_format() {
     h.run_steps(3);
     h.state_mut().designer.as_mut().unwrap().select([100]);
     h.run_steps(2);
-    h.get_by_label(tr("Position")).click();
+    // (The tab, above the section of the same name.)
+    h.get_all_by_label(tr("Position")).next().unwrap().click();
     h.run_steps(2);
     let hidden = |h: &Harness<'_, App>| {
         let o = designer(h).layout.objects.iter().find(|o| o.id == 100);
