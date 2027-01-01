@@ -144,7 +144,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - FieldDisplayNames is empty when a field has none, Lookup refuses the formula's own table occurrence, and Substitute puts `?` in the text for an argument in error.
 - A printed Table View looks as in FileMaker: each cell has its field's font, style and colors, and long texts go onto more lines. Thank you to [@rhaksw](https://github.com/rhaksw) (#171).
 - A printed Table View shows numbers, dates and times in their fields' formats. Thank you to [@rhaksw](https://github.com/rhaksw) (#174).
-- On Mac and Linux, a file is locked as soon as it is opened, so FileMaker can't open it at the same time. Thank you to [@rhaksw](https://github.com/rhaksw) (#172).
+- A file is locked as soon as it is opened, so FileMaker can't open it at the same time. Thank you to [@rhaksw](https://github.com/rhaksw) (#172).
 - A number too wide for its field prints as `?`, not as its first digits. Thank you to [@rhaksw](https://github.com/rhaksw) (#175).
 - Sorting by a related field: records with no related record come last in ascending order and first in descending order, as in FileMaker.
 - Sorting a text of several lines: a return comes before a space, and `a return b` is no longer the same group as `ab`.

@@ -135,7 +135,7 @@ pub(crate) fn lock(f: &std::fs::File) -> Result<(), std::fs::TryLockError> {
 }
 
 /// Whether another program has the file at `path` open. FileMaker locks the
-/// files it opens, and so does BaseCraft (on Windows, those it has written).
+/// files it opens, and so does BaseCraft.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn in_use(path: &Path) -> bool {
     #[cfg(unix)]
@@ -181,6 +181,17 @@ pub(crate) fn let_go_of_all() {
     all.iter().for_each(|p| let_go(p));
 }
 
+/// Opens the file at `path` to read it; on Windows, others can only read it
+/// too while it is open.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_only_share(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut o, 1); // FILE_SHARE_READ
+    o.open(path)
+}
+
 /// Takes the locks of the files used by another file and open in none of
 /// the windows of `open`, which hold theirs themselves.
 #[cfg(not(target_arch = "wasm32"))]
@@ -196,11 +207,7 @@ fn take_locks(main: &App, open: &[PathBuf]) {
             if lock.is_some() {
                 continue;
             }
-            let mut o = std::fs::OpenOptions::new();
-            o.read(true);
-            #[cfg(windows)]
-            std::os::windows::fs::OpenOptionsExt::share_mode(&mut o, 1); // FILE_SHARE_READ
-            let f = o.open(path).ok();
+            let f = read_only_share(&path).ok();
             #[cfg(unix)]
             let f = f.filter(|f| f.try_lock_shared().is_ok());
             *lock = f;
@@ -215,6 +222,9 @@ type Open = (u64, PathBuf, u32, u32);
 /// For every open file, at the start of a frame.
 pub(crate) fn share(main: &mut App, open: &[PathBuf]) {
     let apps = || std::iter::once(&*main).chain(&main.others);
+    // (The password asked for was not given: its file is not open.)
+    #[cfg(not(target_arch = "wasm32"))]
+    (apps().filter(|a| !a.busy())).for_each(|a| a.disk.unlock());
     let shown = apps().flat_map(|a| a.external.sources.values().map(|s| full(&s.path)));
     SHOWN.set(shown.collect());
     let leads = |a: &App| a.external.sources.values().any(|s| s.leads);
@@ -234,7 +244,7 @@ pub(crate) fn share(main: &mut App, open: &[PathBuf]) {
     // No file shows another one: the usual case.
     if SHOWN.with_borrow(Vec::is_empty) {
         #[cfg(not(target_arch = "wasm32"))]
-        apps().for_each(|a| a.disk.lock());
+        (apps().filter(|a| a.busy())).for_each(|a| a.disk.lock());
         return WROTE.with_borrow_mut(Vec::clear);
     }
     let open: Vec<PathBuf> = open.iter().map(|p| full(p)).collect();

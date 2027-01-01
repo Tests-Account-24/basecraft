@@ -624,6 +624,7 @@ fn a_file_waiting_for_its_login_is_not_opened_again() {
     let (mut second, path2) = on_disk("lg2");
     let mut a = App::default();
     let file = second.doc.take().unwrap().file;
+    drop(second);
     a.security.login = Some(crate::security_ui::Login {
         name: "lg2".into(),
         file,

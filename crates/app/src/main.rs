@@ -466,6 +466,10 @@ struct OnDisk {
         fmstore::session::Session<fmstore::session::FileIo>,
     )>,
     seen: Option<Seen>,
+    /// The handle that keeps other programs from writing, replacing or
+    /// renaming the file ([`Self::lock`]).
+    #[cfg(windows)]
+    guard: std::cell::RefCell<Option<std::fs::File>>,
 }
 
 /// The open file as last read or written here.
@@ -702,9 +706,16 @@ impl OnDisk {
     }
 
     /// Locks the open file, unless a session does it: no other program opens
-    /// it then. (Not on Windows, where no handle is kept.)
+    /// it then. (On Windows, others may still read it: SCH-05 X34.)
     fn lock(&self) {
         let seen = self.seen.as_ref().filter(|_| self.held.is_none());
+        #[cfg(windows)]
+        {
+            let mut guard = self.guard.borrow_mut();
+            if guard.is_none() {
+                *guard = seen.and_then(|s| external_ui::read_only_share(&s.path).ok());
+            }
+        }
         if let Some(f) = seen.and_then(|s| s.file.as_ref()) {
             let _ = external_ui::lock(f);
         }
@@ -712,6 +723,8 @@ impl OnDisk {
 
     /// Lets go of that lock, for a session or another handle to take it.
     fn unlock(&self) {
+        #[cfg(windows)]
+        self.guard.take();
         if let Some(f) = self.seen.as_ref().and_then(|s| s.file.as_ref()) {
             let _ = f.unlock();
         }
@@ -1203,6 +1216,8 @@ impl App {
                     disk: OnDisk {
                         held: None,
                         seen: self.disk.seen.take(),
+                        #[cfg(windows)]
+                        guard: std::mem::take(&mut self.disk.guard),
                     },
                     cache_number: calc::functions::next_cache_number(),
                     ..Default::default()
@@ -1518,6 +1533,7 @@ impl App {
                     // The dialog asked before replacing what is there.
                     if t.is_some() && !as_copy {
                         self.disk.close();
+                        self.disk.unlock();
                         self.disk.seen = None;
                     }
                     t

@@ -617,6 +617,7 @@ fn the_close_box_ends_the_field_being_typed() {
         let v = |n: &str| t.raw(0, t.field_by_name(n).unwrap().id).cloned();
         (v("Ville").unwrap_or_default(), v("Ne").unwrap_or_default())
     });
+    drop(h);
     std::fs::remove_dir_all(&dir).unwrap();
     assert_eq!(
         typed.as_deref(),

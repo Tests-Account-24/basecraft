@@ -2719,6 +2719,7 @@ fn a_protected_file_needs_full_access_in_both_files() {
 
     // The current file's side; clerk is tried on the other one too.
     let f = with_limited_clerk(std::fs::read(&main).unwrap());
+    j.app().disk.unlock();
     std::fs::write(&main, f).unwrap();
     let start = |j: &mut J| {
         open(j, &main);
@@ -3438,6 +3439,7 @@ fn a_transaction_in_the_other_file_alone_is_written() {
     let main = x.main.clone();
     open(&mut x.j, &main);
     let b = std::fs::read(&main).unwrap();
+    x.j.app().disk.unlock();
     std::fs::write(&main, with_row(&b, &[("Id", "4")])).unwrap();
     let steps = vec![
         Step::new(id::OPEN_TRANSACTION),
@@ -3466,6 +3468,7 @@ fn a_portal_rows_deletion_needs_the_open_file() {
         x.j.h.state_mut().flush();
         let another = |x: &Three| {
             let b = std::fs::read(&main).unwrap();
+            x.j.app().disk.unlock();
             std::fs::write(&main, with_row(&b, &[("Id", "4")])).unwrap();
             x.disk()
         };

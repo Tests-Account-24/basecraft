@@ -684,6 +684,8 @@ mod tests {
             let mut app = App::default();
             app.open_path(&path);
             let to = out.join("sec.fmp12");
+            // (Windows keeps an open file where it is.)
+            app.disk.unlock();
             if what == "folder" {
                 std::fs::rename(&src, &out).unwrap();
             } else {
@@ -781,6 +783,7 @@ mod tests {
         open(&mut h);
         assert!(h.query_by_label(title).is_none());
         assert_eq!(read(&h), whole);
+        drop(h);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

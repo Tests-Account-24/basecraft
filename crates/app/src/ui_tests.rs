@@ -5781,7 +5781,8 @@ fn file_renamed_or_deleted_while_open() {
         ("another", true),
         ("copy", true),
     ] {
-        // Windows refuses to rename or delete a file held for writing. Only
+        // Windows refuses to rename or delete an open file (`unlock`: as on a
+        // disk without locks). Only
         // Unix tells where a file is now.
         if saved && !cfg!(unix) || ["renamed", "moved"].contains(&case) && cfg!(unix) {
             continue;
@@ -5804,6 +5805,7 @@ fn file_renamed_or_deleted_while_open() {
             std::fs::create_dir(&to).unwrap();
             away = to.join("Shop.fmp12");
         }
+        app.disk.unlock();
         match case {
             "deleted" => std::fs::remove_file(&p).unwrap(),
             _ => std::fs::rename(&p, &away).unwrap(),

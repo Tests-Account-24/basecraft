@@ -259,7 +259,6 @@ fn a_file_in_use_is_not_opened() {
 
 /// No other program opens a file that is open here, changed or not, as with
 /// FileMaker. One that nobody can write is open to all who read it.
-#[cfg(unix)]
 #[test]
 fn an_open_file_is_locked() {
     use external_ui::in_use;
@@ -300,8 +299,11 @@ fn an_open_file_is_locked() {
         apps.iter()
             .all(|a| a.doc.is_some() && a.messages.is_empty())
     );
-    let alone = std::fs::File::open(&p).unwrap().try_lock();
-    assert!(alone.is_err(), "not locked at all");
+    #[cfg(unix)]
+    {
+        let alone = std::fs::File::open(&p).unwrap().try_lock();
+        assert!(alone.is_err(), "not locked at all");
+    }
     drop(apps);
     let _ = std::fs::remove_dir_all(p.parent().unwrap());
 }
