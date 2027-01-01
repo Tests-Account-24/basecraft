@@ -694,8 +694,8 @@ fn table_view_prints_its_table() {
     assert_eq!(rows, want.collect::<Vec<_>>());
 }
 
-/// A printed cell breaks its text into lines. A number stays on one, cut at
-/// its right edge: one too long for it does not look like a shorter one.
+/// A printed cell breaks its text into lines. A number too long for it shows
+/// as "?" instead: cut or broken, it would look like a shorter one.
 #[test]
 fn a_printed_cell_breaks_its_text_only() {
     let (mut app, i) = big(1, 0);
@@ -709,11 +709,11 @@ fn a_printed_cell_breaks_its_text_only() {
     let mut h = shown_as(app, View::Table);
     h.run_steps(3);
     let texts: Vec<String> = drawn(&h).into_iter().map(|t| t.0).collect();
-    let cells = ["two", "lines", long].map(|c| texts.iter().any(|t| t == c));
+    let cells = ["two", "lines", "?"].map(|c| texts.iter().any(|t| t == c));
     assert_eq!(cells, [true; 3], "{texts:?}");
     let pdf = h.state_mut().pdf_bytes_as(None, &Default::default());
     let text = fmstore::pdf::text::text(&pdf.unwrap());
-    assert_eq!(text, format!("Name Amount\rtwo\rlines\r{long}"));
+    assert_eq!(text, "Name Amount\rtwo\rlines\r?");
 }
 
 /// A printed cell shows a number the way its field on the layout does.
