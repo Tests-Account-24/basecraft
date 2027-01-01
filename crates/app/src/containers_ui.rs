@@ -653,11 +653,14 @@ mod tests {
                 std::fs::create_dir(&out).unwrap();
                 std::fs::rename(&path, &to).unwrap();
             }
-            let d = app.doc.as_mut().unwrap();
-            let r = d.db.new_record(t).unwrap();
-            d.db.insert_file(t, r, photo, 1, "b.txt", b"new".to_vec());
-            app.save_to(&egui::Context::default(), false, None, CopyKind::Copy, true);
-            let b = a.with_file_name("b.txt");
+            let add = |app: &mut App, name: &str| {
+                let d = app.doc.as_mut().unwrap();
+                let r = d.db.new_record(t).unwrap();
+                d.db.insert_file(t, r, photo, 1, name, b"new".to_vec());
+                app.save_to(&egui::Context::default(), false, None, CopyKind::Copy, true);
+                a.with_file_name(name)
+            };
+            let b = add(&mut app, "b.txt");
             assert!(!b.exists() && src.exists() == (what == "file"), "{what}");
             // Only the Mac and Linux say where the file is now.
             if !cfg!(unix) {
@@ -669,13 +672,20 @@ mod tests {
             let now = |p: &Path| out.join(p.strip_prefix(&src).unwrap());
             assert_eq!(std::fs::read(now(&b)).unwrap(), b"new", "{what}");
             assert_eq!(std::fs::read(now(&a)).unwrap(), b"mine", "{what}");
+            // Also when another file has its old name by then.
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::write(&path, b"another").unwrap();
+            let c = add(&mut app, "c.txt");
+            assert!(app.error.is_none(), "{what}: {:?}", app.error);
+            assert_eq!(std::fs::read(now(&c)).unwrap(), b"new", "{what}");
+            assert!(!c.exists() && std::fs::read(&path).unwrap() == b"another");
             drop(app);
-            // Both are there when it is opened again.
+            // All are there when it is opened again.
             let mut app = App::default();
             app.open_path(&to);
             let all = &app.doc.as_ref().unwrap().db.tables[0].containers;
             let read = all.values().filter(|s| s.external_data.is_some());
-            assert_eq!(read.count(), 2, "{what}");
+            assert_eq!(read.count(), 3, "{what}");
             std::fs::remove_dir_all(&root).unwrap();
         }
     }

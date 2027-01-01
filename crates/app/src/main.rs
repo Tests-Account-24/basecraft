@@ -608,15 +608,6 @@ impl OnDisk {
         Ok(new)
     }
 
-    /// Where the file called `path` is now: there, or where it was renamed
-    /// or moved since ([`Self::place`]).
-    fn now(&self, path: &std::path::Path) -> std::path::PathBuf {
-        let seen = self.seen.as_ref().filter(|s| s.name == path);
-        let now = seen.and_then(|s| path_now(s.file.as_ref()?));
-        now.filter(|_| !path.exists())
-            .unwrap_or_else(|| path.to_path_buf())
-    }
-
     /// Whether the file read or written here at `path` is no longer there:
     /// renamed, moved or deleted while open. A new one in its place would
     /// leave two versions without a word. A file held here that was renamed
@@ -1466,10 +1457,11 @@ impl App {
                 return false;
             }
             // What it keeps outside goes where it is now.
-            let at = match as_copy {
-                true => t.clone(),
-                false => self.disk.now(&t),
+            let place = match as_copy {
+                true => Ok(t.clone()),
+                false => self.disk.place(&t),
             };
+            let at = place.as_ref().unwrap_or(&t).clone();
             // Nor does another file take the place of a container's.
             let dir = at.parent().unwrap_or(&at);
             let way = copy_db.as_ref().unwrap_or(&d.db).container_in_the_way(dir);
@@ -1492,7 +1484,9 @@ impl App {
             let whole = d.path.as_ref() != Some(&t) || d.file.is_encrypted();
             let r = match as_copy {
                 true => write_atomic(&t, &bytes),
-                false => self.disk.write(&t, &bytes, whole),
+                // (A file that is gone is let go of: asked again, a copy in
+                // its place would pass for it.)
+                false => place.and_then(|_| self.disk.write(&t, &bytes, whole)),
             };
             if let Err(e) = r {
                 // These causes last: Save asks for another place. (A file
