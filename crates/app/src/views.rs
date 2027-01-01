@@ -966,7 +966,9 @@ impl App {
                 },
                 display: list.map_or(0, |(o, _)| o.display),
                 value_list: list.map(|(_, vl)| vl),
-                format: Some(fmp12::formats::Format::new_default()),
+                format: front(d, layout, (to, f))
+                    .and_then(|o| o.format.clone())
+                    .or_else(|| Some(fmp12::formats::Format::new_default())),
                 ..Default::default()
             };
             cell(1, as_printed.cell(theme.as_deref(), &style, high), value);

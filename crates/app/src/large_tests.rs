@@ -716,6 +716,26 @@ fn a_printed_cell_breaks_its_text_only() {
     assert_eq!(text, format!("Name Amount\rtwo\rlines\r{long}"));
 }
 
+/// A printed cell shows a number the way its field on the layout does.
+#[test]
+fn a_printed_cell_has_its_fields_format() {
+    let (mut app, i) = big(1, 0);
+    place(&mut app, (i.big.1, i.name), 0.0);
+    let mut two = fmp12::formats::Format::new_default();
+    let number = &mut two.fmt.number;
+    number.style = fmp12::formats::NumberStyle::Decimal;
+    number.decimals = Some(2);
+    place(&mut app, (i.big.1, i.amount), 110.0).format = Some(two);
+    let values = [(i.name, "Ada".into()), (i.amount, "123".into())];
+    let db = &mut app.doc.as_mut().unwrap().db;
+    db.set_values(i.big.0, 0, &values);
+    let mut h = shown_as(app, View::Table);
+    h.run_steps(3);
+    let pdf = h.state_mut().pdf_bytes_as(None, &Default::default());
+    let text = fmstore::pdf::text::text(&pdf.unwrap());
+    assert_eq!(text, "Name Amount\rAda 123.00");
+}
+
 /// A printed table's cells look like their fields, its titles like the first
 /// one. On a Mac the layout's Table View Properties may take their colours,
 /// make large type smaller and move the texts away from the lines.
