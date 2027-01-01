@@ -1156,7 +1156,10 @@ impl Paster<'_> {
         }
         if let Some(l) = kid(x, "Requests") {
             s.requests = self.pasted_requests(l)?;
-            if s.requests.is_none() {
+            if s.requests.is_none() && s.code == scripts::ENTER_FIND_MODE {
+                // Off, the steps after it would write in the record itself.
+                self.skip(what, "find requests with an unknown field");
+            } else if s.requests.is_none() {
                 // One criterion less would find more records.
                 s.enabled = false;
                 let why = "find requests with an unknown field; the step is disabled";

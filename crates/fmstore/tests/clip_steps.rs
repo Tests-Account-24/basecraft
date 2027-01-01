@@ -378,6 +378,24 @@ fn a_missing_object_is_said() {
     assert!(!got[13].raw.contains_key(&0x84), "no column may move");
 }
 
+/// Enter Find Mode without its requests stays on: the steps after it would
+/// write in the record instead of the request.
+#[test]
+fn enter_find_mode_stays_on() {
+    let mut x = file(false);
+    let step = |id: u16| {
+        format!(
+            r#"<Step enable="True" id="{id}" name="s"><Options param="0" param2="0" repetition="1">0</Options><BaseCraft><Requests><Request omit="False"><Find><Field table="Nowhere" id="1" name="Z"/><Text>x</Text></Find></Request></Requests></BaseCraft></Step>"#
+        )
+    };
+    let both = step(scripts::ENTER_FIND_MODE) + &step(scripts::PERFORM_FIND);
+    let (got, skipped) = paste(&mut x, &snippet(&both));
+    let on: Vec<bool> = got.iter().map(|s| s.enabled).collect();
+    assert_eq!(on, [true, false]);
+    assert!(got.iter().all(|s| s.requests.is_none()));
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+}
+
 /// CLP-D1 R11 and R13: FileMaker's XML; a step of an unknown kind is
 /// refused, an option that is not read is said.
 #[test]
