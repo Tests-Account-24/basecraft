@@ -54,8 +54,22 @@ pub(crate) fn readable(el: calc::Locale) -> calc::Locale {
 /// The text a field shows for `v`, and the negative colour (RGB, bytes
 /// 22–24) when the number format asks for it. `None`: the value shows as
 /// stored.
+/// A General number keeps all its digits, as in a merge field (🔸 and in an
+/// export).
 pub fn apply(f: &Format, v: &Value, loc: &Locale) -> Option<(String, Option<[u8; 3]>)> {
-    apply_stored(f, v, DataType::Text, None, loc)
+    let mut f = f.clone();
+    if f.fmt.number.style == NumberStyle::General {
+        f.fmt.number.style = NumberStyle::AsEntered;
+    }
+    apply_stored(&f, v, DataType::Text, None, loc)
+}
+
+/// The formats of a value that no object of a layout shows, or that is being
+/// edited: a number with all its digits, dates and times as entered.
+pub(crate) fn as_typed() -> Format {
+    let mut f = Format::new_default();
+    f.fmt.number.style = NumberStyle::AsEntered;
+    f
 }
 
 /// [`apply`] given the record's stored text of `v` when the caller has
@@ -93,7 +107,7 @@ pub fn apply_stored(
     // v1.5–v1.6 §2.11) show through `cal01::display` in the active
     // locale's form.
     match v {
-        Value::Number(_)
+        Value::Number(n)
             if matches!(
                 cf.number.style,
                 NumberStyle::AsEntered | NumberStyle::General
@@ -106,6 +120,11 @@ pub fn apply_stored(
             } else {
                 loc.decimal
             };
+            if cf.number.style == NumberStyle::General
+                && let Some(short) = cal01::display::general(&n.visible(), to)
+            {
+                return text(short);
+            }
             // Where a point and a comma are both decimal separators, one the
             // value does not have (`1,5` typed in a US file is 15) is not
             // shown either.
@@ -164,7 +183,7 @@ pub fn apply_stored(
 /// v1.12 V66, LOC-01 §3.4), any other as stored.
 pub fn edit_text(raw: &str, dt: DataType, loc: &Locale) -> String {
     let v = crate::typed_in(raw, dt, loc);
-    apply_stored(&Format::new_default(), &v, dt, Some(raw), loc).map_or_else(|| raw.into(), |x| x.0)
+    apply_stored(&as_typed(), &v, dt, Some(raw), loc).map_or_else(|| raw.into(), |x| x.0)
 }
 
 #[cfg(test)]
@@ -434,5 +453,24 @@ mod tests {
         f.fmt.time.twelve_hour = false;
         let v = Value::Time(calc::num::parse("50709").unwrap());
         assert_eq!(show(&f, v), "14:05");
+    }
+
+    /// A long number in General format shows shortened in its field. The
+    /// edit box, a merge field, an export and a place without a format keep
+    /// all its digits.
+    #[test]
+    fn a_long_general_number() {
+        let (fr, raw) = (fr(), "1234567891");
+        let v = crate::typed_in(raw, DataType::Number, &fr);
+        let general = Format::new_default();
+        let shown = apply_stored(&general, &v, DataType::Number, Some(raw), &fr);
+        assert_eq!(shown.map(|x| x.0).as_deref(), Some("1,2346E+09"));
+        assert_eq!(edit_text(raw, DataType::Number, &fr), raw);
+        let text = |x: Option<(String, _)>| x.map_or_else(|| crate::stored_text(&v, &fr), |x| x.0);
+        assert_eq!(text(apply(&general, &v, &fr)), raw);
+        assert_eq!(
+            text(apply_stored(&as_typed(), &v, DataType::Text, None, &fr)),
+            raw
+        );
     }
 }
