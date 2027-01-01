@@ -1354,7 +1354,7 @@ impl App {
     /// Writes a script's output file: at `path` (`Host::file_target`'s)
     /// with no dialog; otherwise a save dialog (a download in the browser)
     /// asks where. Cancelled or not written: the step's error.
-    fn write_output(
+    pub(crate) fn write_output(
         &mut self,
         ctx: &egui::Context,
         path: Option<&str>,
@@ -1368,6 +1368,10 @@ impl App {
             .map_or("Untitled".into(), |d| d.name.clone());
         #[cfg(not(target_arch = "wasm32"))]
         if !dialog && let Some(p) = path {
+            if crate::windows::taken(&self.open_paths(), p.as_ref()) {
+                self.error = Some(crate::windows::open_already(p.as_ref()));
+                return Answer::Error(script::files::FILE_WRITE);
+            }
             return match fmstore::session::write_atomic(p.as_ref(), &bytes) {
                 Ok(()) => Answer::Continue,
                 Err(e) => {

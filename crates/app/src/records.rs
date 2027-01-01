@@ -2645,7 +2645,7 @@ impl App {
         {
             ex.format = f;
         }
-        if crate::windows::is_open(&self.open_paths(), &p) {
+        if crate::windows::taken(&self.open_paths(), &p) {
             self.error = Some(crate::windows::open_already(&p));
             return;
         }

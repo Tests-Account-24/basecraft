@@ -5929,6 +5929,19 @@ fn open_files_are_not_replaced() {
     if cfg!(windows) {
         targets.push(dir.join("SHOP.FMP12"));
     }
+    // Nor does one renamed since, which is not opened again either.
+    let mut second = second;
+    if cfg!(unix) {
+        let to = dir.join("Renamed.fmp12");
+        std::fs::rename(&second, &to).unwrap();
+        targets[2].clone_from(&to);
+        second = to;
+        app.open_path(&second);
+        assert_eq!(app.others.len(), 1);
+        let said = tr("“{name}” is currently in use and could not be opened.");
+        let (_, got) = app.messages.pop().unwrap();
+        assert_eq!(got, said.replace("{name}", "Renamed.fmp12"));
+    }
     for t in targets {
         app.save_to(&ctx, true, Some(t.clone()), CopyKind::Clone, true);
         assert!(app.error.take().is_some(), "{}", t.display());
@@ -5945,6 +5958,25 @@ fn open_files_are_not_replaced() {
         assert!(app.error.take().is_some(), "{}", t.display());
         assert!(std::fs::read(t).unwrap() == bytes);
     }
+    // Nor one that another program has open.
+    let theirs = dir.join("Theirs.fmp12");
+    std::fs::write(&theirs, &bytes).unwrap();
+    let held = crate::external_ui::alone(&theirs).unwrap();
+    let said = Some(crate::windows::open_already(&theirs));
+    app.save_to(&ctx, true, Some(theirs.clone()), CopyKind::Copy, true);
+    assert_eq!(app.error.take(), said);
+    assert_eq!(app.create_blank_at(&theirs).err(), said);
+    app.open_export();
+    let ex = app.m8.export.take().unwrap();
+    launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(theirs.clone()));
+    app.write_export(&ctx, ex);
+    assert_eq!(app.error.take(), said);
+    app.write_output(&ctx, theirs.to_str(), false, "csv", b"x".to_vec());
+    assert_eq!(app.error.take(), said);
+    drop(held);
+    assert!(std::fs::read(&theirs).unwrap() == bytes);
+    app.save_to(&ctx, true, Some(theirs.clone()), CopyKind::Clone, true);
+    assert!(app.error.is_none() && std::fs::read(&theirs).unwrap() != bytes);
     let copy = dir.join("Copy.fmp12");
     app.save_to(&ctx, true, Some(copy.clone()), CopyKind::Clone, true);
     assert!(app.error.is_none() && copy.exists());

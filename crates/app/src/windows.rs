@@ -62,6 +62,14 @@ pub(crate) fn listed(p: &std::path::Path) -> bool {
     PATHS.with_borrow(|open| is_open(open, p))
 }
 
+/// Whether `p` may not be replaced: one of `open`, or open in another
+/// program, which would go on writing into the file that was there.
+/// FileMaker's Save a Copy as step gives error 800 for both.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn taken(open: &[PathBuf], p: &std::path::Path) -> bool {
+    is_open(open, p) || crate::external_ui::in_use(p)
+}
+
 /// 🔸 Our wording: the specs do not give FileMaker's.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_already(p: &std::path::Path) -> String {
@@ -103,13 +111,16 @@ pub fn list_files(main: &mut App) {
 }
 
 impl App {
-    /// The path of this window's file, open or waiting for its login.
+    /// The path of this window's file, open or waiting for its login; also
+    /// where it is now, when it was renamed or moved since.
     fn own_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
         let login = self.security.login.as_ref().filter(|l| l.source.is_none());
         [
             self.doc.as_ref().and_then(|d| d.path.clone()),
             login.and_then(|l| l.path.clone()),
             self.security.ear.as_ref().and_then(|e| e.path.clone()),
+            #[cfg(not(target_arch = "wasm32"))]
+            self.disk.moved(),
         ]
         .into_iter()
         .flatten()
