@@ -37,6 +37,8 @@ All notable changes to BaseCraft are listed here. The format follows
 - Preferences show the texts that were missing in the Memory and Plug-ins tabs.
 - A date typed without its year, or with two digits, is indexed with the year of the computer's own clock. Before, it could be the wrong year for a few hours around New Year.
 - A text of several lines keeps its lines when it is pasted into a field. Thank you to [@rhaksw](https://github.com/rhaksw) (#149).
+- While a field is edited, its box grows downwards until all its lines show, as in FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#150).
+- Scripts get FileMaker's codes for Page Up (2) and Page Down (3), and on a Mac the function keys run keystroke triggers. Thank you to [@rhaksw](https://github.com/rhaksw) (#151).
 - Tab, when no field is active, enters the first field (Shift+Tab: the last one). After a click on a check box or radio button, Tab goes to the next field.
 - Alerts grow with their message, and very long messages scroll: the text no longer covers the buttons.
 - Long texts in dialog boxes, such as the custom values of a value list, scroll.
