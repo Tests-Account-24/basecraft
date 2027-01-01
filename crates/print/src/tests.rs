@@ -755,9 +755,9 @@ fn cut_text_splits_between_lines() {
 
 /// PRN-01 v1.7 §2.7 (PR14): beside the 30 lines (15 pt from 15 in the
 /// body), a text `G1…G12` half a line lower (from 22.5). The cut (60)
-/// falls inside G3 (52.5–67.5): it is raised to G3's top, L3 (45–60) is
-/// printed whole on page 1, G3 and L4 on page 2; no line is printed
-/// twice or split.
+/// falls inside G3 (52.5–67.5): it is raised to one point above G3, L3
+/// (45–60) is printed whole on page 1, G3 and L4 on page 2; no line is
+/// printed twice or split.
 #[test]
 fn line_across_the_cut_moves_whole() {
     let mut db = cut_db();
@@ -778,9 +778,9 @@ fn line_across_the_cut_moves_whole() {
     };
     // G3 crosses the limit of 15-point lines, L4 that of 12-point ones.
     let (lines, raised) = if cfg!(target_os = "macos") {
-        (3, 51.0)
+        (3, 50.0)
     } else {
-        (2, 52.5)
+        (2, 51.5)
     };
     assert_eq!(first("L", 30), [1, 2, 3]);
     assert_eq!(first("G", 12), (1..=lines).collect::<Vec<_>>());
@@ -812,6 +812,39 @@ fn line_across_the_cut_moves_whole() {
         (g1.bounds.bottom - top, g1.cut.map(|c| c - top)),
         (60.0, Some(raised))
     );
+}
+
+/// The next page starts one point above the first line that doesn't fit, or
+/// that starts right at the page's end; an empty field counts as one line
+/// (FileMaker Pro 26.0.1).
+#[test]
+fn a_page_ends_one_point_above_a_line() {
+    // Where record 2 with object `o` is cut, if not after the 60 points that
+    // are left on page 1.
+    let cut = |o: LayoutObject, name: &str| {
+        let mut db = cut_db();
+        let l = &mut db.layouts[0];
+        l.objects.retain(|o| o.id != 9);
+        l.objects.push(o);
+        db.set_values(T, 1, &[(NAME, name.into())]);
+        let (paper, options) = (Paper::letter(), PrintOptions::default());
+        let none = Charts::new();
+        let (out, ..) = drawn(&db, &none, 1, &[0, 1], &[], &paper, &options).unwrap();
+        let piece = out.pages[0].groups.iter().find(|g| g.cut.is_some());
+        piece.and_then(|g| Some(g.cut? - g.bounds.top))
+    };
+    // Two lines, the first `top` under the body's top (60): the text has room
+    // of 3 points above them and 2 below.
+    let lines = |top: f64| {
+        let mut o = obj(10, 57.0 + top, 450.0, None, Some("Ada\rBob"));
+        o.bounds.bottom = o.bounds.top + 5.0 + 2.0 * LINE;
+        cut(o, "")
+    };
+    let cuts = [30.0, 52.0, 60.0, 62.0].map(lines);
+    assert_eq!(cuts, [None, Some(51.0), Some(59.0), None]);
+    let field = |name| cut(obj(10, 112.0, 450.0, Some(NAME), None), name);
+    assert!(field("").is_some());
+    assert_eq!(field(""), field("Bob"));
 }
 
 /// PRN-01 v1.6 §2.7 (PR13): a text with a fill and a 2-point border
