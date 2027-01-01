@@ -110,6 +110,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - Sort dialog: related summary fields are greyed, and related sort fields always show their name.
 - Go to Record: typing a letter no longer empties the number.
 - Send Mail: "Collect addresses…" can be checked before a field is chosen.
+- Older files: the script and layout that open with the file are no longer ignored. Thank you to [@GuenterBorg](https://github.com/GuenterBorg).
 - A file renamed, moved or deleted while it is open: BaseCraft says so and asks for a name at the next save, instead of writing a new file at the old place. Thank you to [@rhaksw](https://github.com/rhaksw) (#154).
 - Functions: a variable that is given an error holds `?` and the error, instead of keeping its old value. If and Case take the text `?` as true.
 - TextEncode and TextDecode have all the characters of Shift_JIS, Big5, EUC-KR and GB18030.
