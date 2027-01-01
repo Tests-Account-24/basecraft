@@ -532,6 +532,71 @@ fn a_button_beside_a_grown_box_works_at_once() {
     assert_eq!(pressed.as_deref(), Some("1"));
 }
 
+/// Tab leads from a field of an open popover to one of the layout's, whose
+/// box grows then: the popover stays over that box, and keeps its clicks.
+#[test]
+fn a_growing_box_stays_under_an_open_popover() {
+    use fmp12::layouts::{Bounds, anchor};
+    let mut app = notes(FIVE, 22.0, |_| {});
+    let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+    let top = l.objects[0].bounds.top;
+    let o = |id, kind, top, left, high| LayoutObject {
+        id,
+        kind,
+        bounds: Bounds {
+            top,
+            left,
+            bottom: top + high,
+            right: left + 100.0,
+        },
+        options: anchor::LEFT | anchor::TOP,
+        ..Default::default()
+    };
+    let button = LayoutObject {
+        popover: Some(121),
+        ..o(120, K::POPOVER_BUTTON, top + 110.0, 10.0, 22.0)
+    };
+    let popover = LayoutObject {
+        popover: Some(120),
+        popover_side: 3,
+        flags: fmp12::layouts::popover::NO_TITLE_BAR,
+        ..o(121, K::POPOVER, 150.0, 10.0, 90.0)
+    };
+    let text = LayoutObject {
+        parent: Some(121),
+        text: Some("upper".into()),
+        ..o(122, K::TEXT, 5.0, 5.0, 20.0)
+    };
+    let mut field = l.objects[1].clone();
+    (field.id, field.parent) = (123, Some(121));
+    field.bounds = o(0, 0, 35.0, 5.0, 22.0).bounds;
+    l.objects.extend([button, popover, text, field]);
+    l.tab_order = vec![123, 100, 101];
+    let mut h = run(app);
+    let note = places(&h).1;
+    press(&mut h, note.min + egui::vec2(50.0, 121.0));
+    h.run_steps(3);
+    let inside = h.state().objs.popover_box.unwrap().min + egui::vec2(40.0, 46.0);
+    press(&mut h, inside);
+    h.run_steps(3);
+    let edited = |h: &Harness<'_, App>| crate::edited_object(&h.ctx).map(|o| o.0);
+    assert_eq!(edited(&h), Some(123));
+    key(&mut h, Key::Tab);
+    assert_eq!((edited(&h), h.state().objs.popover), (Some(100), Some(121)));
+    assert!(whole(&h).contains(inside), "{:?} {inside}", whole(&h));
+    let drawn = |s: &str| {
+        let text = |c: &egui::epaint::ClippedShape| match &c.shape {
+            egui::Shape::Text(t) => t.galley.text().contains(s),
+            _ => false,
+        };
+        h.output().shapes.iter().rposition(text).unwrap()
+    };
+    assert!(drawn("five") < drawn("upper"));
+    press(&mut h, inside);
+    h.run_steps(3);
+    assert_eq!(edited(&h), Some(123));
+}
+
 /// In a portal the box covers the next rows, and ends where the portal does.
 #[test]
 fn a_growing_box_stays_in_its_portal() {
