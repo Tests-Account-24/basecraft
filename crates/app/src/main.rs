@@ -478,20 +478,30 @@ struct Seen {
     /// Its content ([`content_mark`]): a write is refused when another
     /// program changed it since.
     mark: u64,
-    /// Which file it is, to know it under a new name.
-    id: Option<(u64, u64)>,
+    /// The file itself, to find it under a new name ([`path_now`]; Unix).
+    file: Option<std::fs::File>,
 }
 
-/// The file `id` ([`fmstore::session::file_id`]) in the folder of `path`,
-/// where it no longer is; `None` also when something else is there since.
+/// Where the open file `f` is now, renamed or moved. `None` when it is gone,
+/// or in the trash, which would take what is written next with it.
 #[cfg(not(target_arch = "wasm32"))]
-fn renamed(path: &std::path::Path, id: (u64, u64)) -> Option<std::path::PathBuf> {
-    if path.exists() {
-        return None;
-    }
-    let all = std::fs::read_dir(path.parent()?).ok()?.flatten();
-    all.map(|e| e.path())
-        .find(|p| fmstore::session::file_id(p) == Some(id))
+fn path_now(f: &std::fs::File) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "macos")]
+    let path = {
+        use std::os::unix::ffi::OsStringExt;
+        let path = rustix::fs::getpath(f).ok()?.into_bytes();
+        std::path::PathBuf::from(std::ffi::OsString::from_vec(path))
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let path = {
+        let n = std::os::fd::AsRawFd::as_raw_fd(f);
+        std::fs::read_link(format!("/proc/self/fd/{n}")).ok()?
+    };
+    #[cfg(not(unix))]
+    let path = std::path::PathBuf::new();
+    let trash = |d: &str| d == "Trash" || d.starts_with(".Trash");
+    let trashed = path.iter().any(|d| trash(&d.to_string_lossy()));
+    (!trashed && fmstore::session::is_at(f, &path)).then_some(path)
 }
 
 /// 🔸 Our wording: the specs do not give FileMaker's.
@@ -577,8 +587,8 @@ impl OnDisk {
     }
 
     /// Where to write the file called `path`: FileMaker goes on writing into
-    /// a file renamed while it is open, and calls it by its old name until
-    /// it is closed. Only looked for in its folder.
+    /// a file renamed or moved while it is open, and calls it by its old
+    /// name until it is closed. Not when something else has that name since.
     fn place(&mut self, path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
         let at = match &self.seen {
             Some(s) if s.name == path => s.path.clone(),
@@ -588,7 +598,8 @@ impl OnDisk {
             return Ok(at);
         }
         self.close();
-        let new = self.seen.as_ref().and_then(|s| renamed(&at, s.id?));
+        let seen = self.seen.as_ref().filter(|_| !at.exists());
+        let new = seen.and_then(|s| path_now(s.file.as_ref()?));
         let (Some(s), Some(new)) = (&mut self.seen, new) else {
             return Err(not_there());
         };
@@ -627,6 +638,10 @@ impl OnDisk {
             return Err(std::io::ErrorKind::ResourceBusy.into());
         }
         write_atomic(path, bytes)?;
+        // Another file is there now.
+        if let Some(s) = &mut self.seen {
+            s.file = None;
+        }
         self.saw(path, bytes);
         Ok(())
     }
@@ -634,11 +649,13 @@ impl OnDisk {
     /// The file at `path` holds `bytes`, as read or written here.
     fn saw(&mut self, path: &std::path::Path, bytes: &[u8]) {
         let before = self.seen.take().filter(|s| s.path == path);
+        let (name, file) = before.map_or((path.to_path_buf(), None), |s| (s.name, s.file));
+        let open = || std::fs::File::open(path).ok().filter(|_| cfg!(unix));
         self.seen = Some(Seen {
-            name: before.map_or_else(|| path.to_path_buf(), |s| s.name),
+            name,
             path: path.to_path_buf(),
             mark: content_mark(bytes),
-            id: fmstore::session::file_id(path),
+            file: file.or_else(open),
         });
     }
 
@@ -655,10 +672,6 @@ impl OnDisk {
     fn close(&mut self) {
         if let Some((p, s)) = self.held.take() {
             self.saw(&p, s.image());
-            // Its own, also when it was renamed since.
-            if let Some(seen) = &mut self.seen {
-                seen.id = s.io().id();
-            }
             let _ = s.close();
         }
     }
@@ -1457,8 +1470,14 @@ impl App {
                 self.error = Some(windows::open_already(&t));
                 return false;
             }
+            // What it keeps outside goes where it is now.
+            let place = match as_copy {
+                true => Ok(t.clone()),
+                false => self.disk.place(&t),
+            };
+            let at = place.as_ref().unwrap_or(&t).clone();
             // Nor does another file take the place of a container's.
-            let dir = t.parent().unwrap_or(&t);
+            let dir = at.parent().unwrap_or(&at);
             let way = copy_db.as_ref().unwrap_or(&d.db).container_in_the_way(dir);
             if !matches!(way, Ok(None)) {
                 self.error = Some(match way {
@@ -1479,7 +1498,9 @@ impl App {
             let whole = d.path.as_ref() != Some(&t) || d.file.is_encrypted();
             let r = match as_copy {
                 true => write_atomic(&t, &bytes),
-                false => self.disk.write(&t, &bytes, whole),
+                // (A file that is gone is let go of: asked again, a copy in
+                // its place would pass for it.)
+                false => place.and_then(|_| self.disk.write(&t, &bytes, whole)),
             };
             if let Err(e) = r {
                 // These causes last: Save asks for another place. (A file
@@ -1497,7 +1518,7 @@ impl App {
                 });
                 return false;
             }
-            if let Some(dir) = t.parent()
+            if let Some(dir) = at.parent()
                 && let Err(e) = copy_db
                     .as_ref()
                     .unwrap_or(&d.db)
@@ -1509,7 +1530,7 @@ impl App {
             if !as_copy {
                 d.db.containers_placed();
                 // New files take their names from the folder it is in now.
-                d.db.container_dir = t.parent().map(Into::into);
+                d.db.container_dir = at.parent().map(Into::into);
                 d.path = Some(t);
                 d.db.access.read_only = false;
                 self.write_failed = false;

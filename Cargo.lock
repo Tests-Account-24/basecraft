@@ -536,6 +536,7 @@ dependencies = [
  "print",
  "remote",
  "rfd",
+ "rustix 1.1.6",
  "script",
  "wasm-bindgen",
  "wasm-bindgen-futures",
