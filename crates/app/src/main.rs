@@ -2963,6 +2963,13 @@ impl App {
             .is_some_and(|l| l.table_occurrence == 0)
     }
 
+    /// Whether the records shown are in a file that is read-only on disk:
+    /// FileMaker greys what makes or deletes one.
+    pub(crate) fn records_fixed(&self) -> bool {
+        let d = self.doc.as_ref();
+        (d.zip(self.table())).is_some_and(|(d, t)| d.db.in_read_only_file(t))
+    }
+
     /// Shows layout `id`, where a script went. One the account has no
     /// access to is not in the app's list: while it is shown, an empty one
     /// with no name, no table and no object stands for it at the end.

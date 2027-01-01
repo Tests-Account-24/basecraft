@@ -1101,6 +1101,7 @@ impl App {
     ) {
         let missing = self.file_missing();
         let access = !self.no_access() && !missing;
+        let fixed = self.records_fixed();
         // The menu commands' buttons (« Available menu commands »).
         let all = self.all_menus();
         for x in [395.0, 686.0, 825.0] {
@@ -1122,7 +1123,7 @@ impl App {
                 [457.0, 17.0, 13.0, 13.0],
                 405.0,
                 120.0,
-                access,
+                access && !fixed,
             ),
             (
                 "Delete Record",
@@ -1130,7 +1131,7 @@ impl App {
                 [601.0, 17.0, 13.0, 13.0],
                 535.0,
                 144.0,
-                access && found > 0,
+                access && !fixed && found > 0,
             ),
             (
                 "Find",
@@ -1284,6 +1285,7 @@ impl App {
         ui.spacing_mut().item_spacing.x = 6.0;
         let shown = |k: &str| !hidden.contains(&k);
         let access = !self.no_access();
+        let fixed = self.records_fixed();
         let all = self.all_menus();
         match mode {
             Mode::Browse => {
@@ -1303,7 +1305,7 @@ impl App {
                         ui,
                         Icon::New,
                         "New Record",
-                        self.offers("New Record") && access,
+                        self.offers("New Record") && access && !fixed,
                         labels,
                     )
                 {
@@ -1314,7 +1316,7 @@ impl App {
                         ui,
                         Icon::Delete,
                         "Delete Record",
-                        self.offers("Delete Record") && access && found > 0,
+                        self.offers("Delete Record") && access && !fixed && found > 0,
                         labels,
                     )
                 {
