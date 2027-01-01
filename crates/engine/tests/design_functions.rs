@@ -184,6 +184,15 @@ fn value_lists_of_values_of_several_lines() {
         let r = db.new_record(t).unwrap();
         db.set_values(t, r, &[(a, va.into()), (b, vb.into())]);
     }
+    // SCH-06 §2.3.2: related values that start from no table are none.
+    let mut from_none = source(false);
+    if let Source::Field { related_from, .. } = &mut from_none {
+        *related_from = Some(0);
+    }
+    let none = db.add_value_list(&mut file, "None", &from_none).unwrap();
+    assert!(db.value_list_shown(none, Some((to, 0))).is_empty());
+    let asked = db.eval_source("ValueListItems ( \"\" ; \"None\" )", t, to, Some(0));
+    assert_eq!(asked.to_text(), "");
     let items = |l| db.value_list_values_from(l, None);
     assert_eq!(items(first), ["Bleu", "Rouge"]);
     assert_eq!(items(second), ["Rouge\rBleu", "Rouge\rBleu", "Bleu"]);

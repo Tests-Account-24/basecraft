@@ -146,6 +146,12 @@ All notable changes to BaseCraft are listed here. The format follows
 - A printed Table View shows numbers, dates and times in their fields' formats. Thank you to [@rhaksw](https://github.com/rhaksw) (#174).
 - A file is locked as soon as it is opened, so FileMaker can't open it at the same time. Thank you to [@rhaksw](https://github.com/rhaksw) (#172).
 - A number too wide for its field prints as `?`, not as its first digits. Thank you to [@rhaksw](https://github.com/rhaksw) (#175).
+- A long number in General format is shortened as in FileMaker: at most nine digits, or an exponent (`1.2346E+09`). Clicked into, the field shows it whole. Thank you to [@rhaksw](https://github.com/rhaksw) (#176).
+- A long record goes on to the next page at the same line as in FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#177).
+- In a printed Table View, each text stands at the top, middle or bottom of its row as the file's own table says. Thank you to [@rhaksw](https://github.com/rhaksw) (#178).
+- A merge field whose style changes inside its placeholder shows in the style it begins with. Thank you to [@rhaksw](https://github.com/rhaksw) (#179).
+- Table View on the screen shows numbers, dates and times in their fields' formats, and `?` for a number wider than its column. Thank you to [@rhaksw](https://github.com/rhaksw) (#180).
+- A value list of related values with no starting table chosen can be saved, and gives no values, as in FileMaker.
 - Sorting by a related field: records with no related record come last in ascending order and first in descending order, as in FileMaker.
 - Sorting a text of several lines: a return comes before a space, and `a return b` is no longer the same group as `ab`.
 - In an open popover, Tab goes round the popover's own fields, and Escape closes the popover.

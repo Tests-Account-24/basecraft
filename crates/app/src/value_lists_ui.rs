@@ -1359,10 +1359,13 @@ fn fields_dialog(
         }
         // `<unknown>` until one is chosen (APP-06 §2.3).
         let from = f.related_from.unwrap_or(0);
-        let cur = format!("{} (“{}”)", t("Current Table"), name_of(active_to));
+        // The first field's table, whatever the layout (SCH-06 §2.3.2): it
+        // cannot start its own related values.
+        let own = if f.to != 0 { f.to } else { active_to };
+        let cur = format!("{} (“{}”)", t("Current Table"), name_of(own));
         let shown = match from {
             0 => t("<unknown>").to_string(),
-            to if to == active_to => cur.clone(),
+            to if to == own => cur.clone(),
             to => name_of(to),
         };
         // The current table, then the related and the unrelated ones under
@@ -1370,17 +1373,15 @@ fn fields_dialog(
         let (rel, unrel): (Vec<_>, Vec<_>) = db
             .occurrences
             .iter()
-            .filter(|x| x.id != active_to)
-            .partition(|x| db.is_related(if f.to != 0 { f.to } else { active_to }, x.id));
+            .filter(|x| x.id != own)
+            .partition(|x| db.is_related(own, x.id));
         let r = at(o, [293.0, 372.0, 258.0, 21.0]);
         let mut pick = None;
         wpf::combo_menu(ui, r, "vl_from", &shown, related, true, |ui| {
             let head = |ui: &mut egui::Ui, s: &str| {
                 ui.add_enabled(false, egui::Button::selectable(false, s));
             };
-            if active_to != 0 && ui.selectable_label(from == active_to, &cur).clicked() {
-                pick = Some(active_to);
-            }
+            head(ui, &cur);
             for (h, list, on) in [
                 (t("Related Tables"), &rel, true),
                 (t("Unrelated Tables"), &unrel, false),
@@ -1997,6 +1998,8 @@ mod tests {
             .unwrap()
             .click();
         h.run_steps(3);
+        let own = format!("{} (“Clients”)", t("Current Table"));
+        assert!(!enabled(&h, &own));
         assert!(!enabled(&h, t("Related Tables")) && !enabled(&h, t("Unrelated Tables")));
         h.key_press(egui::Key::Escape);
         h.run_steps(3);

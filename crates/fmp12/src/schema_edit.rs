@@ -2405,7 +2405,8 @@ impl Editor {
                 if let Some((t, f)) = second {
                     check(*t, Some(*f))?;
                 }
-                if let Some(r) = related_from {
+                // (0: none chosen, which FileMaker keeps too: SCH-06 §2.3.2.)
+                if let Some(r) = related_from.as_ref().filter(|r| **r != 0) {
                     check(*r, None)?;
                     if !self.connected(*r, *to, None) || r == to {
                         return Err(EditError::Invalid(format!(

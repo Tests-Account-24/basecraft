@@ -3159,8 +3159,8 @@ impl Database {
     pub(crate) fn list_from(&self, id: u32) -> Option<u32> {
         use fmp12::valuelists::Source;
         match self.value_lists.iter().find(|v| v.id == id)?.source {
-            // 🔸 With no starting table chosen, every value is listed.
-            Source::Field { related_from, .. } => related_from.filter(|o| *o != 0),
+            // (0: none was chosen, and there are no values, SCH-06 §2.3.2.)
+            Source::Field { related_from, .. } => related_from,
             _ => None,
         }
     }
@@ -3342,7 +3342,7 @@ impl Database {
             return None;
         }
         let records: Vec<usize> = match (related_from, record) {
-            (None | Some(0), _) => (0..t.records.len()).collect(),
+            (None, _) => (0..t.records.len()).collect(),
             (Some(from), Some((at, r))) if at == *from => {
                 let mut related = self.related(at, r, *to);
                 related.sort_unstable();
@@ -6592,7 +6592,7 @@ impl fmstore::valuelists::ValueListFile for ValueListView<'_> {
                         resort,
                     } => (
                         VlDef {
-                            second_options: related_from.filter(|o| *o != 0).map_or(0, |_| RELATED)
+                            second_options: related_from.map_or(0, |_| RELATED)
                                 | if *sort_by_second { BY_SECOND } else { 0 }
                                 | if *second_only { SECOND_ONLY } else { 0 },
                             second: second.map(r).unwrap_or_default(),
