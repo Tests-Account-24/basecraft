@@ -870,6 +870,8 @@ pub mod setup {
     pub const SYSTEM_APPEARANCE: u64 = 0x1_0000_0000;
     /// Its "Comfortable formatting", which that one turns on.
     pub const COMFORTABLE: u64 = 0x2_0000_0000;
+    /// Its "Display alternating row colors", too.
+    pub const STRIPES: u64 = 0x4_0000_0000;
     /// The options of a layout which stores none
     /// ([`super::Layout::usual_options`]).
     pub const USUAL: u64 = fmstore::layouts::F1_USUAL;

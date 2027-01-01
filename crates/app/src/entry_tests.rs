@@ -5803,7 +5803,8 @@ fn a_self_joins_column_in_table_view() {
             .count()
     };
     let mut h = as_table(app(true));
-    assert_eq!((painted(&h, "B1"), painted(&h, "B2")), (1, 2));
+    // (An editor's own text is painted too, but clear.)
+    assert_eq!((painted(&h, "B1"), painted(&h, "B2")), (2, 3));
     assert_eq!((inputs(&h, "B1"), inputs(&h, "B2")), (1, 1));
     click_cell(&mut h, Role::TextInput, "B1");
     retype(&mut h, "X");
