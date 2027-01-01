@@ -4,120 +4,217 @@
 
 <h1 align="center">BaseCraft</h1>
 
-> **⚠️ Version 0.1.5 and earlier: when FileMaker changes a file that BaseCraft has saved, it can store what it adds in the wrong place, and the file can then no longer be read. FileMaker also refuses a file after BaseCraft has renamed one of its scripts.** Version 0.1.6 fixes both. Before you change such a file in FileMaker, change anything in it with 0.1.6 first. That doesn't repair a file that FileMaker has already changed.
-
-> **⚠️ Version 0.1.4 and earlier: a layout made with BaseCraft opens as an empty page in FileMaker, and deleting a record can delete every record of a table joined by a relationship without a match criterion.** Version 0.1.5 fixes both, and repairs those layouts the next time it saves the file.
-
-> **⚠️ Version 0.1.3 and earlier: saving a record you have edited can change the stored results of its number, date and time calculations, and erases those your account may not see.** Version 0.1.4 fixes this.
-
-> **⚠️ Do not save FileMaker files that contain pictures or other files with BaseCraft 0.1.2 or earlier, or with the web version before 30 December 2026.** In a table where FileMaker has numbered an embedded container 128 or higher, saving removes that container's content without a message. If you have saved such a file, go back to a copy made before. Version 0.1.3 fixes this.
-
 <p align="center">
-  <b>Databases you design, browse and script; an open-source desktop database built from scratch in pure Rust.</b>
+  <b>A free, open-source desktop database that opens and saves FileMaker <code>.fmp12</code> files.</b><br>
+  Design tables and layouts, browse records, write scripts. Built from scratch in Rust.
 </p>
 
 <p align="center">
-  Tables, relationships, layouts, calculations, scripts, find and sort, in a familiar
-  workflow with Browse, Find, Layout and Preview modes. It opens and saves FileMaker
-  <code>.fmp12</code> files, runs natively on Windows, macOS and Linux, and in the browser
-  through WebAssembly.
+  <a href="https://ripleyxlr8.github.io/basecraft/"><img alt="Try it in your browser" src="https://img.shields.io/badge/Try%20it-in%20your%20browser-7040aa?style=for-the-badge"></a>
+  <a href="https://github.com/ripleyXLR8/basecraft/releases/latest"><img alt="Download for Windows, macOS and Linux" src="https://img.shields.io/badge/Download-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-7040aa?style=for-the-badge"></a>
 </p>
 
 <p align="center">
-  <img alt="Written in Rust" src="https://img.shields.io/badge/written%20in-Rust-7040aa?style=flat-square&logo=rust&logoColor=white">
-  <img alt="Runs on Windows, macOS, Linux and the web" src="https://img.shields.io/badge/runs%20on-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux%20%C2%B7%20Web-8a5cc2?style=flat-square">
-  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-7040aa?style=flat-square">
-  <img alt="Agent-drivable over MCP and CLI" src="https://img.shields.io/badge/agents-MCP%20%C2%B7%20CLI-8a5cc2?style=flat-square">
-  <br>
-  <a href="https://github.com/ripleyXLR8/basecraft/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/ripleyXLR8/basecraft/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="#progress-to-10"><img alt="Progress to 1.0" src="https://img.shields.io/badge/progress%20to%201.0-83%25-orange?style=flat-square"></a>
+  <a href="#progress-to-10"><img alt="Progress to 1.0" src="https://img.shields.io/badge/progress%20to%201.0-84%25-orange?style=flat-square"></a>
+  <a href="https://github.com/ripleyXLR8/basecraft/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ripleyXLR8/basecraft?style=flat-square&color=8a5cc2"></a>
+  <a href="https://github.com/ripleyXLR8/basecraft/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/ripleyXLR8/basecraft/ci.yml?branch=main&style=flat-square&label=checks"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-7040aa?style=flat-square"></a>
 </p>
 
 <p align="center">
-  <a href="https://ripleyxlr8.github.io/basecraft/"><b>Try BaseCraft in your browser</b></a> ·
-  <a href="PROGRESS.md">Progress</a> ·
-  <a href="docs/FORMAT.md">The .fmp12 format</a> ·
-  <a href="#command-line-for-scripts-and-ai-agents">CLI and MCP</a>
-</p>
-
-<p align="center">
-  <a href="#status">Status</a> ·
-  <a href="#progress-to-10">Progress to 1.0</a> ·
-  <a href="#clean-room-rework">Clean room</a> ·
-  <a href="#command-line-for-scripts-and-ai-agents">Command line</a> ·
-  <a href="#web-version">Web version</a> ·
+  <a href="#what-you-can-do">What you can do</a> ·
   <a href="#install">Install</a> ·
-  <a href="#try-it">Try it</a> ·
-  <a href="#testing">Testing</a>
+  <a href="#progress-to-10">Progress</a> ·
+  <a href="#command-line-for-scripts-and-ai-agents">Command line and AI agents</a> ·
+  <a href="#take-part">Take part</a> ·
+  <a href="#documentation">Documentation</a>
 </p>
+
+> [!WARNING]
+> **This is an early test version: open copies of your files, never the originals.**
+> Use version 0.1.6 or later. Earlier versions have faults that can damage a file or lose data.
+
+<details>
+<summary><b>Did you save a file with version 0.1.5 or earlier? Read this first.</b></summary>
+
+- **Version 0.1.5 and earlier: when FileMaker changes a file that BaseCraft has saved, it can store what it adds in the wrong place, and the file can then no longer be read. FileMaker also refuses a file after BaseCraft has renamed one of its scripts.** Version 0.1.6 fixes both. Before you change such a file in FileMaker, change anything in it with 0.1.6 first. That doesn't repair a file that FileMaker has already changed.
+- **Version 0.1.4 and earlier: a layout made with BaseCraft opens as an empty page in FileMaker, and deleting a record can delete every record of a table joined by a relationship without a match criterion.** Version 0.1.5 fixes both, and repairs those layouts the next time it saves the file.
+- **Version 0.1.3 and earlier: saving a record you have edited can change the stored results of its number, date and time calculations, and erases those your account may not see.** Version 0.1.4 fixes this.
+- **Do not save FileMaker files that contain pictures or other files with BaseCraft 0.1.2 or earlier, or with the web version before 30 December 2026.** In a table where FileMaker has numbered an embedded container 128 or higher, saving removes that container's content without a message. If you have saved such a file, go back to a copy made before. Version 0.1.3 fixes this.
+
+</details>
 
 > 🇫🇷 *BaseCraft est une recréation libre, en Rust, de FileMaker Pro 26 :
 > lecture et écriture des fichiers `.fmp12`, moteur de calcul, scripts,
-> layouts et interface. Avancement détaillé dans [PROGRESS.md](PROGRESS.md).*
+> modèles et interface, en français ou en anglais.*
 
-> **Not affiliated with Claris.** FileMaker is a trademark of Claris
-> International Inc. BaseCraft contains no Claris code, binaries, artwork,
-> themes, templates or documentation text. File-format compatibility comes
-> from reverse engineering done for interoperability.
+## What you can do
 
-## Status
+| | |
+|---|---|
+| 🗂️ **Design** | Tables, fields, relationships, value lists, layouts, themes and custom menus |
+| 🔎 **Work with records** | Browse, Find, Layout and Preview modes; Form, List and Table views; sort, portals, containers, charts |
+| 🧮 **Calculate** | The functions and syntax of FileMaker's formulas, ExecuteSQL and JSON included |
+| ⚙️ **Automate** | Scripts, triggers, a debugger and the Data Viewer |
+| 🔄 **Exchange** | Import and export Excel, CSV, XML and FileMaker files; print and save as PDF |
+| 🤖 **Drive it from outside** | A JSON command line, and an MCP server for AI agents |
 
-Early development. See **[PROGRESS.md](PROGRESS.md)** for the live feature matrix.
+It runs on Windows, macOS, Linux, and [in the browser](#web-version). A feature
+may be there without behaving like FileMaker in every detail:
+[what works from the app](docs/USABILITY.md) and [known gaps](docs/GAPS.md) say where it differs.
 
-| Area | State |
-|------|-------|
-| `.fmp12` reading: sectors, byte code, text, tables, fields, records | ✅ |
-| `.fmp12` reading: field options, relationships, scripts, value lists, layouts, calculations | ✅ (verified against FileMaker's XML) |
-| Calculation engine (`crates/calc`): 221 full + 15 partial of 236 functions ([COVERAGE.md](docs/COVERAGE.md)); 2,003 of 2,022 oracle expressions match FileMaker Pro 26 (19 listed as known differences) | 🚧 |
-| Data engine (`crates/engine`): records, find, sort, calculated fields | 🚧 |
-| GUI (egui): Browse, Find, Layout and Preview modes; 65 of 87 user capabilities usable from the UI ([USABILITY.md](docs/USABILITY.md)) | 🚧 |
-| `.fmp12` writing: new files, schema, layouts, scripts and records, saved in place page by page; FileMaker Pro opens the files written | 🚧 |
-| Look of the windows next to FileMaker Pro 26 ([VISUAL.md](docs/VISUAL.md)) | Visually verified: 92 of 110 windows |
+## Install
+
+Take the file for your computer from the
+[latest release](https://github.com/ripleyXLR8/basecraft/releases/latest)
+(`<v>` is the version):
+
+| Platform | Files |
+|----------|-------|
+| Windows x64, arm64 | `basecraft-<v>-windows-<arch>.msi` (installer), `basecraft-<v>-windows-<arch>-portable.zip` |
+| macOS (Apple silicon and Intel) | `basecraft-<v>-macos-universal.dmg` |
+| Linux x86_64, aarch64 | `basecraft-<v>-linux-<arch>.deb`, `.AppImage`, `.tar.gz` |
+
+The builds are not signed, so the system warns at the first launch:
+
+- **Windows:** More info › Run anyway.
+- **macOS:** System Settings › Privacy & Security › Open Anyway.
+- **Linux:** needs Ubuntu 24.04 or as recent a system (glibc 2.39); the AppImage and the tar.gz
+  also need WebKitGTK 4.1 (see [Web viewers](docs/USING.md#web-viewers)) and `libxkbcommon-x11`.
+
+<details>
+<summary>More about the packages</summary>
+
+- `SHA256SUMS.txt`, in each release, lets you check the files.
+- Every package holds the app (`basecraft`) and the command line (`basecraft-cli`).
+- The Windows installer and the macOS app add BaseCraft to « Open with » for `.fmp12` files and
+  leave the program that opens them by a double-click as it is.
+- The tests run on Windows x64, Linux x86_64 and macOS (Apple silicon). The arm64 and aarch64
+  packages for Windows and Linux are built but not tested, and the web version is only compiled.
+
+</details>
+
+### Web version
+
+**https://ripleyxlr8.github.io/basecraft/** needs no install. Open or drop a `.fmp12` file:
+it stays on your machine, because everything runs locally in the page. The page can't read the
+fonts installed on your computer, so texts look different from the desktop app.
 
 ## Progress to 1.0
 
-**Estimated overall progress: ~83 %** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░) · revised 2026-12-31
+**Estimated overall progress: ~84 %** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░) · revised 2027-01-01
 
-Version 1.0 means a faithful single-user FileMaker Pro; server hosting (M9) is
-excluded. The figure counts behaviour, not features: of about 8,700 written
-rules on how FileMaker Pro behaves, BaseCraft follows about 83 % exactly or with
-a minor difference, and about 75 % exactly (80 % and 70 % on 30 December 2026). Every rule counts the same, common
-or rare, and some still have to be confirmed in FileMaker Pro.
+Version 1.0 means a faithful single-user FileMaker Pro; server hosting is not part of it.
 
-The first figure (88 %) counted the features present, until 29 December: a less
-strict measure. The table below still gives the features, by milestone. What we
-are working on now is in the [open issues](https://github.com/ripleyXLR8/basecraft/issues). Details live in [PROGRESS.md](PROGRESS.md).
+| Of about 8,700 written rules on how FileMaker Pro behaves | 30 December 2026 | 1 January 2027 |
+|---|---:|---:|
+| followed exactly, or with a minor difference | 80 % | **84 %** |
+| followed exactly | 70 % | **77 %** |
 
-| Milestone | Weight | Features present | Basis |
-|-----------|-------:|-----:|-------|
-| M0 Bootstrap | 2 | 100 % | |
-| M1 Read `.fmp12` | 15 | 95 % | schema, scripts, layouts checked against FileMaker's XML on 66 templates |
-| M2 Calculation engine | 12 | 92 % | 221 full + 15 partial of 236 functions; 2,003 of 2,022 oracle rows |
-| M3 Data engine | 12 | 91 % | find/sort/summaries spec-backed; validation, lookups, relookup and import walked through the UI (QA round 2) |
-| M4 GUI (browse/find/views) | 15 | 85 % | 92 of 110 windows visually verified against FileMaker Pro; 65 of 87 capabilities usable from the UI |
-| M5 Script engine | 12 | 88 % | 162 full + 15 partial of 222 steps (45 more give FileMaker's own desktop error); 135 + 3 of 138 `Get` flags; 22 of 26 triggers (the 4 others are FileMaker Go events) |
-| M6 Layout mode | 10 | 88 % | 15 + 4 of 19 object types, 5 + 2 of 7 control styles; groups, guides, format painter, tab order, themes |
-| M7 Write `.fmp12` | 10 | 85 % | FileMaker Pro opens the files written; saves write the open file in place, page by page, as FileMaker does (STO-05 v1.1, the default; `in_place_saves=false` in the settings file or CLI `--whole-file` writes a whole new file instead) |
-| M8 Import/export, print, security… | 12 | 78 % | printing uses the Mac's own print dialog; on Windows and Linux it hands a PDF to the system's viewer; 100 of 300 error codes raised |
+Every rule counts the same, common or rare, and some still have to be confirmed in
+FileMaker Pro. What we are working on now is in the
+[open issues](https://github.com/ripleyXLR8/basecraft/issues).
 
-The clean-room rework (below) is a second, separate measure: how much of the
-code is re-derived from written specifications. The table below has 129
-specifications, some covering several milestones; 124 are already integrated
-(fully or in part) into the engine.
+<details>
+<summary><b>Features present, by milestone</b></summary>
+
+The first figure (88 %) counted the features present, until 29 December: a less strict
+measure. This table still gives it. Details are in [PROGRESS.md](PROGRESS.md).
+
+| Milestone | Weight | Features present | | Basis |
+|-----------|-------:|-----:|---|-------|
+| M0 Bootstrap | 2 | 100 % | `██████████` | workspace, automatic checks, documents |
+| M1 Read `.fmp12` | 15 | 95 % | `██████████` | schema, scripts, layouts checked against FileMaker's XML on 66 templates |
+| M2 Calculation engine | 12 | 92 % | `█████████░` | [221 full + 15 partial of 236 functions](docs/COVERAGE.md); 2,003 of 2,022 test expressions give FileMaker Pro 26's result |
+| M3 Data engine | 12 | 91 % | `█████████░` | find, sort and summaries follow written specifications; validation, lookups, relookup and import were walked through in the app |
+| M4 GUI (browse/find/views) | 15 | 85 % | `████████░░` | [Visually verified: 92 of 110 windows](docs/VISUAL.md) against FileMaker Pro; [65 of 87 capabilities](docs/USABILITY.md) usable from the UI |
+| M5 Script engine | 12 | 88 % | `█████████░` | 162 full + 15 partial of 222 steps (45 more give FileMaker's own desktop error); 135 + 3 of 138 `Get` flags; 22 of 26 triggers (the 4 others are FileMaker Go events) |
+| M6 Layout mode | 10 | 88 % | `█████████░` | 15 + 4 of 19 object types, 5 + 2 of 7 control styles; groups, guides, format painter, tab order, themes |
+| M7 Write `.fmp12` | 10 | 85 % | `████████░░` | FileMaker Pro opens the files written; a save changes the open file in place, page by page, as FileMaker does |
+| M8 Import/export, print, security… | 12 | 78 % | `████████░░` | printing uses the Mac's own print dialog; on Windows and Linux it hands a PDF to the system's viewer; 100 of 300 error codes raised |
+
+</details>
+
+## Command line for scripts and AI agents
+
+`basecraft-cli` drives BaseCraft without a window and answers in JSON. Nothing is written to
+disk unless you ask for it with `-o` or `--in-place`.
+
+```sh
+basecraft-cli info    Contacts.fmp12                       # tables, fields, relationships, layouts
+basecraft-cli records Contacts.fmp12 Contacts --find "First Name=ad" --sort "Last Name:desc" --limit 20
+basecraft-cli eval    Contacts.fmp12 'Upper ( ${Last Name} )' --table Contacts --record 2
+basecraft-cli mcp     Contacts.fmp12                       # MCP server, for Claude and other AI agents
+```
+
+The full guide is in **[docs/CLI.md](docs/CLI.md)**: designing a database, import, export and PDF,
+the MCP tools, and files hosted by FileMaker Server.
+
+## Take part
+
+Trying BaseCraft on a copy of a real file, and telling us what differs from FileMaker, helps the
+most. [CONTRIBUTING.md](CONTRIBUTING.md) lists the ways to help. To report or suggest something,
+[open an issue](https://github.com/ripleyXLR8/basecraft/issues). If you want to support the
+project, a star helps others find it.
+
+<details>
+<summary><b>Build it yourself</b></summary>
+
+```sh
+cargo run -p basecraft -- MyDatabase.fmp12   # the app (set BASECRAFT_LANG=fr for French)
+cargo test --workspace                       # the tests
+cd crates/app && trunk serve                 # the web version
+```
+
+If FileMaker Pro is installed, some tests also run against its starter templates. Point
+`FMP12_TEMPLATES` at a template folder to use another location. Without them, those tests are
+skipped, as on CI.
+
+`fmdump` shows what a file holds:
+
+```sh
+cargo run -p fmdump -- MyDatabase.fmp12 tables
+cargo run -p fmdump -- MyDatabase.fmp12 records "Contacts"
+cargo run -p fmdump -- MyDatabase.fmp12 chunks     # raw path/key/value dump
+```
+
+</details>
+
+### Layout of the repository
+
+<details>
+<summary>The folders and crates</summary>
+
+```
+crates/fmp12   .fmp12 (HBAM7) reader and writer
+crates/app     the BaseCraft desktop application (egui)
+crates/cli     basecraft-cli: JSON command line for scripts and AI agents
+crates/print   Preview-mode pagination and PDF output
+crates/remote  FileMaker Data API client (files hosted by FileMaker Server)
+tools/fmdump   command-line inspector for .fmp12 files
+tools/oracle   scripts that drive a real FileMaker Pro to produce test oracles
+docs/          format specification and reference lists
+```
+
+Also: `crates/calc` (calculation language), `crates/engine` (records,
+found sets, find, sort), `crates/xslt` (XSL style sheets for importing XML),
+`crates/script` (script engine) and the clean-room crates (`fmstore`,
+`cal01`, `fmformula`, `find`, …; see [CLEANROOM.md](docs/CLEANROOM.md)).
+
+</details>
 
 ## Clean-room rework
 
-BaseCraft is being re-derived, milestone by milestone, from specifications
-that describe what FileMaker Pro does, never how its code is written. Separate
-analysts write each spec, mostly by observing FileMaker Pro from the outside, and
-by disassembling a licensed copy only where observation is not enough. It is reviewed, then implemented by a fresh agent that sees
-only the spec, and finally integrated into the engine. Details and rules:
+BaseCraft is being re-derived from specifications that describe what FileMaker Pro does, never
+how its code is written. Separate analysts write each one, mostly by observing FileMaker Pro from
+the outside, and by disassembling a licensed copy only where observation is not enough. It is
+reviewed, then implemented by a fresh agent that sees only the spec. The rules are in
 [docs/CLEANROOM.md](docs/CLEANROOM.md).
 
 **Integrated: 124 of 129 specifications**, fully or in part · started 2026-11-28
 
-**Usable: 65 of 87 capabilities** through the UI, checked by a from-scratch user
-journey test: [docs/USABILITY.md](docs/USABILITY.md)
+<details>
+<summary><b>The specifications, one by one</b></summary>
 
 | Milestone | Spec | Clean crate | Integrated |
 |-----------|------|-------------|:----------:|
@@ -232,7 +329,7 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | NET-05 Web Viewer (local content) | ✅ v1.0 | ✅ `fmstore` | — |
 | NET-03 Insert from URL | ✅ v1.1 | ✅ `fmstore` | 🟡 step 160 through `fmstore::urlfetch`: URL encoding (1630 for a space when off), FileMaker's default headers, the cURL options NET-03 tried (`--form`, `--fail`, `--data-raw` new), storage by target (charset, binary by type then content: 507 / 17, container names), NET-03's error codes (401 1627, `--show-error` 1631 with the body, `--fail` 1631, timeout 1629, schemes 5 / 1630 / 1631), `file:` URLs, form files and texts from variables, reply charsets. Gaps: header names lower case in `-D` / `-I` text; with encoding off `"<>\^`{}` go encoded |
 | CAL-38 Network and server Get functions | ✅ v1.0 | ✅ `cal01` | ✅ `calc`: local-file values from `cal01`, SystemIPAddress from the machine's list filtered by `cal01` |
-| IO-08 FileMaker clipboard formats | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: Copy / Paste in Manage Custom Functions, Manage Database (tables, fields), the Script Workspace and Layout mode go through `fmstore::clipboard`; on Windows BaseCraft ↔ FileMaker copy/paste works through the registered `Mac-XM??` formats (see [Clipboard](#clipboard)) |
+| IO-08 FileMaker clipboard formats | ✅ v1.0 | ✅ `fmstore` | 🟡 partial: Copy / Paste in Manage Custom Functions, Manage Database (tables, fields), the Script Workspace and Layout mode go through `fmstore::clipboard`; on Windows BaseCraft ↔ FileMaker copy/paste works through the registered `Mac-XM??` formats (see [Clipboard](docs/USING.md#clipboard)) |
 | PLG-01 Plug-in envelope | ✅ v1.0 | ✅ `fmstore` | — |
 | PLG-02 Plug-in installation | ✅ v1.1 | ✅ `fmstore`, `cal01` | — |
 | SEC-01 Accounts and authentication | ✅ v1.7 | ✅ `fmstore`: 7 password vectors, 7 `0A` vectors, RFC HMAC/PBKDF2 vectors, I01–I06 (tag `04`, verifier tail), L12–L26 and a write round trip | ✅ accounts read, checked and written through `fmstore::accounts` (verifier with or without its tail, tag `04`, the guest's own verifier, numbers never reused, `0A` in local time); login dialog with the guest button, 4 attempts (wrong old passwords in the change dialog count), forced-change dialog, expiry by calendar days; Re-Login to an inactive account gives 210; account steps give 6 on a read-only file, as their last check; Change Password's dialog pre-filled with the step's passwords, the fields at OK count (Cancel 1); a differing confirmation shows the mismatch alert and keeps the dialog, a wrong old password (212) or new = old (209) closes it with no alert; *Qualité* by a rule with the spec's properties (exact formula unknown). The old account writer is deleted. Refused, not guessed: 128 accounts or more, files without a seed (`02/05` ≤ 10); v1.7: File Options › *Connexion via* can be unticked (the file loses its stored account name, key `10` of `17/01/01`), and the next opening shows « Ouvrir "<file>" » with the operating system's user name and the credential manager box off and inert (no password is stored); File › *Modifier mot de passe…* is the step's dialog for the current account |
@@ -251,402 +348,20 @@ journey test: [docs/USABILITY.md](docs/USABILITY.md)
 | LAY-02 Layout objects | ✅ v1.24 | ✅ `fmstore` | 🟡 v1.19: *Défini par calcul* in Browse mode, its calculation stored at `05/<id>/92`, copied and pasted as `<CanEntryCalc>` after `</FieldObj>`, set in the Inspector through Specify Calculation and evaluated when the field is entered (X47; 🔸 Find mode's, the `0D` display-cache copy not written); v1.17: drop-down lists, pop-up menus, checkbox and radio button sets set to *Sélectionnable uniquement* or *Visualisable uniquement* never change the field (selectable only: entered by a click, the drop-down still opens its list), a field's value list in the clipboard XML (`ValueList`, `DDRInfo` › `ValueList`); v1.15: a field object's clipboard form (`Bounds`, `FieldObj` with its seven attributes, `Name`, `Styles`, `PlaceholderText`, `DDRInfo`), the placeholder bits corrected (`0x20000` = has one, `0x10000` = not in Find mode), the scroll bar's style 68 on edit boxes only, Tab / Return typing a tab / a new line when their option is off, the magnifier beside the Find-mode placeholder; v1.14: a script button's « current script » option (16.3.2, `<CurrentScript>`, copied and pasted, applied while a script is paused), grouped text buttons; reading (object block, stacking order, records, texts and styled texts, names, calculations, tab order) through `fmstore`; adding, moving, resizing and deleting objects, texts, names, the field index, `0A`, `08` and the tab order written by `fmstore` (a new object's record is built on a prototype by `fmp12`, 🔸 its other fields; paragraph runs still `fmp12`) |
 | IO-05 ODBC import | ✅ v1.2 | ✅ `fmstore` | 🟡 File › Import Records › ODBC Data Source… (data source list, account, SQL query builder, mapping without preview), the Import Records step (802 / 1408, credentials as literals) and `basecraft-cli import --odbc-dsn`; values converted by column type (`engine::odbc`). The step's stored form and its clipboard XML are `fmstore::odbcimport`: Copy and Paste in the Script Workspace carry it, a pasted step is stored like one set up in the dialogs. Its line names the table, method and character set, and its query is cut to the pane's width, the line wrapping part by part |
 
-The specs found 3 bugs in the old date code, and integration found cases the
-specs had missed. These were sent back to the analyst, without the expected
-results, and observed again. Next: schema and records (SCH, REC).
+</details>
 
-## Clipboard
+## Documentation
 
-Copy and Paste of custom functions (Manage Custom Functions, Ctrl+C / Ctrl+V on
-the list), scripts and steps (Script Workspace) and layout objects (Layout mode)
-use FileMaker's clipboard formats (`Mac-XMFN`, `Mac-XMSC`, `Mac-XMSS`, `Mac-XML2`:
-a length and an `fmxmlsnippet` XML document). A name already taken gets « 2 »;
-pasted formulas are read with the active locale, and one that does not parse is
-kept as a comment `/*…*/`. Fields, tables and value lists have the same Copy and
-Paste; tables and fields use it in Manage Database.
-
-On the system clipboard:
-* BaseCraft ↔ FileMaker (Windows): works both ways. Copy writes FileMaker's
-  registered format (`Mac-XM??`) and the snippet's XML as text; Paste (Ctrl+V,
-  or Edit › Paste in Layout mode) reads FileMaker's formats first. FileMaker's
-  Copy puts no text on the clipboard, so there BaseCraft pastes on the release
-  of Ctrl+V: release V before Ctrl.
-* BaseCraft to BaseCraft: works (an internal clipboard also keeps the format;
-  layout objects keep every kind of object).
-* BaseCraft to a text editor: Copy also puts the snippet's XML on the clipboard as text.
-* Text to BaseCraft: a `<fmxmlsnippet …>` copied as text (from an editor, or a tool
-  that converts FileMaker's formats to text) is pasted with Ctrl+V.
-* Linux, macOS and the web build: text only (no exchange with FileMaker).
-
-## ODBC import
-
-File › Import Records › ODBC Data Source… reads the rows of an SQL query from a
-data source name (DSN) of the system's ODBC driver manager, as FileMaker does
-(IO-05): the data source list (name and driver), the account, then the SQL query
-builder (SELECT, WHERE and ORDER BY tabs, or the query typed), then the field
-mapping, where the source fields are the result's column labels. Numbers take the
-file's decimal separator, typed dates, times and timestamps become the file's,
-text going into a date, time or timestamp field is read as typed entry (kept as
-text when it cannot be), NULL is empty. The Import Records step with an ODBC
-source runs without its dialog: 802 when the data source cannot be opened, 1408
-when the driver rejects the query; a query with no row leaves an empty found set.
-The step keeps the user name and password as calculation text, so in clear, as
-FileMaker does; copied, it puts FileMaker's step XML on the clipboard, and that
-XML pasted back is stored as FileMaker stores it. Windows builds always
-have it (odbc32 ships with Windows). Linux and macOS builds leave it out by
-default, so they keep running without the driver manager; to have it, install
-unixODBC and build with the `odbc` feature:
-
-```sh
-sudo apt install unixodbc-dev               # Debian, Ubuntu (to run only: libodbc2)
-brew install unixodbc                       # macOS
-cargo build --release -p basecraft --features odbc
-```
-
-## Known limitations
-
-- **Encrypted files** (encryption at rest) open with their encryption password (the
-  app asks for it; `basecraft-cli` reads `BASECRAFT_ENCRYPTION_PASSWORD` or, with
-  `--encryption-password`, stdin) and are saved encrypted again with the same
-  password; File › Save a Copy Without Encryption writes a decrypted copy. Encrypting
-  a plain file from the app, and AES-128 files (which FileMaker's tools do not make),
-  are not supported (FORMAT.md §17).
-- **Accounts and privilege sets** are read, enforced and written (File › Manage ›
-  Security, `accounts`/`privileges` commands); external-server and OAuth accounts
-  are listed but cannot log in. The app and `basecraft-cli` open a protected file only with
-  its account name and password. Accounts and privileges do not encrypt a file: only
-  encryption at rest keeps its content from someone who has a copy of it.
-
-## Web viewers
-
-On Windows, macOS and Linux, web viewers show their page in Browse mode, with
-Set Web Viewer, Perform JavaScript in Web Viewer and the `FileMaker.PerformScript`
-bridge (when the web viewer allows JavaScript to perform scripts). Windows uses
-the Microsoft Edge WebView2 runtime, already present on Windows 10 and 11. In
-the web version a web viewer is a sandboxed iframe (the bridge and Perform
-JavaScript work for `data:text/html` pages only, browsers keep other sites out
-of reach).
-
-Linux needs WebKitGTK 4.1, to build and to run (the .deb asks for it; the
-AppImage and the tar.gz do not bring it):
-
-```sh
-sudo apt install libwebkit2gtk-4.1-dev      # Debian, Ubuntu (to run only: libwebkit2gtk-4.1-0)
-sudo dnf install webkit2gtk4.1-devel        # Fedora (to run only: webkit2gtk4.1)
-```
-
-Linux webviews are X11 child windows. Under a Wayland session BaseCraft's window
-is a Wayland window and web viewers stay a box with their address; to see the
-pages, run it on XWayland: `env -u WAYLAND_DISPLAY basecraft`.
-
-## Command line for scripts and AI agents
-
-`basecraft-cli` drives BaseCraft without a GUI. Every command prints **JSON**,
-so tools and AI agents can read the results directly. Nothing is written to disk unless
-you pass `-o <out.fmp12>` or `--in-place`; without them, writes are dry runs.
-(`new-file` and `recover` always write the file they are named for, `check` its log.)
-`--in-place` writes the file it opened as FileMaker does: only the pages that
-changed, in place (a `.basecraft-journal` file stands next to it during the
-write, so that a crash is undone at the next opening). `--whole-file` writes it as a whole new file
-instead. A file left open by a crash is checked when opened (lines appended to
-`Recuperer.log` next to it) and refused when the check finds damage: use
-`recover`. The app saves in place too; `in_place_saves=false` in its settings
-file (`%APPDATA%\BaseCraft\preferences.txt`, `~/.config/basecraft/preferences.txt`)
-makes it write whole files.
-
-```sh
-basecraft-cli info    Contacts.fmp12                       # tables, fields, relationships, layouts, value lists
-basecraft-cli records Contacts.fmp12 Contacts --find "First Name=ad" --sort "Last Name:desc" --limit 20
-basecraft-cli eval    Contacts.fmp12 'Upper ( ${Last Name} )' --table Contacts --record 2
-basecraft-cli new     Contacts.fmp12 Contacts "First Name=Ada" "Last Name=Lovelace" -o out.fmp12
-basecraft-cli set     Contacts.fmp12 Contacts 2 "Company=Navy" --in-place
-basecraft-cli delete  Contacts.fmp12 Contacts 2 --in-place
-basecraft-cli scripts Contacts.fmp12                       # scripts and their steps
-basecraft-cli run-script Contacts.fmp12 "Sort by Name" --layout "Contact List" [--param P] [--answer 2] [-o out.fmp12]
-basecraft-cli save-copy Contacts.fmp12 -o Copy.fmp12 [--kind copy|compacted|clone|self-contained]
-basecraft-cli save-xml Contacts.fmp12 -o Contacts.xml       # Save a Copy as XML (structure)
-basecraft-cli check Contacts.fmp12            # consistency check, appends Recuperer.log
-basecraft-cli recover Contacts.fmp12 [-o out.fmp12] [--mode rebuild|logical|asis] [--no-schema] [--no-structure] [--no-indexes] [--indexes-later] [--keep-cache]
-```
-
-* `records` uses FileMaker's find syntax (`=`, `==`, `*`, `<`, `>`, ranges `a...b`,
-  `--omit` requests) and FileMaker's sort.
-* `new` applies auto-enter options (serials, UUIDs, timestamps). `new` and `set` report
-  validation failures in `validation_errors`.
-* In `eval`, field names that contain spaces go between `${…}`.
-* **Session mode** keeps a file open and reads one JSON command per line on stdin, replying
-  with one JSON line each:
-
-```sh
-basecraft-cli session Contacts.fmp12
-{"cmd":"records","args":["Contacts","--find","Company=Navy"]}
-{"cmd":"set","args":["Contacts","1","Company=Army"]}
-{"cmd":"save","args":["-o","out.fmp12"]}
-{"cmd":"quit"}
-```
-
-Files written by the CLI open in FileMaker Pro 26.
-
-### Manage Database: new files, tables, fields, relationships and value lists
-
-```sh
-basecraft-cli new-file   Shop.fmp12 --table Customers               # a new, empty database; refused if the file exists
-basecraft-cli schema add-table   Shop.fmp12 Orders --in-place         # table + occurrence + layout
-basecraft-cli schema add-field   Shop.fmp12 Orders Id --type number --serial 1 --unique --in-place
-basecraft-cli schema add-field   Shop.fmp12 Orders Amount --type number --range 0:10000 --in-place
-basecraft-cli schema add-field   Shop.fmp12 Orders Label --calc '"#" & Id & " " & Amount' --in-place
-basecraft-cli schema add-field   Shop.fmp12 Orders Total --summary total:Amount --in-place
-basecraft-cli schema set-options Shop.fmp12 Orders Amount --not-empty --index all --in-place
-basecraft-cli schema rename      Shop.fmp12 field Orders Amount Price --in-place
-basecraft-cli schema rename      Shop.fmp12 table Orders Sales --in-place
-basecraft-cli schema delete      Shop.fmp12 field Sales Label --in-place
-basecraft-cli schema delete      Shop.fmp12 table Sales --in-place   # its occurrences stay; --with-occurrences deletes them too
-```
-
-```sh
-# Customers (Id, Name, Limit) and Orders (CustomerId, Amount, Date):
-basecraft-cli schema add-occurrence   Shop.fmp12 Orders "Big orders" --in-place      # another occurrence of Orders
-basecraft-cli schema add-relationship Shop.fmp12 Customers Orders "Id = CustomerId" \
-    --create-right --delete-right --sort-right Date:desc --in-place
-basecraft-cli schema add-relationship Shop.fmp12 Customers "Big orders" "Id = CustomerId" "Limit < Amount" --in-place
-basecraft-cli schema set-relationship Shop.fmp12 Customers Orders --no-delete-right --in-place
-basecraft-cli schema add-field        Shop.fmp12 Orders CustomerName --lookup Customers::Name --if-no-match value:? --in-place
-basecraft-cli schema add-valuelist    Shop.fmp12 Sizes S M L --in-place
-basecraft-cli schema add-valuelist    Shop.fmp12 Customers --from-field Customers::Id --second Customers::Name --second-only --in-place
-basecraft-cli schema add-field        Shop.fmp12 Orders Size --in-list Sizes --max-chars 1 --message "S, M or L" --in-place
-basecraft-cli schema rename           Shop.fmp12 occurrence "Big orders" Large --in-place
-basecraft-cli schema delete           Shop.fmp12 relationship Customers Large --in-place   # also: occurrence, valuelist
-```
-
-* Field options: `--type text|number|date|time|timestamp|container`, `--comment`;
-  `--calc FORMULA` (`--unstored`) or `--summary total|average|count|minimum|maximum|stdev|fraction|list:Field`;
-  auto-enter `--serial NEXT`, `--stamp creation-date|creation-time|creation-timestamp|creation-name|creation-account`
-  (or `modification-…`), `--auto-calc FORMULA` (`--replace`, `--always-evaluate`), `--constant VALUE`,
-  `--prohibit-modification`; validation `--not-empty`, `--unique`, `--existing`, `--range LOW:HIGH`,
-  `--validate FORMULA`, `--always-validate`, `--strict` (no override), `--in-list VALUELIST`,
-  `--max-chars N`, `--message TEXT` (or `--message-calc FORMULA`); serial `--increment N`;
-  lookups `--lookup Occurrence::Field` (`--lookup-from Occurrence`, `--if-no-match
-  none|lower|higher|value:TEXT`, `--copy-empty`); summaries `--running`, `--restart-by Field`,
-  `--weighted-by Field`, `--subtotal-by Field`; storage `--global`, `--repetitions N`,
-  `--index none|minimal|all`, `--no-auto-index`. With `set-options`, `--name NEW` renames and
-  `--no-<option>` turns an option off.
-* Relationships join two table occurrences with one or more `Field op Field` arguments, the
-  operator being `=`, `≠` (`!=`), `<`, `≤` (`<=`), `>`, `≥` (`>=`) or `×` (`x`). Options per
-  side: `--create-left/right`, `--delete-left/right`, `--sort-left/right Field[:desc]`
-  (repeated); `set-relationship` takes the same arguments (new predicates replace the old
-  ones) and `--no-…`. As in FileMaker, two occurrences have at most one relationship and the
-  graph has no cycles: relate a new occurrence instead.
-* Value lists take custom values as arguments, or `--from-field Occurrence::Field` with
-  `--second Occurrence::Field`, `--second-only`, `--sort-second`, `--related-from Occurrence`.
-* Lookups copy when the match field changes (`set`, `new`, scripts) as in FileMaker, and
-  deleting a record deletes the related records its relationships say to delete.
-* Calculations use FileMaker's syntax (fields of other tables as `Occurrence::Field`) and are
-  compiled the way FileMaker stores them, so FileMaker evaluates them.
-* A new table gets a table occurrence and an empty layout of the same name. Deleting a table
-  keeps its occurrences, which then have no table; `--with-occurrences` deletes them and
-  their relationships too.
-
-### Import, export and PDF
-
-```sh
-basecraft-cli export    Contacts.fmp12 Contacts -o out.csv --field "First Name" --field "Phone Numbers::Number" --sort "Last Name"
-basecraft-cli import    Contacts.fmp12 Contacts people.xlsx --names --mode update --match Email --add-remaining -o out.fmp12
-basecraft-cli print-pdf Contacts.fmp12 "Contact List" -o list.pdf --paper a4 --landscape --sort Initial
-```
-
-* `export` writes the found set (`--find`, `--omit`, `--sort`) as `csv`, `tab`, `mer`
-  (Merge), `xml` (FMPXMLRESULT), `xlsx` or `json`, chosen by `--format` or the `-o`
-  extension. Without `-o`, text formats are returned in `content`. `--field` picks
-  fields (`Occurrence::Field` for related fields; default: every field). `--formatted`
-  exports values in the file's display formats instead of as stored. As in FileMaker,
-  returns inside fields become vertical tabs, and repetitions are joined with
-  the group separator (ASCII 29). In `csv`, `tab` and `xlsx` each related record
-  after the first adds a line; `mer` joins them with the group separator.
-* `import` reads `csv`, `tab`, `mer` or `xlsx`. `--names` takes field names from the
-  first row (columns map by name); `--map Field` (repeated) maps columns in order.
-  `--mode add` (default), `update` (records of the found set whose `--match` fields
-  equal the row's; `--add-remaining` adds the others) or `replace` (row *n* into
-  record *n* of the found set). Auto-enter applies unless `--no-auto-enter`;
-  validation failures are reported, and records failing a field that validates
-  "always" are skipped. Like `new`, it writes only with `-o` or `--in-place`.
-* `import … feed.xml --xsl transform.xsl` applies an XSL style sheet (a file or an
-  `http(s)://` URL) to an XML source first; its result must be FMPXMLRESULT
-  (another grammar, FMPDSORESULT included, is error 717; malformed XML 718).
-* `import Contacts.fmp12 Contacts photos/` imports a folder (FileMaker's folder
-  import): one record per picture, sorted by name, with the source fields
-  `Image`, `Nom du fichier`, `Chemin d'accès au fichier`, `Miniature d'image`
-  (`--map` in that order). `--reference` stores `image:/…` references instead of
-  the pictures, `--subfolders` adds the subfolders' files, `--text-files` imports
-  `.txt` files (`Texte`, name, path). `skipped_files` counts the files of the
-  other kind.
-* Without `--charset`, `import` finds a text file's character set (UTF-8, UTF-16, else
-  Windows).
-* `import Contacts.fmp12 Contacts --odbc-dsn Sales --odbc-user me --odbc-sql "SELECT …"`
-  imports an ODBC query's rows (column names map by name). The password comes from
-  `BASECRAFT_ODBC_PASSWORD`, else a prompt on a terminal; it is never a command-line
-  argument (`--odbc-password` is refused). Windows builds have ODBC; on Linux and
-  macOS build `basecraft-cli` with `--features odbc` (see [ODBC import](#odbc-import)).
-* `print-pdf` lays the layout out as Preview mode does (header and footer on every
-  page, body per record, sub-summaries for the sorted break fields, grand summaries,
-  summary fields). It uses the file's page setup, or the usual paper of your region,
-  with the layout's fixed margins or 12 points. `--paper letter|a4`, `--landscape` and
-  `--margin` override it.
-
-### MCP server (Claude and other AI agents)
-
-`basecraft-cli mcp [file.fmp12]` is a [Model Context Protocol](https://modelcontextprotocol.io)
-server on stdio. It exposes these tools:
-
-* `open_file`, `new_file`, `describe_database`;
-* `find_records`, `evaluate`;
-* `create_record`, `update_record`, `delete_record`;
-* `create_table`, `create_field` (types, calculations, summaries, auto-enter, lookups, validation, storage);
-* `create_occurrence`, `create_relationship`, `create_valuelist`;
-* `list_scripts`, `run_script`;
-* `export_records`, `import_records`, `print_pdf`;
-* `save_file`;
-* `remote_command` (a hosted file, see below).
-
-Changes stay in memory until `save_file` is called. For `remote_command`, the environment
-variable that holds the password must be named `BASECRAFT_FMS_…`.
-
-Container files that a database keeps outside its own folder are read and written only in
-the folders given with `--container-folder DIR` (repeatable, also for `mcp`).
-
-In `run-script`, steps that need the application (Print, Save as PDF or Excel, Open URL,
-Send Mail…) return error 3.
-
-### Remote files (FileMaker Server, Data API)
-
-BaseCraft can also work on a file hosted by FileMaker Server, through the
-server's [Data API](https://help.claris.com/en/data-api-guide/). In the app,
-**File › Open Remote…** asks for the host, the database, an account and its
-password. Browse, Find, sort, List and Table views then work on the hosted
-records, and committed changes go straight back to the server.
-**File › Perform Script on Server…** runs the file's scripts there. Layout
-mode, schema changes and Manage Security are not available for a hosted file,
-because the Data API does not offer them.
-
-From the command line, `--remote` takes the place of the file. The password
-comes from an environment variable (`--password-env`) or from stdin
-(`--password-stdin`), so it never appears on the command line:
-
-```sh
-read -rs FMS_PASSWORD && export FMS_PASSWORD          # typed, not echoed
-R="--remote https://fms.example.com/Contacts --account api --password-env FMS_PASSWORD"
-basecraft-cli info       $R                                          # layouts, fields, scripts
-basecraft-cli records    $R "Contact List" --sort "Last Name:desc" --limit 20
-basecraft-cli find       $R "Contact List" --find "City=Paris" --omit "Status=Closed"
-basecraft-cli new        $R "Contact List" "First Name=Ada" "Last Name=Lovelace"
-basecraft-cli set        $R "Contact List" 12 "Company=Navy" --mod-id 3   # refused if changed since
-basecraft-cli delete     $R "Contact List" 12
-basecraft-cli run-script $R "Send Reminders" --layout "Contact List" --param 7
-```
-
-* The account's privilege set needs the **fmrest** extended privilege
-  ("Access via FileMaker Data API"). `basecraft-cli privileges set file.fmp12
-  "Set" --extended fmrest --in-place` grants it before hosting.
-* Certificates are checked. `--insecure` (or the app's checkbox) accepts a
-  self-signed certificate, with a warning. Use it only for your own test
-  servers.
-* Records are addressed by layout, as in the Data API; `recordId` and `modId`
-  come back with each record. FileMaker's error codes are kept (`212` wrong
-  password, `9` no access, `306` record changed by someone else…).
-* Not in the web version yet.
-
-```sh
-cargo install --path crates/cli                      # installs basecraft-cli
-claude mcp add basecraft -- basecraft-cli mcp         # Claude Code
-```
-
-Claude Desktop (`claude_desktop_config.json`):
-
-```json
-{ "mcpServers": { "basecraft": { "command": "basecraft-cli", "args": ["mcp"] } } }
-```
-
-## Web version
-
-BaseCraft also runs in the browser (WebAssembly): **https://ripleyxlr8.github.io/basecraft/**.
-Open or drop a `.fmp12` file. It stays on your machine, because everything runs
-locally in the page. To build it yourself: `cd crates/app && trunk serve`.
-A page cannot read the installed fonts, so the web version draws text in
-egui's own font, and PDFs embed egui's bundled TrueType font (Ubuntu Light, Hack
-for monospaced families); the desktop app draws (and embeds in PDFs) the fonts the
-file asks for, with the same fallback when no TrueType face is installed.
-
-## Layout of the repository
-
-```
-crates/fmp12   .fmp12 (HBAM7) reader and writer
-crates/app     the BaseCraft desktop application (egui)
-crates/cli     basecraft-cli: JSON command line for scripts and AI agents
-crates/print   Preview-mode pagination and PDF output
-crates/remote  FileMaker Data API client (files hosted by FileMaker Server)
-tools/fmdump   command-line inspector for .fmp12 files
-tools/oracle   scripts that drive a real FileMaker Pro to produce test oracles
-docs/          format specification and reference lists
-```
-
-Also: `crates/calc` (calculation language), `crates/engine` (records,
-found sets, find, sort), `crates/xslt` (XSL style sheets for importing XML),
-`crates/script` (script engine) and the clean-room crates (`fmstore`,
-`cal01`, `fmformula`, `find`, …; see [CLEANROOM.md](docs/CLEANROOM.md)).
-
-## Install
-
-Each [GitHub release](https://github.com/ripleyXLR8/basecraft/releases) carries
-these files (`<v>` is the version), with a `SHA256SUMS.txt` to check them:
-
-| Platform | Files |
-|----------|-------|
-| Windows x64, arm64 | `basecraft-<v>-windows-<arch>.msi` (installer), `basecraft-<v>-windows-<arch>-portable.zip` |
-| macOS (Apple silicon and Intel) | `basecraft-<v>-macos-universal.dmg` |
-| Linux x86_64, aarch64 | `basecraft-<v>-linux-<arch>.deb`, `.AppImage`, `.tar.gz` |
-
-This is an early test version: open copies of your files, never the originals.
-
-The tests run on Windows x64, Linux x86_64 and macOS (Apple silicon). The arm64 and
-aarch64 packages for Windows and Linux are built but not tested, and the web version is
-only compiled.
-
-The Windows installer and the macOS app add BaseCraft to « Open with » for `.fmp12`
-files and leave the program that opens them by a double-click as it is.
-
-Every package holds the app (`basecraft`) and the command line (`basecraft-cli`).
-The builds are not signed: Windows SmartScreen and macOS Gatekeeper warn on first
-launch: on Windows, More info › Run anyway; on macOS, System Settings › Privacy &
-Security › Open Anyway. The Linux builds need Ubuntu 24.04 or as recent a system
-(glibc 2.39); the AppImage and the tar.gz also need WebKitGTK 4.1 (see
-[Web viewers](#web-viewers)) and `libxkbcommon-x11`. The web
-version needs no install.
-
-## Try it
-
-```sh
-cargo run -p basecraft -- MyDatabase.fmp12   # GUI (set BASECRAFT_LANG=fr for French)
-```
-
-If BaseCraft stops by itself, the reason is added to `crash.log` in its settings folder
-(`%APPDATA%\BaseCraft` on Windows, `~/.config/basecraft` elsewhere). Read it before you
-share it: the message can quote text of the open file. The Windows release has no console,
-so what it prints is seen only when redirected (`basecraft.exe 2> messages.txt`).
-
-```sh
-cargo run -p fmdump -- MyDatabase.fmp12 tables
-cargo run -p fmdump -- MyDatabase.fmp12 records "Contacts"
-cargo run -p fmdump -- MyDatabase.fmp12 chunks     # raw path/key/value dump
-```
-
-## Testing
-
-```sh
-cargo test --workspace
-```
-
-If FileMaker Pro is installed, some tests also run against its starter
-templates. Point `FMP12_TEMPLATES` at a template folder to use another
-location. Without them, those tests are skipped, as on CI.
+| | |
+|---|---|
+| [docs/USING.md](docs/USING.md) | Clipboard, ODBC import, web viewers, protected files, crash log |
+| [docs/CLI.md](docs/CLI.md) | The command line, the MCP server and remote files |
+| [docs/USABILITY.md](docs/USABILITY.md) | What can be done from the app, checked as a user would |
+| [docs/GAPS.md](docs/GAPS.md) | Known differences from FileMaker |
+| [docs/FORMAT.md](docs/FORMAT.md) | Our specification of the `.fmp12` format |
+| [docs/reference/](docs/reference) | Lists of calculation and `Get()` functions, used to measure coverage |
+| [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
+| [SECURITY.md](SECURITY.md) | How to report a security problem privately |
 
 ## Related project: basecraft-server
 
@@ -656,14 +371,7 @@ It is at an early stage: its progress is tracked in [its STATUS page](https://gi
 
 The two projects share no code.
 
-To work today on a file hosted by FileMaker Server, use [Remote files](#remote-files-filemaker-server-data-api) above.
-
-## Documentation
-
-* [CONTRIBUTING.md](CONTRIBUTING.md): the ways to help, and how to report, suggest or change something.
-* [docs/FORMAT.md](docs/FORMAT.md): our specification of the `.fmp12` format.
-* [docs/reference/](docs/reference): lists of calculation and `Get()` functions, used to measure coverage.
-* [docs/CLEANROOM.md](docs/CLEANROOM.md): the clean-room rework, milestone by milestone, and its progress.
+To work today on a file hosted by FileMaker Server, see [Remote files](docs/CLI.md#remote-files-filemaker-server-data-api).
 
 ## Credits
 
@@ -680,3 +388,7 @@ and reporting what differs.
 ## License
 
 MIT, see [LICENSE](LICENSE).
+
+**Not affiliated with Claris.** FileMaker is a trademark of Claris International Inc. BaseCraft
+contains no Claris code, binaries, artwork, themes, templates or documentation text. File-format
+compatibility comes from reverse engineering done for interoperability.

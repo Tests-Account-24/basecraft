@@ -47,7 +47,7 @@ fn published_figures_are_counted() {
     println!("capabilities: {yes} usable, {partly} partial, {no} missing");
     all(
         "USABILITY.md",
-        &[(&format!("{yes} of {}", yes + partly + no), 3)],
+        &[(&format!("{yes} of {}", yes + partly + no), 1)],
     );
 
     let specs = rows(&readme, "| Milestone | Spec |", "\n\n");
@@ -55,11 +55,7 @@ fn published_figures_are_counted() {
     let n = specs.len();
     all(
         "the clean-room table",
-        &[
-            (&format!("has {n}\n"), 1),
-            (&format!("; {done} are already"), 1),
-            (&format!("{done} of {n} specifications"), 1),
-        ],
+        &[(&format!("{done} of {n} specifications"), 1)],
     );
 
     let weights = rows(&readme, "| Milestone | Weight", "\n\n");
@@ -90,7 +86,7 @@ fn published_figures_are_counted() {
     let two = format!("{},{:03}", same / 1000, same % 1000);
     let total = same + differ;
     let total = format!("{},{:03}", total / 1000, total % 1000);
-    all("oracle.tsv", &[(&format!("{two} of {total}"), 2)]);
+    all("oracle.tsv", &[(&format!("{two} of {total}"), 1)]);
     assert!(PROGRESS.contains(&format!("{two} match; {differ} are listed")));
 
     let verified = WINDOWS
@@ -100,7 +96,7 @@ fn published_figures_are_counted() {
     let windows = WINDOWS.lines().count() - 1;
     all(
         "windows.tsv",
-        &[(&format!("{verified} of {windows} windows"), 2)],
+        &[(&format!("{verified} of {windows} windows"), 1)],
     );
 
     let raised = format!("{RAISED} of 300");

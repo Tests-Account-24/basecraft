@@ -1,6 +1,6 @@
 # Progress
 
-**Estimated progress to 1.0: ~83 %** (revised 2026-12-31, counted in behaviour rules followed; ~80 % on 2026-12-30; by features present, ~88 % on 2026-12-28, ~87 % on 2026-12-16, ~83 % on 2026-12-01); see the README for the basis of each figure.
+**Estimated progress to 1.0: ~84 %** (revised 2027-01-01, counted in behaviour rules followed; ~83 % on 2026-12-31, ~80 % on 2026-12-30; by features present, ~88 % on 2026-12-28, ~87 % on 2026-12-16, ~83 % on 2026-12-01); see the README for the basis of each figure.
 
 Legend: ✅ done and tested · 🚧 in progress · ⏳ not started
 
