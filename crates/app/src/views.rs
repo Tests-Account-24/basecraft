@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use eframe::egui::{self, Stroke};
 use engine::Order;
+use fmp12::formats::Format;
 use fmp12::layouts::{
     Bounds, Column, Layout, LayoutObject, Part, Table, field_flags, kind, part, setup,
 };
@@ -386,6 +387,40 @@ pub(crate) fn front<'a>(
 ) -> Option<&'a LayoutObject> {
     let shows = shows(d, field);
     layout.objects.iter().find(|o| shows(o))
+}
+
+/// How a table's cells show `field`, as its column on paper does too: in the
+/// format `layout` gives it, or a new field's.
+fn format_of(d: &Doc, layout: &Layout, field: (u32, u32)) -> Format {
+    let own = front(d, layout, field).and_then(|o| o.format.clone());
+    own.unwrap_or_else(Format::new_default)
+}
+
+/// What a cell with `room` for its text shows of a value of field `(to, f)`:
+/// the text of its format, and the negative colour. A number wider than that
+/// shows as "?" (FileMaker Pro 26.0.1): cut, it would look like another one.
+/// `stored`: the record's own text of it.
+fn cell_value(
+    ui: &egui::Ui,
+    d: &Doc,
+    (format, to, f): (&Format, u32, u32),
+    (v, stored): (&calc::Value, Option<&str>),
+    (font, room): (&egui::FontId, f32),
+) -> (String, Option<egui::Color32>) {
+    let data_type = d.db.shown_type(Some((to.into(), f.into(), 1)));
+    let shown = print::format::apply_stored(format, v, data_type, stored, &d.db.locale);
+    let (text, color) = shown.unwrap_or_else(|| (d.db.plain_text(v), None));
+    let color = color.map(|c| egui::Color32::from_rgb(c[0], c[1], c[2]));
+    let field = d.db.table_of(to).and_then(|t| t.field(f));
+    let fits = || {
+        let text = text.clone();
+        let text = ui.painter().layout_no_wrap(text, font.clone(), rgb(0));
+        text.size().x <= room
+    };
+    if field.is_some_and(|f| f.data_type == DataType::Number) && !fits() {
+        return ("?".into(), color);
+    }
+    (text, color)
 }
 
 /// Whether `layout` conceals `field`: its column then shows bullets too.
@@ -966,9 +1001,7 @@ impl App {
                 },
                 display: list.map_or(0, |(o, _)| o.display),
                 value_list: list.map(|(_, vl)| vl),
-                format: front(d, layout, (to, f))
-                    .and_then(|o| o.format.clone())
-                    .or_else(|| Some(fmp12::formats::Format::new_default())),
+                format: Some(format_of(d, layout, (to, f))),
                 ..Default::default()
             };
             cell(1, as_printed.cell(theme.as_deref(), &style, high), value);
@@ -1454,6 +1487,12 @@ impl App {
             field.is_some_and(|x| x.data_type == DataType::Container)
         };
         let files: Vec<bool> = cols.iter().map(holds_file).collect();
+        let formats: Vec<_> = (cols.iter())
+            .map(|f| format_of(d, layout, (layout_to, *f)))
+            .collect();
+        let rel_formats: Vec<_> = (related.iter())
+            .map(|r| format_of(d, layout, (r.0, r.1)))
+            .collect();
         let (lang, loc) = (crate::file_language(d), d.db.locale.clone());
         // LAY-15 §2.4: after a pick, the next cell, as Tab goes.
         if controls::leaving(ui.ctx()).is_some() {
@@ -1463,16 +1502,16 @@ impl App {
         let mut pressed = false;
         let mut dirty = false;
         let row_w = MARGIN + total_w;
-        let paint = |ui: &egui::Ui, cell: egui::Rect, v: &str, font: egui::FontId| {
-            let g = ui
-                .painter()
-                .layout_no_wrap(v.to_owned(), font, rgb(0x282828));
-            let at = egui::pos2(cell.left() + 2.0, cell.center().y - g.size().y / 2.0);
-            ui.painter()
-                .with_clip_rect(cell)
-                .galley(at, g, rgb(0x282828));
+        let paint = |ui: &egui::Ui, cell: egui::Rect, v: &str, font, color: Option<_>| {
+            let color = color.unwrap_or(rgb(0x282828));
+            let g = ui.painter().layout_no_wrap(v.to_owned(), font, color);
+            // Right after the column's line (FileMaker Pro 26.0.1).
+            let at = egui::pos2(cell.left(), cell.center().y - g.size().y / 2.0);
+            ui.painter().with_clip_rect(cell).galley(at, g, color);
         };
-        let cell_text = |ui: &egui::Ui, cell: egui::Rect, v: &str, title: &str, f: u32| {
+        let room = |cell: egui::Rect| cell.width() - 1.0;
+        let cell_text = |ui: &egui::Ui, cell: egui::Rect, v: &(String, _), title: &str, f: u32| {
+            let (v, color) = (v.0.as_str(), v.1);
             let (family, font, size) = field_look(Some(f));
             let r = ui.interact(
                 cell,
@@ -1496,7 +1535,7 @@ impl App {
             } else {
                 crate::fonts::note(ui.ctx(), r.id, &family, size);
             }
-            paint(ui, cell, v, font);
+            paint(ui, cell, v, font, color);
             r
         };
         // The rows in sight, and the one whose cell has the focus (egui
@@ -1569,7 +1608,8 @@ impl App {
                 x += w;
                 let (name, is_calc, _) = names.get(&f).cloned().unwrap_or_default();
                 if !d.db.can_see(t, rec, f) {
-                    cell_text(ui, cell, tr(engine::NO_ACCESS_TEXT), &name, f);
+                    let text = (tr(engine::NO_ACCESS_TEXT).to_owned(), None);
+                    cell_text(ui, cell, &text, &name, f);
                     continue;
                 }
                 // A picture or a file is drawn, as in the other views: no
@@ -1613,10 +1653,16 @@ impl App {
                         let v = d.db.shown_value(t, rec, f, 1, Some(fs));
                         v.unwrap_or_else(calc::Value::empty)
                     };
-                    let mut v = d.db.plain_text(&v);
-                    if hidden[k] {
-                        v = crate::controls::bullets(&v).into();
-                    }
+                    let v = if hidden[k] {
+                        (
+                            crate::controls::bullets(&d.db.plain_text(&v)).to_owned(),
+                            None,
+                        )
+                    } else {
+                        let (of, font) = ((&formats[k], layout_to, f), field_look(Some(f)).1);
+                        let v = (&v, d.db.stored_rep(t, rec, f, 1));
+                        cell_value(ui, d, of, v, (&font, room(cell)))
+                    };
                     let r = cell_text(ui, cell, &v, &name, f);
                     // APP-10 C15, as in the other views: a calculation has
                     // the field's menu, a summary none.
@@ -1720,13 +1766,21 @@ impl App {
                     crate::drop_items(ui, d, o, edit_id, list)
                 });
                 let keys = controls::drop_keys(ui, edit_id);
+                let focused = ui.memory(|m| m.has_focus(edit_id));
+                let (family, font, size) = field_look(Some(f));
+                // Not entered, a cell shows its field's format.
+                let shown = (!focused && !hidden[k]).then(|| {
+                    let v = d.db.value_rep(t, rec, f, 1);
+                    let v = (&v, d.db.stored_rep(t, rec, f, 1));
+                    let of = (&formats[k], layout_to, f);
+                    cell_value(ui, d, of, v, (&font, room(cell)))
+                });
                 let Some(s) = d.db.table_mut(t, rec).and_then(|x| x.raw_edit(rec, f)) else {
                     continue;
                 };
+                let shown = shown.filter(|(text, color)| text != s || color.is_some());
                 let was = s.clone();
-                let focused = ui.memory(|m| m.has_focus(edit_id));
                 let held = crate::system_edit(ui, edit_id, s, sys_loc.as_ref());
-                let (family, font, size) = field_look(Some(f));
                 if prohibited {
                     // Tab and Return go on from a cell.
                     crate::editing::refuse_entry(
@@ -1752,7 +1806,7 @@ impl App {
                 };
                 // Not entered, a concealed text does not tell its length.
                 let dots = hidden[k] && !focused;
-                let color = if dots {
+                let color = if dots || shown.is_some() {
                     egui::Color32::TRANSPARENT
                 } else {
                     rgb(0x282828)
@@ -1764,14 +1818,15 @@ impl App {
                         .id(edit_id)
                         .password(hidden[k])
                         .frame(egui::Frame::NONE)
-                        .margin(egui::Margin::symmetric(2, 0))
                         .align(egui::Align2::LEFT_CENTER)
                         .font(font.clone())
                         .text_color(color)
                         .min_size(cell.size()),
                 );
                 if dots {
-                    paint(ui, cell, crate::controls::bullets(s), font);
+                    paint(ui, cell, crate::controls::bullets(s), font, None);
+                } else if let Some((text, color)) = shown {
+                    paint(ui, cell, &text, font, color);
                 }
                 // APP-10 §2.1: the field's menu, as in the other views.
                 context::after_editor(ui, &r, before);
@@ -1876,12 +1931,17 @@ impl App {
                     .related(layout_to, rec, *to)
                     .first()
                     .and_then(|r| {
-                        let v = d.db.shown_value(d.db.table_of(*to)?.id, *r, *f, 1, None);
-                        let text = |v| match (rel_hidden[k], d.db.plain_text(&v)) {
-                            (true, s) => crate::controls::bullets(&s).into(),
-                            (false, s) => s,
+                        let at = d.db.table_of(*to)?.id;
+                        let Some(v) = d.db.shown_value(at, *r, *f, 1, None) else {
+                            return Some((tr(engine::NO_ACCESS_TEXT).to_owned(), None));
                         };
-                        Some(v.map_or(tr(engine::NO_ACCESS_TEXT).into(), text))
+                        if rel_hidden[k] {
+                            let v = crate::controls::bullets(&d.db.plain_text(&v));
+                            return Some((v.to_owned(), None));
+                        }
+                        let (of, font) = ((&rel_formats[k], *to, *f), field_look(Some(*f)).1);
+                        let v = (&v, d.db.stored_rep(at, *r, *f, 1));
+                        Some(cell_value(ui, d, of, v, (&font, room(cell))))
                     })
                     .unwrap_or_default();
                 cell_text(ui, cell, &v, name, *f);
