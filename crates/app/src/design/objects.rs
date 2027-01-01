@@ -1035,13 +1035,15 @@ pub(crate) fn other_symbols() -> Vec<(String, u32)> {
 }
 
 pub(crate) fn calc_text(doc: &Doc, tokens: &[u8]) -> String {
-    fmp12::calc::decompile(tokens, 0, &names(doc)).unwrap_or_default()
+    let s = fmp12::calc::decompile(tokens, 0, &names(doc)).unwrap_or_default();
+    calc::parser::localize(&s, doc.db.active_locale())
 }
 
 /// [`calc_text`] for display only (a line break typed inside quotes reads
 /// `¶`): never compile it back.
 pub(crate) fn calc_shown(doc: &Doc, tokens: &[u8]) -> String {
-    fmp12::calc::shown(tokens, 0, &names(doc)).unwrap_or_default()
+    let s = fmp12::calc::shown(tokens, 0, &names(doc)).unwrap_or_default();
+    calc::parser::localize(&s, doc.db.active_locale())
 }
 
 /// The data type of the field object `o` shows; text for other objects.

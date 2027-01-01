@@ -19,6 +19,12 @@ pub trait Names {
     fn field(&self, to: u32, field: u32) -> Option<String>;
     /// Name of table occurrence `to`.
     fn occurrence(&self, to: u32) -> Option<String>;
+    /// Whether `name` is a custom function's: a field of the same name is
+    /// then written `${name}`.
+    fn is_custom_function(&self, name: &str) -> bool {
+        let _ = name;
+        false
+    }
     /// Name of custom function `id` (File › Manage › Custom Functions).
     fn custom_function(&self, id: u32) -> Option<String> {
         let _ = id;
@@ -115,6 +121,11 @@ fn compile_error(src: &str, e: Error) -> CompileError {
     }
 }
 
+/// cal01's refusal of the formula `src`, as [`compile`] reports it.
+pub fn syntax_error(src: &str, e: cal01::SyntaxError) -> CompileError {
+    compile_error(src, Error::Syntax(e))
+}
+
 /// [`Names`] as fmformula's, for display: what the file no longer has
 /// shows as FileMaker shows it.
 struct Shown<'a> {
@@ -142,6 +153,9 @@ impl fmformula::Names for Shown<'_> {
     }
     fn field_id(&self, _: Option<&str>, _: &str) -> Option<FieldRef> {
         None
+    }
+    fn custom_function_id(&self, name: &str) -> Option<(u32, usize)> {
+        self.names.is_custom_function(name).then_some((0, 0))
     }
     fn custom_function_name(&self, id: u32) -> Option<String> {
         Some(
@@ -250,6 +264,12 @@ pub fn shown(b: &[u8], context: u32, names: &dyn Names) -> Result<String, CalcEr
     fmformula::decode(b, Form::Source)
         .and_then(|t| fmformula::shown_text(&spaced(t), loc(), &Shown { names, context }))
         .map_err(CalcError)
+}
+
+/// A field as a formula names it, `${…}` around what needs it: what a
+/// calculation editor's field list inserts.
+pub fn field_text(table: Option<&str>, name: &str) -> String {
+    fmformula::field_text(0, table, name, loc(), &|_| false)
 }
 
 /// Compiles `src` for a calculation evaluated from occurrence `context`
@@ -416,6 +436,9 @@ impl Names for FileNames {
     fn custom_function(&self, id: u32) -> Option<String> {
         let (_, n, _) = self.custom_functions.iter().find(|f| f.0 == id)?;
         Some(n.clone())
+    }
+    fn is_custom_function(&self, name: &str) -> bool {
+        self.custom_functions.iter().any(|f| same(&f.1, name))
     }
 }
 

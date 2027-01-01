@@ -40,6 +40,20 @@ pub fn unix_now() -> Duration {
     }
 }
 
+static UTC_OFFSET: OnceLock<fn() -> i64> = OnceLock::new();
+
+/// Where [`local_secs`] reads the seconds to add to UTC for the computer's
+/// local time (the engine passes calc's). The first call wins.
+pub fn set_utc_offset(offset: fn() -> i64) {
+    let _ = UTC_OFFSET.set(offset);
+}
+
+/// Seconds since 1970-01-01 00:00 on the computer's local clock; UTC until
+/// [`set_utc_offset`].
+pub fn local_secs() -> i64 {
+    unix_now().as_secs() as i64 + UTC_OFFSET.get().map_or(0, |f| f())
+}
+
 /// Date order (`Date.DateOrderID` / `Date.DateOrderName`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DateOrder {

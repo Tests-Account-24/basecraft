@@ -82,12 +82,77 @@ pub struct Token {
 const NOT_NAME: &str = "+-*/^&=≠<>≤≥();,\"¶[]";
 
 /// Characters that may appear in a name (`@`, `#`, `!`, `{`, `.`, `:` … do).
-pub(crate) fn name_char(c: char) -> bool {
+pub fn name_char(c: char) -> bool {
     !c.is_whitespace() && !NOT_NAME.contains(c)
 }
 
-pub(crate) fn is_keyword(w: &str) -> bool {
+pub fn is_keyword(w: &str) -> bool {
     matches!(w.to_lowercase().as_str(), "and" | "or" | "xor" | "not")
+}
+
+/// The end of the word at `i` of the characters `at` gives. A quoted part
+/// `${…}` inside it runs to its `}` (`T::${a-b}`).
+pub fn word_end(at: &dyn Fn(usize) -> Option<char>, mut i: usize) -> usize {
+    while let Some(c) = at(i) {
+        if c == '$' && at(i + 1) == Some('{') {
+            while at(i).is_some_and(|c| c != '}') {
+                i += 1;
+            }
+            i += usize::from(at(i).is_some());
+        } else if name_char(c) {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+/// The end of the name at `start`: words separated by blanks join, except
+/// keywords; after the first, one may start with a digit or `$` (CAL-01
+/// §2.1, NS06, NS07).
+pub fn name_end(at: &dyn Fn(usize) -> Option<char>, start: usize) -> usize {
+    let keyword = |a: usize, b: usize| is_keyword(&(a..b).filter_map(at).collect::<String>());
+    let mut i = word_end(at, start);
+    if keyword(start, i) {
+        return i;
+    }
+    loop {
+        let mut j = i;
+        while matches!(at(j), Some(' ' | '\t')) {
+            j += 1;
+        }
+        if j == i || !at(j).is_some_and(name_char) {
+            return i;
+        }
+        let k = word_end(at, j);
+        if keyword(j, k) {
+            return i;
+        }
+        i = k;
+    }
+}
+
+/// A field name as written, in its occurrence and field parts: either may
+/// be quoted `${…}`, and a quoted part may hold `::`.
+pub fn split_name(w: &str) -> (Option<&str>, &str) {
+    let at = match w.strip_prefix("${") {
+        Some(_) => w
+            .find('}')
+            .map(|e| e + 1)
+            .filter(|&e| w[e..].starts_with("::")),
+        None => w.find("::").filter(|&i| i > 0),
+    };
+    match at.map(|i| (&w[..i], &w[i + 2..])) {
+        Some((t, f)) if !t.ends_with(' ') && !f.starts_with(' ') => (Some(unquote(t)), unquote(f)),
+        _ => (None, unquote(w)),
+    }
+}
+
+fn unquote(s: &str) -> &str {
+    s.strip_prefix("${")
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or(s)
 }
 
 pub fn lex(src: &str, dec: char) -> Vec<Token> {
@@ -96,21 +161,7 @@ pub fn lex(src: &str, dec: char) -> Vec<Token> {
     let off = |i: usize| cs.get(i).map_or(src.len(), |&(o, _)| o);
     let text = |a: usize, b: usize| src[off(a)..off(b)].to_string();
     let digit = |i: usize| at(i).is_some_and(|c| c.is_ascii_digit());
-    // A quoted part `${…}` inside a name runs to its `}` (`T::${a-b}`).
-    let word = |i: &mut usize| {
-        while let Some(c) = at(*i) {
-            if c == '$' && at(*i + 1) == Some('{') {
-                while at(*i).is_some_and(|c| c != '}') {
-                    *i += 1;
-                }
-                *i = (*i + 1).min(cs.len());
-            } else if name_char(c) {
-                *i += 1;
-            } else {
-                break;
-            }
-        }
-    };
+    let word = |i: &mut usize| *i = word_end(&at, *i);
     let digits = |i: &mut usize| {
         while digit(*i) {
             *i += 1;
@@ -242,8 +293,8 @@ pub fn lex(src: &str, dec: char) -> Vec<Token> {
                 let name = text(s, i);
                 i = (i + 1).min(cs.len());
                 if at(i) == Some(':') && at(i + 1) == Some(':') {
-                    // A quoted table occurrence: `${T}::f`, one name.
-                    word(&mut i);
+                    // A quoted table occurrence: `${T}::f g`, one name.
+                    i = name_end(&at, i);
                     Tok::Word(text(start, i))
                 } else {
                     Tok::Quoted(name)
@@ -291,27 +342,7 @@ pub fn lex(src: &str, dec: char) -> Vec<Token> {
                 }
             }
             _ => {
-                // A name: words separated by blanks join, except keywords;
-                // after the first, one may start with a digit or `$`
-                // (CAL-01 §2.1, NS06, NS07).
-                word(&mut i);
-                if !is_keyword(&text(start, i)) {
-                    loop {
-                        let mut j = i;
-                        while matches!(at(j), Some(' ' | '\t')) {
-                            j += 1;
-                        }
-                        if j == i || !at(j).is_some_and(name_char) {
-                            break;
-                        }
-                        let mut k = j;
-                        word(&mut k);
-                        if is_keyword(&text(j, k)) {
-                            break;
-                        }
-                        i = k;
-                    }
-                }
+                i = name_end(&at, i);
                 Tok::Word(text(start, i))
             }
         };

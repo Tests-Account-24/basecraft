@@ -420,25 +420,12 @@ impl Default for Stamp {
     }
 }
 
-/// Seconds to add to UTC for the computer's local time
-/// ([`set_utc_offset`]); UTC until the application sets it.
-static UTC_OFFSET: std::sync::OnceLock<fn() -> i64> = std::sync::OnceLock::new();
-
-/// Where [`Stamp::now`] reads the local time's offset from UTC (SEC-01
-/// v1.3 L23: key `0A` is local time): the application's clock (the
-/// engine passes calc's). The first call wins.
-pub fn set_utc_offset(offset: fn() -> i64) {
-    let _ = UTC_OFFSET.set(offset);
-}
-
 impl Stamp {
-    /// Now, in local time ([`set_utc_offset`]), to the second, keeping
-    /// `flags` (microseconds).
+    /// Now, in local time (SEC-01 v1.3 L23: key `0A`;
+    /// [`fmlocale::local_secs`]), to the second, keeping `flags`
+    /// (microseconds).
     pub fn now(flags: u32) -> Stamp {
-        let secs = web_time::SystemTime::now()
-            .duration_since(web_time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
-        Stamp::at(secs + UTC_OFFSET.get().map_or(0, |f| f()), flags)
+        Stamp::at(fmlocale::local_secs(), flags)
     }
 
     /// The stamp `secs` seconds after 1970-01-01 00:00 (of the same clock).

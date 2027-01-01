@@ -1856,6 +1856,10 @@ mod tests {
         right_click(&mut h, field);
         let first = rows(&menu(&mut h));
         assert_eq!(first[0], "Orthographes suggérées ›");
+        // Without a main dictionary every word would have them.
+        crate::spelling_ui::set_main(None);
+        assert_eq!(rows(&menu(&mut h))[0], "Couper");
+        crate::spelling_ui::set_main(Some(fmstore::spelling::WordList::parse("bac\nab\n")));
         let ctx = h.ctx.clone();
         h.state_mut()
             .run_menu(&ctx, Act::SpellIgnore("zzqxwv".into()));

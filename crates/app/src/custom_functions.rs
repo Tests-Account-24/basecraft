@@ -115,6 +115,7 @@ impl App {
         }
         let Some(d) = self.doc.as_ref() else { return };
         let cf = &d.db.custom_functions;
+        let loc = d.db.active_locale();
         let mut folders: Vec<String> = Vec::new();
         let mut rows = Vec::new();
         for f in &cf.list {
@@ -128,7 +129,10 @@ impl App {
                     folder: folders.last().cloned(),
                     name: f.name.clone(),
                     params: f.params.join(" ; "),
-                    formula: cf.formulas.get(&f.id).cloned().unwrap_or_default(),
+                    formula: cf
+                        .formulas
+                        .get(&f.id)
+                        .map_or_else(String::new, |s| calc::parser::localize(s, loc)),
                     full_access_only: f.full_access_only,
                     changed: false,
                 }),
@@ -204,13 +208,17 @@ impl App {
             Ok(Some(p)) => {
                 self.dirty = true;
                 let cf = &d.db.custom_functions;
+                let loc = d.db.active_locale();
                 for (_, id, _) in p.created.iter().filter(|c| c.0 == "CustomFunction") {
                     if let Some(f) = cf.list.iter().find(|f| f.id == *id) {
                         dlg.rows.push(Row {
                             id: Some(f.id),
                             name: f.name.clone(),
                             params: f.params.join(" ; "),
-                            formula: cf.formulas.get(&f.id).cloned().unwrap_or_default(),
+                            formula: cf
+                                .formulas
+                                .get(&f.id)
+                                .map_or_else(String::new, |s| calc::parser::localize(s, loc)),
                             full_access_only: f.full_access_only,
                             ..Default::default()
                         });
@@ -232,8 +240,6 @@ impl App {
         };
         crate::design::write_layouts(d)?;
         let before = (d.db.clone(), d.file.replaced(d.file.bytes().to_vec()));
-        // LOC-01 §2.4.1: the formulas are typed in the active locale.
-        let loc = d.db.active_locale();
         let result = (|| -> Result<(), String> {
             for id in &dlg.deleted {
                 d.db.delete_custom_function(&mut d.file, *id)
@@ -261,8 +267,13 @@ impl App {
                 let mut failed = Vec::new();
                 for (id, r) in pending {
                     let mut spec = r.spec();
-                    spec.formula = calc::parser::delocalize(&spec.formula, loc);
-                    if let Err(e) = d.db.set_custom_function(&mut d.file, id, &spec) {
+                    let set = script::text::typed(&spec.formula, &d.db)
+                        .map_err(fmp12::schema_edit::EditError::Calc)
+                        .and_then(|en| {
+                            spec.formula = en;
+                            d.db.set_custom_function(&mut d.file, id, &spec)
+                        });
+                    if let Err(e) = set {
                         if round == 1 {
                             return Err(format!("{}: {e}", r.name));
                         }

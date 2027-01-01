@@ -7,8 +7,10 @@
 //!   only the user dictionary is consulted, the dialogs say so, and no word
 //!   is underlined.
 //! - The user dictionary is `User.upr` in BaseCraft's own settings folder
-//!   (`prefs::dir`), never FileMaker's. *Enregistrer* and the User
-//!   Dictionary dialog's OK write it at once (FileMaker waits for quit).
+//!   (`prefs::dir`), or the `.upr` file chosen or created in Select
+//!   Dictionaries. *Enregistrer* and the User Dictionary dialog's OK write
+//!   it at once (FileMaker waits for quit). One that cannot be read is
+//!   never written over.
 //! - The check walks the text fields (normal, Text) of the current record,
 //!   of the found set, or the selection of the field being edited; the
 //!   replacements are written into the records on *Fin*, dropped on
@@ -43,7 +45,56 @@ struct Dicts {
     /// `None`: not loaded yet; `Some(None)`: no main dictionary.
     main: Option<Option<Box<dyn Dictionary>>>,
     user: Option<UserDictionary>,
+    /// Why the user dictionary's file could not be read (`user` holds what
+    /// was read of it before).
+    user_error: Option<String>,
+    /// The last word suggestions were asked for (an open context menu asks
+    /// again each frame), and them.
+    suggested: Option<(String, Vec<String>)>,
     session: SpellSession,
+}
+
+impl Dicts {
+    fn load_user(&mut self) {
+        let r = match user_path() {
+            None => Ok(UserDictionary::default()),
+            Some(p) => match std::fs::read(&p) {
+                Ok(b) => UserDictionary::parse(&b).map_err(|e| e.to_string()),
+                // BaseCraft's own is made with its first word. One chosen
+                // is somewhere: its disk may only be away.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && Some(p) == own_user() => {
+                    Ok(self.user.take().unwrap_or_default())
+                }
+                Err(e) => Err(e.to_string()),
+            },
+        };
+        self.user_error = r.as_ref().err().map(|e| unreadable_user(e));
+        match r {
+            Ok(u) => self.user = Some(u),
+            Err(_) => _ = self.user.get_or_insert_default(),
+        }
+    }
+
+    /// The user dictionary to add to: its file is read again (FileMaker or
+    /// another BaseCraft may have added words), and refused if it cannot
+    /// be, so that nothing in it is lost.
+    fn user_mut(&mut self) -> Result<&mut UserDictionary, String> {
+        if user_path().is_some() {
+            self.load_user();
+        }
+        match &self.user_error {
+            Some(e) => Err(e.clone()),
+            None => Ok(self.user.get_or_insert_default()),
+        }
+    }
+}
+
+fn unreadable_user(e: &str) -> String {
+    let s = l(
+        "Dictionnaire utilisateur illisible",
+        "User dictionary unreadable",
+    );
+    format!("{s} ({e})")
 }
 
 thread_local! {
@@ -53,8 +104,41 @@ thread_local! {
     static UNDERLINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn user_path() -> Option<std::path::PathBuf> {
+/// The preference naming another user dictionary (LOC-03 §2.4's `User
+/// Dictionary`): a full path.
+const USER_DICTIONARY: &str = "user_dictionary";
+
+/// The user dictionary until another is chosen.
+fn own_user() -> Option<std::path::PathBuf> {
     prefs::dir().map(|d| d.join("User.upr"))
+}
+
+fn user_path() -> Option<std::path::PathBuf> {
+    match prefs::get().value(USER_DICTIONARY) {
+        "" => own_user(),
+        p => Some(p.into()),
+    }
+}
+
+/// The word list at `p`; `None` when it cannot be read or is not one.
+fn read_main(p: &str) -> Option<WordList> {
+    WordList::from_bytes(&std::fs::read(p).ok()?)
+}
+
+/// *Sélectionner...*: `p` if it is a user dictionary.
+#[cfg(not(target_arch = "wasm32"))]
+fn select_user(p: &std::path::Path) -> Result<String, String> {
+    let b = std::fs::read(p).map_err(|e| unreadable_user(&e.to_string()))?;
+    UserDictionary::parse(&b).map_err(|e| unreadable_user(&e.to_string()))?;
+    Ok(p.to_string_lossy().into_owned())
+}
+
+/// *Créer...*: an empty user dictionary at `p` (LOC-03 S09).
+#[cfg(not(target_arch = "wasm32"))]
+fn create_user(p: &std::path::Path) -> Result<String, String> {
+    let b = UserDictionary::default().to_bytes();
+    fmstore::session::write_atomic(p, &b).map_err(|e| e.to_string())?;
+    Ok(p.to_string_lossy().into_owned())
 }
 
 fn with<T>(f: impl FnOnce(&mut Dicts) -> T) -> T {
@@ -62,14 +146,10 @@ fn with<T>(f: impl FnOnce(&mut Dicts) -> T) -> T {
         let mut d = d.borrow_mut();
         if d.main.is_none() {
             d.main = Some(main_dictionary(&prefs::get().dictionary, computer));
+            d.suggested = None;
         }
         if d.user.is_none() {
-            d.user = Some(
-                user_path()
-                    .and_then(|p| std::fs::read(p).ok())
-                    .and_then(|b| UserDictionary::parse(&b).ok())
-                    .unwrap_or_default(),
-            );
+            d.load_user();
         }
         f(&mut d)
     })
@@ -84,8 +164,7 @@ fn main_dictionary(
     if path.is_empty() {
         return own();
     }
-    let words = std::fs::read_to_string(path).ok()?;
-    Some(Box::new(WordList::parse(&words)))
+    Some(Box::new(read_main(path)?))
 }
 
 /// The computer's own dictionary: a Mac has one. The tests do without it.
@@ -101,7 +180,10 @@ fn computer() -> Option<Box<dyn Dictionary>> {
 #[cfg(test)]
 pub(crate) fn set_main(main: Option<WordList>) {
     let main = main.map(|m| Box::new(m) as Box<dyn Dictionary>);
-    DICTS.with(|d| d.borrow_mut().main = Some(main));
+    DICTS.with(|d| {
+        let mut d = d.borrow_mut();
+        (d.main, d.suggested) = (Some(main), None);
+    });
 }
 
 fn has_main() -> bool {
@@ -114,7 +196,7 @@ fn save_user(u: &UserDictionary) -> Result<(), String> {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            std::fs::write(&p, u.to_bytes()).map_err(|e| e.to_string())
+            fmstore::session::write_atomic(&p, &u.to_bytes()).map_err(|e| e.to_string())
         }
         None => Ok(()),
     }
@@ -149,7 +231,7 @@ pub(crate) fn ignore_word(word: &str) {
 pub(crate) fn learn_word(word: &str) -> Result<(), String> {
     with(|d| {
         let mut walk = SpellCheck::new(report(word, d));
-        let u = d.user.get_or_insert_with(Default::default);
+        let u = d.user_mut()?;
         walk.save(u).map_err(|e| e.to_string())?;
         save_user(u)
     })
@@ -212,6 +294,9 @@ struct Seg {
     at: usize,
 }
 
+/// (table, record, key, value, its style runs).
+type Change = (u32, usize, u32, String, Option<engine::Styled>);
+
 /// The *Orthographe* dialog.
 pub struct Check {
     segs: Vec<Seg>,
@@ -236,14 +321,16 @@ pub struct Check {
 #[derive(Default)]
 pub struct State {
     pub check: Option<Check>,
-    /// Select Dictionaries: the word list path being chosen and the mode.
-    dicts: Option<(String, DictionaryMode)>,
-    /// Edit User Dictionary: the box and the list being edited.
-    user: Option<(String, UserDictionary)>,
+    /// Select Dictionaries: the word list path being chosen, the mode and
+    /// the user dictionary's path.
+    dicts: Option<(String, DictionaryMode, String)>,
+    /// Edit User Dictionary: the box, the list being edited and the list
+    /// as it was opened.
+    user: Option<(String, UserDictionary, UserDictionary)>,
     /// « Exportation terminée. » / « Importation terminée. » over it.
     notice: Option<&'static str>,
-    /// File Options › Spelling: underline, beep.
-    options: Option<(bool, bool)>,
+    /// File Options › Spelling: underline.
+    options: Option<bool>,
     /// File Options' tab.
     options_tab: usize,
     /// File Options › Open: the file's "Log in using" as read, and whether
@@ -280,9 +367,14 @@ pub enum Scope {
 const NO_TABLE: u32 = u32::MAX;
 
 fn suggest(word: &str) -> Vec<String> {
-    with(|d| match d.main.as_ref().and_then(|m| m.as_deref()) {
-        Some(m) => m.suggest(word),
-        None => Vec::new(),
+    with(|d| {
+        if let Some((_, found)) = d.suggested.as_ref().filter(|x| x.0 == word) {
+            return found.clone();
+        }
+        let main = d.main.as_ref().and_then(|m| m.as_deref());
+        let found = main.map_or(Vec::new(), |m| m.suggest(word));
+        d.suggested = Some((word.to_string(), found.clone()));
+        found
     })
 }
 
@@ -325,7 +417,7 @@ impl Check {
             reps: Vec::new(),
             made: 0,
             stop: None,
-            error: None,
+            error: with(|d| d.user_error.clone()),
         };
         c.refresh();
         c
@@ -424,7 +516,7 @@ impl Check {
 
     fn save(&mut self) {
         let r = with(|d| {
-            let u = d.user.get_or_insert_with(Default::default);
+            let u = d.user_mut()?;
             self.walk.save(u).map_err(|e| e.to_string())?;
             save_user(u)
         });
@@ -433,8 +525,8 @@ impl Check {
     }
 
     /// The new values of the fields that changed: (table, record, key,
-    /// value).
-    fn changes(&self, db: &engine::Database) -> Vec<(u32, usize, u32, String)> {
+    /// value, its style runs).
+    fn changes(&self, db: &engine::Database) -> Vec<Change> {
         let mut out = Vec::new();
         for (i, s) in self.segs.iter().enumerate() {
             let end = self.segs.get(i + 1).map_or(self.text.len(), |n| n.at);
@@ -458,12 +550,23 @@ impl Check {
                 continue;
             }
             let mut v = old.clone();
+            let mut styled = db.table(s.table).and_then(|t| t.styled(r, s.key));
             reps.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
             for (at, w) in reps {
                 let from = s.value.start + at.start - s.at;
-                v.replace_range(from..from + at.len(), w);
+                let at = from..from + at.len();
+                // APP-11: each word takes the style of the one it replaces.
+                if let Some(st) = &mut styled {
+                    let a = v[..from].chars().count();
+                    let b = a + v[at.clone()].chars().count();
+                    st.splice(a..b, w.chars().count());
+                }
+                v.replace_range(at, w);
             }
-            out.push((s.table, r, s.key, v));
+            if let Some(st) = &mut styled {
+                st.text.clone_from(&v);
+            }
+            out.push((s.table, r, s.key, v, styled));
         }
         out
     }
@@ -503,9 +606,13 @@ impl App {
                     && db.can_see(t, r, f.id)
                     && f.data_type == fmp12::schema::DataType::Text
             })
-            .filter_map(|f| {
-                let v = tbl.raw(r, f.id)?;
-                Some((t, r, f.id, 0..v.len(), v.clone()))
+            .flat_map(|f| {
+                let reps = 1..=u32::from(f.def.max_repetitions()).max(1);
+                reps.map(|n| engine::rep_key(f.id, n))
+            })
+            .filter_map(|key| {
+                let v = tbl.raw(r, key)?;
+                Some((t, r, key, 0..v.len(), v.clone()))
             })
             .collect()
     }
@@ -612,8 +719,12 @@ impl App {
 
     /// APP-10: in the selection of the field being edited, the first word
     /// no dictionary knows: its characters in the field, the word, and the
-    /// main dictionary's suggestions.
+    /// main dictionary's suggestions. None without a main dictionary: that
+    /// would be every word.
     pub(crate) fn selection_word(&self) -> Option<(Range<usize>, String, Vec<String>)> {
+        if !has_main() {
+            return None;
+        }
         let (t, r, key) = self.menu_state.field?.record?;
         let sel = self.menu_state.selection.filter(|s| !s.is_empty())?;
         let [a, b] = sel.sorted_cursors().map(|c| c.index.0);
@@ -642,13 +753,16 @@ impl App {
     /// Edit › Spelling › Select Dictionaries…
     pub(crate) fn open_dictionaries(&mut self) {
         let mode = with(|d| d.session.mode);
-        self.spell.dicts = Some((prefs::get().dictionary, mode));
+        let user = user_path().map_or(String::new(), |p| p.to_string_lossy().into_owned());
+        self.spell.dicts = Some((prefs::get().dictionary, mode, user));
     }
 
     /// Edit › Spelling › Edit User Dictionary…
     pub(crate) fn open_user_dictionary(&mut self) {
-        let u = with(|d| d.user.clone().unwrap_or_default());
-        self.spell.user = Some((String::new(), u));
+        match with(|d| d.user_mut().cloned()) {
+            Ok(u) => self.spell.user = Some((String::new(), u.clone(), u)),
+            Err(e) => self.error = Some(e),
+        }
     }
 
     /// File › File Options… (its Spelling tab).
@@ -661,7 +775,7 @@ impl App {
             .ok()
             .flatten()
             .unwrap_or(false);
-        self.spell.options = Some((on, with(|d| d.session.beep)));
+        self.spell.options = Some(on);
         self.spell.options_tab = 0;
         self.spell.auto_login = fmp12::security::Security::load(&d.file)
             .ok()
@@ -718,28 +832,33 @@ impl App {
                 let r = list.shrink(4.0);
                 wpf::para(ui, r, no_main());
             }
-            for (i, s) in c.suggestions.clone().into_iter().enumerate().take(5) {
-                let y = 72.0 + 20.0 * i as f32;
-                let r = at(o, [52.0, y, 176.0, 19.0]);
-                if c.pick == Some(i) {
-                    let p = ui.painter();
-                    p.rect_filled(r, 0.0, crate::chrome::rgb(0xEFEFEF));
-                    let line = egui::Stroke::new(1.0, crate::chrome::rgb(0xCFCFCF));
-                    p.rect_stroke(r, 0.0, line, egui::StrokeKind::Inside);
-                }
-                let row = wpf::row(ui, r, ("spell_sug", i));
-                let cell = wpf::cell(
-                    ui,
-                    at(o, [62.0, y + 2.0, 160.0, 15.0]),
-                    160.0,
-                    &s,
-                    wpf::ROW_INK,
-                );
-                if row.clicked() || cell.clicked() {
-                    c.pick = Some(i);
-                    c.word = s;
-                }
-            }
+            // Five rows of 20 px, the others by scrolling.
+            let rows = at(o, [52.0, 72.0, 176.0, 100.0]);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rows));
+            child.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical()
+                .id_salt(("spell_sug_list", c.shown))
+                .show(&mut child, |ui| {
+                    for (i, s) in c.suggestions.clone().into_iter().enumerate() {
+                        let size = egui::vec2(176.0, 20.0);
+                        let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                        let r = r.with_max_y(r.max.y - 1.0);
+                        if c.pick == Some(i) {
+                            let p = ui.painter();
+                            p.rect_filled(r, 0.0, crate::chrome::rgb(0xEFEFEF));
+                            let line = egui::Stroke::new(1.0, crate::chrome::rgb(0xCFCFCF));
+                            p.rect_stroke(r, 0.0, line, egui::StrokeKind::Inside);
+                        }
+                        let row = wpf::row(ui, r, ("spell_sug", i));
+                        let cell = r.min + egui::vec2(10.0, 2.0);
+                        let cell = egui::Rect::from_min_size(cell, egui::vec2(160.0, 15.0));
+                        let cell = wpf::cell(ui, cell, 160.0, &s, wpf::ROW_INK);
+                        if row.clicked() || cell.clicked() {
+                            c.pick = Some(i);
+                            c.word = s;
+                        }
+                    }
+                });
             let b = |y: f32| at(o, [254.0, y, 75.0, 22.0]);
             if wpf::button(ui, b(45.0), l("Remplacer", "Replace"), on, false).clicked() {
                 c.replace();
@@ -795,7 +914,8 @@ impl App {
             wpf::text(ui, o, 187.0, 182.0, &checked, INK);
             wpf::text(ui, o, 187.0, 196.0, &questionable, INK);
             if let Some(e) = &c.error {
-                wpf::text(ui, o, 21.0, 212.0, e, egui::Color32::RED);
+                let r = at(o, [21.0, 212.0, 298.0, 15.0]);
+                wpf::cell(ui, r, 298.0, e, egui::Color32::RED);
             }
             // The context: the word in its line, underlined in red.
             let strip = at(o, [10.0, 232.0, 319.0, 20.0]);
@@ -827,23 +947,37 @@ impl App {
         match close {
             Some(true) => {
                 if let Some(c) = self.spell.check.take()
-                    && let Some(d) = self.doc.as_mut()
+                    && let Some(d) = self.doc.as_ref()
                 {
                     let mut changes = c.changes(&d.db);
-                    // 🔸 SCH-03 v1.4 §2.8: a correction is data entry.
+                    // 🔸 SCH-03 v1.4 §2.8: a correction is data entry; so
+                    // is it where the account may not write.
                     let n = changes.len();
-                    changes.retain(|(t, _, key, _)| {
-                        !d.db.entry_prohibited(*t, engine::split_rep_key(*key).0)
+                    changes.retain(|(t, r, key, ..)| {
+                        self.modifiable(*t, *r, engine::split_rep_key(*key).0)
                     });
                     if changes.len() < n {
                         crate::editing::refuse(ctx, None);
                     }
-                    for (t, r, key, v) in &changes {
-                        d.db.set_values(*t, *r, &[(*key, v.clone())]);
-                        d.db.visit(*t, *r);
+                    // Nor in a record open in another window.
+                    let rows: Vec<usize> = changes.iter().map(|x| x.1).collect();
+                    if let Some(t) = changes.first().map(|x| x.0)
+                        && self.any_elsewhere(t, &rows)
+                    {
+                        let held = self.held_elsewhere(t, &rows);
+                        changes.retain(|x| !held.contains(&x.1));
                     }
-                    if !changes.is_empty() {
-                        self.dirty = true;
+                    for (t, r, key, v, styled) in changes {
+                        let Some(d) = self.doc.as_mut() else { break };
+                        // (`set_values` keeps runs that fit the text.)
+                        if styled.is_some()
+                            && let Some(x) = d.db.table_mut(t, r)
+                        {
+                            x.set_styled(r, key, styled);
+                        }
+                        d.db.set_values(t, r, &[(key, v)]);
+                        d.db.visit(t, r);
+                        self.changed(t);
                     }
                 }
             }
@@ -855,14 +989,15 @@ impl App {
     /// « Sélectionner des dictionnaires » at VIS-67's rectangles, a 447 ×
     /// 175 px WPF dialog. BaseCraft's main dictionary is a word list
     /// chosen in *Langue du dictionnaire* (its file name; « Autre... »
-    /// picks one); its user dictionary has a fixed place, so *Sélectionner...*
-    /// and *Créer...* are greyed.
+    /// picks one). *Créer...* makes the file at once; the choices count on OK.
     fn dictionaries_dialog(&mut self, ctx: &egui::Context) {
         use wpf::{INK, at};
-        let Some((path, mode)) = self.spell.dicts.as_mut() else {
+        let Some((path, mode, user)) = self.spell.dicts.as_mut() else {
             return;
         };
         let mut close = None;
+        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+        let mut picked = None;
         let title = l("Sélectionner des dictionnaires", "Select Dictionaries");
         let shut = wpf::dialog(ctx, "spell_dicts", title, [447.0, 175.0], |ui| {
             let o = wpf::origin(ui);
@@ -926,7 +1061,7 @@ impl App {
             if wpf::radio_in(ui, r, both, *mode == DictionaryMode::MainAndUser, true) {
                 *mode = DictionaryMode::MainAndUser;
             }
-            let shown = short_user_path();
+            let shown = short_path(user);
             let r = at(o, [35.0, 131.0, 393.0, 29.0]);
             wpf::para_named(
                 ui,
@@ -934,12 +1069,23 @@ impl App {
                 l("chemin du dictionnaire utilisateur", "user dictionary path"),
                 &shown,
             );
-            // ponytail: the user dictionary's place is fixed (BaseCraft's
-            // settings folder); choosing or creating another, not done.
+            let native = cfg!(not(target_arch = "wasm32"));
             let r = at(o, [35.0, 164.0, 85.0, 22.0]);
-            wpf::button(ui, r, l("Sélectionner...", "Select..."), false, false);
+            let _select = wpf::button(ui, r, l("Sélectionner...", "Select..."), native, false);
             let r = at(o, [126.0, 164.0, 75.0, 22.0]);
-            wpf::button(ui, r, l("Créer...", "Create..."), false, false);
+            let _create = wpf::button(ui, r, l("Créer...", "Create..."), native, false);
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let files = || {
+                    let name = l("Dictionnaire utilisateur", "User dictionary");
+                    rfd::FileDialog::new().add_filter(name, &["upr"])
+                };
+                if _select.clicked() {
+                    picked = files().pick_file().map(|p| select_user(&p));
+                } else if _create.clicked() {
+                    picked = files().save_file().map(|p| create_user(&p));
+                }
+            }
             if wpf::button(ui, at(o, [272.0, 164.0, 75.0, 22.0]), "OK", true, true).clicked() {
                 close = Some(true);
             }
@@ -951,14 +1097,31 @@ impl App {
         if shut {
             close = Some(false);
         }
+        match picked {
+            Some(Ok(p)) => *user = p,
+            Some(Err(e)) => self.error = Some(e),
+            None => {}
+        }
         if close == Some(true)
-            && let Some((path, mode)) = self.spell.dicts.clone()
+            && let Some((path, mode, user)) = self.spell.dicts.clone()
         {
             let mut p = prefs::get();
             if p.dictionary != path {
+                // The dialog stays open on a file that is not a word list.
+                if !path.is_empty() && read_main(&path).is_none() {
+                    self.error = Some(format!("{} ({path})", bad_list()));
+                    return;
+                }
                 p.dictionary = path;
-                prefs::set(p);
+                prefs::set(p.clone());
                 DICTS.with(|d| d.borrow_mut().main = None);
+            }
+            if user_path().map_or(String::new(), |p| p.to_string_lossy().into_owned()) != user {
+                p.extra.insert(USER_DICTIONARY.into(), user);
+                prefs::set(p);
+            }
+            if user_path().is_some() {
+                DICTS.with(|d| d.borrow_mut().user = None);
             }
             with(|d| d.session.mode = mode);
         }
@@ -972,7 +1135,7 @@ impl App {
     /// *Importer...*, *Exporter...*.
     fn user_dictionary_dialog(&mut self, ctx: &egui::Context) {
         use wpf::{INK, at};
-        let Some((word, user)) = self.spell.user.as_mut() else {
+        let Some((word, user, _)) = self.spell.user.as_mut() else {
             return;
         };
         let mut close = None;
@@ -1107,12 +1270,26 @@ impl App {
             return;
         }
         if close == Some(true)
-            && let Some((_, u)) = self.spell.user.clone()
+            && let Some((_, new, old)) = &self.spell.user
+            && new != old
         {
-            if let Err(e) = save_user(&u) {
+            // Only what the user changed: another application may have
+            // added words to the file meanwhile.
+            let saved = with(|d| {
+                let u = d.user_mut()?;
+                for w in old.words().iter().filter(|w| !new.contains(w)) {
+                    u.remove_word(w);
+                }
+                for w in new.words().iter().filter(|w| !old.contains(w)) {
+                    u.add_word(w).map_err(|e| e.to_string())?;
+                }
+                save_user(u)
+            });
+            // Not written: the dialog stays, with the words.
+            if let Err(e) = saved {
                 self.error = Some(e);
+                return;
             }
-            with(|d| d.user = Some(u));
         }
         if close.is_some() {
             self.spell.user = None;
@@ -1120,7 +1297,7 @@ impl App {
     }
 
     fn file_options_dialog(&mut self, ctx: &egui::Context) {
-        let Some((underline, beep)) = self.spell.options.as_mut() else {
+        let Some(underline) = self.spell.options.as_mut() else {
             return;
         };
         let mut close = None;
@@ -1285,16 +1462,13 @@ impl App {
                         "Indicate questionable words with special underline",
                     );
                     wpf::check(ui, o, 35.0, 100.0, caption, underline, true);
-                    if wpf::radio(ui, o, 35.0, 124.0, l("Non", "Off"), !*beep, true) {
-                        *beep = false;
-                    }
+                    // BaseCraft plays no sound: greyed, on *Non*.
+                    wpf::radio(ui, o, 35.0, 124.0, l("Non", "Off"), true, false);
                     let caption = l(
                         "Bip sonore si orthographe douteuse",
                         "Beep on questionable spellings",
                     );
-                    if wpf::radio(ui, o, 35.0, 145.0, caption, *beep, true) {
-                        *beep = true;
-                    }
+                    wpf::radio(ui, o, 35.0, 145.0, caption, false, false);
                 }
                 // Text (APP-02 §2.2): smart quotes, data entry, line
                 // breaking, IME; stored only (their effect is not in the
@@ -1409,50 +1583,46 @@ impl App {
             self.untick_log_in_using();
         }
         if close == Some(true)
-            && let Some((on, beep)) = self.spell.options
+            && let Some(on) = self.spell.options
+            && let Some(d) = self.doc.as_mut()
         {
-            with(|d| d.session.beep = beep);
-            if let Some(d) = self.doc.as_mut() {
-                let mut b = d.file.bytes().to_vec();
-                let lay = fmstore::update::Layout::default();
-                // APP-02: the whole of key `02 18` through
-                // `fmstore::file_options`, and the data entry choice in key
-                // `02 06` too (LOC-01); else only the underline bit.
-                let entry = self.spell.file_opts.as_ref();
-                let entry = entry.map(|o| o.flags.text_entry.option());
-                let w = match self.spell.file_opts.take() {
-                    Some(mut o) => {
-                        o.flags.underline_questionable = on;
-                        let e = o.flags.text_entry;
-                        fmstore::file_options::write_file_options(&mut b, &o, lay)
-                            .and_then(|_| {
-                                fmstore::file_options::set_data_entry_choice(&mut b, e, lay)
-                            })
-                            .map(|_| Some(()))
-                    }
-                    None => fmstore::file_options::write_underline_questionable(&mut b, on, lay)
-                        .map(|w| w.map(drop)),
-                };
-                match w {
-                    Ok(Some(_)) => match d.file.replaced(b) {
-                        Ok(f) => {
-                            d.triggers = fmp12::triggers::triggers(&f).unwrap_or_default();
-                            d.file = f;
-                            // LOC-01 §2.3 item 2: a new choice counts at once.
-                            if let Some(e) = entry.filter(|e| *e != d.db.data_entry) {
-                                d.db.data_entry = e;
-                                let mut now = calc::functions::use_system_formats();
-                                now.option_changed(e);
-                                calc::functions::set_use_system_formats(now.0);
-                            }
-                            self.dirty = true;
-                            self.spell.underline = Some(on);
-                        }
-                        Err(e) => self.error = Some(e.to_string()),
-                    },
-                    Ok(None) => {}
-                    Err(e) => self.error = Some(format!("{e:?}")),
+            let mut b = d.file.bytes().to_vec();
+            let lay = fmstore::update::Layout::default();
+            // APP-02: the whole of key `02 18` through
+            // `fmstore::file_options`, and the data entry choice in key
+            // `02 06` too (LOC-01); else only the underline bit.
+            let entry = self.spell.file_opts.as_ref();
+            let entry = entry.map(|o| o.flags.text_entry.option());
+            let w = match self.spell.file_opts.take() {
+                Some(mut o) => {
+                    o.flags.underline_questionable = on;
+                    let e = o.flags.text_entry;
+                    fmstore::file_options::write_file_options(&mut b, &o, lay)
+                        .and_then(|_| fmstore::file_options::set_data_entry_choice(&mut b, e, lay))
+                        .map(|_| Some(()))
                 }
+                None => fmstore::file_options::write_underline_questionable(&mut b, on, lay)
+                    .map(|w| w.map(drop)),
+            };
+            match w {
+                Ok(Some(_)) => match d.file.replaced(b) {
+                    Ok(f) => {
+                        d.triggers = fmp12::triggers::triggers(&f).unwrap_or_default();
+                        d.file = f;
+                        // LOC-01 §2.3 item 2: a new choice counts at once.
+                        if let Some(e) = entry.filter(|e| *e != d.db.data_entry) {
+                            d.db.data_entry = e;
+                            let mut now = calc::functions::use_system_formats();
+                            now.option_changed(e);
+                            calc::functions::set_use_system_formats(now.0);
+                        }
+                        self.dirty = true;
+                        self.spell.underline = Some(on);
+                    }
+                    Err(e) => self.error = Some(e.to_string()),
+                },
+                Ok(None) => {}
+                Err(e) => self.error = Some(format!("{e:?}")),
             }
         }
         if close.is_some() {
@@ -1536,14 +1706,11 @@ fn wavy(p: &egui::Painter, x0: f32, x1: f32, y: f32) {
 
 /// The user dictionary's path shortened as FileMaker shows it: the drive,
 /// « … » and the last three parts (a neutral one in the tests).
-fn short_user_path() -> String {
-    let Some(p) = user_path() else {
-        return if cfg!(test) {
-            "C:\\…\\Roaming\\BaseCraft\\User.upr".into()
-        } else {
-            String::new()
-        };
-    };
+fn short_path(p: &str) -> String {
+    if cfg!(test) && p.is_empty() {
+        return "C:\\…\\Roaming\\BaseCraft\\User.upr".into();
+    }
+    let p = std::path::Path::new(p);
     let parts: Vec<String> = p.iter().map(|s| s.to_string_lossy().into_owned()).collect();
     let sep = std::path::MAIN_SEPARATOR_STR;
     match parts.len() {
@@ -1555,7 +1722,20 @@ fn short_user_path() -> String {
     }
 }
 
+fn bad_list() -> &'static str {
+    l(
+        "Ce fichier n'est pas une liste de mots lisible.",
+        "This file is not a readable word list.",
+    )
+}
+
 fn no_main() -> &'static str {
+    if !prefs::get().dictionary.is_empty() {
+        return l(
+            "Le dictionnaire principal choisi est illisible : seul le dictionnaire utilisateur est utilisé.",
+            "The main dictionary chosen cannot be read: only the user dictionary is used.",
+        );
+    }
     l(
         "Aucun dictionnaire principal n'est installé : seul le dictionnaire utilisateur est utilisé.",
         "No main dictionary is installed: only the user dictionary is used.",
@@ -1811,7 +1991,7 @@ monde
         };
         let before = on(&app);
         app.open_file_options();
-        app.spell.options.as_mut().unwrap().0 = !before.unwrap_or(false);
+        app.spell.options = Some(!before.unwrap_or(false));
         let mut h = harness_for(app);
         h.run_steps(2);
         h.get_by_label("OK").click();
@@ -1819,6 +1999,240 @@ monde
         assert_eq!(on(h.state()), before.map(|b| !b));
         set_main(Some(WordList::parse("bonjour\n")));
         assert_eq!(questionable("Bonjour zqx"), vec![(8..11)]);
+        set_main(None);
+    }
+
+    /// LOC-03 §2.3 « every text field »: the later repetitions too, and a
+    /// correction goes back into its own.
+    #[test]
+    fn check_record_reads_every_repetition() {
+        set_main(Some(WordList::parse("bonjour\n")));
+        let mut app = notes_app("x");
+        let d = app.doc.as_mut().unwrap();
+        let t = d.db.tables[0].id;
+        let mut spec = fmp12::schema_edit::FieldSpec::new("Rep", fmp12::schema::DataType::Text);
+        spec.storage.repetitions = 3;
+        let f = d.db.add_field(&mut d.file, t, &spec).unwrap();
+        let body = d.db.tables[0].field_by_name("Body").unwrap().id;
+        let second = engine::rep_key(f, 2);
+        let v = [
+            (body, String::new()),
+            (f, "Bonjour".into()),
+            (second, "Bonjjour".into()),
+        ];
+        d.db.set_values(t, 0, &v);
+        app.open_spelling(Scope::Record);
+        let c = app.spell.check.as_mut().unwrap();
+        assert_eq!((c.word.as_str(), c.walk.words_checked()), ("Bonjjour", 2));
+        c.word = "Bonjour".into();
+        c.replace();
+        let mut h = harness_for(app);
+        h.run_steps(2);
+        h.get_by_label(l("Fin", "Done")).click();
+        h.run_steps(2);
+        let t = &h.state().doc.as_ref().unwrap().db.tables[0];
+        assert_eq!(t.raw(0, second).unwrap(), "Bonjour");
+        set_main(None);
+    }
+
+    /// The record check of `app` with each word replaced by its first
+    /// suggestion, then *Fin*.
+    fn corrected(mut app: App) -> egui_kittest::Harness<'static, App> {
+        app.open_spelling(Scope::Record);
+        let c = app.spell.check.as_mut().unwrap();
+        while !c.walk.finished() {
+            c.word = c.suggestions[0].clone();
+            c.replace();
+        }
+        let mut h = harness_for(app);
+        h.run_steps(2);
+        h.get_by_label(l("Fin", "Done")).click();
+        h.run_steps(3);
+        assert!(h.state().spell.check.is_none());
+        h
+    }
+
+    fn body(h: &egui_kittest::Harness<'_, App>) -> String {
+        let t = &h.state().doc.as_ref().unwrap().db.tables[0];
+        t.raw(0, t.field_by_name("Body").unwrap().id)
+            .unwrap()
+            .clone()
+    }
+
+    /// APP-11: each correction takes the style of the word it replaces, and
+    /// what stands between two of them keeps its own.
+    #[test]
+    fn corrections_keep_the_styles() {
+        use fmstore::styled::{CharStyle, mask};
+        set_main(Some(WordList::parse(
+            "bonjour
+le
+monde
+",
+        )));
+        let mut app = notes_app("mond 😀 le mond");
+        let d = app.doc.as_mut().unwrap();
+        let t = d.db.tables[0].id;
+        let f = d.db.tables[0].field_by_name("Body").unwrap().id;
+        let plain = CharStyle::plain(12, [0, 0, 0, 255]);
+        let mut large = CharStyle::plain(18, [0, 0, 0, 255]);
+        large.set_mask(mask::SIZE);
+        let mut st = engine::Styled::plain("mond 😀 le mond");
+        // « le » and the last « mond » apart.
+        st.chars = vec![(0, plain), (7, large), (9, plain), (10, large)];
+        d.db.set_styled(t, 0, f, Some(st));
+        let h = corrected(app);
+        assert_eq!(body(&h), "monde 😀 le monde");
+        let t = &h.state().doc.as_ref().unwrap().db.tables[0];
+        let st = t.styled(0, f).unwrap();
+        let large: String = (st.per_char(plain).iter().zip(st.text.chars()))
+            .filter(|(s, _)| s.has(mask::SIZE))
+            .map(|(_, c)| c)
+            .collect();
+        assert_eq!(large, "lemonde");
+        set_main(None);
+    }
+
+    /// A correction is refused, with an alert, in a record the account may
+    /// not edit and in one open in another window.
+    #[test]
+    fn corrections_need_the_record() {
+        use fmp12::security::{self, Security};
+        set_main(Some(WordList::parse(
+            "bonjour
+le
+monde
+",
+        )));
+        let mut app = notes_app("le mond");
+        let t = app.doc.as_ref().unwrap().db.tables[0].id;
+        assert!(app.park_new(99, t, 0));
+        let h = corrected(app);
+        assert_eq!(body(&h), "le mond");
+        assert_eq!(h.state().messages.len(), 1);
+        assert!(!h.state().dirty);
+
+        let mut app = notes_app("le mond");
+        let d = app.doc.as_mut().unwrap();
+        let s = Security::load(&d.file).unwrap();
+        let mut new = s.clone();
+        // The read-only set.
+        new.add_account(security::Account::new("viewer", "test123", s.sets[2].id));
+        let b = security::save(&d.file, &s.login("Admin", "").unwrap(), &new).unwrap();
+        d.file = d.file.replaced(b).unwrap();
+        d.db = engine::Database::load_as(&d.file, "viewer", "test123").unwrap();
+        let h = corrected(app);
+        assert_eq!(body(&h), "le mond");
+        assert_eq!(h.state().messages.len(), 1);
+        assert!(!h.state().dirty);
+        set_main(None);
+    }
+
+    /// VIS-66's list scrolls: the last of eight suggestions can be picked.
+    #[test]
+    fn every_suggestion_is_reachable() {
+        set_main(Some(WordList::parse("ba\nca\nda\nfa\nga\nla\nma\nna\n")));
+        let mut app = notes_app("za");
+        app.open_spelling(Scope::Record);
+        let mut h = harness_for(app);
+        h.run_steps(2);
+        assert_eq!(h.state().spell.check.as_ref().unwrap().suggestions.len(), 8);
+        h.get_by_label("na").scroll_to_me();
+        h.run_steps(8);
+        h.get_by_label("na").click();
+        h.run_steps(2);
+        assert_eq!(h.state().spell.check.as_ref().unwrap().word, "na");
+        set_main(None);
+    }
+
+    /// Select Dictionaries: a user dictionary created, then another chosen
+    /// (LOC-03 §2.4, S09); a file that cannot be read is refused, and never
+    /// written over by *Enregistrer*; the word list likewise.
+    #[test]
+    fn user_dictionary_files() {
+        let dir = std::env::temp_dir().join(format!("bc_upr_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |n: &str| dir.join(n);
+        let ok = |app: App| {
+            let mut h = harness_for(app);
+            h.run_steps(2);
+            h.get_by_label("OK").click();
+            h.run_steps(2);
+            h.into_state()
+        };
+        let made = create_user(&file("made.upr")).unwrap();
+        assert_eq!(std::fs::read(&made).unwrap(), fmstore::spelling::UPR_HEADER);
+        let mut app = notes_app("x");
+        app.open_dictionaries();
+        app.spell.dicts.as_mut().unwrap().2 = made.clone();
+        let mut app = ok(app);
+        assert!(app.spell.dicts.is_none());
+        learn_word("zqx").unwrap();
+        let written = std::fs::read(&made).unwrap();
+        assert!(written.ends_with(b"\r\n#zqx#0\r\n"));
+        // A word another application added meanwhile is kept.
+        let more = [&written[..], b"#zqxother#0\r\n"].concat();
+        std::fs::write(&made, &more).unwrap();
+        learn_word("zqxlast").unwrap();
+        let now = UserDictionary::parse(&std::fs::read(&made).unwrap()).unwrap();
+        assert_eq!(now.words(), ["zqx", "zqxlast", "zqxother"]);
+        // So is one added while the dialog is open; what the user removes
+        // goes. Nothing is written to a file that cannot be read by then.
+        app.open_user_dictionary();
+        let u = &mut app.spell.user.as_mut().unwrap().1;
+        assert!(u.remove_word("zqxother") && u.add_word("zqxmine") == Ok(true));
+        let more = [
+            &std::fs::read(&made).unwrap()[..],
+            b"#zqxthird#0
+",
+        ]
+        .concat();
+        std::fs::write(&made, b"").unwrap();
+        let mut app = ok(app);
+        assert!(app.error.take().is_some() && app.spell.user.is_some());
+        assert_eq!(std::fs::read(&made).unwrap(), b"");
+        std::fs::write(&made, &more).unwrap();
+        let mut app = ok(app);
+        assert!(app.spell.user.is_none());
+        let now = UserDictionary::parse(&std::fs::read(&made).unwrap()).unwrap();
+        assert_eq!(now.words(), ["zqx", "zqxlast", "zqxmine", "zqxthird"]);
+        // Its disk away: not made anew, its words still count.
+        let away = file("away.upr");
+        std::fs::rename(&made, &away).unwrap();
+        assert!(learn_word("autre").is_err() && !file("made.upr").exists());
+        assert!(with(|d| d.user.as_ref().unwrap().contains("zqxmine")));
+        std::fs::rename(&away, &made).unwrap();
+        // Damaged: neither chosen, nor lost.
+        let bad = file("bad.upr");
+        let cut = &written[..written.len() - 4];
+        std::fs::write(&bad, cut).unwrap();
+        assert!(select_user(&bad).is_err());
+        let mut p = prefs::get();
+        p.extra
+            .insert(USER_DICTIONARY.into(), bad.to_string_lossy().into_owned());
+        prefs::set(p);
+        DICTS.with(|d| d.borrow_mut().user = None);
+        assert!(learn_word("autre").is_err());
+        app.open_user_dictionary();
+        assert!(app.spell.user.is_none() && app.error.take().is_some());
+        assert_eq!(std::fs::read(&bad).unwrap(), cut);
+        // Mended: read again at the next word.
+        std::fs::write(&bad, &written).unwrap();
+        learn_word("autre").unwrap();
+        assert!(with(|d| d.user.as_ref().unwrap().contains("zqx")));
+        // Not a word list: said, and the dialog stays.
+        let list = file("words.dic");
+        std::fs::write(&list, b"\0\0").unwrap();
+        app.open_dictionaries();
+        app.spell.dicts.as_mut().unwrap().0 = list.to_string_lossy().into_owned();
+        let mut app = ok(app);
+        assert!(app.spell.dicts.is_some() && app.error.take().is_some());
+        std::fs::write(&list, b"1\n\xE9t\xE9/S\n").unwrap();
+        ok(app);
+        assert_eq!(questionable("été zqy"), vec![(6..9)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        prefs::set(prefs::Prefs::default());
+        DICTS.with(|d| *d.borrow_mut() = Dicts::default());
     }
 
     /// Once a word list is chosen, the computer's own dictionary no longer
@@ -1878,7 +2292,7 @@ monde
             app.open_file_options();
             let o = app.spell.file_opts.as_mut().unwrap();
             change(o);
-            app.spell.options.as_mut().unwrap().0 = o.flags.underline_questionable;
+            app.spell.options = Some(o.flags.underline_questionable);
             h.run_steps(2);
             h.get_by_label("OK").click();
             h.run_steps(2);
@@ -1911,6 +2325,9 @@ monde
             o.on_window_open = Some(7);
         });
         assert_eq!(a13, 0x021C, "A13");
+        // A script identifier of 128 or more (SCR-01 §2.3.1) comes back.
+        ok(&|o| o.on_first_window_open = Some(163));
+        ok(&|o| assert_eq!(o.on_first_window_open, Some(163)));
         let t = &h.state().doc.as_ref().unwrap().triggers;
         assert_eq!(
             t.file(fmp12::triggers::event::WINDOW_OPEN)
