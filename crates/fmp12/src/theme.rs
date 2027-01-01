@@ -68,6 +68,8 @@ pub mod prop {
     pub const PADDING: u32 = 101;
     /// Margin top; then right, bottom, left (106–108).
     pub const MARGIN: u32 = 105;
+    /// The place from the top; then right, bottom, left (118–120).
+    pub const TOP: u32 = 117;
     /// `Enum`: 0 top, 1 center, 2 bottom.
     pub const VERTICAL_ALIGN: u32 = 611;
     /// `-fm-strikethrough`, `Enum`: 0 off, other values on.
@@ -93,6 +95,8 @@ pub mod prop {
     pub const HEIGHT: u32 = 110;
     /// `left` (where a checkbox and its label stand, on `.icon` and `.text`).
     pub const LEFT: u32 = 120;
+    /// 3 = absolute: at the place [`TOP`] and the next three name.
+    pub const POSITION: u32 = 121;
 }
 
 /// CSS name of a property id, as found in FileMaker's theme files.

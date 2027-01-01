@@ -947,6 +947,25 @@ fn with_shadow(theme: Option<&theme::Theme>, raw: &[u8], i: usize, on: bool) -> 
     without_idle_none(theme, &set(&raw, prop::BOX_SHADOW, &theme::Value::None))
 }
 
+/// Style `raw` with its text `v` points from side `i` (top, right, bottom,
+/// left). A padding moves nothing where the theme gives a field's `.text` a
+/// place of its own: FileMaker's Inspector stores the four margins of `.text`
+/// there (FileMaker Pro 26.0.1 on a Mac, an edit box).
+fn with_padding(theme: Option<&theme::Theme>, raw: &[u8], i: usize, v: f64) -> Vec<u8> {
+    let own = theme.and_then(|th| print::look::text_margins(th, &ObjectStyle::parse(raw)));
+    let Some((place, mut margins)) = own else {
+        let id = prop::PADDING + i as u32;
+        return theme::with_local_prop(raw, INNER_BORDER, NORMAL, id, Some(&pt(v)));
+    };
+    margins[i] = v - place[i];
+    (prop::MARGIN..)
+        .zip(margins)
+        .fold(raw.to_vec(), |s, (id, m)| {
+            let m = pt((m * 100.0).round() / 100.0);
+            theme::with_local_prop(&s, theme::TEXT, NORMAL, id, Some(&m))
+        })
+}
+
 /// Style `raw` with, of its shadow `i`, only the values that differ between
 /// `was` and `now`; one that draws none stays so (🔸 several objects).
 fn with_shadow_edit(
@@ -7329,12 +7348,15 @@ fn paint_object(
             }
             // Control styles: an arrow for lists and menus, a box for
             // checkboxes, a circle for radio buttons, a calendar mark.
+            // The arrow and the calendar mark stand at the right, where
+            // themes keep room for them.
             let c = lk.content_rect(r);
+            let icon = r.right() - 9.0;
             let mark = Stroke::new(1.0, Color32::from_gray(90));
             let arrow = o.field_flags & field_flags::ARROW != 0;
             match o.display {
                 1 | 2 if arrow => {
-                    let x = c.right() - 6.0;
+                    let x = icon;
                     let y = c.center().y;
                     painter.add(egui::Shape::convex_polygon(
                         vec![
@@ -7357,10 +7379,8 @@ fn paint_object(
                     painter.circle_stroke(c.left_center() + Vec2::new(5.0, 0.0), 5.0, mark);
                 }
                 6 if arrow => {
-                    let b = Rect::from_center_size(
-                        egui::pos2(c.right() - 7.0, c.center().y),
-                        Vec2::splat(10.0),
-                    );
+                    let b =
+                        Rect::from_center_size(egui::pos2(icon, c.center().y), Vec2::splat(10.0));
                     painter.rect_stroke(b, 1.0, mark, StrokeKind::Inside);
                     painter.hline(b.x_range(), b.top() + 3.0, mark);
                 }
