@@ -1001,7 +1001,7 @@ fn page_setup_paper() {
         ..PageSetup::default()
     };
     let comm = fmstore::scripts::PageComm::default();
-    let custom = PageSetup::stored(&comm.with(200.0, 300.0, true).unwrap());
+    let custom = PageSetup::stored(&comm.with(200.0, 300.0, true).unwrap(), false);
     for (setup, media) in [
         (PageSetup::default(), "[ 0 0 595 842 ]"),
         (letter, "[ 0 0 792 612 ]"),

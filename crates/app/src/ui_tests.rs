@@ -3093,7 +3093,7 @@ fn stored_page_setup_steps() {
     let bytes = |h: &Harness<'_, App>| h.state().doc.as_ref().unwrap().file.bytes().to_vec();
     let written = bytes(&h);
     let c = fmstore::file_options::read_page_setup(&written).unwrap();
-    assert_eq!(print::PageSetup::stored(&c), a3);
+    assert_eq!(print::PageSetup::stored(&c, false), a3);
     h.state_mut().dirty = false;
     run(&mut h, step(42, 0x80, 1191.0, 842.0));
     assert!(!h.state().dirty);
