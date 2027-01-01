@@ -739,6 +739,47 @@ fn a_printed_cell_has_its_fields_format() {
     assert_eq!(text, "Name Amount\rAda 123.00");
 }
 
+/// On the screen too. A cell clicked into shows the value as typed. A number
+/// wider than its cell shows as "?" (FileMaker Pro 26.0.1).
+#[test]
+fn a_cell_has_its_fields_format() {
+    let (mut app, i) = big(2, 0);
+    place(&mut app, (i.big.1, i.name), 0.0);
+    let mut two = fmp12::formats::Format::new_default();
+    let number = &mut two.fmt.number;
+    number.style = fmp12::formats::NumberStyle::Decimal;
+    number.decimals = Some(2);
+    place(&mut app, (i.big.1, i.amount), 110.0).format = Some(two);
+    let db = &mut app.doc.as_mut().unwrap().db;
+    db.set_values(i.big.0, 0, &[(i.amount, "123".into())]);
+    db.set_values(i.big.0, 1, &[(i.amount, "1".repeat(40))]);
+    let mut h = shown_as(app, View::Table);
+    h.run_steps(3);
+    let all = seen(&h);
+    let at = |text: &str| all.iter().find(|x| x.0 == text).map(|x| x.1);
+    let cell = at("123.00").expect("the field's format");
+    assert!(at("123").is_none());
+    // A value shown as typed starts at the same place, here in the column of
+    // 120 points before this one.
+    let [wide, typed] = ["?", "r0"].map(|text| at(text).unwrap().x);
+    assert_eq!([wide, typed + 120.0], [cell.x; 2]);
+    h.hover_at(cell + egui::vec2(4.0, 4.0));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: cell + egui::vec2(4.0, 4.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    let all: Vec<_> = seen(&h).into_iter().map(|x| x.0).collect();
+    assert!(all.iter().any(|x| x == "123"), "{all:?}");
+    assert!(!all.iter().any(|x| x == "123.00"));
+}
+
 /// A printed table's cells look like their fields, its titles like the first
 /// one. On a Mac the layout's Table View Properties may take their colours,
 /// make large type smaller and move the texts away from the lines.
