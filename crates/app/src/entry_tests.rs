@@ -6236,6 +6236,36 @@ fn a_merged_date_is_in_the_active_form() {
     assert_eq!(merged(true, "03/04/2026"), "on 03/04/2026");
 }
 
+/// A field or table deleted since is named in Browse and Preview, in a text
+/// and in a field object, as in FileMaker.
+#[test]
+fn missing_fields_are_named() {
+    for mode in [Mode::Browse, Mode::Preview] {
+        let mut app = no_portal(bills(1, 0, 1));
+        let to = app.occ().unwrap().0;
+        let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+        l.objects.truncate(4);
+        for (i, (to, f)) in [(to, 99), (900, 1)].into_iter().enumerate() {
+            let text = format!("A <<{}>> b", fmp12::layouts::merge_ref_text(to, f, false));
+            let o = &mut l.objects[i];
+            (o.kind, o.field, o.text) = (K::TEXT, None, Some(text));
+            l.objects[i + 2].field = Some((to.into(), f.into(), 1));
+        }
+        let mut h = run(app);
+        h.state_mut().mode = Some(mode);
+        h.run_steps(3);
+        let drawn = |s: &str| {
+            let shapes = h.output().shapes.iter();
+            let same = |c: &&egui::epaint::ClippedShape| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text() == s);
+            shapes.filter(same).count()
+        };
+        for what in ["<Field Missing>", "<Table Missing>"] {
+            assert_eq!(drawn(&format!("A {what} b")), 1, "{mode:?} {what}");
+            assert_eq!(drawn(what), 1, "{mode:?} {what}");
+        }
+    }
+}
+
 /// An empty merge field that is by itself on its line leaves no blank line
 /// in Browse and Preview, in a plain text and in one with styles; filled in,
 /// it has its line. A line left blank in the layout stays.

@@ -795,13 +795,16 @@ impl Ctx<'_> {
         kind: u64,
     ) -> Option<Result<Option<calc::Value>, &'static str>> {
         let field = o.field?;
-        Some(
-            if !self.print.blank && self.db.file_missing((field.0 & 0xFFF) as u32) {
-                Err((self.print.tr)("<File Missing>"))
-            } else {
-                self.shown(field, record, group, kind)
-            },
-        )
+        let to = (field.0 & 0xFFF) as u32;
+        let gone = || match self.db.missing_text(to, field.1 as u32) {
+            _ if self.print.blank => None,
+            _ if self.db.file_missing(to) => Some("<File Missing>"),
+            t => t,
+        };
+        Some(match gone() {
+            Some(t) => Err((self.print.tr)(t)),
+            None => self.shown(field, record, group, kind),
+        })
     }
 
     /// The repetition `field` names, one its field has.
@@ -921,6 +924,9 @@ impl Ctx<'_> {
                 None if o.merges_names() => self.db.merge_field(name, to)?,
                 r => r?,
             };
+            if let Some(t) = self.db.missing_text(to, f).filter(|_| !self.print.blank) {
+                return Some((self.print.tr)(t).to_string());
+            }
             Some(self.field_text(
                 (to.into(), f.into(), 1),
                 o.format.as_ref(),

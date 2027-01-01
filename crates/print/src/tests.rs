@@ -1920,6 +1920,38 @@ fn p07_name_form_merge_field_stays_literal() {
     }
 }
 
+/// A field or table deleted since is named in a text and in a field object,
+/// as FileMaker prints it. On a blank record nothing stands there.
+#[test]
+fn missing_fields_are_named_on_paper() {
+    let mut db = db(&[("Ada", "Paris", "5")]);
+    let text = |to, f| format!("A <<{}>> b", fmp12::layouts::merge_ref_text(to, f, false));
+    let gone = |id, top, to: u32, f| LayoutObject {
+        field: Some((0x104000 | u64::from(to), f, 1)),
+        ..obj(id, top, 0.0, Some(NAME), None)
+    };
+    let objects = vec![
+        obj(20, 0.0, 0.0, None, Some(&text(T, 99))),
+        obj(21, 20.0, 0.0, None, Some(&text(T + 1, NAME))),
+        obj(22, 40.0, 0.0, None, Some(&text(T, NAME))),
+        gone(23, 60.0, T, 99),
+        gone(24, 80.0, T + 1, u64::from(NAME)),
+    ];
+    body_only(&mut db, 100.0, objects);
+    let words = ["A <Field Missing> b", "A <Table Missing> b", "A Ada b"];
+    let (_, page) = print_records(&db, &[0]);
+    for s in words.iter().chain(&["<Field Missing>", "<Table Missing>"]) {
+        assert_eq!(page.matches(&format!("({s}) Tj")).count(), 1, "{s}");
+    }
+    let o = PrintOptions {
+        blank: true,
+        ..Default::default()
+    };
+    let paper = Paper::letter();
+    let (bytes, _) = pdf_from(&db, &Charts::new(), 1, &[0], &[], &paper, None, &o).unwrap();
+    assert!(!has(&bytes, "Missing"));
+}
+
 /// The lines of a label as printed, each with its top and alignment; the
 /// last one, from character `right` on, is aligned right. `calcs`: its
 /// layout calculations.
