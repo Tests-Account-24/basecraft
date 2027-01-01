@@ -5,7 +5,8 @@
 
 use fmstore::copies::{CopyKind, save_copy};
 use fmstore::file_options::{
-    FileOptions, read_file_options, read_page_setup, write_file_options, write_page_setup,
+    FileOptions, has_mac_page_setup, read_file_options, read_page_setup, write_file_options,
+    write_page_margins, write_page_setup,
 };
 use fmstore::header::Header;
 use fmstore::recover::check;
@@ -69,6 +70,38 @@ fn stored(f: &[u8]) -> Vec<u8> {
             .filter(|(k, _)| k.full.len() == 3 && k.full[2] != [0])
             .flat_map(|(_, v)| v.clone())
             .collect(),
+    }
+}
+
+/// The margins stored beside a Mac's `M_PM` (made up here): a new paper
+/// takes the ones it is given or keeps the file's, and the rest stays.
+#[test]
+fn margins_of_the_file() {
+    let lay = Layout::default();
+    let value = |c: &PageComm| encode_print_blocks(&[(*b"Comm", c.encode()), (*b"M_PM", w_pm())]);
+    let own = [50.0, 70.0, 90.0, 30.0];
+    let comm = PageComm::default().with(612.0, 792.0, false).unwrap();
+    assert_eq!(comm.margins(), [12.0; 4]);
+    let comm = comm.with_margins(own).unwrap();
+    assert_eq!(comm.paper, [-30.0, -50.0, 582.0, 742.0]);
+    assert_eq!(comm.printable, [512.0, 652.0]);
+    let mut f = file(Some(&value(&comm)));
+    assert!(has_mac_page_setup(&f));
+    write_page_setup(&mut f, LETTER, true, lay).unwrap();
+    let wide = read_page_setup(&f).unwrap();
+    assert_eq!((wide.margins(), wide.printable), (own, [652.0, 512.0]));
+    write_page_margins(&mut f, A4, true, Some([18.0, 18.0, 41.0, 18.0]), lay).unwrap();
+    let c = read_page_setup(&f).unwrap();
+    assert_eq!((c.size(), c.margins()), (A4, [18.0, 18.0, 41.0, 18.0]));
+    // No room left: those the file has.
+    write_page_margins(&mut f, A4, true, Some([500.0; 4]), lay).unwrap();
+    assert_eq!(read_page_setup(&f), Some(c));
+    assert_eq!(stored(&f), value(&c));
+    assert!(check(&f).ok());
+    // Windows' setup, none, a damaged one.
+    let w = encode_print_blocks(&[(*b"Comm", c.encode()), (*b"W_PM", w_pm())]);
+    for v in [Some(&w[..]), None, Some(b"M_PM")] {
+        assert!(!has_mac_page_setup(&file(v)));
     }
 }
 

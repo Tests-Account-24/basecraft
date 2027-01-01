@@ -108,20 +108,34 @@ thread_local! {
 }
 
 /// The computer's region (`US`), set by the host for its thread: a file
-/// that stores no page setup is laid out on its usual paper. A4 until set,
-/// or when it is not known.
+/// that stores no page setup is laid out on its usual paper, on a Mac with
+/// that paper's [`system_margins`]. A4 until set, or when it is not known.
 pub fn set_region(region: Option<&str>) {
     let letter = region.is_some_and(|r| LETTER_REGIONS.contains(&r));
+    let size = usize::from(letter);
     USUAL.set(PageSetup {
-        size: usize::from(letter),
+        size,
+        margins: cfg!(target_os = "macos").then(|| system_margins(size)),
         ..PageSetup::default()
     });
+}
+
+/// The margins macOS gives one of the [`PAPER_SIZES`], or a custom paper,
+/// when no printer is chosen: top, right, bottom and left, in points.
+/// FileMaker on a Mac prints a file without a Mac's page setup with them.
+fn system_margins(size: usize) -> [f64; 4] {
+    let bottom = match PAPER_SIZES.get(size).map(|p| p.1) {
+        Some("A4") => 41.0,
+        Some("Letter" | "Legal") => 40.0,
+        _ => 18.0,
+    };
+    [18.0, 18.0, bottom, 18.0]
 }
 
 /// File › Print Setup… (PRN-01 v1.9 §2.8): *Papier › Taille* and
 /// *Orientation*; Preview, Print and Save Records as PDF lay their pages
 /// out on it. The default is A4 portrait, a file's [`PageSetup::usual`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PageSetup {
     /// Index into [`PAPER_SIZES`].
     pub size: usize,
@@ -130,6 +144,10 @@ pub struct PageSetup {
     pub custom: Option<(u16, u16)>,
     /// *Paysage*.
     pub landscape: bool,
+    /// Top, right, bottom and left of the upright paper, in points: on a
+    /// Mac, those the file stores or the paper's [`system_margins`].
+    /// `None`, elsewhere: 12 points, as FileMaker prints on Windows.
+    pub margins: Option<[f64; 4]>,
 }
 
 impl PageSetup {
@@ -140,8 +158,10 @@ impl PageSetup {
     }
 
     /// The setup a file or a step stores: the [`PAPER_SIZES`] within 2
-    /// points of its paper, or a custom one.
-    pub fn stored(c: &fmstore::scripts::PageComm) -> Self {
+    /// points of its paper, or a custom one. On a Mac, FileMaker prints
+    /// with its margins when a Mac stored it (`of_mac`,
+    /// [`fmstore::scripts::PageComm::of_mac`]; 🔸 a step's, not seen).
+    pub fn stored(c: &fmstore::scripts::PageComm, of_mac: bool) -> Self {
         let (w, h) = c.size();
         let (w, h) = (f64::from(w), f64::from(h));
         let size = PAPER_SIZES
@@ -151,7 +171,37 @@ impl PageSetup {
             size: size.unwrap_or(0),
             custom: size.is_none().then(|| (w.round() as u16, h.round() as u16)),
             landscape: c.landscape,
+            margins: Self::usual().margins.map(|_| {
+                if of_mac {
+                    c.margins().map(f64::from)
+                } else {
+                    system_margins(size.unwrap_or(usize::MAX))
+                }
+            }),
         }
+    }
+
+    /// This setup on another of the [`PAPER_SIZES`].
+    pub fn on(self, size: usize) -> Self {
+        Self {
+            size,
+            custom: None,
+            margins: Self::usual().margins.map(|_| system_margins(size)),
+            ..self
+        }
+    }
+
+    /// [`Self::margins`] on the page as it is printed. FileMaker starts a
+    /// wide page at the upright one's left margin from the top and its top
+    /// margin from the left, and ends it at the printable size past the
+    /// two margins as they are upright (one file seen, all four different).
+    pub fn page_margins(self) -> Option<[f64; 4]> {
+        let [t, r, b, l] = self.margins?;
+        Some(if self.landscape {
+            [l, t + b - l, l + r - t, t]
+        } else {
+            [t, r, b, l]
+        })
     }
 
     /// The paper's width and height in points, upright.
@@ -745,13 +795,16 @@ impl Ctx<'_> {
         kind: u64,
     ) -> Option<Result<Option<calc::Value>, &'static str>> {
         let field = o.field?;
-        Some(
-            if !self.print.blank && self.db.file_missing((field.0 & 0xFFF) as u32) {
-                Err((self.print.tr)("<File Missing>"))
-            } else {
-                self.shown(field, record, group, kind)
-            },
-        )
+        let to = (field.0 & 0xFFF) as u32;
+        let gone = || match self.db.missing_text(to, field.1 as u32) {
+            _ if self.print.blank => None,
+            _ if self.db.file_missing(to) => Some("<File Missing>"),
+            t => t,
+        };
+        Some(match gone() {
+            Some(t) => Err((self.print.tr)(t)),
+            None => self.shown(field, record, group, kind),
+        })
     }
 
     /// The repetition `field` names, one its field has.
@@ -871,6 +924,9 @@ impl Ctx<'_> {
                 None if o.merges_names() => self.db.merge_field(name, to)?,
                 r => r?,
             };
+            if let Some(t) = self.db.missing_text(to, f).filter(|_| !self.print.blank) {
+                return Some((self.print.tr)(t).to_string());
+            }
             Some(self.field_text(
                 (to.into(), f.into(), 1),
                 o.format.as_ref(),

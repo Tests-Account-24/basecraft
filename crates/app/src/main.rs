@@ -1136,8 +1136,11 @@ impl App {
                     .ok()
                     .flatten()
                     .is_some_and(|o| o.flags.hide_toolbars);
+                let of_mac = fmstore::file_options::has_mac_page_setup(file.bytes());
                 let page_setup = fmstore::file_options::read_page_setup(file.bytes())
-                    .map_or_else(print::PageSetup::usual, |c| print::PageSetup::stored(&c));
+                    .map_or_else(print::PageSetup::usual, |c| {
+                        print::PageSetup::stored(&c, of_mac)
+                    });
                 let win = script::Window {
                     name: name.clone(),
                     ..Default::default()
@@ -5247,6 +5250,11 @@ fn merge_fields(
             };
             Some(r)
         };
+        if let Some(t) = found.and_then(|(to, f)| doc.db.missing_text(to, f)) {
+            out.push_str(tr(t));
+            rest = &rest[a + b + 2..];
+            continue;
+        }
         let value = found.and_then(|(to, f)| {
             let tbl = doc.db.table_of(to)?;
             // A related summary field: over the related records, those of
@@ -5847,6 +5855,13 @@ fn draw_object(
         && doc.db.file_missing((to & 0xFFF) as u32)
     {
         return display::draw(painter, o, lk, r, Some(tr("<File Missing>")), false);
+    }
+    // A field or table deleted since.
+    if c.mode == Mode::Browse
+        && let Some((to, f, _)) = o.field
+        && let Some(t) = doc.db.missing_text((to & 0xFFF) as u32, f as u32)
+    {
+        return display::draw(painter, o, lk, r, Some(tr(t)), false);
     }
     let (Some((_, field, first)), Some((t, record))) = (o.field, owner) else {
         return;

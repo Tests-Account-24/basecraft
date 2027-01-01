@@ -1496,6 +1496,18 @@ impl Database {
         }
     }
 
+    /// What stands in place of field `field` of occurrence `to` when the file
+    /// has no such field or table any more, as FileMaker shows and prints it
+    /// (26.0.1, on a Mac). `None` where the file it is in can't be opened
+    /// ([`Self::file_missing`]).
+    pub fn missing_text(&self, to: u32, field: u32) -> Option<&'static str> {
+        match self.table_of(to) {
+            _ if self.file_missing(to) => None,
+            None => Some("<Table Missing>"),
+            Some(t) => t.field(field).is_none().then_some("<Field Missing>"),
+        }
+    }
+
     /// Whether occurrence `to` shows a table of a file that could not be
     /// opened (SCH-05 §2.7: missing, or its login refused).
     pub fn file_missing(&self, to: u32) -> bool {
