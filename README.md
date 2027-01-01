@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="#progress-to-10"><img alt="Progress to 1.0" src="https://img.shields.io/badge/progress%20to%201.0-84%25-orange?style=flat-square"></a>
+  <a href="#progress-to-10"><img alt="Progress to 1.0" src="https://img.shields.io/badge/progress%20to%201.0-85%25-orange?style=flat-square"></a>
   <a href="https://github.com/ripleyXLR8/basecraft/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ripleyXLR8/basecraft?style=flat-square&color=8a5cc2"></a>
   <a href="https://github.com/ripleyXLR8/basecraft/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/ripleyXLR8/basecraft/ci.yml?branch=main&style=flat-square&label=checks"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-7040aa?style=flat-square"></a>
@@ -110,14 +110,14 @@ fonts installed on your computer, so texts look different from the desktop app.
 
 ## Progress to 1.0
 
-**Estimated overall progress: ~84 %** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░) · revised 2027-01-01
+**Estimated overall progress: ~85 %** (▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓░░░) · revised 2027-01-01
 
 Version 1.0 means a faithful single-user FileMaker Pro; server hosting is not part of it.
 
 | Of about 8,700 written rules on how FileMaker Pro behaves | 30 December 2026 | 1 January 2027 |
 |---|---:|---:|
-| followed exactly, or with a minor difference | 80 % | **84 %** |
-| followed exactly | 70 % | **77 %** |
+| followed exactly, or with a minor difference | 80 % | **85 %** |
+| followed exactly | 70 % | **80 %** |
 
 Every rule counts the same, common or rare, and some still have to be confirmed in
 FileMaker Pro. What we are working on now is in the
