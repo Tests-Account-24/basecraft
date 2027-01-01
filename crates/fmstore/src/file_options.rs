@@ -223,11 +223,14 @@ fn write_ref(out: &mut Vec<u8>, id: Option<u32>) {
 impl FileOptions {
     /// Decodes key `02 18`; `None` when it does not follow §2.1. A value
     /// that ends after the `00 64 00 01` group (the 32-byte form, §2.6)
-    /// has an empty OnWindowTransaction reference and field byte.
+    /// has an empty OnWindowTransaction reference and field byte; older
+    /// files' values end right after OnWindowClose, and have no
+    /// OnFileAVPlayerChange either.
     pub fn decode(v: &[u8]) -> Option<Self> {
         let r = &mut &v[..];
         let lead = fixed(r)?;
         let w = fixed::<2>(r)?;
+        let usual = Self::default();
         Some(Self {
             lead,
             flags: Flags::from_word(u16::from_be_bytes(w)),
@@ -238,9 +241,17 @@ impl FileOptions {
             fixed2: fixed(r)?,
             on_window_open: read_ref(r)?,
             on_window_close: read_ref(r)?,
-            fixed3: fixed(r)?,
-            on_file_av_player_change: read_ref(r)?,
-            fixed4: fixed(r)?,
+            fixed3: if r.is_empty() {
+                usual.fixed3
+            } else {
+                fixed(r)?
+            },
+            on_file_av_player_change: if r.is_empty() { None } else { read_ref(r)? },
+            fixed4: if r.is_empty() {
+                usual.fixed4
+            } else {
+                fixed(r)?
+            },
             on_window_transaction: if r.is_empty() { None } else { read_ref(r)? },
             transaction_field: if r.is_empty() { vec![0] } else { r.to_vec() },
         })

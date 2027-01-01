@@ -101,6 +101,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - "Edit…" in a drop-down list keeps the empty lines of the value list.
 - A file used through a data source can no longer be changed or renamed by another program while it is in use. On a Mac and on Linux, this stops only programs that check for such a lock.
 - A file used through a data source and left open by a crash is checked before use. A damaged one is not opened, and a message says so.
+- Older files: the script and layout that open with the file are no longer ignored. Thank you to [@GuenterBorg](https://github.com/GuenterBorg).
 - A file renamed, moved or deleted while it is open: BaseCraft says so and asks for a name at the next save, instead of writing a new file at the old place. Thank you to [@rhaksw](https://github.com/rhaksw) (#154).
 - Functions: a variable that is given an error holds `?` and the error, instead of keeping its old value. If and Case take the text `?` as true.
 - TextEncode and TextDecode have all the characters of Shift_JIS, Big5, EUC-KR and GB18030.

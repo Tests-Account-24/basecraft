@@ -134,6 +134,27 @@ fn samples(t: &mut Tally) {
         short.as_ref().map(FileOptions::encode) == Some(a.clone()) && short == da,
         || format!("{short:?}"),
     );
+    // Older files' values end right after OnWindowClose; their triggers and
+    // opening layout are read.
+    let older = [(NO_TRIGGER, 23), (SIX, 31)].map(|(s, end)| {
+        let all = hex(s);
+        (FileOptions::decode(&all[..end]), FileOptions::decode(&all))
+    });
+    let want = older.clone().map(|(_, full)| {
+        full.map(|f| FileOptions {
+            on_file_av_player_change: None,
+            on_window_transaction: None,
+            ..f
+        })
+    });
+    t.check(
+        "older form without OnFileAVPlayerChange",
+        older
+            .iter()
+            .zip(&want)
+            .all(|(o, w)| o.0.is_some() && o.0 == *w),
+        || format!("{older:?}"),
+    );
     t.check(
         "malformed refused",
         FileOptions::decode(&a[..20]).is_none()
