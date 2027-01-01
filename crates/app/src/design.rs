@@ -4317,9 +4317,9 @@ impl Designer {
                 }
                 kind::BUTTON => self.open_button_setup(id, doc),
                 fmp12::layouts::kind::POPOVER_BUTTON => {
-                    if let Some(p) = o.popover {
-                        self.controls.hidden.remove(&p);
-                    }
+                    self.sel = [id].into();
+                    self.show_popover();
+                    self.open_popover_setup();
                 }
                 kind::TAB_CONTROL => self.open_tab_setup(Some(id), Bounds::default()),
                 kind::TAB_PANEL => {

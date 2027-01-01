@@ -1689,16 +1689,23 @@ impl Designer {
 
     /// §2.10 (B33): Format › Show Popover shows the popover of the button
     /// (or the popover) selected; shown already, it stays so. A double-click
-    /// on the button does too.
+    /// on the button does too. The others are hidden (v1.5, B40, B43).
     pub fn show_popover(&mut self) {
         let of = |id: &u64| self.object(*id).and_then(|o| o.popover);
-        let show: Vec<u64> = self
+        let popovers = self.layout.objects.iter();
+        let mut popovers: std::collections::BTreeSet<u64> = popovers
+            .filter(|o| o.kind == kind::POPOVER)
+            .map(|o| o.id)
+            .collect();
+        let mut chosen = self
             .sel
             .iter()
-            .copied()
-            .chain(self.sel.iter().filter_map(of))
-            .collect();
-        self.controls.hidden.retain(|p| !show.contains(p));
+            .filter_map(of)
+            .chain(self.sel.iter().copied());
+        if let Some(show) = chosen.find(|p| popovers.contains(p)) {
+            popovers.remove(&show);
+            self.controls.hidden = popovers;
+        }
     }
 
     /// APP-09 v1.4 §2.8: whether button bar `bar` is vertical.

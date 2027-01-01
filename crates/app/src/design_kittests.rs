@@ -3913,6 +3913,21 @@ fn popover_contents_and_cross() {
     let o = designer(&h).canvas_origin;
     double_click(&mut h, o + egui::vec2(110.0, 265.0));
     assert!(h.query_by_label(tr("Hide Popover")).is_some(), "not shown");
+    // B36, B40: with its setup panel; another one shown hides it.
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    assert_eq!(ds.controls.popover, Some(pb));
+    ds.controls.popover = None;
+    ds.set_place(egui::pos2(20.0, 600.0));
+    ds.insert_now(crate::design::Tool::PopoverButton);
+    ds.controls.popover = None;
+    let other = ds.selection()[0];
+    ds.show_popover();
+    assert!(ds.controls.hidden.contains(&pop));
+    ds.select([pb]);
+    ds.show_popover();
+    assert!(!ds.controls.hidden.contains(&pop));
+    let other = ds.layout.objects.iter().find(|o| o.id == other).unwrap();
+    assert!(ds.controls.hidden.contains(&other.popover.unwrap()));
     // The file: 6 = the text, 17.3 and 18.4 link the two.
     let app = h.state_mut();
     let (ds, doc) = (app.designer.as_mut().unwrap(), app.doc.as_mut().unwrap());

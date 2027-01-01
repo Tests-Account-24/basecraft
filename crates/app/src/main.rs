@@ -1392,6 +1392,10 @@ impl App {
     ) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         let (open, now) = (self.open_paths(), self.disk.moved());
+        #[cfg(not(target_arch = "wasm32"))]
+        let edits = self.any_open()
+            || self.any_parked()
+            || (self.engine.as_ref()).is_some_and(|e| e.in_transaction() || e.holds_open());
         let Some(d) = self.doc.as_mut() else {
             return false;
         };
@@ -1550,6 +1554,15 @@ impl App {
             }
             if !as_copy {
                 d.db.containers_placed();
+                // Not while a Revert could bring a container back, nor for a
+                // file now saved elsewhere: the one it came from stays.
+                if !edits
+                    && d.path.as_ref() == Some(&t)
+                    && let Some(dir) = at.parent()
+                {
+                    // (A file it can't read keeps what lies beside it.)
+                    let _ = d.db.delete_unused_container_files(&d.file, dir);
+                }
                 // New files take their names from the folder it is in now.
                 d.db.container_dir = at.parent().map(Into::into);
                 d.path = Some(t);

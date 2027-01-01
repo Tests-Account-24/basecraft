@@ -2201,6 +2201,12 @@ impl Engine {
         old.map(|o| (o.0, o.1))
     }
 
+    /// Whether a script left a record open, or took one out with it, in any
+    /// window: Revert Record can still bring back what it held.
+    pub fn holds_open(&self) -> bool {
+        !self.open.is_empty() || !self.removed.is_empty()
+    }
+
     /// The related records the scripts made and left open: table, id.
     pub fn related_made<'a>(&'a self, db: &'a Database) -> impl Iterator<Item = (u32, u32)> + 'a {
         let known = &db.windows.made;

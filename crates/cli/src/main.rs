@@ -394,6 +394,12 @@ impl Doc {
         }
         self.file = self.file.replaced(bytes).map_err(|e| e.to_string())?;
         self.db.accounts_saved();
+        if let Some(dir) = path.parent().filter(|_| own) {
+            self.db.containers_placed();
+            self.db
+                .delete_unused_container_files(&self.file, dir)
+                .map_err(|e| format!("{out}: container files: {e}"))?;
+        }
         let left = self.left_behind(out);
         let mut done = json!({ "saved": out });
         if !left.is_empty() {

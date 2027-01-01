@@ -632,6 +632,43 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// A deleted record's file goes when the database is written, not while
+    /// a record is open, and not when the database is saved elsewhere.
+    #[test]
+    fn a_deleted_records_file_goes_with_it() {
+        use fmstore::copies::CopyKind;
+        let root = std::env::temp_dir().join(format!("basecraft-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (path, t, _, a) = with_a_file_outside(&root.join("src"));
+        let ctx = egui::Context::default();
+        let mut app = App::default();
+        app.open_path(&path);
+        app.doc.as_mut().unwrap().db.delete_records(t, &[0]);
+        let r = app.doc.as_mut().unwrap().db.new_record(t).unwrap();
+        app.save_to(
+            &ctx,
+            true,
+            Some(root.join("src/copy.fmp12")),
+            CopyKind::Copy,
+            true,
+        );
+        assert!(a.exists(), "a copy");
+        app.editing = Some((t, r));
+        assert!(
+            app.write(false, None, CopyKind::Copy, true),
+            "{:?}",
+            app.error
+        );
+        assert!(a.exists(), "a record is open");
+        app.editing = None;
+        app.dirty = true;
+        app.flush();
+        assert!(!app.dirty && !a.exists(), "{:?}", app.error);
+        assert!(path.exists() && !a.parent().unwrap().exists());
+        drop(app);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// The file, or the folder it is in, moved while it is open: what it
     /// keeps outside goes where it is now. FileMaker makes the old folder
     /// again for it, where the moved file doesn't find it.

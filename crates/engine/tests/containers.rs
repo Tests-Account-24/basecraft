@@ -584,3 +584,79 @@ fn a_file_is_read_under_its_own_base_folder() {
     }
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// REC-08 v1.10 §2.5.1 (X03–X13): a file outside goes with the last record
+/// that holds it, or when that one's container is emptied, and the empty
+/// folders with it, in open and in secure storage. One that somebody
+/// changed since stays.
+#[test]
+fn files_nothing_holds_are_deleted() {
+    for storage in [
+        Storage::Open,
+        Storage::Secure {
+            fewer_folders: false,
+        },
+    ] {
+        let secure = storage != Storage::Open;
+        let dir = scratch(&format!("fix-unused-{secure}"));
+        let plain = fmp12::File::open(FIX).unwrap();
+        let from = Storage::Secure {
+            fewer_folders: false,
+        };
+        let bytes = set_field_storage(&plain, from, storage).unwrap();
+        let mut file = fmp12::File::from_bytes(bytes).unwrap();
+        let mut db = Database::load(&file).unwrap();
+        let (t, f) = (db.tables[0].id, db.tables[0].fields[0].id);
+        let all: Vec<usize> = (0..db.tables[0].records.len()).collect();
+        db.delete_records(t, &all);
+        let write = |db: &mut Database, file: &mut fmp12::File| {
+            *file = file.replaced(db.save(file).unwrap()).unwrap();
+            db.write_external_containers(&dir).unwrap();
+            db.containers_placed();
+            db.delete_unused_container_files(file, &dir).unwrap();
+            files(&dir)
+        };
+        for (name, data) in [("one.txt", "1"), ("two.txt", "2"), ("two.txt", "2")] {
+            let r = db.new_record(t).unwrap();
+            db.insert_file(t, r, f, 1, name, data.into());
+        }
+        assert_eq!(write(&mut db, &mut file).len(), 2, "{storage:?}");
+        // The file as opened again: nothing was read from the folder yet.
+        db = Database::load(&file).unwrap();
+        // One of the two that share a file.
+        db.delete_records(t, &[2]);
+        assert_eq!(write(&mut db, &mut file).len(), 2, "{storage:?}");
+        db.delete_records(t, &[0]);
+        let left = write(&mut db, &mut file);
+        assert_eq!(left.len(), 1, "{storage:?}");
+        assert!(secure || left[0].ends_with("two.txt"), "{left:?}");
+        // The last one is emptied.
+        db.set_values(t, 0, &[(f, String::new())]);
+        assert!(write(&mut db, &mut file).is_empty(), "{storage:?}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{storage:?}");
+        // It does not come back, and can be inserted again.
+        assert!(write(&mut db, &mut file).is_empty(), "{storage:?}");
+        db.insert_file(t, 0, f, 1, "two.txt", b"2".to_vec());
+        let there = write(&mut db, &mut file);
+        assert_eq!(there.len(), 1, "{storage:?}");
+        // Somebody wrote another content there.
+        std::fs::write(&there[0], "theirs").unwrap();
+        db.delete_records(t, &[0]);
+        assert_eq!(write(&mut db, &mut file), there, "{storage:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// The files in `dir` and its folders.
+fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        match p.is_dir() {
+            true => out.extend(files(&p)),
+            false => out.push(p),
+        }
+    }
+    out.sort();
+    out
+}

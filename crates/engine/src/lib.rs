@@ -1831,6 +1831,99 @@ impl Database {
         }
     }
 
+    /// Deletes the files of the containers that nothing holds any more, as
+    /// FileMaker does when a record is deleted or a container emptied
+    /// (REC-08 v1.10 §2.5.1), and the folders this leaves empty. To be
+    /// called once the database, in folder `dir`, was written as `saved`,
+    /// while no change can be taken back: no record or transaction is open.
+    ///
+    /// A deletion is for good, so a file goes only when no other container
+    /// names it, it has the content the container says, and it lies in a
+    /// folder the user agreed to. One that can't be deleted stays. Returns
+    /// whether a container went.
+    // ponytail: a deleted table's files stay (not observed).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn delete_unused_container_files(
+        &mut self,
+        saved: &fmp12::File,
+        dir: &std::path::Path,
+    ) -> Result<bool, fmp12::Error> {
+        let places = self.container_places(dir);
+        let outside = |s: &Stored| s.streams.contains_key(b"REMO");
+        let mut gone = Vec::new();
+        for t in self.tables.iter_mut() {
+            let own = fmp12::graph::external_source(t.id).is_none();
+            if !own || !t.containers.values().any(outside) {
+                continue;
+            }
+            let values = (t.records.iter().flat_map(|r| r.values.values()))
+                .chain(t.globals.values())
+                .chain(t.held_globals.values());
+            let used: BTreeSet<u32> = values
+                .flat_map(|v| fmstore::containers::entry_ids(v))
+                .collect();
+            let unused = t.containers.iter();
+            let mut unused: Vec<u32> = unused
+                .filter(|(id, s)| outside(s) && !used.contains(id))
+                .map(|(id, _)| *id)
+                .collect();
+            if !unused.is_empty() {
+                // The file keeps one when in doubt.
+                let kept = fmp12::containers::read(saved, t.id)?;
+                unused.retain(|id| !kept.contains_key(id));
+                gone.extend(unused.iter().filter_map(|id| t.containers.remove(id)));
+            }
+        }
+        // (Names differ by more than their case on no common disk.)
+        let files = |s: &Stored| -> Vec<(std::path::PathBuf, Option<(u64, [u8; 16])>)> {
+            let content = s.external().and_then(|x| match x.path() {
+                Some(p) => Some((x.base, p, Some((x.size, x.md5)))),
+                None => Some((x.base, s.secure_path()?, None)),
+            });
+            let previews = s.outside_previews().into_iter();
+            let previews =
+                previews.filter_map(|(_, x)| Some((x.base, x.path()?, Some((x.size, x.md5)))));
+            (content.into_iter().chain(previews))
+                .filter_map(|(base, p, is)| Some((places.at(base, &p).ok()?, is)))
+                .collect()
+        };
+        let name = |p: &std::path::Path| p.to_string_lossy().to_lowercase();
+        if gone.is_empty() {
+            return Ok(false);
+        }
+        let held: BTreeSet<String> = (self.tables.iter())
+            .flat_map(|t| t.containers.values())
+            .flat_map(files)
+            .map(|(p, _)| name(&p))
+            .collect();
+        for s in &gone {
+            for (path, is) in files(s) {
+                if held.contains(&name(&path)) {
+                    continue;
+                }
+                let Ok(there) = std::fs::read(&path) else {
+                    continue;
+                };
+                let same = match (is, &s.external_data) {
+                    (Some((size, md5)), _) => {
+                        there.len() as u64 == size && fmstore::containers::md5(&there) == md5
+                    }
+                    (None, Some(data)) => s.decrypt_secure(&there).as_ref() == Some(data),
+                    // A secure file never read: its MD5 is the encrypted one's.
+                    (None, None) => s
+                        .external()
+                        .is_some_and(|x| fmstore::containers::md5(&there) == x.md5),
+                };
+                if same && std::fs::remove_file(&path).is_ok() {
+                    remove_empty_folders(&path, |x| {
+                        places.allowed().any(|a| x != a && x.starts_with(a))
+                    });
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// Carries the containers kept outside over to a copy with
     /// (`at_rest`) or without encryption at rest, as FileMaker Server 26's
     /// FMDeveloperTool `--enableEncryption` / `--removeEncryption` do
@@ -5370,13 +5463,17 @@ pub fn remove_placed(dir: &std::path::Path, files: Placed) {
             continue;
         }
         let _ = std::fs::remove_file(&p);
-        let mut up = p.parent();
-        while let Some(x) = up.filter(|x| *x != dir && x.starts_with(dir)) {
-            if std::fs::remove_dir(x).is_err() {
-                break;
-            }
-            up = x.parent();
-        }
+        remove_empty_folders(&p, |x| x != dir && x.starts_with(dir));
+    }
+}
+
+/// Removes the folders of `file`, just deleted, that are empty now, the
+/// innermost first, as long as `may` lets one go.
+#[cfg(not(target_arch = "wasm32"))]
+fn remove_empty_folders(file: &std::path::Path, may: impl Fn(&std::path::Path) -> bool) {
+    let mut up = file.parent();
+    while let Some(x) = up.filter(|x| may(x) && std::fs::remove_dir(x).is_ok()) {
+        up = x.parent();
     }
 }
 

@@ -1330,6 +1330,32 @@ impl Database {
         Ok(())
     }
 
+    /// [`Database::delete_unused_container_files`] of the other file
+    /// `source`, in folder `dir`, just written as `saved`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn delete_unused_foreign_files(
+        &mut self,
+        source: u32,
+        saved: &fmp12::File,
+        dir: &std::path::Path,
+    ) -> Result<(), fmp12::Error> {
+        let Some(view) = self.foreign_mut(source) else {
+            return Ok(());
+        };
+        let Some(mut o) = view.origin.take() else {
+            return Ok(());
+        };
+        let done = match o.before.is_none() {
+            true => o.now.delete_unused_container_files(saved, dir),
+            false => Ok(false),
+        };
+        match done {
+            Ok(true) => view.show(o),
+            _ => view.origin = Some(o),
+        }
+        done.map(|_| ())
+    }
+
     /// The pending changes are committed inside a script's transaction:
     /// [`Database::undo_foreign`] goes back to here, while
     /// [`Database::revert_foreign`] drops them all.

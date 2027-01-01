@@ -533,7 +533,17 @@ impl State {
         let r = r.and_then(|()| {
             let written = own.map_or(Ok(()), |write| write());
             // They stay pending, as when one of theirs fails.
-            written.inspect_err(|_| db.external = was)
+            written.inspect_err(|_| db.external = was)?;
+            // Nothing is undone any more.
+            for (source, _) in &saved {
+                if let Some(s) = self.sources.get(source) {
+                    let path = full(&s.path);
+                    let dir = path.parent().unwrap_or(&path);
+                    // (A file it can't read keeps what lies beside it.)
+                    let _ = db.delete_unused_foreign_files(*source, &s.file, dir);
+                }
+            }
+            Ok(())
         });
         #[cfg(target_arch = "wasm32")]
         let _ = own;
