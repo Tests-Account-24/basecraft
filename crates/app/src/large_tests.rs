@@ -700,7 +700,10 @@ fn table_view_prints_its_table() {
 fn a_printed_cell_breaks_its_text_only() {
     let (mut app, i) = big(1, 0);
     place(&mut app, (i.big.1, i.name), 0.0);
-    place(&mut app, (i.big.1, i.amount), 110.0);
+    // (As typed: shortened, as in General format, it may fit.)
+    let mut typed = fmp12::formats::Format::new_default();
+    typed.fmt.number.style = fmp12::formats::NumberStyle::AsEntered;
+    place(&mut app, (i.big.1, i.amount), 110.0).format = Some(typed);
     let long = "12345678901234567890";
     let values = [(i.name, "two\rlines".into()), (i.amount, long.into())];
     let db = &mut app.doc.as_mut().unwrap().db;
