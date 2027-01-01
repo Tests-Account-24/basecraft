@@ -1260,7 +1260,8 @@ pub fn merge_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
 
 /// `text` cut where its runs start (character indexes of the stored
 /// text), each piece with its style. A cut inside a merge field `<<…>>`
-/// moves to the field's start, so merge fields stay whole.
+/// moves to the field's end: FileMaker Pro 26.0.1 prints the whole field in
+/// the style of its first `<`.
 pub fn styled_pieces<'a>(text: &'a str, runs: &[(usize, CharStyle)]) -> Vec<(&'a str, CharStyle)> {
     if runs.is_empty() {
         return vec![(text, CharStyle::default())];
@@ -1273,7 +1274,7 @@ pub fn styled_pieces<'a>(text: &'a str, runs: &[(usize, CharStyle)]) -> Vec<(&'a
         fields
             .iter()
             .find(|f| f.start < i && i < f.end)
-            .map_or(i, |f| f.start)
+            .map_or(i, |f| f.end)
     };
     let mut out: Vec<(&str, CharStyle)> = Vec::new();
     if runs[0].0 > 0 {
