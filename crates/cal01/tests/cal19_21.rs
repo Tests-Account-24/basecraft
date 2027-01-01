@@ -568,7 +568,7 @@ fn vectors() -> Vec<(&'static str, String, String)> {
             s("p.png/1#0"),
         ),
         ("S41", png("VerifyContainer ( png )"), s("?#0")),
-        ("S42", png("GetLiveText ( png )"), s("?#3")),
+        ("S42", png("GetLiveText ( png ; \"fr\" )"), s("?#3")),
         // v1.3 §2.9: the 1 × 1 PNG holds no code.
         ("S43", png("ReadQRCode ( png )"), s("?#8")),
         (

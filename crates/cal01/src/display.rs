@@ -502,7 +502,6 @@ fn date_text(
         fmlocale::DateOrder::Ymd => format!("{yy}{s}{mm}{s}{dd}"),
         fmlocale::DateOrder::Dmy => format!("{dd}{s}{mm}{s}{yy}"),
     };
-    let (sdn, smo) = (&system.day_names[wd], &system.month_names[mi]);
     // v1.4 §2.10: the active locale's quarter names (`T4` / `4ème
     // trimestre`, `Q4` / `4th Quarter`, `Q4` / `4. Quartal`).
     let (qi, year) = (mi / 3, y.to_string());
@@ -566,7 +565,73 @@ fn date_text(
         LongMonth => long(false, false),
         AbbrevWeekday => long(true, true),
         LongWeekday => long(false, true),
-        SystemLong => format!("{sdn} {d} {smo} {y}"),
+        SystemLong => system_long(serial, system),
+    }
+}
+
+/// The computer's long date (§2.9.4): its language's order and separators.
+/// 🔸 Seen on a French computer only. Where the short date has another
+/// order than the language's (en-GB), the day, the month then the year.
+fn system_long(serial: i64, system: &LocaleElements) -> String {
+    use fmlocale::DateOrder::*;
+    let (y, m, d) = cal::ymd(serial);
+    let day = &system.day_names[(cal::day_of_week(serial) - 1) as usize];
+    let month = &system.month_names[(m - 1) as usize];
+    let order = &system.format_order;
+    let usual = match system.iso_lang_code.as_str() {
+        "en" => Mdy,
+        "ja" => Ymd,
+        _ => Dmy,
+    };
+    if system.date_order != usual {
+        return format!("{day} {d} {month} {y}");
+    }
+    let mut out = system.format_seps[0].clone();
+    for (i, (e, sep)) in order.iter().zip(&system.format_seps[1..]).enumerate() {
+        out += &match *e {
+            // German and Japanese repeat their first element: the year is
+            // the fourth, or already written.
+            "YYYY#" if i > 0 && order[0] == *e => break,
+            "D$" if i > 0 && order[0] == *e => y.to_string(),
+            "D$" => day.clone(),
+            "D#" => d.to_string(),
+            "M$" => month.clone(),
+            "M#" => m.to_string(),
+            "" => String::new(),
+            _ => y.to_string(),
+        };
+        out += sep;
+    }
+    out
+}
+
+/// The computer's time of day (§2.9.8), `t` in seconds.
+fn system_time(t: i128, seconds: bool, system: &LocaleElements) -> String {
+    let (h, m, s) = (t / 3600 % 24, t / 60 % 60, t % 60);
+    let (h, mark) = match (system.twelve_hour, h < 12) {
+        (false, _) => (h, ""),
+        (_, true) => ((h + 11) % 12 + 1, system.am.as_str()),
+        (_, false) => ((h + 11) % 12 + 1, system.pm.as_str()),
+    };
+    let sep = system.time_sep;
+    let h = lead(
+        h,
+        if system.pad_hour {
+            Lead::Zero
+        } else {
+            Lead::None
+        },
+    );
+    let s = if seconds {
+        format!("{sep}{s:02}")
+    } else {
+        String::new()
+    };
+    // The markers start with a space; Windows may write them first.
+    let time = format!("{h}{sep}{m:02}{s}");
+    match mark.trim_start() {
+        before if !system.suffix_12h && !before.is_empty() => format!("{before} {time}"),
+        _ => time + mark,
     }
 }
 
@@ -606,8 +671,8 @@ fn time_text(
         Ms => format!("{}{sep}{}", lead(mins, ml), secs(s)),
         M => lead(mins, ml),
         S => secs(t),
-        SystemShort => return format!("{sign}{:02}:{m:02}", t / 3600 % 24),
-        SystemLong => return format!("{sign}{:02}:{m:02}:{s:02}", t / 3600 % 24),
+        SystemShort => return format!("{sign}{}", system_time(t, false, system)),
+        SystemLong => return format!("{sign}{}", system_time(t, true, system)),
     };
     // §2.9.5: the AM/PM text, chosen by the hour, follows every FileMaker
     // format, `mmss`, `mm` and `ss` included.

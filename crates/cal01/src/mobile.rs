@@ -4,7 +4,7 @@
 
 /// Name and parameter range of each function.
 pub const FUNCTIONS: &[(&str, usize, usize)] = &[
-    ("GetAVPlayerAttribute", 1, 2),
+    ("GetAVPlayerAttribute", 1, 1),
     ("GetSensor", 1, 2),
     ("Location", 1, 2),
     ("LocationValues", 1, 2),

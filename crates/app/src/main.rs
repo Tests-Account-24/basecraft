@@ -8515,6 +8515,7 @@ fn main() -> eframe::Result {
         },
         creator(app),
     );
+    calc::functions::remove_temporary_folder();
     if let Err(e) = &ran {
         if let Some(f) = &log {
             log_failure(f, &e.to_string());

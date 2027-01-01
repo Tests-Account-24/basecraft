@@ -19,8 +19,9 @@
 //! Errors (CAL-41a §2.7 v1.1): the line is always 1. An unknown name
 //! (FQL0002, 0007, 0009, 0030) is at the number of characters before it
 //! (a qualified column at its qualifier); a syntax error (FQL0001) at the
-//! 1-based position of the clause word holding it (`SELECT`, `WHERE`, `ON`,
-//! `GROUP`, `HAVING`, `ORDER`), or of the word itself when it stands
+//! 1-based position of the clause word holding it (`SELECT`, `FROM`, `JOIN`,
+//! `WHERE`, `ON`, `GROUP`, `HAVING`, `ORDER`, `OFFSET`, `FETCH`; an unclosed
+//! quote or an unknown character too), or of the word itself when it stands
 //! between clauses (`SELEC`, `ESCAPE`) or is `POSITION` / `CHAR_LENGTH`.
 //! INSERT, UPDATE and DELETE: `? ERROR:  (3): Unavailable command`.
 //!
@@ -39,7 +40,7 @@
 //!   argument is NULL.
 //! - Functions and division round to 16 decimals (`1/3`, `SQRT(2)`); an
 //!   argument NULL gives NULL (`COALESCE` / `NULLIF` aside); `DAYNAME` and
-//!   `MONTHNAME` are French (the application's language).
+//!   `MONTHNAME` are in the application's language, French or English.
 //! - An unknown qualifier is FQL0009 too; a column name found in several
 //!   sources is the first one's; `UNION` without `ALL` removes duplicate
 //!   rows of the whole result; `ORDER BY` after a `UNION` takes positions
@@ -331,6 +332,9 @@ enum Tok {
     Num(Decimal),
     Sym(&'static str),
     Param,
+    /// Not a token: an unclosed quote, an unknown character. The rest of
+    /// the query is not read.
+    Bad,
     End,
 }
 
@@ -344,7 +348,15 @@ const SYMBOLS: &[&str] = &[
     "<>", "!=", "<=", ">=", "||", "=", "<", ">", "+", "-", "*", "/", "(", ")", ",", ".",
 ];
 
-fn lex(q: &[char]) -> Result<Vec<Token>, usize> {
+fn lex(q: &[char]) -> Vec<Token> {
+    let (mut out, end) = tokens(q);
+    out.push(end);
+    out
+}
+
+/// The tokens of `q` and the one that ends them.
+fn tokens(q: &[char]) -> (Vec<Token>, Token) {
+    let bad = |pos| Token { tok: Tok::Bad, pos };
     let mut out = Vec::new();
     let mut i = 0;
     while i < q.len() {
@@ -359,7 +371,7 @@ fn lex(q: &[char]) -> Result<Vec<Token>, usize> {
             i += 1;
             loop {
                 match q.get(i) {
-                    None => return Err(start),
+                    None => return (out, bad(start)),
                     Some(&x) if x == c && q.get(i + 1) == Some(&c) => {
                         s.push(c);
                         i += 2;
@@ -397,7 +409,10 @@ fn lex(q: &[char]) -> Result<Vec<Token>, usize> {
                 }
             }
             let text: String = q[start..i].iter().collect();
-            Tok::Num(parse_num(&text).ok_or(start)?)
+            match parse_num(&text) {
+                Some(d) => Tok::Num(d),
+                None => return (out, bad(start)),
+            }
         } else if c.is_alphabetic() || c == '_' {
             while i < q.len() && (q[i].is_alphanumeric() || q[i] == '_') {
                 i += 1;
@@ -408,20 +423,19 @@ fn lex(q: &[char]) -> Result<Vec<Token>, usize> {
             Tok::Param
         } else {
             let rest: String = q[i..q.len().min(i + 2)].iter().collect();
-            let s = SYMBOLS
-                .iter()
-                .find(|s| rest.starts_with(**s))
-                .ok_or(start)?;
+            let Some(s) = SYMBOLS.iter().find(|s| rest.starts_with(**s)) else {
+                return (out, bad(start));
+            };
             i += s.len();
             Tok::Sym(s)
         };
         out.push(Token { tok, pos: start });
     }
-    out.push(Token {
+    let end = Token {
         tok: Tok::End,
         pos: q.len(),
-    });
-    Ok(out)
+    };
+    (out, end)
 }
 
 // ---------------------------------------------------------------- parser
@@ -671,7 +685,7 @@ impl Parser {
     }
     fn bump(&mut self) -> Tok {
         let t = self.toks[self.i].tok.clone();
-        if t != Tok::End {
+        if !matches!(t, Tok::End | Tok::Bad) {
             self.i += 1;
         }
         t
@@ -769,22 +783,27 @@ impl Parser {
             })?;
         }
         let mut offset = 0;
+        let at = self.pos();
         if self.kw("OFFSET") {
-            offset = self.count()?;
+            offset = self.clause(at, Self::count)?;
             if !self.kw("ROWS") {
                 self.kw("ROW");
             }
         }
         let mut fetch = None;
+        let at = self.pos();
         if self.kw("FETCH") {
-            if !self.kw("FIRST") {
-                self.expect_kw("NEXT")?;
-            }
-            fetch = Some(self.count()?);
-            if !self.kw("ROWS") {
-                self.expect_kw("ROW")?;
-            }
-            self.expect_kw("ONLY")?;
+            fetch = Some(self.clause(at, |p| {
+                if !p.kw("FIRST") {
+                    p.expect_kw("NEXT")?;
+                }
+                let n = p.count()?;
+                if !p.kw("ROWS") {
+                    p.expect_kw("ROW")?;
+                }
+                p.expect_kw("ONLY")?;
+                Ok(n)
+            })?);
         }
         Ok(Query {
             parts,
@@ -820,9 +839,10 @@ impl Parser {
                 Ok(Item::Expr(e, alias))
             })
         })?;
+        let from = self.pos();
         self.expect_kw("FROM")?;
         loop {
-            s.from.push(self.source(Join::Cross)?);
+            s.from.push(self.clause(from, |p| p.source(Join::Cross))?);
             loop {
                 let left = if self.kw("LEFT") {
                     self.kw("OUTER");
@@ -838,8 +858,9 @@ impl Parser {
                     }
                     break;
                 }
+                let at = self.pos();
                 self.i += 1;
-                let mut src = self.source(Join::Cross)?;
+                let mut src = self.clause(at, |p| p.source(Join::Cross))?;
                 if !cross {
                     let at = self.pos();
                     self.expect_kw("ON")?;
@@ -1252,7 +1273,8 @@ fn cast(v: &V, ty: &str) -> Option<V> {
 /// in the joined row.
 struct Binding {
     names: Vec<String>,
-    cols: Vec<String>,
+    /// Name and data type.
+    cols: Vec<(String, String)>,
     offset: usize,
     /// [`ROW_IDS`] follow the columns.
     ids: bool,
@@ -1345,7 +1367,7 @@ impl Resolver<'_> {
                 names: std::iter::once(src.table.clone())
                     .chain(src.alias.clone())
                     .collect(),
-                cols: t.columns.iter().map(|(n, _)| n.clone()).collect(),
+                cols: t.columns.clone(),
                 offset: s.width,
                 ids: t.ids.is_some(),
             });
@@ -1369,7 +1391,7 @@ impl Resolver<'_> {
                         return Err(error(*at, "FQL0002", message));
                     }
                     for b in level.iter().filter(named) {
-                        for (i, c) in b.cols.iter().enumerate() {
+                        for (i, (c, _)) in b.cols.iter().enumerate() {
                             s.exprs.push(E::Ref(0, b.offset + i));
                             s.names.push(Some(c.clone()));
                         }
@@ -1465,6 +1487,21 @@ impl Resolver<'_> {
         for c in e.children() {
             agg |= self.expr(c, scopes)?;
         }
+        // REC-06 §2.2, V15; 🔸 its number and place (CAL-D7 R21).
+        if let E::Func(up, _, pos, args) = &*e
+            && up == "LENGTH"
+            && let Some(E::Ref(depth, i)) = args.first()
+            && let Some(level) = scopes.iter().rev().nth(*depth)
+            && level.iter().any(|b| {
+                i.checked_sub(b.offset)
+                    .and_then(|i| b.cols.get(i))
+                    .is_some_and(|(_, ty)| ty == "Number" || ty == NUMBER_RESULT)
+            })
+        {
+            let message =
+                "Parameter number 1 to the function \"LENGTH\" is not of the correct type.";
+            return Err(error(*pos, "FQL0021", message.into()));
+        }
         Ok(agg)
     }
 }
@@ -1523,7 +1560,7 @@ fn lookup(
             qual.is_none_or(|(q, _)| b.names.iter().any(|n| n.eq_ignore_ascii_case(q)))
         };
         for b in level.iter().filter(named) {
-            if let Some(i) = b.cols.iter().position(|c| same(c)) {
+            if let Some(i) = b.cols.iter().position(|(c, _)| same(c)) {
                 return Ok(Some(E::Ref(depth, b.offset + i)));
             }
         }
@@ -1724,6 +1761,8 @@ struct Run<'a> {
     params: &'a [V],
     /// `CURRENT_TIMESTAMP`, microseconds.
     now: i128,
+    /// The day and month names (CAL-41b §2.2: the application's language).
+    names: &'static LocaleElements,
 }
 
 type Outer<'a> = [&'a [V]];
@@ -1987,7 +2026,7 @@ impl Run<'_> {
             }
             E::Func(up, _, _, args) => {
                 let args: Vec<V> = args.iter().map(ev).collect();
-                function(up, &args)
+                function(up, &args, self.names)
             }
             E::Cast(a, ty) => {
                 let v = match &**a {
@@ -2155,7 +2194,7 @@ fn arith(op: Op, a: &V, b: &V) -> V {
 }
 
 /// The scalar functions (CAL-41b §2.2), arguments evaluated.
-fn function(name: &str, a: &[V]) -> V {
+fn function(name: &str, a: &[V], names: &LocaleElements) -> V {
     match name {
         "COALESCE" => return a.iter().find(|v| !v.is_null()).cloned().unwrap_or(V::Null),
         "NULLIF" => {
@@ -2189,7 +2228,6 @@ fn function(name: &str, a: &[V]) -> V {
         _ => None,
     };
     let take = |skip: usize, n: usize| V::Text(chars.iter().skip(skip).take(n).collect());
-    let fr = fmlocale::fr_fr();
     let r = match name {
         "UPPER" => Some(V::Text(text.to_uppercase())),
         "LOWER" => Some(V::Text(text.to_lowercase())),
@@ -2247,11 +2285,11 @@ fn function(name: &str, a: &[V]) -> V {
         "DAYOFWEEK" => date().map(|d| count(cal15::cal::day_of_week(d))),
         "DAYNAME" => date().map(|d| {
             let i = usize::try_from(cal15::cal::day_of_week(d) - 1).unwrap_or(0);
-            V::Text(fr.day_names[i % 7].clone())
+            V::Text(names.day_names[i % 7].clone())
         }),
         "MONTHNAME" => date().map(|d| {
             let i = usize::try_from(cal15::cal::ymd(d).1 - 1).unwrap_or(0);
-            V::Text(fr.month_names[i % 12].clone())
+            V::Text(names.month_names[i % 12].clone())
         }),
         "STRVAL" => Some(V::Text(text)),
         "NUMVAL" => num(0).map(V::Num),
@@ -2275,7 +2313,7 @@ pub fn execute(
     loc: &'static LocaleElements,
 ) -> Result<String, SqlError> {
     let q: Vec<char> = query.chars().collect();
-    let toks = lex(&q).map_err(syntax)?;
+    let toks = lex(&q);
     if let Some(Token {
         tok: Tok::Id(w, false),
         ..
@@ -2315,9 +2353,14 @@ pub fn execute(
         Value::Temporal(cal15::Value::Timestamp(us, _)) => us,
         _ => 0,
     };
+    let names = match ctx.get("ApplicationLanguage").to_text(loc).as_str() {
+        "English" => fmlocale::en_us(),
+        _ => fmlocale::fr_fr(),
+    };
     let rows = Run {
         params: &params,
         now,
+        names,
     }
     .query(&query, &[]);
     let fsep = if fsep.is_empty() { "," } else { fsep };

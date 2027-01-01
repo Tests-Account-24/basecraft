@@ -223,6 +223,7 @@ fn cal31_file_and_system_gets() {
             ("Get ( OpenDataFileInfo )", "", 0),
         ],
     );
+    calc::functions::remove_temporary_folder();
     if cfg!(windows) {
         check(
             &mut ctx,

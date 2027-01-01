@@ -124,7 +124,11 @@ impl Value {
             Value::Error(ERR_DATE)
         }
     }
+    /// 🔸 The spec knows no longest time: past [`num::LIMIT`] seconds, 501.
     fn time(micros: i128) -> Value {
+        if micros.abs() >= num::LIMIT / SEC {
+            return Value::Error(ERR_TIME);
+        }
         Value::Time {
             micros,
             twelve_hour: false,
@@ -216,6 +220,7 @@ pub fn as_time(v: &Value, ctx: &Ctx<impl AsLocale>) -> Result<Option<i128>, u32>
         Value::Text(t) if t.is_empty() => Ok(None),
         Value::Time { micros, .. } => Ok(Some(*micros)),
         Value::Timestamp(us, _) => Ok(Some(us.rem_euclid(DAY_MICROS))),
+        Value::Number(n) if n.out_of_range() => Err(ERR_TIME),
         Value::Number(n) => Ok(Some(n.to_micros())),
         Value::Text(t) => match text::parse_time_arg(t, ctx) {
             Some(TimeArg::Time(us, ..) | TimeArg::OfTimestamp(us)) => Ok(Some(us)),
@@ -438,6 +443,9 @@ fn fn_time(args: &[Value], loc: impl AsLocale) -> Value {
         return e;
     }
     let n: Vec<Num> = args.iter().map(|a| a.number_or_zero(loc)).collect();
+    if n.iter().any(|x| x.out_of_range()) {
+        return Value::Error(ERR_TIME);
+    }
     let t = n[0]
         .times(Num::from_int(3600))
         .plus(n[1].times(Num::from_int(60)))
@@ -507,6 +515,13 @@ pub fn binary(op: Op, a: &Value, b: &Value, loc: impl AsLocale) -> Value {
     let n = |v: &Value| v.number_or_zero(loc);
     let us = |v: &Value| n(v).to_micros();
     let numeric = |v: &Value| matches!(v, Number(_) | Text(_));
+    let big = |v: &Value| matches!(v, Number(n) if n.out_of_range());
+    if matches!(op, Op::Add | Op::Sub) && (big(a) || big(b)) {
+        return Value::Error(match (a, b) {
+            (Time { .. }, _) | (_, Time { .. }) => ERR_TIME,
+            _ => ERR_DATE,
+        });
+    }
     match op {
         Op::Concat => Text(a.to_text(loc) + &b.to_text(loc)),
         Op::Add => match (a, b) {

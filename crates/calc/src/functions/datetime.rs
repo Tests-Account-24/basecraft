@@ -8,7 +8,9 @@ use crate::value::{self, Value, cal_ctx, day_number, from_cal, to_cal};
 /// Calls cal15 function `name` in the calculation's file locale.
 fn cal(ev: &mut Evaluator, name: &str, a: &[Value]) -> R {
     let loc = ev.ctx.locale();
-    let args: Vec<cal15::Value> = a.iter().map(to_cal).collect();
+    let mut args: Vec<cal15::Value> = a.iter().map(to_cal).collect();
+    cal01::date_numbers(name, &mut args, loc)
+        .map_err(|c| crate::EvalError::new(c, "invalid number"))?;
     from_cal(cal15::call(name, &args, &cal_ctx(loc)), loc)
 }
 
@@ -112,6 +114,14 @@ pub fn builtin_get(flag: &str) -> Option<Value> {
             "x86" => "i386",
             other => other,
         }),
+        "InstalledFMPluginsAsJSON" => {
+            let t = |f| builtin_get(f).map(|v| v.to_text()).unwrap_or_default();
+            Value::Text(cal01::no_plugins_json(
+                &t("ApplicationArchitecture"),
+                &t("SystemPlatform"),
+                &t("SystemVersion"),
+            ))
+        }
         _ => return super::system::system_get(flag),
     })
 }

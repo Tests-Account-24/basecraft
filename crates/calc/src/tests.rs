@@ -828,6 +828,26 @@ fn registry_coverage() {
         .iter()
         .filter(|f| crate::functions::builtin_get(f).is_some())
         .count();
+    // CAL-31: TemporaryPath, one of them, is a folder of the process's own,
+    // gone when it quits. (No other test here asks for it: it is one for
+    // the process.)
+    let path = || eval_text("Get ( TemporaryPath )", &mut MemoryContext::default());
+    let own = std::path::PathBuf::from(path().trim_start_matches('/'));
+    let own = if cfg!(windows) {
+        own
+    } else {
+        std::path::Path::new("/").join(own)
+    };
+    let name = own.file_name().unwrap().to_string_lossy();
+    assert!(
+        name.strip_prefix('S')
+            .is_some_and(|n| n.parse::<u32>().is_ok())
+    );
+    assert!(own.is_dir());
+    assert_eq!(path(), path());
+    std::fs::write(own.join("a.txt"), "a").unwrap();
+    crate::functions::remove_temporary_folder();
+    assert!(!own.exists());
     // Partial (docs/COVERAGE.md): registered, but left to a host that no
     // BaseCraft host answers yet ("not available", error 3, or empty), or
     // short of FileMaker's behaviour.
@@ -971,11 +991,13 @@ fn locale_elements() {
     assert_eq!(get("Get ( UseSystemFormatsState )"), "1");
     assert_eq!(
         get("Get ( FileLocaleElements )"),
-        fmlocale::fr_fr().to_json(false)
+        // The names are in the application's language, English here
+        // (LOC-01 §2.5).
+        fmlocale::fr_fr().named_in("English").to_json(false)
     );
     assert_eq!(
         get("Get ( SystemLocaleElements )"),
-        fmlocale::fr_fr().to_json(true)
+        fmlocale::fr_fr().named_in("English").to_json(true)
     );
     // Numbers follow the file locale's Num.Decimal both ways.
     assert_eq!(get("1/4 & \"\""), ",25");
@@ -1092,4 +1114,70 @@ fn json_state_in_a_loop() {
         "While ( [ i = 0 ; j = \"[]\" ] ; i < 300 ; [ j = JSONSetElement ( j ; \"[+]\" ; i ; JSONNumber ) ; i = i + 1 ] ; JSONParsedState ( j ) & \"|\" & Length ( j ) )",
         "4|1091",
     )]);
+}
+
+/// CAL-15 and CAL-10a rules through calc's own functions.
+#[test]
+fn dates_and_substitute_as_cal01() {
+    let mut c = MemoryContext {
+        locale: fmlocale::en_us(),
+        ..Default::default()
+    };
+    for (src, want) in [
+        ("Date ( \"1e0\" ; 1 ; 2000 )", "1/1/2000"),
+        ("Date ( \" \" ; 1 ; 2000 )", "?"),
+        ("Time ( 10^23 ; 0 ; 0 )", "?"),
+        ("EvaluationError ( Time ( 10^23 ; 0 ; 0 ) )", "501"),
+        // An error argument is `?` in the text, and is recorded.
+        ("Substitute ( \"abc\" ; \"b\" ; 1/0 )", "a?c"),
+        (
+            "EvaluationError ( Substitute ( \"abc\" ; \"b\" ; 1/0 ) )",
+            "15",
+        ),
+        ("GetAsTime ( \"1:30 PM\" ) & \"\"", "1:30 PM"),
+    ] {
+        assert_eq!(eval_text(src, &mut c), want, "{src}");
+    }
+    assert_eq!(crate::eval::base_key("ŠKODA"), "skoda");
+    assert_eq!(crate::eval::base_key("e\u{301}"), "e");
+}
+
+/// CAL-15: a locale whose separators are not `/` and `:`.
+#[test]
+fn shown_forms_follow_the_locale() {
+    use crate::value::{LocaleScope, to_cal};
+    let mut l = fmlocale::en_us().clone();
+    (l.date_sep, l.time_sep) = ('-', '.');
+    (l.am, l.pm) = (" am".into(), " pm".into());
+    let _scope = LocaleScope::enter(Box::leak(Box::new(l)));
+    let shown = |value: Value, text: &str| Value::Shown {
+        value: Box::new(value),
+        text: text.into(),
+    };
+    let date = |t: &str| to_cal(&shown(Value::Date(7), t));
+    assert_eq!(
+        date("1-7-0001"),
+        cal15::Value::Date {
+            serial: 7,
+            sep: None
+        }
+    );
+    assert_eq!(
+        date("1/7/0001"),
+        cal15::Value::Date {
+            serial: 7,
+            sep: Some('/')
+        }
+    );
+    let time = |t: &str| match to_cal(&shown(Value::Time(crate::num::int(3600)), t)) {
+        cal15::Value::Time {
+            twelve_hour,
+            hour_only,
+            ..
+        } => (twelve_hour, hour_only),
+        _ => (false, false),
+    };
+    assert_eq!(time("1.00.00 am"), (true, false));
+    assert_eq!(time("1 am"), (true, true));
+    assert_eq!(time("1.00.00"), (false, false));
 }

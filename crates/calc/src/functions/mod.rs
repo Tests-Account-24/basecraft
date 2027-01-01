@@ -10,7 +10,6 @@ mod json;
 mod number;
 mod sql;
 mod system;
-mod text;
 
 pub use datetime::{builtin_get, set_user_name, unix_now, user_name};
 pub use fmlocale::{
@@ -20,9 +19,9 @@ pub use json::to_cal01;
 pub(crate) use number::random_u64;
 pub use system::{
     APPLICATION_VERSION, computer_formats, computer_region, fm_folder, fm_path, follow_file_locale,
-    ip_addresses, next_cache_number, nic_addresses, read_system_locale, set_application_language,
-    set_cache_number, set_encryption_state, set_page, set_use_system_formats, storage_available,
-    use_system_formats, utc_offset_secs,
+    high_contrast, ip_addresses, next_cache_number, nic_addresses, read_system_locale,
+    remove_temporary_folder, set_application_language, set_cache_number, set_encryption_state,
+    set_page, set_use_system_formats, storage_available, use_system_formats, utc_offset_secs,
 };
 
 use crate::ast::Expr;
@@ -196,7 +195,7 @@ pub static FUNCTIONS: &[Func] = &[
     c("RomanZenkaku", 1, 1),
     c("SerialIncrement", 2, 2),
     c("SortValues", 1, 3),
-    l("Substitute", 2, N, text::substitute),
+    c("Substitute", 3, N),
     c("Trim", 1, 1),
     c("TrimAll", 3, 3),
     c("UniqueValues", 1, 3),
@@ -355,7 +354,7 @@ pub static FUNCTIONS: &[Func] = &[
     c("ReadQRCode", 1, 1),
     e("GetTextFromPDF", 1, 1, host::get_text_from_pdf),
     e("GetThumbnail", 3, 3, host::get_thumbnail),
-    c("GetAVPlayerAttribute", 1, 2),
+    c("GetAVPlayerAttribute", 1, 1),
     e("GetAddonInfo", 1, 1, host::get_addon_info),
     e("GetPersistentData", 2, 2, host::get_persistent_data),
     e(
@@ -668,9 +667,13 @@ pub(crate) fn get_value(ctx: &mut dyn crate::Context, canonical: &str) -> Option
     // LOC-01 §2.8: the system locale's elements, `Misc.Active` from the
     // state (FileLocaleElements is cal01's, CAL-39 v1.1).
     match canonical {
-        "SystemLocaleElements" => Some(Value::text(
-            use_system_formats().system_locale_elements(ctx.system_locale()),
-        )),
+        "SystemLocaleElements" => {
+            let app = get_value(ctx, "ApplicationLanguage").map(|v| v.to_text());
+            let system = ctx.system_locale().named_in(&app.unwrap_or_default());
+            Some(Value::text(
+                use_system_formats().system_locale_elements(&system),
+            ))
+        }
         _ => datetime::builtin_get(canonical),
     }
 }

@@ -263,10 +263,10 @@ pub(crate) fn current_year() -> i32 {
 }
 
 // ponytail: cal15 numbers are i128 fixed-point; magnitudes are capped at
-// 10^15 (far past any date or time) so its arithmetic cannot overflow.
-const CAP: i128 = 1_000_000_000_000_000;
+// 10^22, where it refuses them ([`cal15::num::LIMIT`]).
+const CAP: i128 = cal15::num::LIMIT / 1_000_000_000_000;
 
-/// `n * 10^places`, truncated toward zero and capped at ±10^15 units.
+/// `n * 10^places`, truncated toward zero and capped at ±10^22 units.
 fn scaled(n: &Num, places: u32) -> i128 {
     let cap = CAP * 10i128.pow(places);
     let v = n.visible().trunc(i64::from(places));
@@ -324,27 +324,33 @@ pub fn to_cal(v: &Value) -> cal15::Value {
         Value::Shown { value, text } => match to_cal(value) {
             C::Date { serial, .. } => C::Date {
                 serial,
-                sep: text
-                    .chars()
-                    .find(|c| !c.is_ascii_digit())
-                    .filter(|c| *c != '/'),
+                sep: other_sep(text),
             },
             // 12-hour, or the time of a timestamp (written without its
             // seconds in fr-FR: `01:30`).
-            C::Time { micros, .. } => C::Time {
-                micros,
-                twelve_hour: text.ends_with('M') || text.matches(':').count() == 1,
-                hour_only: text.ends_with('M') && !text.contains(':'),
-            },
-            C::Timestamp(us, _) => C::Timestamp(
-                us,
-                text.chars()
-                    .find(|c| !c.is_ascii_digit())
-                    .filter(|c| *c != '/'),
-            ),
+            C::Time { micros, .. } => {
+                let l = current_locale();
+                let marked = [&l.am, &l.pm]
+                    .iter()
+                    .any(|m| !m.is_empty() && text.ends_with(m.as_str()));
+                let seps = text.matches(l.time_sep).count();
+                C::Time {
+                    micros,
+                    twelve_hour: marked || seps == 1,
+                    hour_only: marked && seps == 0,
+                }
+            }
+            C::Timestamp(us, _) => C::Timestamp(us, other_sep(text)),
             c => c,
         },
     }
+}
+
+/// The separator of a shown date when it is not the file locale's.
+fn other_sep(text: &str) -> Option<char> {
+    text.chars()
+        .find(|c| !c.is_ascii_digit())
+        .filter(|c| *c != current_locale().date_sep)
 }
 
 /// A cal15 result as a calc value, shown as file locale `loc` shows it.

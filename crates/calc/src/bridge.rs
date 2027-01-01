@@ -122,6 +122,7 @@ fn error(c: u32) -> EvalError {
     let c = match c {
         cal01::UNCATCHABLE => code::GENERIC,
         cal01::MISSING_FIELD => code::FIELD_MISSING,
+        cal01::UNRELATED_TABLE => code::TABLE_MISSING,
         c => c,
     };
     EvalError::new(c, format!("error {c}"))
@@ -468,11 +469,10 @@ impl cal01::Context for Bridge<'_> {
     }
 }
 
-/// The `[search ; replace]` and `[key ; value ; type]` groups calc's
-/// JSONSetElement and Substitute take, from cal01's flat arguments.
+/// The `[key ; value ; type]` groups calc's JSONSetElement takes, from
+/// cal01's flat arguments.
 fn regroup(name: &str, mut args: Vec<Expr>) -> Vec<Expr> {
     let n = match name {
-        "Substitute" if args.len() > 3 => 2,
         "JSONSetElement" if args.len() > 4 => 3,
         "Evaluate" if args.len() > 2 => {
             let triggers = args.split_off(1);

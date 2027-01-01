@@ -327,12 +327,33 @@ fn external_folder(c: &Container) -> Option<&str> {
 // attributes are empty.
 pub fn get_container_attribute(ev: &mut Evaluator, a: &[Value]) -> R {
     match &a[0] {
-        Value::Container(c) => Ok(attribute(c, &txt(a, 1))),
+        Value::Container(c) => {
+            let name = txt(a, 1);
+            let v = attribute(c, &name);
+            // `?` for a name it does not know (CAL-19 §2.6) or that does not
+            // apply.
+            if v.is_empty() && !MAYBE_EMPTY.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                return Err(EvalError::new(0, "unknown container attribute"));
+            }
+            Ok(v)
+        }
         v if v.is_empty() => Ok(Value::empty()),
         // A text has a few too (CAL-19 §2.6).
         _ => super::cal01(ev, "GetContainerAttribute", a),
     }
 }
+
+/// What a container may have empty: no name or MD5, or a group that does not
+/// apply (CNT-D2 R12); any other attribute without a value gives `?` (R13).
+const MAYBE_EMPTY: [&str; 7] = [
+    "filename",
+    "md5",
+    "image",
+    "photo",
+    "audio",
+    "barcode",
+    "signature",
+];
 
 fn attribute(c: &Container, attr: &str) -> Value {
     // CNT-D2 R13: only width and height for one shown by its preview.
@@ -456,15 +477,17 @@ fn thumbnail(data: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-/// VerifyContainer: 1 for embedded data, empty for an empty field.
-// ponytail: external storage is not modelled, so there is no checksum to
-// compare; embedded data always verifies.
+/// VerifyContainer: 1 for a file kept outside, 0 when it is missing, `?` for
+/// anything else (CNT-D2 R18, CAL-19 §2.6).
+// ponytail: an altered outside file gives 1 and an empty one 0; the recorded
+// size and MD5 are not in `Container`.
 pub fn verify_container(_: &mut Evaluator, a: &[Value]) -> R {
-    Ok(if a[0].is_empty() {
-        Value::empty()
-    } else {
-        Value::int(1)
-    })
+    match &a[0] {
+        Value::Container(c) if external_folder(c).is_some() => {
+            Ok(Value::int(i64::from(!c.data.is_empty())))
+        }
+        _ => Err(EvalError::new(0, "not kept outside")),
+    }
 }
 
 #[cfg(test)]

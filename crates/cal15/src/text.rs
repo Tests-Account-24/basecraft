@@ -356,14 +356,14 @@ pub fn parse_timestamp(text: &str, ctx: &Ctx<impl AsLocale>) -> Option<i128> {
     parse_timestamp_sep(text, ctx).map(|(us, _)| us)
 }
 
-/// As [`parse_timestamp`], plus the date's separator (`/` for a time
-/// alone).
+/// As [`parse_timestamp`], plus the date's separator (the locale's for a
+/// time alone).
 pub fn parse_timestamp_sep(text: &str, ctx: &Ctx<impl AsLocale>) -> Option<(i128, char)> {
     // An hour-only time (`1 PM`) is not accepted in a timestamp (§2.2.3).
     let time = |t: &str| parse_time_text(t, ctx).filter(|t| !t.hour_only);
     let (us, sep) = if let Some(t) = time(text) {
         // A time alone: that time on 01/01/0001.
-        (t.micros, '/')
+        (t.micros, ctx.locale.elements().date_sep)
     } else {
         let (serial, sep, rest) = split_date(text, ctx)?;
         let tod = if rest.is_empty() {

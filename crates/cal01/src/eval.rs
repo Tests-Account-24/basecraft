@@ -15,7 +15,7 @@ use crate::parse::{BinOp, Expr, Target, UnOp, parse_function, parse_in};
 use crate::style;
 use crate::text;
 use crate::values;
-use crate::{Context, MISSING_FIELD, UNCATCHABLE, Value};
+use crate::{Context, MISSING_FIELD, UNCATCHABLE, UNRELATED_TABLE, Value};
 use cal02::{ArithOp, CalcError, Context as Precision, Number, decimal_to_text};
 use fmcollate::Language;
 use fmlocale::LocaleElements;
@@ -47,23 +47,44 @@ fn n15_to_02(n: cal15::Num) -> Option<Number> {
         .flatten()
 }
 
-/// cal02 numbers → cal15 numbers (12 fixed decimals).
-// ponytail: E-notation texts (|x| >= 1e9 round, < 1e-9) go through
-// cal15's lenient text parse; exact conversion when cal15 needs big values.
+/// cal02 numbers → cal15 numbers: 12 decimals, the rest cut. What does not
+/// fit is [`cal15::num::LIMIT`], which cal15 refuses (500, 501).
 fn n02_to_15(n: &Number) -> cal15::Num {
-    // Plain digits: from 10^9 the shown text is in E-notation, which the
-    // lenient parse reads wrong (`Date ( 1 ; 2 ; 2003 ) + 1000000000`).
-    let v = n.visible();
+    let limit = cal15::num::LIMIT;
+    let v = n.visible().trunc(12);
     let (digits, e) = v.digits();
-    let sign = if v.is_negative() { "-" } else { "" };
-    let s = if e >= 0 && digits.len() as i64 + e <= 30 {
-        format!("{sign}{digits}{}", "0".repeat(e as usize))
-    } else {
-        decimal_to_text(&v, '.')
+    let shift = u32::try_from(e + 12).unwrap_or(0);
+    let units = digits
+        .parse::<i128>()
+        .ok()
+        .and_then(|d| d.checked_mul(10i128.checked_pow(shift)?))
+        .map_or(limit, |u| u.min(limit));
+    cal15::Num(if v.is_negative() { -units } else { units })
+}
+
+/// The arguments cal15 function `f` takes as numbers (`Date`, `Time`, the
+/// first day of `WeekOfYearFiscal`), their texts read by CAL-02 §2.4. A
+/// blank one stays a text: `Date` refuses it. 🔸 The text `?`: 500, 501, and
+/// Sunday as the first day (CAL-D4 R5).
+pub fn date_numbers(f: &str, args: &mut [cal15::Value], loc: &LocaleElements) -> Result<(), u32> {
+    let first = match f {
+        "Date" | "Time" => 0,
+        "WeekOfYearFiscal" => 1,
+        _ => return Ok(()),
     };
-    cal15::Num::parse_exact(&s, '.')
-        .or_else(|| cal15::Num::from_text(&s, fmlocale::en_us()))
-        .unwrap_or(cal15::Num::ZERO)
+    for a in args.iter_mut().skip(first) {
+        if let cal15::Value::Text(t) = a
+            && !cal15::text::is_blank(t)
+        {
+            *a = cal15::Value::Number(match (cal02::text_to_number(t, &c02_locale(loc)), f) {
+                (Ok(n), _) => n.as_ref().map_or(cal15::Num::ZERO, n02_to_15),
+                (Err(_), "Date") => return Err(cal15::ERR_DATE),
+                (Err(_), "Time") => return Err(cal15::ERR_TIME),
+                (Err(_), _) => cal15::Num::from_int(1),
+            });
+        }
+    }
+    Ok(())
 }
 
 impl Value {
@@ -145,9 +166,9 @@ pub(crate) fn code_of(r: &R, recorded: Option<u32>) -> u32 {
     }
 }
 
-/// A failure of the whole expression (CAL-04 §2.4, CAL-17 §2.7).
+/// A failure of the whole expression (CAL-04 §2.4, CAL-17 §2.7, §2.9).
 fn fatal(c: u32) -> bool {
-    c == UNCATCHABLE || c == MISSING_FIELD
+    matches!(c, UNCATCHABLE | MISSING_FIELD | UNRELATED_TABLE)
 }
 
 /// `Self` outside a definition (CAL-17 §2.6): its error is the result
@@ -162,6 +183,21 @@ fn catchable(r: R) -> Result<R, u32> {
         Err(c) if fatal(c) || c == NOT_SUPPORTED => Err(c),
         r => Ok(r),
     }
+}
+
+/// A number as [`json::same_key`] gives its JSON literal: the digits of a
+/// whole number of 64 bits, which a double does not hold, else a double's.
+fn number_key(n: &Number) -> String {
+    let v = n.visible();
+    let (digits, e) = v.digits();
+    if (0..=20).contains(&e) && digits.len() <= 20 {
+        let sign = if v.is_negative() { "-" } else { "" };
+        let t = format!("{sign}{digits}{}", "0".repeat(e as usize));
+        if t.parse::<i64>().is_ok() || t.parse::<u64>().is_ok() {
+            return t;
+        }
+    }
+    json::same_key(&json::number_from_text(&decimal_to_text(&v, '.')))
 }
 
 /// An error value read as text: `?` (CAL-04 §2.2).
@@ -245,6 +281,9 @@ pub(crate) struct Eval<'c> {
     pub ctx: &'c mut dyn Context,
     pub loc: &'static LocaleElements,
     lets: Vec<(String, R)>,
+    /// The variables given an error value (lower-cased name, repetition)
+    /// and its code: their stored value is the text `?` (CAL-01 §2.4).
+    var_errors: HashMap<(String, i64), u32>,
     /// Where the running custom function's names start in `lets`: a
     /// function sees its parameters and own Let names only.
     frame: usize,
@@ -283,6 +322,7 @@ impl<'c> Eval<'c> {
             ctx,
             loc,
             lets: Vec::new(),
+            var_errors: HashMap::new(),
             frame: 0,
             cf_depth: 0,
             field_params: Vec::new(),
@@ -384,12 +424,10 @@ impl<'c> Eval<'c> {
         Ok(self.number(v)?.is_some_and(|n| !n.is_zero()))
     }
 
-    /// A test: an error value is true (CAL-04 §2.2).
+    /// A test: an error value is true (CAL-04 §2.2), and so are the text `?`
+    /// and the invalid number (CAL-02 §2.11, CAL-17 §2.3).
     fn truth_r(&self, r: R) -> Result<bool, u32> {
-        match catchable(r)? {
-            Ok(v) => self.truth(&v),
-            Err(_) => Ok(true),
-        }
+        Ok(catchable(r)?.map_or(true, |v| self.truth(&v).unwrap_or(true)))
     }
 
     fn test(&mut self, e: &Expr) -> Result<bool, u32> {
@@ -468,7 +506,15 @@ impl<'c> Eval<'c> {
                 .map_or(Err(102), |(_, v)| v.clone()),
             Expr::Var { name, rep } => {
                 let r = self.rep(rep)?;
-                Ok(self.ctx.variable(name, r))
+                let v = self.ctx.variable(name, r);
+                // Unless something else (another calculation) set it since.
+                if !self.var_errors.is_empty()
+                    && matches!(&v, Value::Text(t) if t == "?")
+                    && let Some(c) = self.var_errors.get(&(name.to_lowercase(), r))
+                {
+                    return Err(*c);
+                }
+                Ok(v)
             }
             Expr::Get(p) if self.ctx.host_gets(p) => self.ctx.host_get(p),
             // REC-06 §2.4–§2.5: a new value on every call.
@@ -482,7 +528,8 @@ impl<'c> Eval<'c> {
             Expr::Get("FileLocaleElements") => {
                 let state = self.ctx.get("UseSystemFormatsState");
                 let off = !self.truth(&state)?;
-                Ok(Value::Text(self.loc.to_json(off)))
+                let app = self.ctx.get("ApplicationLanguage").to_text(self.loc);
+                Ok(Value::Text(self.loc.named_in(&app).to_json(off)))
             }
             Expr::Get(p) => Ok(crate::get::typed(p, self.ctx.get(p))),
             Expr::Unary(op, x) => {
@@ -565,9 +612,12 @@ impl<'c> Eval<'c> {
                 },
                 Target::Var(n, rep) => {
                     let r = self.rep(rep)?;
-                    if let Ok(v) = v {
-                        self.ctx.set_variable(n, r, v);
+                    if let Err(c) = v {
+                        self.var_errors.insert((n.to_lowercase(), r), c);
+                    } else if !self.var_errors.is_empty() {
+                        self.var_errors.remove(&(n.to_lowercase(), r));
                     }
+                    self.ctx.set_variable(n, r, or_q(v));
                 }
             }
         }
@@ -622,7 +672,14 @@ impl<'c> Eval<'c> {
             } else {
                 cal15::Op::Sub
             };
-            return Value::from_c15(cal15::binary(op, &a.to_c15(), &b.to_c15(), self.loc));
+            // The other operand is a number, a text read by CAL-02 §2.4.
+            let c15 = |v: &Value| -> Result<cal15::Value, u32> {
+                Ok(match v {
+                    Value::Temporal(_) => v.to_c15(),
+                    v => Value::Number(self.number(v)?).to_c15(),
+                })
+            };
+            return Value::from_c15(cal15::binary(op, &c15(a)?, &c15(b)?, self.loc));
         }
         let op = match op {
             BinOp::Add => ArithOp::Add,
@@ -674,7 +731,14 @@ impl<'c> Eval<'c> {
                 // Any other error value compares as the text `?` (`1/0 =
                 // 1/0` is 1).
                 let (a, b) = (or_q(a), or_q(b));
-                let ord = if a.is_temporal() || b.is_temporal() {
+                let is_text = |v: &Value| {
+                    matches!(v, Value::Text(_) | Value::Styled(_) | Value::Invalid { .. })
+                };
+                let ord = if (a.is_temporal() && is_text(&b)) || (is_text(&a) && b.is_temporal()) {
+                    // CAL-15 §2.4: as texts, which CAL-02 §2.9 orders.
+                    let t = |v: &Value| v.to_c15().to_text(self.loc);
+                    cal02::compare_text(&t(&a), &t(&b))
+                } else if a.is_temporal() || b.is_temporal() {
                     cal15::ordering(&a.to_c15(), &b.to_c15(), self.loc)
                 } else {
                     cal02::compare(&a.to_c02(), &b.to_c02(), &self.l02()).map_err(code)?
@@ -736,8 +800,11 @@ impl<'c> Eval<'c> {
                     return Err(UNCATCHABLE);
                 }
                 // 🔸 A lone bare name refused at entry (CAL-16 v1.2) as 102.
-                let e = parse_in(&src, self.loc, &*self.ctx, true)
-                    .map_err(|e| if e.code == MISSING_FIELD { 102 } else { e.code })?;
+                let e = parse_in(&src, self.loc, &*self.ctx, true).map_err(|e| match e.code {
+                    MISSING_FIELD => 102,
+                    UNRELATED_TABLE => 106,
+                    c => c,
+                })?;
                 self.depth += 1;
                 let r = self.nested(|ev| ev.eval(&e));
                 self.depth -= 1;
@@ -874,6 +941,11 @@ impl<'c> Eval<'c> {
                 else {
                     return Err(106);
                 };
+                // LK06: the formula's own occurrence is not a related one.
+                let own = self.ctx.context_occurrence();
+                if own.is_some_and(|o| o.to_lowercase() == table.to_lowercase()) {
+                    return Err(UNRELATED_TABLE);
+                }
                 let second = args.get(1).map(|e| self.eval(e));
                 if self.ctx.record_count(Some(table))? > 0 {
                     return self.ctx.record_field(Some(table), name, 1, 1);
@@ -1082,6 +1154,12 @@ impl<'c> Eval<'c> {
             let bound;
             let a = match a {
                 Expr::LetRef(n) if args.len() == 1 => {
+                    // A name a `Let` bound again is not the parameter (SY07).
+                    let names = &self.lets[self.frame..];
+                    let same = |(k, _): &(String, R)| k == n;
+                    if names.iter().position(same) != names.iter().rposition(same) {
+                        return Err(102);
+                    }
                     bound = self
                         .field_params
                         .iter()
@@ -1505,10 +1583,7 @@ impl<'c> Eval<'c> {
             "Substitute" => {
                 let mut t = text(0);
                 for i in (1..v.len()).step_by(2) {
-                    let s = text(i);
-                    if !s.is_empty() {
-                        t = t.replace(&s, &text(i + 1));
-                    }
+                    t = text::substitute(t, &text(i), &text(i + 1));
                 }
                 Value::Text(t)
             }
@@ -1529,11 +1604,17 @@ impl<'c> Eval<'c> {
                     _ => String::new(),
                 })
             }
-            "Code" => Value::Number(text::code(&text(0)).and_then(|s| {
-                cal02::text_to_number(&s, &cal02::Locale::EN_US)
-                    .ok()
-                    .flatten()
-            })),
+            // 🔸 Past the numbers a text gives (about 140 characters): `?`.
+            "Code" => match text::code(&text(0))
+                .map(|s| cal02::text_to_number(&s, &cal02::Locale::EN_US))
+            {
+                None => Value::Number(None),
+                Some(Ok(n)) => Value::Number(n),
+                Some(Err(_)) => Value::Invalid {
+                    temporal: false,
+                    text: None,
+                },
+            },
             "SerialIncrement" => {
                 let inc = v[1]
                     .as_ref()
@@ -1669,15 +1750,10 @@ impl<'c> Eval<'c> {
         // scalar too) comes before every path outcome (J09, v1.9 J61–J63),
         // and an object there is no values (J44, J64).
         let want: Vec<String> = match f {
-            "JSONValueExists" | "JSONValueCount" => vec![
-                match &v[2] {
-                    Value::Number(Some(n)) | Value::Typed { number: n, .. } => {
-                        decimal_to_text(&n.visible(), '.')
-                    }
-                    x => x.to_text(self.loc),
-                }
-                .to_lowercase(),
-            ],
+            "JSONValueExists" | "JSONValueCount" => vec![match &v[2] {
+                Value::Number(Some(n)) | Value::Typed { number: n, .. } => number_key(n),
+                x => x.to_text(self.loc).to_lowercase(),
+            }],
             "JSONAnyValuesExist" | "JSONRemoveValues" => match json::parse_doc(&text(2)) {
                 Ok(Json::Arr(a)) => {
                     values_container = a.iter().any(json::is_container);
@@ -1780,9 +1856,8 @@ impl<'c> Eval<'c> {
                         .filter(|j| !want.contains(&json::same_key(j)))
                         .collect::<Vec<_>>(),
                 )),
-                Some(Json::Str(s)) => Value::Text(s.clone()),
                 Some(Json::Null) | None => Value::empty(),
-                Some(j) => Value::Text(json::compact(j)),
+                Some(j) => Value::Text(json::text_key(j)),
             },
             "JSONListKeys" => match json::get(&doc, &path) {
                 Some(Json::Obj(m)) => lines(json::entries(m).iter().map(|e| e.0.clone()).collect()),
@@ -2173,10 +2248,11 @@ impl<'c> Eval<'c> {
                 misc::not_found(f, &arg)
             }
             _ => {
-                let args = v
+                let mut args = v
                     .iter()
                     .map(|x| self.plain(x).map(|x| x.to_c15()))
                     .collect::<Result<Vec<_>, _>>()?;
+                date_numbers(f, &mut args, self.loc)?;
                 let ctx = cal15::Ctx {
                     locale: self.loc,
                     current_year: self.ctx.current_year(),

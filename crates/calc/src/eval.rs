@@ -586,24 +586,16 @@ fn temporal(v: &Value) -> bool {
     )
 }
 
-/// Base letter of common accented Latin letters, lower case.
-fn base_letter(c: char) -> char {
-    const FROM: &str = "àáâãäåçèéêëìíîïñòóôõöøùúûüýÿ";
-    const TO: &str = "aaaaaaceeeeiiiinoooooouuuuyy";
-    let l = c.to_lowercase().next().unwrap_or(c);
-    FROM.chars()
-        .position(|x| x == l)
-        .and_then(|i| TO.chars().nth(i))
-        .unwrap_or(l)
-}
-
 /// Case- and accent-insensitive key ("Straße" = "STRASSE").
 pub fn base_key(s: &str) -> String {
     s.chars()
-        .flat_map(|c| match base_letter(c) {
-            'ß' => vec!['s', 's'],
-            b => vec![b],
-        })
+        .filter(|c| !('\u{300}'..='\u{36F}').contains(c))
+        .flat_map(
+            |c| match cal02::base_letter(c.to_lowercase().next().unwrap_or(c)) {
+                'ß' => vec!['s', 's'],
+                b => vec![b],
+            },
+        )
         .collect()
 }
 

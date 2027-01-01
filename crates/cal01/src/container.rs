@@ -16,13 +16,15 @@
 //! - `Base64Decode` skips characters outside the alphabet (so `@@@` is
 //!   empty, CR LF is accepted, `Pz8_` reads `Pz8`: padding missing, `?`);
 //!   bytes that are not UTF-8 read lossily as text;
-//! - the CJK encodings map only the §2.7 samples (see `GB18030`);
+//! - the CJK encodings are the Windows code pages 932, 950 and 949, the
+//!   larger sets that hold the §2.7 samples, and GB 18030 ([`crate::cjk`]);
 //! - `Internal Size` is the file size plus its storage streams (REC-08
 //!   §2.3: `FNAM`, `SIZE` for an image, 8 bytes per stream), which gives
 //!   both observed sizes (70 → 115, 2 → 34); text: its UTF-8 length;
 //! - `GetThumbnail` returns the source container unchanged.
 
 use crate::Value;
+use crate::cjk;
 use crate::digest;
 use crate::eval::R;
 
@@ -38,9 +40,9 @@ pub const FUNCTIONS: &[(&str, usize, usize)] = &[
     ("CryptDigest", 2, 2),
     ("GetContainerAttribute", 2, 2),
     ("GetHeight", 1, 1),
-    ("GetLiveText", 1, 3),
-    ("GetLiveTextAsJSON", 1, 3),
-    ("GetTextFromPDF", 1, 3),
+    ("GetLiveText", 2, 2),
+    ("GetLiveTextAsJSON", 2, 2),
+    ("GetTextFromPDF", 1, 1),
     ("GetThumbnail", 3, 3),
     ("GetWidth", 1, 1),
     ("HexDecode", 1, 2),
@@ -295,15 +297,6 @@ const MAC_ROMAN: [u16; 128] = [
     0x00AF, 0x02D8, 0x02D9, 0x02DA, 0x00B8, 0x02DD, 0x02DB, 0x02C7,
 ];
 
-// 🔸 TODO: full CJK tables. Only ASCII and the characters of the v1.1 §2.7
-// samples are mapped (plus Shift_JIS half-width katakana, which is
-// algorithmic); any other character encodes as a space and any other
-// multibyte sequence decodes as U+FFFD. GB18030's four-byte forms are
-// missing too, so it is not the full-Unicode encoding it should be.
-const GB18030: &[(char, [u8; 2])] = &[('é', [0xA8, 0xA6]), ('€', [0xA2, 0xE3])];
-const BIG5: &[(char, [u8; 2])] = &[('€', [0xA3, 0xE1])];
-const EUC_KR: &[(char, [u8; 2])] = &[('€', [0xA2, 0xE6])];
-
 /// The nine encodings TextEncode and TextDecode accept (v1.1 §2.7).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Charset {
@@ -341,12 +334,13 @@ impl Charset {
         matches!(self, Latin1 | Cp1252 | Cp1251 | MacRoman)
     }
 
-    fn pairs(self) -> &'static [(char, [u8; 2])] {
+    fn table(self) -> Option<&'static cjk::Table> {
         match self {
-            Charset::Gb18030 => GB18030,
-            Charset::Big5 => BIG5,
-            Charset::EucKr => EUC_KR,
-            _ => &[],
+            Charset::ShiftJis => Some(cjk::shift_jis()),
+            Charset::Gb18030 => Some(cjk::gb18030()),
+            Charset::Big5 => Some(cjk::big5()),
+            Charset::EucKr => Some(cjk::euc_kr()),
+            _ => None,
         }
     }
 }
@@ -374,6 +368,7 @@ pub fn encode(t: &str, enc: &str) -> Option<Vec<u8>> {
     if cs == Charset::Utf8 {
         return Some(t.as_bytes().to_vec());
     }
+    let table = cs.table();
     let mut out = Vec::with_capacity(t.len());
     for c in t.chars() {
         if c.is_ascii() {
@@ -385,9 +380,7 @@ pub fn encode(t: &str, enc: &str) -> Option<Vec<u8>> {
             out.push(b.unwrap_or(b' '));
         } else if cs == Charset::ShiftJis && ('\u{FF61}'..='\u{FF9F}').contains(&c) {
             out.push((u32::from(c) - 0xFF61 + 0xA1) as u8);
-        } else if let Some((_, b)) = cs.pairs().iter().find(|p| p.0 == c) {
-            out.extend_from_slice(b);
-        } else {
+        } else if !table.is_some_and(|t| t.encode(c, &mut out)) {
             out.push(b' ');
         }
     }
@@ -413,8 +406,8 @@ pub fn decode(b: &[u8], enc: &str) -> Option<String> {
     Some(t.replace("\r\n", "\r").replace('\n', "\r"))
 }
 
-/// A CJK set: ASCII, Shift_JIS half-width katakana, the known pairs, else
-/// U+FFFD for each lead and trail pair.
+/// A CJK set: ASCII, Shift_JIS half-width katakana, its table's characters,
+/// else U+FFFD.
 fn decode_multibyte(b: &[u8], cs: Charset) -> String {
     let mut s = String::new();
     let mut i = 0;
@@ -426,10 +419,16 @@ fn decode_multibyte(b: &[u8], cs: Charset) -> String {
         } else if cs == Charset::ShiftJis && (0xA1..=0xDF).contains(&x) {
             s.push(char::from_u32(u32::from(x) - 0xA1 + 0xFF61).unwrap_or('\u{FFFD}'));
         } else {
-            let pair = [x, b.get(i).copied().unwrap_or(0)];
-            i += 1;
-            let c = cs.pairs().iter().find(|p| p.1 == pair).map(|p| p.0);
-            s.push(c.unwrap_or('\u{FFFD}'));
+            let (c, n) = cs
+                .table()
+                .and_then(|t| t.decode(&b[i - 1..]))
+                // An ASCII byte after a lone lead byte is itself.
+                .unwrap_or((
+                    '\u{FFFD}',
+                    1 + usize::from(b.get(i).is_some_and(|x| *x >= 0x80)),
+                ));
+            i += n - 1;
+            s.push(c);
         }
     }
     s

@@ -250,7 +250,8 @@ impl cal01::Context for SqlHost<'_> {
         if param == "CurrentTimestamp" {
             return self.now.clone();
         }
-        cal01::get_default(param)
+        let v = super::get_value(&mut **self.ctx.borrow_mut(), param);
+        v.map_or_else(|| cal01::get_default(param), |v| to_cal01(&v))
     }
     fn design(&self) -> Option<&dyn Design> {
         self.design.as_ref().map(|d| d as &dyn Design)

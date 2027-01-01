@@ -616,6 +616,17 @@ impl LocaleElements {
         ])
     }
 
+    /// These elements with `LocaleID.Name` in the application's language
+    /// (§2.5). 🔸 Only the French names were observed; the English ones are
+    /// `IDStr`'s.
+    pub fn named_in(&self, application: &str) -> LocaleElements {
+        let mut l = self.clone();
+        if application == "English" {
+            l.name.clone_from(&l.id_str);
+        }
+        l
+    }
+
     /// The exact text of `Get(FileLocaleElements)` /
     /// `Get(SystemLocaleElements)` (§2.8). `active` is `Misc.Active`.
     pub fn to_json(&self, active: bool) -> String {

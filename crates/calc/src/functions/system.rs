@@ -7,8 +7,9 @@ use crate::value::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+use web_time::Instant;
 
 /// `Get ( ApplicationVersion )`: FileMaker's "Pro 26.0.1" format. BaseCraft
 /// reports the FileMaker Pro release it is checked against (the oracle's
@@ -248,7 +249,7 @@ pub(super) fn system_get(flag: &str) -> Option<Value> {
         "DesktopPath" => path(home().map(|h| h.join("Desktop"))),
         "DocumentsPath" => path(home().map(|h| h.join("Documents"))),
         "PreferencesPath" => path(preferences()),
-        "TemporaryPath" => path(temporary()),
+        "TemporaryPath" => path(process_folder()),
         "FileMakerPath" => path(
             std::env::current_exe()
                 .ok()
@@ -301,6 +302,60 @@ fn temporary() -> Option<PathBuf> {
     } else {
         Some(std::env::temp_dir())
     }
+}
+
+/// This process's own folder, once made.
+static PROCESS_FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// `Get ( TemporaryPath )` (CAL-31): a folder `S<n>` of the user's temporary
+/// folder, made for this process; the temporary folder itself when it cannot
+/// be. [`remove_temporary_folder`] deletes it.
+fn process_folder() -> Option<PathBuf> {
+    let base = temporary()?;
+    let mut own = PROCESS_FOLDER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = own.as_ref().filter(|p| p.is_dir()) {
+        return Some(p.clone());
+    }
+    for n in 1..10_000 {
+        let p = base.join(format!("S{n}"));
+        match std::fs::create_dir(&p) {
+            Ok(()) => {
+                *own = Some(p.clone());
+                return Some(p);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => break,
+        }
+    }
+    Some(base)
+}
+
+/// Deletes the folder `Get ( TemporaryPath )` made, with its files: for the
+/// application to call when it quits.
+pub fn remove_temporary_folder() {
+    let mut own = PROCESS_FOLDER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(p) = own.take() {
+        let _ = std::fs::remove_dir_all(p);
+    }
+}
+
+/// `Get ( HighContrastState )` (CAL-37): Windows' High Contrast setting;
+/// false on other systems.
+pub fn high_contrast() -> bool {
+    static FLAGS: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+    let key = r"HKCU\Control Panel\Accessibility\HighContrast";
+    cfg!(windows)
+        && high_contrast_on(&kept(&FLAGS, || {
+            command("reg", &["query", key, "/v", "Flags"])
+        }))
+}
+
+/// `reg query … /v Flags`: "Flags    REG_SZ    127", odd when it is on.
+fn high_contrast_on(out: &str) -> bool {
+    out.lines()
+        .find(|l| l.contains("Flags"))
+        .and_then(|l| l.split_whitespace().last()?.parse::<u32>().ok())
+        .is_some_and(|f| f & 1 == 1)
 }
 
 /// A folder in FileMaker's format, with a trailing slash.
@@ -435,16 +490,16 @@ fn command_within(program: &str, args: &[&str], limit: Duration) -> Option<Strin
 }
 
 /// `Get ( SystemNICAddress )` (CAL-37 §2.2): the hardware address of each
-/// network interface, one lowercase `hh:hh:hh:hh:hh:hh` line each, read
-/// once (Windows `getmac`, Linux `/sys/class/net`, macOS `ifconfig`).
+/// network interface, one lowercase `hh:hh:hh:hh:hh:hh` line each, kept
+/// [`KEPT`] (Windows `getmac`, Linux `/sys/class/net`, macOS `ifconfig`).
 /// Empty when none is known (and in the browser).
 pub fn nic_addresses() -> String {
-    static NICS: OnceLock<String> = OnceLock::new();
-    NICS.get_or_init(|| {
+    static NICS: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+    kept(&NICS, || {
         let text = if cfg!(windows) {
-            command("getmac", &["/fo", "csv", "/nh"]).unwrap_or_default()
+            command("getmac", &["/fo", "csv", "/nh"])?
         } else if cfg!(target_os = "macos") {
-            command("ifconfig", &[]).unwrap_or_default()
+            command("ifconfig", &[])?
         } else {
             std::fs::read_dir("/sys/class/net")
                 .into_iter()
@@ -454,18 +509,17 @@ pub fn nic_addresses() -> String {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        mac_lines(&text)
+        Some(mac_lines(&text))
     })
-    .clone()
 }
 
 /// The machine's IPv4 addresses for `Get ( SystemIPAddress )` (CAL-38
-/// §2.2), one per line in the system's adapter order, read once (Windows
-/// `ipconfig`, macOS `ifconfig`, Linux `hostname -I`); cal01 drops the
+/// §2.2), one per line in the system's adapter order, kept [`KEPT`]
+/// (Windows `ipconfig`, macOS `ifconfig`, Linux `hostname -I`); cal01 drops the
 /// loopback. Empty when none is known (and in the browser).
 pub fn ip_addresses() -> String {
-    static IPS: OnceLock<String> = OnceLock::new();
-    IPS.get_or_init(|| {
+    static IPS: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+    kept(&IPS, || {
         let (out, marker) = if cfg!(windows) {
             (command("ipconfig", &[]), "IPv4")
         } else if cfg!(target_os = "macos") {
@@ -473,9 +527,26 @@ pub fn ip_addresses() -> String {
         } else {
             (command("hostname", &["-I"]), "")
         };
-        ipv4_lines(&out.unwrap_or_default(), marker)
+        Some(ipv4_lines(&out?, marker))
     })
-    .clone()
+}
+
+/// How long the network addresses are kept: a script may read them in a
+/// loop, and the computer may change network.
+const KEPT: Duration = Duration::from_secs(5);
+
+/// What `read` gave less than [`KEPT`] ago, else what it gives now; empty when
+/// it fails (kept as well: a command that hangs is not run at every record).
+fn kept(cache: &Mutex<Option<(Instant, String)>>, read: impl FnOnce() -> Option<String>) -> String {
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, v)) = &*c
+        && at.elapsed() < KEPT
+    {
+        return v.clone();
+    }
+    let v = read().unwrap_or_default();
+    *c = Some((Instant::now(), v.clone()));
+    v
 }
 
 /// The IPv4 addresses of the lines of `text` that contain `marker`: the
@@ -563,8 +634,9 @@ fn host_name() -> String {
     .clone()
 }
 
-/// FileMaker's `Get ( SystemVersion )`: "10.0" for Windows 10, "11.0" for
-/// Windows 11, the macOS version ("26.0"); the kernel release on Linux.
+/// FileMaker's `Get ( SystemVersion )`: "10.0" for Windows 10 and Windows
+/// 11, whose version is still 10.0 (CAL-31), the macOS version ("26.0"); the
+/// kernel release on Linux.
 fn system_version() -> String {
     static V: OnceLock<String> = OnceLock::new();
     V.get_or_init(|| {
@@ -580,12 +652,9 @@ fn system_version() -> String {
             let mut parts = digits.split('.');
             let major = parts.next().unwrap_or("");
             let minor = parts.next().unwrap_or("0");
-            let build: u32 = parts.next().and_then(|b| b.parse().ok()).unwrap_or(0);
-            match (major, build) {
-                ("", _) => String::new(),
-                // Windows 11 still says 10.0; its builds start at 22000.
-                ("10", b) if b >= 22_000 => "11.0".into(),
-                (m, _) => format!("{m}.{minor}"),
+            match major {
+                "" => String::new(),
+                m => format!("{m}.{minor}"),
             }
         } else if cfg!(target_os = "macos") {
             let v = command("sw_vers", &["-productVersion"]).unwrap_or_default();
@@ -633,8 +702,6 @@ fn os_locale() -> Option<String> {
 /// daylight saving time is seen; browser: JavaScript's `Date`. 0 if unknown.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn utc_offset_secs() -> i64 {
-    use std::sync::Mutex;
-    use web_time::{Duration, Instant};
     static CACHE: Mutex<Option<(Instant, i64)>> = Mutex::new(None);
     let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, off)) = *c
@@ -955,13 +1022,12 @@ mod tests {
         // A local file's constants are cal01's.
         assert_eq!(system_get("UserCount"), None);
         assert!(t("DesktopPath").ends_with("/Desktop/"));
-        assert!(t("TemporaryPath").starts_with('/') && t("TemporaryPath").ends_with('/'));
         assert_eq!(language_name("fr-fr"), "French");
         assert_eq!(language_name("de_de.utf-8"), "German");
         assert_eq!(language_name(""), "English");
         if cfg!(windows) {
             assert_eq!(t("Device"), "2");
-            assert!(["10.0", "11.0", "6.3"].contains(&t("SystemVersion").as_str()));
+            assert!(["10.0", "6.3"].contains(&t("SystemVersion").as_str()));
             assert!(t("SystemDrive").ends_with(":/"));
         }
         // CAL-31 v1.1.
@@ -998,5 +1064,41 @@ mod tests {
         set_cache_number(h2);
         assert_eq!(name(), Some(format!("FMTEMPFM{pid}_{h2}.tmp")));
         set_cache_number(1);
+    }
+
+    /// CAL-37, CAL-38: read again after a while, a failure too.
+    #[test]
+    fn network_addresses_are_read_again() {
+        let cache: Mutex<Option<(Instant, String)>> = Mutex::new(None);
+        let old = || {
+            let mut c = cache.lock().unwrap();
+            c.as_mut().unwrap().0 = Instant::now().checked_sub(KEPT).unwrap();
+        };
+        assert_eq!(kept(&cache, || None), "");
+        assert_eq!(kept(&cache, || Some("a".into())), "");
+        old();
+        assert_eq!(kept(&cache, || Some("a".into())), "a");
+        assert_eq!(kept(&cache, || Some("b".into())), "a");
+        old();
+        assert_eq!(kept(&cache, || Some("b".into())), "b");
+    }
+
+    #[test]
+    fn high_contrast_flag() {
+        let out =
+            |f| format!("\r\nHKEY_CURRENT_USER\\Control Panel\r\n    Flags    REG_SZ    {f}\r\n");
+        assert!(high_contrast_on(&out(127)));
+        assert!(!high_contrast_on(&out(126)));
+        assert!(!high_contrast_on(""));
+    }
+
+    /// PLG-02 §2.3: this computer's, not the observed one's.
+    #[test]
+    fn plugins_environment_is_this_computers() {
+        let get = |f| crate::functions::builtin_get(f).unwrap().to_text();
+        let json = get("InstalledFMPluginsAsJSON");
+        for f in ["ApplicationArchitecture", "SystemPlatform", "SystemVersion"] {
+            assert!(json.contains(&get(f)), "{json}");
+        }
     }
 }

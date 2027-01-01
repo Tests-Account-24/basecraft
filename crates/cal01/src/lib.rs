@@ -18,12 +18,14 @@
 //! (without case) to a [`CustomFunction`]; calls may recurse, up to
 //! [`MAX_CUSTOM_CALLS`] calls in one evaluation.
 
+mod cjk;
 mod collate;
 pub mod container;
 pub mod design;
 mod digest;
 pub mod display;
 mod eval;
+pub use eval::date_numbers;
 mod get;
 pub mod japanese;
 mod json;
@@ -42,7 +44,7 @@ pub use design::Design;
 pub use digest::digest;
 pub use fmlocale::LocaleElements;
 pub use get::{
-    GUEST_ACCOUNT_NAME, account_type, extended_privileges_get, get_default,
+    GUEST_ACCOUNT_NAME, account_type, extended_privileges_get, get_default, no_plugins_json,
     password_days_remaining, persistent_id, persistent_id_of_uuid, privilege_set_get_name,
 };
 pub use lex::Cmp;
@@ -628,6 +630,7 @@ pub fn data_viewer(src: &str, loc: &'static LocaleElements, ctx: &mut dyn Contex
         102 => FIELD_MISSING.into(),
         106 => TABLE_MISSING.into(),
         MISSING_FIELD => FIELD_MISSING.into(),
+        UNRELATED_TABLE => TABLE_UNRELATED.into(),
         _ => match &out.result {
             Ok(v @ Value::Number(_)) => v.to_text(active),
             _ => out.text(loc),

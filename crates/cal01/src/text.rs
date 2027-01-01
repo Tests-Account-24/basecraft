@@ -177,10 +177,23 @@ pub fn replace(s: &str, start: i64, n: i64, with: &str) -> String {
     let len = b.len() - 1;
     let st = clamp(start.max(1), usize::MAX);
     if st > len {
-        return format!("{s}{with}");
+        return join(s.to_string(), with);
     }
     let end = (st - 1).saturating_add(clamp(n, len)).min(len);
-    format!("{}{with}{}", &s[..b[st - 1]], &s[b[end]..])
+    join(join(s[..b[st - 1]].to_string(), with), &s[b[end]..])
+}
+
+/// `Substitute` of one pair; an empty search changes nothing.
+pub fn substitute(s: String, search: &str, with: &str) -> String {
+    if search.is_empty() {
+        return s;
+    }
+    let out = s.replace(search, with);
+    // Two halves that now meet are one character, as in [`join`].
+    if out.chars().any(|c| lone_unit(c).is_some()) {
+        return from_units(&units(&out));
+    }
+    out
 }
 
 // -------------------------------------------------------------------- case
@@ -217,13 +230,19 @@ pub fn upper(s: &str) -> String {
     s.chars().map(upper_char).collect()
 }
 
-/// `Lower`, with the final sigma: `Σ` after a letter and not before one.
+/// Whether the first character of `it` that is not a mark is a letter.
+fn letter_first<'a>(mut it: impl Iterator<Item = &'a char>) -> bool {
+    it.find(|c| !is_mark(**c))
+        .is_some_and(|c| c.is_alphabetic())
+}
+
+/// `Lower`, with the final sigma: `Σ` after a letter and not before one,
+/// their marks aside.
 pub fn lower(s: &str) -> String {
     let cs: Vec<char> = s.chars().collect();
-    let letter = |i: Option<&char>| i.is_some_and(|c| c.is_alphabetic());
     (0..cs.len())
         .map(|i| match cs[i] {
-            'Σ' if i > 0 && letter(cs.get(i - 1)) && !letter(cs.get(i + 1)) => 'ς',
+            'Σ' if letter_first(cs[..i].iter().rev()) && !letter_first(cs[i + 1..].iter()) => 'ς',
             c => lower_char(c),
         })
         .collect()
@@ -257,10 +276,14 @@ pub fn proper(s: &str, apostrophe: bool) -> String {
         })
         .collect();
     let mut out = String::with_capacity(s.len());
+    // « Every letter is lowercased, as in Lower »: one character for one.
+    let lowered = lower(s);
+    let mut low = lowered.chars();
     for (i, e) in els.iter().enumerate() {
         let starts = base[i].is_alphabetic() && (i == 0 || !is_word[i - 1]);
-        // ponytail: no final sigma inside Proper (unobserved).
-        out.extend(e.chars().map(if starts { upper_char } else { lower_char }));
+        for (c, l) in e.chars().zip(&mut low) {
+            out.push(if starts { upper_char(c) } else { l });
+        }
     }
     out
 }
@@ -405,6 +428,8 @@ pub fn trim_all(s: &str, full_width: i64, kind: i64) -> String {
         (a == Script::Roman && b == Script::NonRoman)
             || (a == Script::NonRoman && b == Script::Roman)
     };
+    // The character before, a mark being part of its letter (§2.1).
+    let mut before = ' ';
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < cs.len() {
@@ -414,7 +439,7 @@ pub fn trim_all(s: &str, full_width: i64, kind: i64) -> String {
                 .position(|&c| c != ' ')
                 .map_or(cs.len(), |k| i + k);
             if i > 0 && j < cs.len() {
-                let (a, b) = (cs[i - 1], cs[j]);
+                let (a, b) = (before, cs[j]);
                 let keep = if script(a) == Script::NonRoman && script(b) == Script::NonRoman {
                     false
                 } else if mixed(a, b) {
@@ -426,12 +451,16 @@ pub fn trim_all(s: &str, full_width: i64, kind: i64) -> String {
                     out.push(' ');
                 }
             }
+            before = ' ';
             i = j;
         } else {
-            if kind == 1 && i > 0 && mixed(cs[i - 1], cs[i]) {
+            if kind == 1 && i > 0 && mixed(before, cs[i]) {
                 out.push(' ');
             }
             out.push(cs[i]);
+            if i == 0 || !is_mark(cs[i]) {
+                before = cs[i];
+            }
             i += 1;
         }
     }

@@ -6,8 +6,18 @@
 
 use crate::Value;
 
-/// `Get ( InstalledFMPluginsAsJSON )` with no plug-in (PLG-02 §2.3).
+/// `Get ( InstalledFMPluginsAsJSON )` with no plug-in (PLG-02 §2.3),
+/// on the observed computer; a host gives its own ([`no_plugins_json`]).
 const NO_PLUGINS_JSON: &str = "{\r\t\"APIVers\" : 2,\r\t\"environment\" : \r\t{\r\t\t\"architecture\" : \"x86_64\",\r\t\t\"platform\" : -2,\r\t\t\"version\" : \"10.0\"\r\t},\r\t\"plugins\" : null\r}";
+
+/// `Get ( InstalledFMPluginsAsJSON )` with no plug-in, on a computer whose
+/// ApplicationArchitecture, SystemPlatform and system version are these.
+pub fn no_plugins_json(architecture: &str, platform: &str, version: &str) -> String {
+    NO_PLUGINS_JSON
+        .replace("x86_64", architecture)
+        .replace("-2", platform)
+        .replace("10.0", version)
+}
 
 /// `(name, numeric, default)`. `RecordNumber` and `RecordID` are observed
 /// numbers (CAL-33 v1.1 §5, CAL-16 T01). 🔸 The other result types were

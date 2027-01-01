@@ -10,6 +10,9 @@ use std::fmt::Write as _;
 pub const SCALE: i128 = 1_000_000_000_000;
 /// Units per microsecond.
 const PER_MICRO: i128 = SCALE / 1_000_000;
+/// 10^22, far past any date or time: from there a number is out of range
+/// where one is expected. Below, a sum or a time does not overflow.
+pub const LIMIT: i128 = 10_000_000_000_000_000_000_000 * SCALE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Num(pub i128);
@@ -32,6 +35,9 @@ impl Num {
     }
     pub fn floor(self) -> i128 {
         self.0.div_euclid(SCALE)
+    }
+    pub fn out_of_range(self) -> bool {
+        self.0.abs() >= LIMIT
     }
     pub fn plus(self, o: Num) -> Num {
         Num(self.0 + o.0)

@@ -12,10 +12,12 @@
 
 mod biguint;
 mod decimal;
+mod fold;
 mod number;
 pub mod standin;
 
 pub use decimal::Decimal;
+pub use fold::base_letter;
 pub use number::{Context, Number, decimal_to_text, text_to_number};
 
 use std::cmp::Ordering;
@@ -143,27 +145,24 @@ impl Value {
 /// the operators' own key, not the index key: no field's index language
 /// changes it.
 ///
-/// Each character is lower-cased and a Latin-1 accented letter folded to
-/// its base letter; the sequences are then compared by code point. v1.5:
+/// Each character is lower-cased and an accented letter folded to its base
+/// letter ([`base_letter`]), a combining accent left out; the sequences are
+/// then compared by code point. 🔸 Only `é` was observed: `й` is `и` by
+/// the same rule, `ł` and `đ`, which have no accent, are letters of their
+/// own. v1.5:
 /// no expansion — æ, œ and ß are letters of their own, each just after
 /// every `a`, `o`, `s` + letter (`ae` < `æ` < `b`, `st` < `ß` < `t`): the
 /// key of such a letter is its base letter with a rank above any other.
 pub fn compare_text(a: &str, b: &str) -> Ordering {
     fn fold(c: char) -> impl Iterator<Item = (char, bool)> {
-        c.to_lowercase().map(|c| match c {
-            'à'..='å' => ('a', false),
-            'ç' => ('c', false),
-            'è'..='ë' => ('e', false),
-            'ì'..='ï' => ('i', false),
-            'ñ' => ('n', false),
-            'ò'..='ö' | 'ø' => ('o', false),
-            'ù'..='ü' => ('u', false),
-            'ý' | 'ÿ' => ('y', false),
-            'æ' => ('a', true),
-            'œ' => ('o', true),
-            'ß' => ('s', true),
-            c => (c, false),
-        })
+        c.to_lowercase()
+            .filter(|c| !('\u{300}'..='\u{36F}').contains(c))
+            .map(|c| match base_letter(c) {
+                'æ' => ('a', true),
+                'œ' => ('o', true),
+                'ß' => ('s', true),
+                c => (c, false),
+            })
     }
     a.chars().flat_map(fold).cmp(b.chars().flat_map(fold))
 }

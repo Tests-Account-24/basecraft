@@ -148,3 +148,13 @@ fn windows_mapping_2_9() {
         assert_eq!(from_windows(&settings).as_ref(), Some(want), "{settings:?}");
     }
 }
+
+/// §2.5: `LocaleID.Name` is in the application's language.
+#[test]
+fn locale_name_in_the_application_language() {
+    let fr = fmlocale::fr_fr();
+    assert_eq!(fr.named_in("French"), *fr);
+    let en = fr.named_in("English");
+    assert_eq!(en.name, fr.id_str);
+    assert_ne!(en.name, fr.name);
+}

@@ -279,6 +279,7 @@ impl cal01::Context for Seen<'_> {
                 .modifier_keys
                 .map_or_else(|| cal01::get_default(param), int),
             "SystemNICAddress" => V::Text(calc::functions::nic_addresses()),
+            "HighContrastState" => int(calc::functions::high_contrast()),
             _ => cal01::get_default(param),
         }
     }

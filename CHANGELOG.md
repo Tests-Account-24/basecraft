@@ -15,6 +15,9 @@ All notable changes to BaseCraft are listed here. The format follows
 
 - A field's text stands where the file's theme has it, as in FileMaker. A theme that names no room around the text leaves none: in files made with BaseCraft 0.1.6 or older, the text of fields moves 6 points to the left and 3 up. Files made from now on keep their room. Thank you to [@rhaksw](https://github.com/rhaksw) (#147).
 - Formulas are shown and read with the decimal separator in use. On a French computer, `1,5` is a number and `1.5` is refused, as in FileMaker.
+- Combining marks of every script stay with their letter when characters and words are counted, and Lower and Proper write the Greek final sigma.
+- `Get ( SystemVersion )` is 10.0 on Windows 11 too. `Get ( TemporaryPath )` is a folder of its own, deleted when BaseCraft quits.
+- GetContainerAttribute gives `?` for an unknown attribute, or one that does not apply. VerifyContainer checks only files kept outside the database, and gives `?` for anything else.
 
 ### Fixed
 
@@ -33,6 +36,15 @@ All notable changes to BaseCraft are listed here. The format follows
 - Spelling: more suggestions for longer words, and all of them can be chosen. Without a word list, the menu no longer offers corrections for every word.
 - Preferences show the texts that were missing in the Memory and Plug-ins tabs.
 - A date typed without its year, or with two digits, is indexed with the year of the computer's own clock. Before, it could be the wrong year for a few hours around New Year.
+- Functions: a variable that is given an error holds `?` and the error, instead of keeping its old value. If and Case take the text `?` as true.
+- TextEncode and TextDecode have all the characters of Shift_JIS, Big5, EUC-KR and GB18030.
+- JSONValueExists and JSONValueCount find decimals and large whole numbers.
+- Dates and times made from very small or very large numbers are right, or give an error when out of range. Texts used as numbers in them follow the usual rules (`"1e1"` is 10).
+- Comparisons and relationships ignore the accents of all Latin, Greek and Cyrillic letters.
+- Date separators and AM/PM marks follow the file's formats, and the system date and time formats follow the computer.
+- ExecuteSQL reports syntax errors at their clause, uses the application's language for DAYNAME and MONTHNAME, and refuses LENGTH of a number field.
+- `Get ( HighContrastState )` reads the Windows setting, and network addresses are read again after a few seconds.
+- FieldDisplayNames is empty when a field has none, Lookup refuses the formula's own table occurrence, and Substitute puts `?` in the text for an argument in error.
 
 ## [0.1.6] - 2026-12-31
 

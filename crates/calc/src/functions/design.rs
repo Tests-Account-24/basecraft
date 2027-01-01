@@ -66,6 +66,9 @@ pub fn field_annotation(ev: &mut Evaluator, a: &[Value]) -> R {
 pub fn field_display_names(ev: &mut Evaluator, a: &[Value]) -> R {
     let s = schema(ev, &txt(a, 0))?;
     let (_, f) = field(ev, &s, &txt(a, 1))?;
+    if f.display_names.is_empty() {
+        return Ok(Value::empty());
+    }
     let m: Map<String, J> = f
         .display_names
         .iter()

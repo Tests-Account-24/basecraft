@@ -359,7 +359,7 @@ fn design_fields() {
             "JSONGetElement ( FieldDisplayNames ( \"\" ; \"Customers::FirstName\" ) ; \"fm_table_view\" )",
             "Given Name",
         ),
-        ("FieldDisplayNames ( \"\" ; \"Name\" )", "{}"),
+        ("FieldDisplayNames ( \"\" ; \"Name\" )", ""),
         (
             "GetNextSerialValue ( \"\" ; \"Customers::Serial\" )",
             "1005",
@@ -1023,11 +1023,21 @@ fn containers_and_paths() {
             "[General]\rFilename:\rStorage Type: Text\rMD5: 900150983CD24FB0D6963F7D28E17F72\rFile Size: ?\rInternal Size: 3\rExternal Size: 0\rExternal Files: 0",
         ),
         ("GetWidth ( \"\" )", ""),
+        // CAL-19 §2.6 (S41), CNT-D2 R18.
         (
             "VerifyContainer ( TextEncode ( \"abc\" ; \"utf-8\" ; 1 ) )",
-            "1",
+            "?",
         ),
-        ("VerifyContainer ( \"\" )", ""),
+        ("VerifyContainer ( \"abc\" )", "?"),
+        (
+            "GetContainerAttribute ( TextEncode ( \"abc\" ; \"utf-8\" ; 1 ) ; \"width\" )",
+            "?",
+        ),
+        (
+            "GetContainerAttribute ( TextEncode ( \"abc\" ; \"utf-8\" ; 1 ) ; \"nope\" )",
+            "?",
+        ),
+        ("VerifyContainer ( \"\" )", "?"),
         (
             "ConvertFromFileMakerPath ( \"filewin:/C:/My Files/a.txt\" ; WinPath )",
             "C:\\My Files\\a.txt",
@@ -1095,5 +1105,45 @@ impl Context for Bare {
     }
     fn set_variable(&mut self, name: &str, repetition: usize, value: Value) {
         self.0.set_variable(name, repetition, value)
+    }
+}
+
+/// CAL-41b §2.2: ExecuteSQL's names are in the application's language.
+#[test]
+fn sql_names_follow_the_application() {
+    let q = "ExecuteSQL ( \"SELECT MONTHNAME(Joined) FROM Customers WHERE Joined IS NOT NULL ORDER BY Joined FETCH FIRST 1 ROWS ONLY\" ; \"\" ; \"\" )";
+    let in_language = |l: &str| {
+        let mut c = ctx();
+        c.flags.insert("applicationlanguage".into(), Value::text(l));
+        eval_text(q, &mut c)
+    };
+    let (en, fr) = (in_language("English"), in_language("French"));
+    let en_names = &fmlocale::en_us().month_names;
+    let i = en_names.iter().position(|m| *m == en);
+    assert_eq!(
+        i.map(|i| fmlocale::fr_fr().month_names[i].clone()),
+        Some(fr)
+    );
+}
+
+/// CNT-D2 R18: only a file kept outside is verified.
+#[test]
+fn verify_container_field() {
+    let mut c = ctx();
+    let v = crate::evaluate("TextEncode ( \"abc\" ; \"utf-8\" ; 1 )", &mut c).unwrap();
+    let Value::Container(inside) = &v else {
+        panic!("no container")
+    };
+    let outside = |data: &[u8]| {
+        Value::Container(crate::value::Container {
+            data: data.to_vec(),
+            remote: "remote:a.txt\rFILE:fnd/fE/a.txt".into(),
+            ..inside.clone()
+        })
+    };
+    let (good, missing) = (outside(b"abc"), outside(b""));
+    for (v, want) in [(v.clone(), "?"), (good, "1"), (missing, "0")] {
+        c.fields.insert("pic".into(), vec![v]);
+        assert_eq!(eval_text("VerifyContainer ( pic )", &mut c), want);
     }
 }
