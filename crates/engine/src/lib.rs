@@ -1874,7 +1874,6 @@ impl Database {
                 gone.extend(unused.iter().filter_map(|id| t.containers.remove(id)));
             }
         }
-        // (Names differ by more than their case on no common disk.)
         // With what the file holds, unless it is a secure one.
         let files = |s: &Stored| {
             let previews = s.outside_previews().into_iter().map(|(_, x)| x);
@@ -1883,10 +1882,11 @@ impl Database {
                     Some(p) => (p, true),
                     None => (s.secure_path()?, false),
                 };
-                Some((places.at(x.base, &path).ok()?, Some(x).filter(|_| open)))
+                Some((places.at(x.base, &path).ok()?, open.then_some(x)))
             });
             named.collect::<Vec<_>>()
         };
+        // (`A.txt` counts as `a.txt`, which it is on Windows and on a Mac.)
         let name = |p: &std::path::Path| p.to_string_lossy().to_lowercase();
         if gone.is_empty() {
             return Ok(false);
