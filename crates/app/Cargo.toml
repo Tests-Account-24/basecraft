@@ -59,6 +59,8 @@ clipboard-win = "5.4.3"
 # eframe.
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
+# Where an open file is after it was renamed or moved (F_GETPATH).
+rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["block2", "NSApplication", "NSBitmapImageRep", "NSCell", "NSColorSpace", "NSEvent", "NSGraphics", "NSImageRep", "NSMenu", "NSMenuItem", "NSPrintInfo", "NSPrintOperation", "NSResponder", "NSScreen", "NSSpellChecker", "NSWindow"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["block2", "NSArray", "NSData", "NSDictionary", "NSGeometry", "NSNotification", "NSObject", "NSOperation", "NSRange", "NSString", "NSURL", "NSUserDefaults", "NSValue"] }

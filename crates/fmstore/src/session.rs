@@ -111,7 +111,7 @@ impl FileIo {
     pub fn is_at(&self, path: &Path) -> bool {
         #[cfg(unix)]
         {
-            self.id().is_some_and(|id| file_id(path) == Some(id))
+            is_at(&self.file, path)
         }
         #[cfg(not(unix))]
         path.exists()
@@ -131,29 +131,22 @@ impl FileIo {
             false
         }
     }
-
-    /// [`file_id`] of this open file, whatever its name is now.
-    pub fn id(&self) -> Option<(u64, u64)> {
-        self.file.metadata().ok().and_then(|m| id_of(&m))
-    }
 }
 
-/// What tells the file at `path` from every other one and stays when it is
-/// renamed: its device and inode. `None` without a file, and on Windows.
-pub fn file_id(path: &Path) -> Option<(u64, u64)> {
-    std::fs::metadata(path).ok().and_then(|m| id_of(&m))
-}
-
-fn id_of(m: &std::fs::Metadata) -> Option<(u64, u64)> {
+/// Whether the open file `f` is the one at `path`: the same device and
+/// inode. Never on Windows.
+pub fn is_at(f: &std::fs::File, path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Some((m.dev(), m.ino()))
+        let id = |m: std::fs::Metadata| (m.dev(), m.ino());
+        let there = std::fs::metadata(path).map(id).ok();
+        there.is_some() && f.metadata().map(id).ok() == there
     }
     #[cfg(not(unix))]
     {
-        let _ = m;
-        None
+        let _ = (f, path);
+        false
     }
 }
 
