@@ -1104,14 +1104,15 @@ fn symbol(
 
 /// The text a value merged in a text object shows, whatever placeholder it
 /// comes from: in the object's own data formats `format` (LAY-D4 R23, R24),
-/// else in the active locale's form (LOC-01 §2.4).
+/// else in the active locale's form (LOC-01 §2.4). A General number keeps
+/// all its digits here (FileMaker Pro 26.0.1).
 // ponytail: the negative colour is left out (LAY-D4 R25, to observe).
 pub fn merged_text(
     db: &Database,
     format: Option<&fmp12::formats::Format>,
     v: &calc::Value,
 ) -> String {
-    let own = |f| format::apply_stored(f, v, DataType::Text, None, &db.locale);
+    let own = |f| format::apply(f, v, &db.locale);
     format
         .and_then(own)
         .map_or_else(|| db.plain_text(v), |x| x.0)
@@ -2745,6 +2746,8 @@ fn turned(out: &mut Out, o: &LayoutObject, r: Rect, draw: impl FnOnce(&mut Out, 
 /// of layout part `part` showing `record`, laid out as [`pdf`] draws them
 /// (without the room that spacing adds), less those a field's text box hides;
 /// charts left out. `out` keeps fonts and pictures from call to call.
+/// FileMaker Pro 26.0.1 cuts one point above such a line, even one that starts
+/// right at the limit, and takes an empty field as one line.
 fn text_lines(
     out: &mut Out,
     ctx: &Ctx,
@@ -2784,7 +2787,7 @@ fn text_lines(
             Shape::Block(b) if b.bounds.bottom > b.bounds.top => {
                 let size = b.runs.iter().map(|r| r.size).fold(0.0, f64::max);
                 let high = (out.text_line(&b.runs)).map_or(size * fp::LEADING, |l| l.height());
-                Some((b.bounds.top, b.bounds.top + high))
+                Some((b.bounds.top - 1.0, b.bounds.top + high))
             }
             _ => None,
         })
@@ -3029,7 +3032,11 @@ fn content(
         return paint_set(out, lk, r, o.display == 4, &items);
     }
     if o.field.is_some() {
-        let words = field_words(out, ctx, o, lk, value, record);
+        let mut words = field_words(out, ctx, o, lk, value, record);
+        // (An empty line takes room too: [`text_lines`].)
+        if out.boxes && words.text.is_empty() && !ctx.holds_files(o) {
+            words.text = " ".into();
+        }
         return paint_words(out, r, &words, wrap);
     }
     let text = if let Some(l) = o.label.as_ref().filter(|_| matches!(o.kind, 10 | 14 | 18)) {

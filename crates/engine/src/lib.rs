@@ -3012,7 +3012,7 @@ impl Database {
     /// locale's form (LOC-01 §2.4).
     pub fn plain_text(&self, v: &Value) -> String {
         let raw = stored_text(v, &self.locale);
-        let f = fmp12::formats::Format::new_default();
+        let f = format::as_typed();
         format::apply_stored(&f, v, DataType::Text, Some(&raw), &self.locale).map_or(raw, |x| x.0)
     }
 
