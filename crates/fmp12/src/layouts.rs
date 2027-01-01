@@ -855,6 +855,10 @@ pub mod setup {
     pub const TABLE_ORDER: u64 = 0x0400_0000;
     /// "Show current record indicator in List view" off.
     pub const NO_RECORD_INDICATOR: u64 = 0x1000_0000;
+    /// Table View Properties' "System appearance", a Mac's only.
+    pub const SYSTEM_APPEARANCE: u64 = 0x1_0000_0000;
+    /// Its "Comfortable formatting", which that one turns on.
+    pub const COMFORTABLE: u64 = 0x2_0000_0000;
     /// The options of a layout which stores none
     /// ([`super::Layout::usual_options`]).
     pub const USUAL: u64 = fmstore::layouts::F1_USUAL;

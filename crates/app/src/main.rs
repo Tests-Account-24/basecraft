@@ -5551,7 +5551,7 @@ impl script::Host for AppHost<'_> {
             return 1;
         };
         // (The columns make no difference to the count.)
-        let table = (w.view == View::Table).then(|| views::paper_rows(l));
+        let table = (w.view == View::Table).then(|| views::paper_rows(self.db, l));
         let l = table.as_ref().unwrap_or(l);
         print::paginate(
             self.db,

@@ -647,10 +647,15 @@ impl Ctx<'_> {
 
     /// Whether `o` shows a container field, with something in it or not.
     fn holds_files(&self, o: &LayoutObject) -> bool {
+        self.shows_a(DataType::Container, o)
+    }
+
+    /// Whether `o` shows a field of `data_type`.
+    fn shows_a(&self, data_type: DataType, o: &LayoutObject) -> bool {
         o.field.is_some_and(|(to, f, _)| {
             let table = self.db.table_of((to & 0xFFF) as u32);
             let field = table.and_then(|t| t.field(f as u32));
-            field.is_some_and(|f| f.data_type == DataType::Container)
+            field.is_some_and(|f| f.data_type == data_type)
         })
     }
 
@@ -2407,7 +2412,7 @@ pub struct PrintOptions<'a> {
     pub tr: fn(&'static str) -> &'static str,
     /// Table view's columns and rows, printed in place of the file's own
     /// layout, whose access to records still applies. A cell shows its value
-    /// as on screen: on one line, cut at its right edge, in one style.
+    /// in one style.
     pub table: Option<&'a Layout>,
 }
 
@@ -2809,10 +2814,12 @@ fn draw(
     group: &[usize],
     kind: u64,
 ) {
-    let wrap = if ctx.print.table.is_some() {
-        Wrap::No
-    } else {
-        Wrap::Field
+    // 🔸 A number in a table's cell stays on one line, cut at its edge:
+    // broken, it would look like a shorter one. (FileMaker Pro 26.0.1 on a
+    // Mac rounds it: 1.2346E+19.)
+    let wrap = match ctx.print.table.is_some() && ctx.shows_a(DataType::Number, o) {
+        true => Wrap::No,
+        false => Wrap::Field,
     };
     // The box around all the repetitions, in the look the first one gives.
     let reps = ctx.repetitions(o);
@@ -3103,7 +3110,7 @@ fn field_words<'a>(
         return words(coloured([0xCC; 3]), s);
     }
     if ctx.print.table.is_some() {
-        return words(own, text.replace(['\r', '\n'], " "));
+        return words(own, text);
     }
     // APP-11: a styled value prints with its runs (shown as stored).
     let styled = ctx.field_styled(o.field, record).filter(|s| s.text == text);

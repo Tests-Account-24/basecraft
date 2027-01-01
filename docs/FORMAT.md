@@ -1411,6 +1411,11 @@ agree). `fmp12::layouts::setup`.
   | `0x8000` | "Enable Quick Find" **off** |
   | `0x400_0000` | Table view's columns are in an order of their own. "Modify Table View" › + in FileMaker 26 keeps that order with this bit, and goes back to the form's without it. Widths, hidden and added columns do not set it, the table's own « + » does |
   | `0x1000_0000` | "Show current record indicator in List view" **off** |
+  | `0x1_0000`, `0x2_0000` | Table View Properties: horizontal, vertical grid lines |
+  | `0x10_0000` | Table View Properties: the column headings |
+  | `0x1_0000_0000` | Table View Properties: "System appearance", macOS only. Without it a printed cell has its field's own font, colours, fill and alignment; with it no colour and no fill (FileMaker Pro 26.0.1). The layouts of files from before that setting lack it |
+  | `0x2_0000_0000` | "Comfortable formatting", with the one above: room around the texts, type above 14 points a fifth smaller, bold headings |
+  | `0x4_0000_0000` | "Display alternating row colors", with the one above |
 
   A layout may store none, as those BaseCraft makes. FileMaker Pro 26.0.1
   then goes by `0xF_00F3_0801`, shows them in Layout Setup and writes them
@@ -1451,8 +1456,9 @@ agree). `fmp12::layouts::setup`.
   OnLayoutKeystroke, OnLayoutEnter, OnLayoutExit, OnLayoutSizeChange,
   OnModeEnter, OnModeExit, OnViewChange, OnGestureTap,
   OnExternalCommandReceived; Preview is greyed out for OnRecordLoad.
-* Not decoded: Table View Properties (grid, parts, column headers, custom
-  row height; the XML `<GridStyle>` and `<TableView>`), "Reset Quick Find".
+* Not decoded: the rest of Table View Properties (grid style and colour,
+  parts, resizing, custom row height; the XML `<GridStyle>` and
+  `<TableView>`), "Reset Quick Find".
 
 ### Charts (`fmp12::charts`) ✅ read, 🔸 edited
 

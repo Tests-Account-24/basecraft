@@ -694,10 +694,10 @@ fn table_view_prints_its_table() {
     assert_eq!(rows, want.collect::<Vec<_>>());
 }
 
-/// A printed cell holds one line, cut at its right edge as on screen: a
-/// number too long for it does not look like a shorter one.
+/// A printed cell breaks its text into lines. A number stays on one, cut at
+/// its right edge: one too long for it does not look like a shorter one.
 #[test]
-fn a_printed_cell_holds_one_line() {
+fn a_printed_cell_breaks_its_text_only() {
     let (mut app, i) = big(1, 0);
     place(&mut app, (i.big.1, i.name), 0.0);
     place(&mut app, (i.big.1, i.amount), 110.0);
@@ -709,11 +709,131 @@ fn a_printed_cell_holds_one_line() {
     let mut h = shown_as(app, View::Table);
     h.run_steps(3);
     let texts: Vec<String> = drawn(&h).into_iter().map(|t| t.0).collect();
-    let cells = ["two lines", long].map(|c| texts.iter().any(|t| t == c));
-    assert_eq!(cells, [true; 2], "{texts:?}");
+    let cells = ["two", "lines", long].map(|c| texts.iter().any(|t| t == c));
+    assert_eq!(cells, [true; 3], "{texts:?}");
     let pdf = h.state_mut().pdf_bytes_as(None, &Default::default());
     let text = fmstore::pdf::text::text(&pdf.unwrap());
-    assert_eq!(text, format!("Name Amount\rtwo lines {long}"));
+    assert_eq!(text, format!("Name Amount\rtwo\rlines\r{long}"));
+}
+
+/// A printed table's cells look like their fields, its titles like the first
+/// one. On a Mac the layout's Table View Properties may take their colours,
+/// make large type smaller and move the texts away from the lines.
+#[test]
+fn a_printed_table_looks_like_its_fields() {
+    use crate::look;
+    use fmp12::layouts::setup::{COMFORTABLE, SYSTEM_APPEARANCE, USUAL};
+    use fmp12::theme::with_local_prop;
+    use fmp12::theme::{Length, NORMAL, ObjectStyle, Rgba, SELF, Unit, Value, prop};
+    let (mut app, i) = big(1, 0);
+    let (unit, a) = (Unit::Pt, 1.0);
+    let size = |value| (prop::FONT_SIZE, Value::Length(Length { value, unit }));
+    let red = Value::Color(Rgba {
+        r: 1.0,
+        g: 0.0,
+        b: 0.0,
+        a,
+    });
+    let yellow = Value::Color(Rgba {
+        r: 1.0,
+        g: 1.0,
+        b: 0.0,
+        a,
+    });
+    let style = |rules: &[(u32, Value)]| {
+        let set =
+            |raw: Vec<u8>, (p, v): &(u32, Value)| with_local_prop(&raw, SELF, NORMAL, *p, Some(v));
+        rules.iter().fold(Vec::new(), set)
+    };
+    let small = [
+        size(10.0),
+        (prop::FONT_WEIGHT, Value::Enum(2)),
+        (prop::TEXT_ALIGN, Value::Enum(3)),
+    ];
+    let large = [
+        size(20.0),
+        (prop::FONT_STYLE, Value::Enum(2)),
+        (prop::COLOR, red),
+        (prop::BACKGROUND_COLOR, yellow),
+        (prop::VERTICAL_ALIGN, Value::Enum(2)),
+    ];
+    place(&mut app, (i.big.1, i.name), 0.0).style_raw = style(&small);
+    place(&mut app, (i.big.1, i.amount), 110.0).style_raw = style(&large);
+    // The titles and the cells: type, alignments, room at the left, colours.
+    let mut looks = |options| {
+        let d = app.doc.as_mut().unwrap();
+        d.layouts[app.layout].options = options;
+        let l = d.layouts[app.layout].clone();
+        let paper = app.table_on_paper(i.big.0, &l);
+        // Rows for the largest type, a heading for the first column's.
+        let [head, row] = [0, 1].map(|p| paper.parts[p].height);
+        assert!(head < 20.0 && row > 21.0, "{head} {row}");
+        let theme = fmp12::theme::of_layout(&app.doc.as_ref().unwrap().db.themes, &l);
+        let look = |o: &LayoutObject| {
+            let l = look::resolve(theme.as_deref(), &ObjectStyle::parse(&o.style_raw));
+            let (type_, place) = (
+                (l.font_size, l.bold, l.italic),
+                (l.align, l.valign, l.padding[3]),
+            );
+            (type_, place, l.color.r() > 200, l.background.is_some())
+        };
+        let (titles, cells): (Vec<_>, Vec<_>) =
+            (paper.objects.iter()).partition(|o| o.text.is_some());
+        [titles, cells].map(|v| v.into_iter().map(look).collect::<Vec<_>>())
+    };
+    let own = looks(USUAL & !SYSTEM_APPEARANCE);
+    let title = ((10.0, true, false), (1, 0, 0.0), false, false);
+    let cells = [
+        ((20.0, false, true), (0, 2, 0.0), true, true),
+        ((10.0, true, false), (2, 1, 0.0), false, false),
+    ];
+    assert_eq!(own, [vec![title; 2], cells.to_vec()]);
+    let [usual, plain] = [USUAL, USUAL & !COMFORTABLE].map(looks);
+    if !cfg!(target_os = "macos") {
+        assert_eq!([&usual, &plain], [&own; 2]);
+        return;
+    }
+    let cells = [
+        ((16.0, false, true), (0, 0, 6.0), false, false),
+        ((10.0, true, false), (2, 0, 6.0), false, false),
+    ];
+    assert_eq!(usual[1], cells);
+    let cells = [
+        ((20.0, false, true), (0, 2, 0.0), false, false),
+        ((10.0, true, false), (2, 1, 0.0), false, false),
+    ];
+    assert_eq!(plain[1], cells);
+    // In a low row the texts stand higher, so that no letter is cut.
+    let above = |app: &mut App, heights| {
+        let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+        (l.options, l.table.heights) = (USUAL, heights);
+        let l = l.clone();
+        let paper = app.table_on_paper(i.big.0, &l);
+        let cell = paper.objects.iter().find(|o| o.text.is_none()).unwrap();
+        let theme = fmp12::theme::of_layout(&app.doc.as_ref().unwrap().db.themes, &l);
+        look::resolve(theme.as_deref(), &ObjectStyle::parse(&cell.style_raw)).padding[0]
+    };
+    assert_eq!(above(&mut app, None), 3.0);
+    assert!(above(&mut app, Some((20.0, 17.0))) < 2.0);
+}
+
+/// A title too long for its column ends in an ellipsis on paper.
+#[test]
+fn a_long_title_is_shortened_on_paper() {
+    let (mut app, i) = big(1, 0);
+    let d = app.doc.as_mut().unwrap();
+    let long = "A rather long name for a column";
+    (d.db.rename_field(&mut d.file, i.big.0, i.name, long)).unwrap();
+    place(&mut app, (i.big.1, i.name), 0.0);
+    let l = app.doc.as_ref().unwrap().layouts[app.layout].clone();
+    let paper = app.table_on_paper(i.big.0, &l);
+    let title = paper
+        .objects
+        .iter()
+        .find_map(|o| o.text.as_deref())
+        .unwrap();
+    let start = title.strip_suffix('…').unwrap();
+    assert!(start.len() > 5 && long.starts_with(start), "{title}");
 }
 
 /// A concealed field's column prints as bullets, a portal's field's too;
@@ -1119,6 +1239,7 @@ fn opened_on(bytes: Vec<u8>, l: u32) -> Harness<'static, App> {
 /// the form's order and the default sizes.
 #[test]
 fn table_view_has_the_files_sizes() {
+    use fmp12::layouts::setup::{COMFORTABLE, USUAL};
     use fmstore::layouts::{ADDED_COLUMN, HIDDEN_COLUMN};
     let (bytes, i, l) = on_a_form(|i| vec![i.name, i.amount]);
     let kept = |sum| {
@@ -1160,6 +1281,11 @@ fn table_view_has_the_files_sizes() {
     );
     assert_eq!(title(&h, "Name").left(), sum.right());
     h.state_mut().views.added.clear();
+    // (Comfortable formatting's room above the letters is measured in the
+    // file's font, which the tests do not install.)
+    let here = h.state().layout;
+    let layouts = &mut h.state_mut().doc.as_mut().unwrap().layouts;
+    layouts[here].options = USUAL & !COMFORTABLE;
     h.state_mut().mode = Some(Mode::Preview);
     h.run_steps(3);
     // On paper the first cell has a line on its left too.
@@ -2147,7 +2273,8 @@ fn preview_lays_the_pages_out_once() {
     h.state_mut().found.insert(o, (0..4000).collect());
     h.state_mut().view = View::Table;
     let work = idle(&mut h);
-    assert!(h.state().pages > 100 && work < 200, "{work}");
+    let pages = h.state().pages;
+    assert!(pages > 50 && work < 200, "{pages} {work}");
 }
 
 /// Merge fields, conditional formats and GetSummary calculations on a
