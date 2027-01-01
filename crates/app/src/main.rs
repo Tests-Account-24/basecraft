@@ -1483,10 +1483,11 @@ impl App {
                 }
             };
             let Some(t) = target else { return false };
-            // A copy over an open file (this one or another window's), or
-            // this file over another open one, would lose that file.
+            // A copy over an open file (this one, another window's or another
+            // program's), or this file over another open one, would lose
+            // that file.
             let own = || d.path.iter().chain(&now).any(|p| same_file(p, &t));
-            if windows::is_open(&open, &t) && (as_copy || !own()) {
+            if (as_copy || !own()) && windows::taken(&open, &t) {
                 self.error = Some(windows::open_already(&t));
                 return false;
             }

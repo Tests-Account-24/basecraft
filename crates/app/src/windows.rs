@@ -62,6 +62,14 @@ pub(crate) fn listed(p: &std::path::Path) -> bool {
     PATHS.with_borrow(|open| is_open(open, p))
 }
 
+/// Whether `p` may not be replaced: one of `open`, or open in another
+/// program, which would go on writing into the file that was there.
+/// FileMaker's Save a Copy as step gives error 800 for both.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn taken(open: &[PathBuf], p: &std::path::Path) -> bool {
+    is_open(open, p) || crate::external_ui::in_use(p)
+}
+
 /// 🔸 Our wording: the specs do not give FileMaker's.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_already(p: &std::path::Path) -> String {
