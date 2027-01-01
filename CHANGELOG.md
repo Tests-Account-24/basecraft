@@ -13,6 +13,7 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ### Changed
 
+- A field's text stands where the file's theme has it, as in FileMaker. A theme that names no room around the text leaves none: in files made with BaseCraft 0.1.6 or older, the text of fields moves 6 points to the left and 3 up. Files made from now on keep their room. Thank you to [@rhaksw](https://github.com/rhaksw) (#147).
 - Formulas are shown and read with the decimal separator in use. On a French computer, `1,5` is a number and `1.5` is refused, as in FileMaker.
 
 ### Fixed
@@ -21,6 +22,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - On a Mac, checkbox and radio button sets have as many rows as in FileMaker, boxes as large as the text, and columns as far apart. Thank you to [@rhaksw](https://github.com/rhaksw) (#137, #144).
 - An open pop-up menu shows both fields of its value list, as the closed one does. Thank you to [@rhaksw](https://github.com/rhaksw) (#139).
 - On a Mac, fonts that a file names by their PostScript name, such as Arial-BoldMT, show and print with their own face. Thank you to [@rhaksw](https://github.com/rhaksw) (#140).
+- On a Mac, 🌐E opens the emoji picker instead of typing an e. Thank you to [@rhaksw](https://github.com/rhaksw) (#146).
 - A long label on a popover button or in a button bar wraps, on screen and on paper. Thank you to [@rhaksw](https://github.com/rhaksw) (#141).
 - A field whose name holds an operator, starts with a digit or is a function's name is written `${name}` in formulas. Before, changing another option of such a calculation field could change what it calculates.
 - In French, a function's name is translated only when it is the whole name: a field named "Contenu message" works, and comments stay as they are.
