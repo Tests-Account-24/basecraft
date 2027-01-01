@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use engine::{Database, Order};
+use engine::{Database, SortedBy};
 use fmp12::layouts::{HIDE_WHEN_PRINTING, Layout, LayoutObject, SLIDE_UP, part};
 use fmp12::schema::{DataType, FieldKind};
 use fmp12::theme::{self, ObjectStyle};
@@ -265,7 +265,7 @@ pub fn paginate(
     db: &Database,
     layout: &Layout,
     found: &[usize],
-    sort: &[(u32, Order)],
+    sort: &[SortedBy],
     paper: &Paper,
 ) -> Vec<Page> {
     paginate_as(db, layout, found, sort, paper, &PrintOptions::default())
@@ -276,19 +276,23 @@ fn paginate_as(
     db: &Database,
     layout: &Layout,
     found: &[usize],
-    sort: &[(u32, Order)],
+    sort: &[SortedBy],
     paper: &Paper,
     &PrintOptions { blank, only, .. }: &PrintOptions,
 ) -> Vec<Page> {
     use fmstore::paginate::{PageSetup, PartKind, Placed, ReportPart};
     let table = db.table_of(layout_to(layout)).map_or(0, |t| t.id);
-    let sort_fields: Vec<u32> = sort.iter().map(|(f, _)| *f).collect();
     // Parts as fmstore sees them, by the layout's part index.
     let parts: Vec<ReportPart> = layout
         .parts
         .iter()
         .map(|p| {
-            let by = || p.break_field.map(|(_, f)| f.to_string());
+            // Not a sort key: a name none has.
+            let named = |(to, f)| {
+                let key = sort.iter().find(|k| k.is(to, f));
+                key.map_or_else(|| format!("{to}::{f}"), SortedBy::name)
+            };
+            let by = || p.break_field.map(named);
             let kind = match p.kind {
                 part::TITLE_HEADER => PartKind::TitleHeader,
                 part::HEADER => PartKind::Header,
@@ -316,7 +320,7 @@ fn paginate_as(
     // The records placed, all in one group when it is one alone: `found` is
     // what the summaries cover (PRT-D2 R9).
     let placed = only.as_ref().map_or(found, std::slice::from_ref);
-    let keys = sort_fields.iter().map(u32::to_string);
+    let keys = sort.iter().map(SortedBy::name);
     let keys: Vec<String> = keys.filter(|_| only.is_none()).collect();
     // The printable area as the page: y from the top margin.
     let setup = PageSetup {
@@ -340,7 +344,7 @@ fn paginate_as(
             };
             let leading = matches!(p.kind, PartKind::LeadingSubSummary(_));
             let level = keys.iter().position(|s| s == f)?;
-            let by = engine::groups(db, table, found, &sort_fields[..=level])
+            let by = engine::groups(db, table, found, &sort[..=level])
                 .into_iter()
                 .map(|g| ((found[if leading { g.start } else { g.end - 1 }]) as u64, g))
                 .collect();
@@ -398,7 +402,7 @@ fn paginate_as(
         layout,
         theme: theme.as_deref(),
         found,
-        sort: &sort_fields,
+        sort,
         sums: &sums,
         row: None,
         print: &print,
@@ -509,7 +513,7 @@ struct Ctx<'a> {
     theme: Option<&'a fmp12::theme::Theme>,
     found: &'a [usize],
     /// Sort fields of the found set, in order.
-    sort: &'a [u32],
+    sort: &'a [SortedBy],
     sums: &'a engine::Summaries,
     /// In a portal row: its occurrence and record.
     row: Option<(u32, usize)>,
@@ -2287,7 +2291,7 @@ pub fn pdf(
     charts: &Charts,
     layout_id: u32,
     found: &[usize],
-    sort: &[(u32, Order)],
+    sort: &[SortedBy],
     paper: &Paper,
     existing: Option<&[u8]>,
 ) -> Result<(Vec<u8>, usize), String> {
@@ -2379,7 +2383,7 @@ pub fn pdf_from(
     charts: &Charts,
     layout_id: u32,
     found: &[usize],
-    sort: &[(u32, Order)],
+    sort: &[SortedBy],
     paper: &Paper,
     existing: Option<&[u8]>,
     print: &PrintOptions,
@@ -2394,7 +2398,7 @@ fn drawn(
     charts: &Charts,
     layout_id: u32,
     found: &[usize],
-    sort: &[(u32, Order)],
+    sort: &[SortedBy],
     paper: &Paper,
     print: &PrintOptions,
 ) -> Result<(Out, fp::PdfOptions, usize), String> {
@@ -2430,7 +2434,6 @@ fn drawn(
             return Err(format!("no page between {from} and {to}"));
         }
     }
-    let sort_fields: Vec<u32> = sort.iter().map(|(f, _)| *f).collect();
     let sums = engine::Summaries::default();
     let theme = fmp12::theme::of_layout(&db.themes, layout);
     let ctx = Ctx {
@@ -2438,7 +2441,7 @@ fn drawn(
         layout,
         theme: theme.as_deref(),
         found,
-        sort: &sort_fields,
+        sort,
         sums: &sums,
         row: None,
         print,
@@ -2475,7 +2478,7 @@ pub fn preview(
     out: &mut Out,
     db: &Database,
     layout: &Layout,
-    (found, sort): (&[usize], &[(u32, Order)]),
+    (found, sort): (&[usize], &[SortedBy]),
     sums: &engine::Summaries,
     page: &Page,
     paper: &Paper,
@@ -2488,14 +2491,13 @@ pub fn preview(
         dots: out.dots,
         ..Out::default()
     };
-    let sort: Vec<u32> = sort.iter().map(|(f, _)| *f).collect();
     let theme = fmp12::theme::of_layout(&db.themes, layout);
     let ctx = Ctx {
         db,
         layout,
         theme: theme.as_deref(),
         found,
-        sort: &sort,
+        sort,
         sums,
         row: None,
         print,

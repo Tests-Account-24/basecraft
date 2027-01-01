@@ -7547,7 +7547,7 @@ fn portal_sort_dialog(
     let size = crate::manage_db::SORT_SIZE;
     let title = if crate::i18n::french() { "Tri" } else { "Sort" };
     let shut = crate::wpf::dialog(ctx, "portal_sort", title, size, |ui| {
-        let from = [(true, source.clone())];
+        let from = [(to, source.clone())];
         let e = crate::browse::sort_body(ui, st, &fields, &greyed, &name, &lists, &from, 0, true);
         end = e.map(|e| matches!(e, crate::browse::SortEnd::Sort));
     });

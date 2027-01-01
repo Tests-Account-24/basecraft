@@ -5267,8 +5267,8 @@ fn related_fields_in_the_sort_dialog() {
     let all = d.db.add_field(&mut d.file, c, &all).unwrap();
     d.layouts[i].objects.last_mut().unwrap().field = Some((u64::from(cto), u64::from(all), 1));
     let o = app.occ().unwrap();
-    let key = engine::related_key(cto, name);
-    let keys = vec![(key, fmp12::scripts::SortOrder::Ascending)];
+    let order = fmp12::scripts::SortOrder::Ascending;
+    let keys = vec![fmp12::graph::SortKey::new(cto, name, order)];
     let kept = browse::Kept {
         keys,
         ..Default::default()

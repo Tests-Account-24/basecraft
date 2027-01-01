@@ -17,7 +17,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2};
-use engine::{Database, Order};
+#[cfg(test)]
+use engine::Order;
+use engine::{Database, SortedBy};
 use fmp12::layouts::Layout;
 use fmstore::copies::CopyKind;
 use fmstore::runtime::navsteps;
@@ -115,6 +117,8 @@ mod script_ui;
 mod security_ui;
 #[cfg(test)]
 mod shell_tests;
+#[cfg(test)]
+mod sort_tests;
 mod sources_ui;
 mod spelling_ui;
 mod svg;
@@ -326,7 +330,7 @@ struct App {
     workspace: workspace::Workspace,
     /// Sort last applied to each found set, read through
     /// [`App::current_sort`] (sub-summaries, exports).
-    last_sort: BTreeMap<Occ, Vec<(u32, Order)>>,
+    last_sort: BTreeMap<Occ, Vec<SortedBy>>,
     /// The user's last sort of each occurrence: the Sort dialog opens on it.
     kept_sorts: BTreeMap<Occ, browse::Kept>,
     /// Occurrences whose sorted found set had a sort key changed since
@@ -1666,7 +1670,7 @@ impl App {
         window.sorted = self.sorted.get(&o).copied().unwrap_or(false);
         window.sort_stale = self.stale_sorts.contains(&o);
         window.sort_kept = self.kept_sort(o).is_some();
-        window.sort = self.sort_of(o).iter().map(|(f, _)| *f).collect();
+        window.sort = self.sort_of(o).to_vec();
         window.host = script::HostInfo {
             file_name: d.name.clone(),
             file_path: d.path.as_ref().map_or_else(String::new, |p| {
@@ -1742,7 +1746,7 @@ impl App {
                 sorted: self.sorted.get(&o) == Some(&true),
                 sort_stale: self.stale_sorts.contains(&o),
                 sort_kept: self.kept_sort(o).is_some(),
-                sort: self.sort_of(o).iter().map(|k| k.0).collect(),
+                sort: self.sort_of(o).to_vec(),
                 sorted_now: false,
             };
             w.saved.insert(o.0, std::sync::Arc::new(set));
@@ -1763,7 +1767,7 @@ impl App {
         let saved = window.saved.into_iter();
         let saved = saved.map(|(to, s)| (Occ(to), std::sync::Arc::unwrap_or_clone(s)));
         for (o, s) in saved.chain([(here, shown)]) {
-            self.take_sort(o, s.sorted.then_some(&s.sort), s.sorted_now);
+            self.take_sort(o, s.sorted.then_some(s.sort), s.sorted_now);
             self.found.insert(o, s.found.into_inner());
             self.current.insert(o, s.current);
             self.sorted.insert(o, s.sorted);
@@ -1777,24 +1781,14 @@ impl App {
         self.win.saved.clear();
     }
 
-    /// LAY-12 §2.4: the script's sort of occurrence `o` (its fields; none when
-    /// unsorted) is the found set's (sub-summaries in List view and
-    /// Preview). `now`: a script made it, so the order is not the one the
-    /// user kept.
-    fn take_sort(&mut self, o: Occ, sort: Option<&Vec<u32>>, now: bool) {
+    /// LAY-12 §2.4: the script's sort of occurrence `o` (none when unsorted)
+    /// is the found set's (sub-summaries in List view and Preview). `now`:
+    /// a script made it, so the order is not the one the user kept.
+    fn take_sort(&mut self, o: Occ, sort: Option<Vec<SortedBy>>, now: bool) {
         if now {
             self.kept_sorts.remove(&o);
         }
-        let last = self.last_sort.entry(o).or_default();
-        match sort {
-            None => last.clear(),
-            // ponytail: `sort` has no directions; the groups only need the
-            // fields.
-            Some(s) if last.iter().map(|k| k.0).ne(s.iter().copied()) => {
-                *last = s.iter().map(|f| (*f, Order::Ascending)).collect();
-            }
-            Some(_) => {}
-        }
+        self.last_sort.insert(o, sort.unwrap_or_default());
     }
 
     /// The active portal row: its record and row number.
@@ -2959,11 +2953,11 @@ impl App {
 
     /// The sort the current found set is in; none when it is not sorted
     /// (any more).
-    fn current_sort(&self) -> &[(u32, Order)] {
+    fn current_sort(&self) -> &[SortedBy] {
         self.occ().map_or(&[], |o| self.sort_of(o))
     }
 
-    fn sort_of(&self, o: Occ) -> &[(u32, Order)] {
+    fn sort_of(&self, o: Occ) -> &[SortedBy] {
         let sorted = self.sorted.get(&o) == Some(&true);
         (self.last_sort.get(&o).filter(|_| sorted)).map_or(&[], Vec::as_slice)
     }
@@ -3501,16 +3495,15 @@ impl App {
         let list = view == View::List && mode == Mode::Browse;
         // LAY-12 §2.4: List view's body rows and sub-summary bands, from
         // `flow_top`; the flowed sub-summaries show only as bands.
-        let sort_fields: Vec<u32> = sort.iter().map(|k| k.0).collect();
-        let sort_keys: &[(u32, Order)] = &sort;
+        let sort_keys: &[SortedBy] = &sort;
         let found_set = engine::FoundSet {
             table: t,
             records: &found,
-            sort: &sort_fields,
+            sort: sort_keys,
         };
         let flow_kept = if list {
             let shown = doc.shown(t, &found, sort_keys);
-            shown.flow(&doc.db, &layout, &sort_fields)
+            shown.flow(&doc.db, &layout)
         } else {
             std::rc::Rc::new((btop, Vec::new(), Vec::new()))
         };
@@ -3927,7 +3920,7 @@ impl App {
             let top = home(o);
             if let Some(i) = band(top) {
                 let by = layout.parts[i].break_field;
-                let level = by.and_then(|b| sort_fields.iter().position(|f| *f == b.1));
+                let level = by.and_then(|b| sort_keys.iter().position(|k| k.is(b.0, b.1)));
                 return level.map_or(SumOver::Record, SumOver::Group);
             }
             use fmp12::layouts::part::*;
@@ -4985,7 +4978,7 @@ pub(crate) fn list_flow(
     db: &Database,
     layout: &fmp12::layouts::Layout,
     found: &[usize],
-    sort: &[u32],
+    sort: &[SortedBy],
 ) -> (f64, Vec<usize>, Vec<(usize, usize, f64)>) {
     use fmp12::layouts::part;
     let Some(body) = layout.parts.iter().position(|p| p.kind == part::BODY) else {
@@ -5011,8 +5004,8 @@ pub(crate) fn list_flow(
     let mut leading: Vec<(usize, usize, BTreeSet<usize>)> = Vec::new();
     let mut trailing = Vec::new();
     for &i in &flowed {
-        let by = layout.parts[i].break_field.map(|b| b.1);
-        let Some(level) = sort.iter().position(|s| Some(*s) == by) else {
+        let by = layout.parts[i].break_field;
+        let Some(level) = by.and_then(|b| sort.iter().position(|k| k.is(b.0, b.1))) else {
             continue;
         };
         let groups = engine::groups(db, table, found, &sort[..=level]).into_iter();
@@ -5418,16 +5411,11 @@ impl script::Host for AppHost<'_> {
         // (The columns make no difference to the count.)
         let table = (w.view == View::Table).then(|| views::paper_rows(l));
         let l = table.as_ref().unwrap_or(l);
-        let sort: Vec<(u32, engine::Order)> = w
-            .sort
-            .iter()
-            .map(|f| (*f, engine::Order::Ascending))
-            .collect();
         print::paginate(
             self.db,
             l,
             &w.found,
-            &sort,
+            &w.sort,
             &preview::paper(self.page_setup, l),
         )
         .len()
@@ -5573,7 +5561,7 @@ struct DrawCtx<'a> {
     /// what summary fields summarise.
     layout_to: u32,
     found: engine::FoundSet<'a>,
-    sort: &'a [(u32, Order)],
+    sort: &'a [SortedBy],
     over: SumOver,
     /// A cell of Table view.
     cell: bool,
@@ -5595,7 +5583,7 @@ enum SumOver {
 }
 
 /// What a summary field summarises: [`DrawCtx`]'s `found`, `sort` and `over`.
-type Summed<'a> = (engine::FoundSet<'a>, &'a [(u32, Order)], SumOver);
+type Summed<'a> = (engine::FoundSet<'a>, &'a [SortedBy], SumOver);
 
 /// Table, occurrence and record.
 type At = (u32, u32, Option<usize>);

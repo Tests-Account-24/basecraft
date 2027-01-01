@@ -1141,7 +1141,7 @@ fn a_script_brings_back_a_windows_panels_and_sorts() {
         let o = a.occ().unwrap();
         a.tabs.insert(9999, panel);
         a.sorted.insert(o, true);
-        a.last_sort.insert(o, vec![(field, order)]);
+        a.last_sort.insert(o, vec![(field, order).into()]);
     };
     let marked = |h: &H| {
         let a = h.state();
@@ -1150,7 +1150,7 @@ fn a_script_brings_back_a_windows_panels_and_sorts() {
             .get(&a.occ().unwrap())
             .cloned()
             .unwrap_or_default();
-        (a.tabs.get(&9999).copied(), sort.first().map(|k| k.1))
+        (a.tabs.get(&9999).copied(), sort.first().copied())
     };
     let select = |h: &H, n: &str| {
         let mut s = Step::new(fmstore::scripts::SELECT_WINDOW);
@@ -1168,10 +1168,10 @@ fn a_script_brings_back_a_windows_panels_and_sorts() {
     mark(&mut h, 1, up);
     let steps = vec![select(&h, &name)];
     run(&mut h, steps);
-    assert_eq!(marked(&h), (Some(2), Some(down)));
+    assert_eq!(marked(&h), (Some(2), Some((field, down).into())));
     run(&mut h, vec![Step::new(id::CLOSE_WINDOW)]);
     assert_eq!(h.state().front_name(), first);
-    assert_eq!(marked(&h), (Some(1), Some(up)));
+    assert_eq!(marked(&h), (Some(1), Some((field, up).into())));
 }
 
 /// Exit Application on a button, with no script, quits: the file is not

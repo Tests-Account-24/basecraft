@@ -14,6 +14,7 @@ use fmstore::scripts::StoredRequest;
 
 use crate::menus::Act;
 use crate::{App, View, i18n, tr};
+use engine::SortedBy;
 
 /// UI strings: English keys, French as FileMaker 26 shows them.
 pub fn t(key: &'static str) -> &'static str {
@@ -123,47 +124,48 @@ pub fn range_message(n: usize) -> String {
 /// Find requests as the app keeps them: criteria by field, omit.
 type Requests = Vec<(BTreeMap<u32, String>, bool)>;
 
-/// One sort key of the dialog: field and order.
+/// One sort key of the dialog: field ([`SortedBy::id`]) and order.
 type Key = (u32, SortOrder);
+
+/// The sort key by field `id` ([`SortedBy::id`]) of a found set of
+/// occurrence `to`.
+pub(crate) fn sort_key(to: u32, id: u32, order: SortOrder) -> SortKey {
+    let of = if id >> 16 == 0 { to } else { id >> 16 };
+    SortKey::new(of, id & 0xFFFF, order)
+}
 
 /// A table's last sort by the user (Sort Records dialog, a Table view
 /// header): its keys, « trier les enregistrements vierges en dernier »,
 /// and « Conserver l'ordre de tri » (applied again after a commit).
 #[derive(Clone, Default)]
 pub struct Kept {
-    pub(crate) keys: Vec<Key>,
+    pub(crate) keys: Vec<SortKey>,
     pub(crate) blank_last: bool,
     pub(crate) keep: bool,
 }
 
 impl Kept {
     /// Whether the order of a found set is this one.
-    pub(crate) fn is(&self, sort: &[(u32, engine::Order)]) -> bool {
-        orders(&self.keys) == sort
+    pub(crate) fn is(&self, sort: &[SortedBy]) -> bool {
+        sort.iter().map(|k| &k.key).eq(&self.keys)
     }
-}
-
-/// The fields and directions of `keys`: a value list's order is ascending.
-pub(crate) fn orders(keys: &[Key]) -> Vec<(u32, engine::Order)> {
-    let by = |o: &SortOrder| match o {
-        SortOrder::Descending => engine::Order::Descending,
-        _ => engine::Order::Ascending,
-    };
-    keys.iter().map(|(f, o)| (*f, by(o))).collect()
 }
 
 pub struct SortDialog {
     pub order: Vec<Key>,
+    /// The order it opened on: a field still sorted by keeps what the
+    /// dialog does not offer, its summary field and its language.
+    was: Vec<SortKey>,
     /// Field picked in the left list, key picked in the right one.
     pick: Option<u32>,
     sel: Option<usize>,
     /// Order given to moved fields (and to the selected key).
     kind: SortOrder,
-    keep: bool,
+    pub(crate) keep: bool,
     /// Opened by Sort Records [With dialog] in a script.
     for_script: bool,
-    /// The field list shows the current table's fields (else the layout's).
-    table_fields: bool,
+    /// The occurrence whose fields the list shows; 0: the layout's.
+    pub(crate) source: u32,
     /// « Par ordre croissant, trier les enregistrements vierges en dernier ».
     blank_last: bool,
 }
@@ -173,12 +175,13 @@ impl SortDialog {
     pub(crate) fn new(order: Vec<Key>) -> Self {
         SortDialog {
             order,
+            was: Vec::new(),
             pick: None,
             sel: None,
             kind: SortOrder::Ascending,
             keep: false,
             for_script: false,
-            table_fields: true,
+            source: 0,
             blank_last: false,
         }
     }
@@ -324,7 +327,8 @@ pub(crate) enum SortEnd {
 }
 
 /// The Sort dialog's client area as measured (VIS-08): `sources` the
-/// table drop-down's items, `sel` the one shown; `greyed` the fields not
+/// table drop-down's items (from the third, the related occurrences, under
+/// their heading), `sel` the one shown; `greyed` the fields not
 /// to sort by. `rel`: opened from *Modifier le lien* (VIS-43): the source
 /// greyed without a frame, no bottom check boxes, *OK* in *Trier*'s place
 /// and no *Annuler tri*.
@@ -336,26 +340,31 @@ pub(crate) fn sort_body(
     greyed: &[u32],
     name: &dyn Fn(u32) -> String,
     lists: &[(u32, String)],
-    sources: &[(bool, String)],
+    sources: &[(u32, String)],
     sel: usize,
     rel: bool,
 ) -> Option<SortEnd> {
     use crate::chrome::rgb;
     use crate::wpf::{self, INK, ROW_INK, at};
     let o = wpf::origin(ui);
-    let items: Vec<_> = sources
-        .iter()
-        .enumerate()
-        .map(|(i, (v, n))| (*v, n.as_str(), i == sel))
-        .collect();
     let cur = &sources[sel].1;
     let r = at(o, [13.0, 44.0, 231.0, 21.0]);
     if rel {
         // VIS-43: greyed, without a frame.
         wpf::text(ui, o, 17.0, 47.0, cur, rgb(0x6D6D6D));
-    } else if let Some(v) = wpf::combo_look(ui, r, "sort_source", cur, true, &items, true) {
-        st.table_fields = v;
-        st.pick = None;
+    } else {
+        wpf::combo_menu(ui, r, "sort_source", cur, true, true, |ui| {
+            for (i, (to, name)) in sources.iter().enumerate() {
+                if i == 2 {
+                    ui.separator();
+                    let head = egui::Button::selectable(false, tr("Related Tables"));
+                    ui.add_enabled(false, head);
+                }
+                if ui.selectable_label(i == sel, name).clicked() {
+                    (st.source, st.pick) = (*to, None);
+                }
+            }
+        });
     }
     wpf::text(ui, o, 344.0, 50.0, t("Sort Order"), INK);
     // The two lists: rows 20 px from y 70, text 12 px in.
@@ -1011,18 +1020,30 @@ impl App {
         if !for_script && !self.commit_then(|a| a.open_sort(false)) {
             return;
         }
-        let kept = self.occ().and_then(|o| self.kept_sorts.get(&o));
-        let kept = kept.cloned().unwrap_or_default();
+        let Some(o) = self.occ() else { return };
+        // Else the order a script gave.
+        let scripts = || {
+            let last = self.last_sort.get(&o);
+            last.map_or_else(Vec::new, |s| s.iter().map(|k| k.key).collect())
+        };
+        let kept = self.kept_sorts.get(&o).cloned();
+        let keep = kept.as_ref().is_none_or(|k| k.keep || k.keys.is_empty());
+        let kept = kept.unwrap_or_else(|| Kept {
+            keys: scripts(),
+            ..Kept::default()
+        });
+        let order = SortedBy::all(o.0, &kept.keys);
         self.m5.sort = Some(SortDialog {
+            order: order.iter().map(|k| (k.id(), k.key.order)).collect(),
+            was: kept.keys,
             pick: None,
             sel: None,
             kind: SortOrder::Ascending,
             // Checked until a sort says otherwise, as FileMaker opens it.
-            keep: kept.keep || kept.keys.is_empty(),
+            keep,
             for_script,
-            table_fields: false,
+            source: 0,
             blank_last: kept.blank_last,
-            order: kept.keys,
         });
     }
 
@@ -1039,7 +1060,7 @@ impl App {
     }
 
     /// Sorts by `keys`, which the kept sort and the dialog then use.
-    pub(crate) fn sort_records(&mut self, keys: Vec<Key>, blank_last: bool, keep: bool) {
+    pub(crate) fn sort_records(&mut self, keys: Vec<SortKey>, blank_last: bool, keep: bool) {
         let Some(o) = self.occ() else { return };
         self.apply_sort(o, &keys, blank_last);
         let kept = Kept {
@@ -1057,10 +1078,10 @@ impl App {
         let Some(o) = self.occ().filter(|o| self.table_in(*o) == Some(t)) else {
             return;
         };
-        let keys: Vec<u32> = self.sort_of(o).iter().map(|k| k.0).collect();
+        let keys = self.sort_of(o);
         if let Some((_, _, was)) = self.m5.snapshot.as_ref().filter(|s| (s.0, s.1) == (t, r))
             && let Some(d) = &self.doc
-            && script::sort_key_changed(&d.db, t, r, was, &keys)
+            && script::sort_key_changed(&d.db, t, r, was, keys)
         {
             self.stale_sorts.insert(o);
         }
@@ -1089,34 +1110,25 @@ impl App {
     /// the found set's.
     pub(crate) fn kept_sort(&self, o: crate::Occ) -> Option<&Kept> {
         let k = self.kept_sorts.get(&o)?;
-        let now = self.sort_of(o).iter().map(|k| k.0);
-        (k.keep && !k.keys.is_empty() && now.eq(k.keys.iter().map(|k| k.0))).then_some(k)
+        (k.keep && !k.keys.is_empty() && k.is(self.sort_of(o))).then_some(k)
     }
 
-    /// Sorts the found set of `o` by `keys` (fields of its table); its
+    /// Sorts the found set of `o` by `keys`; its
     /// current record stays current (FND-04 §2.1).
-    fn apply_sort(&mut self, o: crate::Occ, keys: &[Key], blank_last: bool) {
+    fn apply_sort(&mut self, o: crate::Occ, keys: &[SortKey], blank_last: bool) {
         let crate::Occ(to) = o;
-        let refs: Vec<SortKey> = keys
-            .iter()
-            .map(|(f, order)| {
-                // A related field's key: its occurrence above the field.
-                let of = if f >> 16 == 0 { to } else { f >> 16 };
-                SortKey::new(of, f & 0xFFFF, *order)
-            })
-            .collect();
         let mut found = self.found(o).clone();
         let pos = self.current.get(&o).copied().unwrap_or(0);
         let current = found.get(pos).copied();
         if let Some(d) = &self.doc {
-            engine::sort_stored(&d.db, to, &mut found, &refs, blank_last);
+            engine::sort_stored(&d.db, to, &mut found, keys, blank_last);
         }
         let at = found.iter().position(|r| Some(*r) == current);
         self.found.insert(o, found);
         self.sorted.insert(o, !keys.is_empty());
         self.stale_sorts.remove(&o);
         self.current.insert(o, at.unwrap_or(0));
-        self.last_sort.insert(o, orders(keys));
+        self.last_sort.insert(o, SortedBy::all(to, keys));
     }
 
     /// Reads what FileMaker left each occurrence of the file just opened on
@@ -1132,15 +1144,10 @@ impl App {
         let mut left = BTreeMap::new();
         for (to, mut l) in fmp12::graph::record_lists(&d.file, &of) {
             l.sort = script::keys_left(&d.db, &l.sort);
-            // An order by a summary field or in a language is not kept: the
-            // dialog's keys do not hold them.
-            let plain = |k: &SortKey| k.summary.is_none() && k.language == 0;
-            l.keep &= l.sort.iter().all(plain);
-            let keys = l.sort.iter().map(|k| (script::list_key(to, k), k.order));
-            let keys: Vec<Key> = keys.collect();
+            let keys = l.sort.clone();
             let o = crate::Occ(to);
             if l.sorted {
-                self.last_sort.insert(o, orders(&keys));
+                self.last_sort.insert(o, SortedBy::all(to, &keys));
             }
             // Else as without a list: every record, unsorted, the first one
             // current.
@@ -1232,12 +1239,38 @@ impl App {
                 .iter()
                 .find(|x| x.id == lto)
                 .map_or("", |x| x.name.as_str());
-        let sources = [
-            (false, format!("{} (“  {lay_name} ”)", t("Current Layout"))),
-            (true, format!("{} (“  {to_name} ”)", t("Current Table"))),
+        let mut sources = vec![
+            (0, format!("{} (“  {lay_name} ”)", t("Current Layout"))),
+            (lto, format!("{} (“  {to_name} ”)", t("Current Table"))),
         ];
-        let from_table = st.table_fields || on_layout.is_empty();
-        let fields = if from_table { &table } else { &on_layout };
+        let others = d.db.occurrences.iter();
+        let others = others.filter(|x| d.db.is_related(lto, x.id));
+        sources.extend(others.map(|x| (x.id, x.name.clone())));
+        sources[2..].sort_by_key(|x| x.1.to_lowercase());
+        if st.source == 0 && on_layout.is_empty() {
+            st.source = lto;
+        }
+        let sel = (sources.iter().position(|x| x.0 == st.source)).unwrap_or(1);
+        // A field taken out and put back is as picked.
+        let order: Vec<u32> = st.order.iter().map(|k| k.0).collect();
+        st.was
+            .retain(|k| order.contains(&SortedBy { from: lto, key: *k }.id()));
+        let mut related: Vec<(u32, String)> = Vec::new();
+        if let Some(t) = d.db.table_of(sources[sel].0).filter(|_| sel > 1) {
+            let (to, name) = &sources[sel];
+            for f in &t.fields {
+                let key = engine::related_key(*to, f.id);
+                related.push((key, format!("{name}::{}", f.name)));
+                if f.kind == fmp12::schema::FieldKind::Summary {
+                    greyed.push(key);
+                }
+            }
+        }
+        let fields = match sel {
+            0 => &on_layout,
+            1 => &table,
+            _ => &related,
+        };
         let name = |k: u32| {
             table
                 .iter()
@@ -1264,7 +1297,6 @@ impl App {
             "Sort Records"
         };
         // VIS-08: a 586 × 439 px client area.
-        let sel = usize::from(from_table);
         let shut = wpf::dialog(
             ctx,
             "sort_records",
@@ -1296,6 +1328,15 @@ impl App {
             self.unsort();
         }
         if let Some(keys) = result {
+            let key = |(f, order): Key| {
+                let key = sort_key(lto, f, order);
+                let was = st
+                    .was
+                    .iter()
+                    .find(|k| (k.to, k.field) == (key.to, key.field));
+                was.map_or(key, |k| SortKey { order, ..*k })
+            };
+            let keys = keys.into_iter().map(key).collect();
             self.sort_records(keys, st.blank_last, st.keep);
         }
     }

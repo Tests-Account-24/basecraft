@@ -29,6 +29,69 @@ pub fn related_key(to: u32, field: u32) -> u32 {
     field | to << 16
 }
 
+/// A key a found set is sorted by: what a window, its reports and the
+/// calculations on its records know of the sort.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SortedBy {
+    /// The found set's occurrence, which a related field is followed from.
+    pub from: u32,
+    /// Occurrence, field, direction, language.
+    pub key: fmp12::graph::SortKey,
+}
+
+/// A field of the table itself, where no occurrence is known.
+impl From<(u32, Order)> for SortedBy {
+    fn from((field, order): (u32, Order)) -> Self {
+        use fmp12::scripts::SortOrder;
+        let order = match order {
+            Order::Ascending => SortOrder::Ascending,
+            Order::Descending => SortOrder::Descending,
+        };
+        let key = fmp12::graph::SortKey::new(0, field, order);
+        SortedBy { from: 0, key }
+    }
+}
+
+impl SortedBy {
+    /// The sort of a found set of occurrence `from` by `keys`.
+    pub fn all(from: u32, keys: &[fmp12::graph::SortKey]) -> Vec<SortedBy> {
+        keys.iter().map(|&key| SortedBy { from, key }).collect()
+    }
+
+    /// The field, when it is one of the found set's own occurrence.
+    pub fn own(&self) -> Option<u32> {
+        (self.key.to == self.from).then_some(self.key.field)
+    }
+
+    /// The field, or the [`related_key`] of another occurrence's.
+    pub fn id(&self) -> u32 {
+        (self.own()).unwrap_or_else(|| related_key(self.key.to, self.key.field))
+    }
+
+    /// Whether it is field `field` of occurrence `to`, as a sub-summary
+    /// part names its own.
+    pub fn is(&self, to: u32, field: u32) -> bool {
+        let same = self.key.to == to || self.own().is_some() && (to == 0 || self.from == 0);
+        same && self.key.field == field
+    }
+
+    /// Its field's name for `fmfind`: see [`followed`].
+    pub fn name(&self) -> String {
+        match self.own() {
+            Some(f) => f.to_string(),
+            None => format!("{}::{}::{}", self.from, self.key.to, self.key.field),
+        }
+    }
+}
+
+/// The name [`SortedBy::name`] gives a related key: the occurrence it is
+/// followed from, its own, and the field.
+fn followed(name: &str) -> Option<(u32, u32, &str)> {
+    let (from, rest) = name.split_once("::")?;
+    let (to, field) = rest.split_once("::")?;
+    Some((from.parse().ok()?, to.parse().ok()?, field))
+}
+
 /// What the requests of a find apply to (FND-01 §2.7).
 #[derive(Debug, Clone, Copy)]
 pub enum Scope<'a> {
@@ -58,6 +121,10 @@ impl fmfind::Table for Tbl<'_> {
         (0..n as RecordId).collect()
     }
     fn field(&self, name: &str) -> Option<(FieldType, Language)> {
+        if let Some((_, to, f)) = followed(name) {
+            let (db, table) = (self.db, self.db.table_of(to)?.id);
+            return Tbl { db, table }.field(f);
+        }
         let f = self.def(name)?;
         let ty = match f.data_type {
             DataType::Number => FieldType::Number,
@@ -81,6 +148,10 @@ impl fmfind::Table for Tbl<'_> {
             .map_or(1, |f| crate::repetitions(f) as usize)
     }
     fn repetition(&self, record: RecordId, field: &str, rep: usize) -> String {
+        // A related sort key: as the sort reads it.
+        if let Some((from, to, f)) = followed(field) {
+            return first_related(self.db, from, record, to, f).unwrap_or_default();
+        }
         let Ok(f) = field.parse() else {
             return String::new();
         };
@@ -165,6 +236,20 @@ impl fmfind::FindContext for Related<'_> {
     }
 }
 
+/// Field `field` of the first record of `to` related to `record` of `from`.
+fn first_related(
+    db: &Database,
+    from: u32,
+    record: RecordId,
+    to: u32,
+    field: &str,
+) -> Option<String> {
+    use fmfind::Table;
+    let table = db.table_of(to)?.id;
+    let first = *db.related(from, record as usize, to).first()?;
+    Some(Tbl { db, table }.value(first as RecordId, field))
+}
+
 /// Related sort keys (FND-04 §2.5): the field of the first related
 /// record, in the relationship's order; summaries (§2.7) over the groups
 /// of the sorted table.
@@ -174,11 +259,7 @@ impl fmfind::sort::SortContext for Related<'_> {
         self.occurrences.get(occurrence)?.field(field)
     }
     fn related_value(&self, record: RecordId, occurrence: &str, field: &str) -> Option<String> {
-        use fmfind::Table;
-        let to: u32 = occurrence.parse().ok()?;
-        let table = self.db.table_of(to)?.id;
-        let first = *self.db.related(self.from, record as usize, to).first()?;
-        Some(Tbl { db: self.db, table }.value(first as RecordId, field))
+        first_related(self.db, self.from, record, occurrence.parse().ok()?, field)
     }
     /// 🔸 A summary field of another table than the sorted one: none.
     fn summary(&self, field: &str, records: &[RecordId]) -> Option<calc::num::Num> {

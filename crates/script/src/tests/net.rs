@@ -1707,7 +1707,7 @@ fn related_records_in_the_relationships_order() {
     let key = fmp12::graph::SortKey::new(131, 2, SortOrder::Descending);
     h.h.db.relationships[0].right_sort = vec![key];
     h.h.win.sorted = true;
-    h.h.win.sort = vec![engine::related_key(131, 2)];
+    h.h.win.sort = SortedBy::all(T, &[SortKey::new(131, 2, SortOrder::Ascending)]);
     let mut e = Engine::new(Vec::new());
     for s in [set_field(NAME, "\"Cid\""), plain(id::COMMIT)] {
         assert_eq!(run(&mut e, &mut h, s), 0);

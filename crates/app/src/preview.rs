@@ -105,7 +105,7 @@ pub fn draw(
     layout: &Layout,
     table: bool,
     found: &[usize],
-    sort: &[(u32, engine::Order)],
+    sort: &[engine::SortedBy],
     page: usize,
 ) -> usize {
     let paper = paper(doc.page_setup, layout);

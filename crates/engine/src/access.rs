@@ -1183,7 +1183,7 @@ pub(crate) mod tests {
     }
 
     /// An account of a copy of [Read-Only Access] changed by `change`.
-    fn access(change: impl FnOnce(&mut fmp12::security::PrivilegeSet)) -> crate::Access {
+    pub(crate) fn access(change: impl FnOnce(&mut fmp12::security::PrivilegeSet)) -> crate::Access {
         use fmp12::security::{Account, Security};
         let blank = include_bytes!("../../fmp12/assets/blank.fmp12").to_vec();
         let mut sec = Security::load(&fmp12::File::from_bytes(blank).unwrap()).unwrap();

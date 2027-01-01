@@ -916,22 +916,22 @@ impl Engine {
             let file = host.window().host.file_name.clone();
             let layout = Some(host.window().layout);
             let db = host.db();
+            let key = |g: (u32, u32)| sort.iter().find(|k| k.is(g.0, g.1));
             let mut columns = Vec::new();
             for (&(fto, f), by) in spec.fields.iter().zip(&spec.by) {
                 let Some(t) = db.table_of(fto) else { continue };
                 let Some(fd) = t.field(f) else { continue };
                 // IOX-D1 R7: such a column goes when the found set is not
                 // sorted by its field.
-                let sorted = |g: &(u32, u32)| g.0 == to && sort.contains(&g.1);
-                if by.is_some_and(|g| !sorted(&g)) {
-                    continue;
-                }
-                let by = by.map(|g| g.1);
+                let by = match by.map(key) {
+                    Some(None) => continue,
+                    by => by.flatten().map(engine::SortedBy::id),
+                };
                 let name = match db.occurrences.iter().find(|o| o.id == fto) {
                     Some(o) if fto != to => format!("{}::{}", o.name, fd.name),
                     _ => fd.name.clone(),
                 };
-                let name = engine::export::name_by(t, name, by);
+                let name = engine::export::name_by(db, t, name, by);
                 columns.push(engine::export::Column {
                     to: fto,
                     table: t.id,
@@ -954,8 +954,9 @@ impl Engine {
             if columns.is_empty() {
                 return Err(engine::export::NO_FIELD);
             }
-            let group = spec.group_by.iter().filter(|g| g.2 && g.0 == to);
-            let group: Vec<u32> = group.map(|g| g.1).collect();
+            let group = spec.group_by.iter().filter(|g| g.2);
+            let group = group.filter_map(|g| key((g.0, g.1)));
+            let group: Vec<u32> = group.map(engine::SortedBy::id).collect();
             let file_name = format!("{file}.fmp12");
             let out = engine::export::Export {
                 db,

@@ -315,7 +315,7 @@ fn a_calculation_and_its_summary() {
         let found: Vec<usize> = (0..40).collect();
         for r in [0, 20] {
             for f in [c, s, run] {
-                let sort = [c];
+                let sort = [(c, crate::Order::Ascending).into()];
                 let set = crate::FoundSet {
                     table: a,
                     records: &found,

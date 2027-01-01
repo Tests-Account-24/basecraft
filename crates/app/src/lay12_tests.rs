@@ -382,8 +382,9 @@ fn n05_n06_report_and_script() {
     assert_eq!(h.state().mode(), Mode::Browse);
     let app = h.state();
     assert_eq!(app.view, View::List);
-    let sort: Vec<u32> = app.current_sort().iter().map(|k| k.0).collect();
-    assert_eq!(sort, [t_id, n_id]);
+    let sort = app.current_sort();
+    let by: Vec<_> = sort.iter().map(engine::SortedBy::own).collect();
+    assert_eq!(by, [Some(t_id), Some(n_id)]);
     let d = app.doc.as_ref().unwrap();
     let l = &d.layouts[app.layout];
     assert_eq!(l.name, "R1");
@@ -396,7 +397,7 @@ fn n05_n06_report_and_script() {
     let ns: Vec<String> = found.iter().map(|r| value(*r, n_id)).collect();
     assert_eq!(ns, ["7", "9", "2", "1", "15", "5"]);
     // List view: a band (part 1) before each group's first record.
-    let (_, flowed, flow) = list_flow(&d.db, l, &found, &sort);
+    let (_, flowed, flow) = list_flow(&d.db, l, &found, sort);
     assert_eq!(flowed, [1]);
     let parts: Vec<(usize, usize)> = flow.iter().map(|e| (e.0, e.1)).collect();
     assert_eq!(
@@ -601,14 +602,14 @@ fn subtotals_and_grand_totals() {
     let app = h.state();
     let l = &app.doc.as_ref().unwrap().layouts[app.layout];
     let found = app.found[&app.occ().unwrap()].clone();
-    let sort: Vec<u32> = app.current_sort().iter().map(|k| k.0).collect();
+    let sort = app.current_sort();
     let db = &app.doc.as_ref().unwrap().db;
-    let entries = |sort: &[u32]| {
+    let entries = |sort: &[engine::SortedBy]| {
         let flow = list_flow(db, l, &found, sort).2;
         flow.iter().map(|e| (e.0, e.1)).collect::<Vec<_>>()
     };
     let group = |i| [(2, i), (3, i), (3, i + 1), (4, i + 1)];
-    assert_eq!(entries(&sort), [group(0), group(2)].concat());
+    assert_eq!(entries(sort), [group(0), group(2)].concat());
     assert_eq!(entries(&[]), [0, 1, 2, 3].map(|i| (3, i)), "not sorted");
     let shown = crate::lay02_tests::painted(&h);
     let count = |s: &str| shown.iter().filter(|x| *x == s).count();

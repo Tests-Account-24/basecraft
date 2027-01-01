@@ -5,6 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use fmp12::graph::SortKey;
 use fmp12::schema::DataType;
 use fmp12::schema_edit::{Editor, FieldSpec, new_file};
 use fmp12::scripts::SortOrder;
@@ -390,8 +391,9 @@ fn a_script_goes_to_a_list() {
     let app = h.state_mut();
     assert_eq!(app.layout, 0);
     assert_eq!(shown(app, OTHERS), "P1 P2* P5 sorted");
-    let down = [(CITY, engine::Order::Descending)];
-    assert_eq!(app.sort_of(Occ(OTHERS)), down);
+    let down = [SortKey::new(OTHERS, CITY, SortOrder::Descending)];
+    let by = engine::SortedBy::all(OTHERS, &down);
+    assert_eq!(app.sort_of(Occ(OTHERS)), by);
 }
 
 /// Each window finds it the first time it goes there.

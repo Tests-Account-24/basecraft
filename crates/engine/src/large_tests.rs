@@ -7,7 +7,7 @@ use calc::collate::Language;
 use fmp12::graph::{JoinOp, Predicate};
 
 use crate::import::{Mode, Options, import};
-use crate::tests::{AMOUNT, BORN, CITY, NAME, PETS, T, field, sample, summary_field};
+use crate::tests::{AMOUNT, BORN, CITY, NAME, PETS, T, by, field, sample, summary_field};
 use crate::{Database, Order, Request, related_key, work};
 
 /// `n` people `p0`…, `m` pets each owned by one of them.
@@ -596,7 +596,7 @@ fn summaries_follow_the_records_written() {
     }
     let found: Vec<usize> = (0..n).collect();
     let group = |db: &Database, f, r| {
-        crate::summary::kept_group(db, (T, f), 0, r, &found, &[CITY]).to_text()
+        crate::summary::kept_group(db, (T, f), 0, r, &found, &by(&[CITY])).to_text()
     };
     group(&db, total, 0);
     let (reads, ()) = work::reads(|| {
@@ -624,7 +624,7 @@ fn asked(db: &Database, f: u32, r: usize, found: &[usize], sort: &[u32]) -> Vec<
         found: Some(crate::FoundSet {
             table: T,
             records: found,
-            sort,
+            sort: &by(sort),
         }),
         self_value: None,
     };
@@ -643,12 +643,13 @@ fn worked_out(db: &Database, f: u32, r: usize, found: &[usize], sort: &[u32]) ->
         let (Some(level), Some(at)) = (level, at) else {
             return Value::empty();
         };
+        let sort = crate::tests::by(sort);
         let g = crate::groups(db, T, found, &sort[..=level]);
         let g = g.into_iter().find(|g| g.contains(&at)).unwrap();
-        crate::summarize_sorted(db, T, f, &found[g], found, sort)
+        crate::summarize_sorted(db, T, f, &found[g], found, &sort)
     };
     vec![
-        crate::summary_at(db, T, f, r, found, sort),
+        crate::summary_at(db, T, f, r, found, &by(sort)),
         crate::summarize(db, T, f, found, found),
         group(CITY),
         group(BORN),

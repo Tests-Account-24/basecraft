@@ -2919,7 +2919,7 @@ impl Dialog {
                             &greyed,
                             &name,
                             &lists,
-                            &[(true, source.clone())],
+                            &[(to, source.clone())],
                             0,
                             true,
                         );

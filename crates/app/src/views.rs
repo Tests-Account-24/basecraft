@@ -857,8 +857,15 @@ impl App {
         };
         let kept = self.occ().and_then(|o| self.kept_sorts.get(&o));
         let keep = kept.is_some_and(|k| k.keep);
-        self.sort_records(vec![(f, o)], false, keep);
+        self.sort_by_key(f, o, keep);
         self.views.sorted_by = Some((f, order));
+    }
+
+    fn sort_by_key(&mut self, f: u32, order: fmp12::scripts::SortOrder, keep: bool) {
+        if let Some(o) = self.occ() {
+            let key = crate::browse::sort_key(o.0, f, order);
+            self.sort_records(vec![key], false, keep);
+        }
     }
 
     /// APP-10 §2.1: *Trier par liste de valeurs* › `list`, on field `f`.
@@ -868,11 +875,7 @@ impl App {
         }
         let kept = self.occ().and_then(|o| self.kept_sorts.get(&o));
         let keep = kept.is_some_and(|k| k.keep);
-        self.sort_records(
-            vec![(f, fmp12::scripts::SortOrder::Custom(list))],
-            false,
-            keep,
-        );
+        self.sort_by_key(f, fmp12::scripts::SortOrder::Custom(list), keep);
         self.views.sorted_by = None;
     }
 
@@ -1296,7 +1299,6 @@ impl App {
         }
         ui.set_clip_rect(below);
         let last_sort = self.current_sort().to_vec();
-        let sort_keys: Vec<u32> = last_sort.iter().map(|(f, _)| *f).collect();
         let Some(d) = self.doc.as_mut() else { return };
         let shown = d.shown(t, found, &last_sort);
         // Summary fields among the columns: worked out once.
@@ -1470,10 +1472,10 @@ impl App {
                     let fs = engine::FoundSet {
                         table: t,
                         records: found,
-                        sort: &sort_keys,
+                        sort: &last_sort,
                     };
                     let v = if sums.contains(&f) {
-                        shown.sums.at(&d.db, (t, f), rec, found, &sort_keys)
+                        shown.sums.at(&d.db, (t, f), rec, found, &last_sort)
                     } else {
                         let v = d.db.shown_value(t, rec, f, 1, Some(fs));
                         v.unwrap_or_else(calc::Value::empty)

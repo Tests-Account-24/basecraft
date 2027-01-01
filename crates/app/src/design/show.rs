@@ -36,7 +36,7 @@ pub struct View {
     to: u32,
     record: Option<usize>,
     found: Vec<usize>,
-    sort: Vec<u32>,
+    sort: Vec<engine::SortedBy>,
 }
 
 pub(crate) const OWN: Color32 = crate::chrome::rgb(0x2E9E4F);
@@ -57,7 +57,7 @@ impl App {
         let record = self.current_record();
         let occ = self.occ();
         let found = occ.map_or_else(Vec::new, |o| self.found(o).clone());
-        let sort = self.current_sort().iter().map(|s| s.0).collect();
+        let sort = self.current_sort().to_vec();
         if let Some(d) = self.doc.as_mut() {
             // « Records via this layout » is this layout's, not that of the
             // last one drawn in Browse mode.

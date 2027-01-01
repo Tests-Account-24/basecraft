@@ -6,7 +6,7 @@ use engine::export::{Format, columns};
 use engine::import::{Mapping, Mode, Options, import};
 use serde_json::{Value as Json, json};
 
-use crate::{Doc, Opts, Res, found_set, sort_keys};
+use crate::{Doc, Opts, Res, found_set, sorted_by};
 
 /// Occurrence a table name refers to: the occurrence of that name, else
 /// the first occurrence of the table.
@@ -74,7 +74,7 @@ pub fn export(d: &Doc, table: &str, o: &Opts) -> Res<Json> {
         formatted: o.formatted,
         fields: o.fields.clone(),
         group_by: o.group_by.clone(),
-        sort: sort_keys(d, t, &o.query)?.iter().map(|k| k.0).collect(),
+        sort: sorted_by(d, t, &o.query)?,
     };
     let bytes = engine::export::export(&d.db, to, &found, layout, &file_name, &opts)?;
     let fields: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
@@ -308,7 +308,12 @@ pub fn print_pdf(d: &Doc, layout: &str, o: &Opts) -> Res<Json> {
             .ok_or("layout has no table")?;
     let mut found = found_set(d, t, &o.query)?;
     found.truncate(o.query.limit.unwrap_or(usize::MAX));
-    let sort = sort_keys(d, t, &o.query)?;
+    // The layout's own fields: not a related break field's number.
+    let to = (l.table_occurrence & 0xFFF) as u32;
+    let mut sort = sorted_by(d, t, &o.query)?;
+    for k in &mut sort {
+        (k.from, k.key.to) = (to, to);
+    }
     // PRN-01 §2.8.1: the page setup is the file's; 12 points of margin
     // (§2.3–2.4), or the layout's fixed ones.
     let mut setup = fmstore::file_options::read_page_setup(d.file.bytes())

@@ -766,7 +766,7 @@ fn an_empty_found_set_is_unsorted() {
     for s in [none, all] {
         let mut h = TestHost::new(PEOPLE);
         h.win.sorted = true;
-        h.win.sort = vec![NAME];
+        h.win.sort = SortedBy::all(T, &[SortKey::new(T, NAME, SortOrder::Ascending)]);
         go(&mut h, vec![s]);
         assert!(h.win.found.is_empty() && !h.win.sorted);
     }
@@ -844,4 +844,160 @@ fn a_changed_sort_key_leaves_the_set_partly_sorted() {
     ];
     let (_, o) = go(&mut h, steps);
     assert_eq!(o.result.to_text(), "01121");
+}
+
+/// Invoices sorted by related and own fields: of Clients Ada and Bob,
+/// each linked to the one before it (`Peer`, a self-join). Returns the
+/// host and the ids of (invoices' occurrence, Clients', `Peer`, ClientId,
+/// Note, Amt, Clients::Name).
+fn sorted_host() -> (TestHost, [u32; 7]) {
+    use fmp12::schema::{DataType, SummaryOp};
+    use fmp12::schema_edit::{FieldSpec, RelationshipSpec, new_file};
+    let mut file = fmp12::File::from_bytes(new_file("Clients").unwrap()).unwrap();
+    let mut db = Database::load(&file).unwrap();
+    let c = db.tables[0].id;
+    let i = db.add_table(&mut file, "Invoices").unwrap();
+    let mut add = |t, n: &str, of| db.add_field(&mut file, t, &FieldSpec::new(n, of)).unwrap();
+    let (text, number) = (DataType::Text, DataType::Number);
+    let (id, name) = (add(c, "Id", number), add(c, "Name", text));
+    let (cid, note) = (add(i, "ClientId", number), add(i, "Note", text));
+    let (amt, nr, before) = (
+        add(i, "Amt", number),
+        add(i, "Nr", number),
+        add(i, "Before", number),
+    );
+    let sum = FieldSpec::summary("Sum", SummaryOp::Total, amt);
+    db.add_field(&mut file, i, &sum).unwrap();
+    let mut part = FieldSpec::calculated("Part", number, "GetSummary ( Sum ; Note )");
+    if let fmp12::schema_edit::FieldType::Calculated { stored, .. } = &mut part.field_type {
+        *stored = false;
+    }
+    let part = db.add_field(&mut file, i, &part).unwrap();
+    let to = |db: &Database, n: &str| db.occurrences.iter().find(|o| o.name == n).unwrap().id;
+    let (cto, ito) = (to(&db, "Clients"), to(&db, "Invoices"));
+    let peer = db.add_occurrence(&mut file, i, "Peer").unwrap();
+    for (f, other, g) in [(cid, cto, id), (before, peer, nr)] {
+        let rel = RelationshipSpec::equal(ito, f, other, g);
+        db.add_relationship(&mut file, &rel).unwrap();
+    }
+    for (k, n) in [("1", "Ada"), ("2", "Bob")] {
+        let r = db.new_record(c).unwrap();
+        db.set_values(c, r, &[(id, k.into()), (name, n.into())]);
+    }
+    for (k, (of, n, a)) in [
+        ("1", "a", "1"),
+        ("2", "a", "2"),
+        ("1", "a", "4"),
+        ("2", "b", "8"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let r = db.new_record(i).unwrap();
+        let (k, last) = ((k + 1).to_string(), k.to_string());
+        let of = [(cid, of.into()), (note, n.into()), (amt, a.into())];
+        db.set_values(i, r, &of);
+        db.set_values(i, r, &[(nr, k), (before, last)]);
+    }
+    let l = db
+        .layouts
+        .iter_mut()
+        .find(|l| l.name == "Invoices")
+        .unwrap();
+    l.objects = vec![fmp12::layouts::LayoutObject {
+        id: 1,
+        kind: 1,
+        field: Some((0x104000 | u64::from(ito), part.into(), 1)),
+        ..Default::default()
+    }];
+    let layout = l.id;
+    let h = TestHost {
+        win: Window::new(&db, layout),
+        db,
+        ..TestHost::new(&[])
+    };
+    (h, [ito, cto, peer, cid, note, amt, name])
+}
+
+/// A sort by a related field, then by an own one: GetSummary's groups
+/// follow both keys. A sort by a field of a self-join's occurrence is not
+/// one by the layout's field of the same number.
+#[test]
+fn related_sort_keys_part_the_groups() {
+    let (_, [ito, cto, peer, _, note, _, name]) = sorted_host();
+    for (keys, want) in [
+        (vec![(ito, note)], "7"),
+        (vec![(cto, name), (ito, note)], "5"),
+        (vec![(peer, note)], ""),
+        (vec![(peer, note), (ito, note)], "1"),
+    ] {
+        let (mut h, _) = sorted_host();
+        let key = |(to, field)| {
+            let of = FieldRef {
+                to,
+                field,
+                repetition: 1,
+            };
+            (of, SortOrder::Ascending).into()
+        };
+        let sort = step(
+            id::SORT,
+            StepParams::Sort {
+                dialog: false,
+                restore: true,
+                keys: keys.iter().copied().map(key).collect(),
+            },
+        );
+        let out = exit_c(&h, "GetSummary ( Invoices::Sum ; Invoices::Note )");
+        let (_, o) = go(&mut h, vec![sort, out]);
+        assert_eq!(o.result.to_text(), want, "{keys:?}");
+        let at: Vec<_> = h.win.sort.iter().map(|k| (k.key.to, k.key.field)).collect();
+        assert_eq!(at, keys);
+    }
+}
+
+/// Sorted by a related field, the order is stale once the match field
+/// changes, not with any edit.
+#[test]
+fn an_edit_of_the_match_field_ends_a_related_sort() {
+    let (_, [ito, cto, _, cid, _, amt, name]) = sorted_host();
+    for (f, want) in [(amt, "1"), (cid, "2")] {
+        let (mut h, _) = sorted_host();
+        let of = FieldRef {
+            to: cto,
+            field: name,
+            repetition: 1,
+        };
+        let sort = step(
+            id::SORT,
+            StepParams::Sort {
+                dialog: false,
+                restore: true,
+                keys: vec![(of, SortOrder::Ascending).into()],
+            },
+        );
+        let steps = vec![
+            sort,
+            set(ito, f, "2"),
+            plain(id::COMMIT),
+            exit_c(&h, "Get ( SortState )"),
+        ];
+        let (_, o) = go(&mut h, steps);
+        assert_eq!(o.result.to_text(), want, "{f}");
+    }
+}
+
+/// Execute FileMaker Data API: the request's sort is the one its summaries
+/// see.
+#[test]
+fn a_data_api_read_sums_by_its_sort() {
+    let (mut h, _) = sorted_host();
+    let req = r#"{"layouts":"Invoices","sort":[{"fieldName":"Note"}]}"#;
+    let mut e = Engine::new(Vec::new());
+    let (code, out, _) = crate::net::dataapi::execute(&mut e, &mut h, "Clients", req);
+    assert_eq!(code, 0, "{out}");
+    let j: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let rows = j["response"]["data"].as_array().unwrap().iter();
+    let parts: Vec<String> = rows.map(|r| r["fieldData"]["Part"].to_string()).collect();
+    assert_eq!(parts, ["7", "7", "7", "8"]);
 }

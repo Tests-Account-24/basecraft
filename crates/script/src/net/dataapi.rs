@@ -771,6 +771,7 @@ fn read(
     } else {
         (0..total).collect()
     };
+    let mut sorted_by = Vec::new();
     if let Some(sort) = object_or_text(req.get("sort"))? {
         let Json::Array(sort) = sort else {
             return Err(BAD_VALUE);
@@ -790,6 +791,7 @@ fn read(
             keys.push((f, order));
         }
         engine::sort(db, table, &mut found, &keys);
+        sorted_by.extend(keys.into_iter().map(engine::SortedBy::from));
     }
     let offset = number(req, "offset", 1)?.max(1);
     let limit = number(req, "limit", 100)?;
@@ -806,7 +808,7 @@ fn read(
     let set = engine::FoundSet {
         table,
         records: &found,
-        sort: &[],
+        sort: &sorted_by,
     };
     let mut data = Vec::new();
     for &r in found.iter().skip(offset - 1).take(limit) {

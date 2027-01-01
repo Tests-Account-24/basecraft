@@ -924,7 +924,8 @@ fn calculations_see_the_found_set() {
         "",
     );
     assert_eq!(r, "Dee|3|1");
-    assert_eq!(h.win.sort, [NAME]);
+    assert_eq!(h.win.sort.len(), 1);
+    assert_eq!(h.win.sort[0].own(), Some(NAME));
 }
 
 #[test]

@@ -298,7 +298,7 @@ pub struct Extras {
     /// Its open popover ([`crate::objects::State::swap_popover`]).
     objs: crate::objects::State,
     page: usize,
-    last_sort: BTreeMap<crate::Occ, Vec<(u32, engine::Order)>>,
+    last_sort: BTreeMap<crate::Occ, Vec<engine::SortedBy>>,
     kept_sorts: BTreeMap<crate::Occ, crate::browse::Kept>,
     snapshot: Option<(u32, usize, engine::Record)>,
 }

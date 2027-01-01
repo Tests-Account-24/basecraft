@@ -17,7 +17,7 @@ use fmfind::{FieldType, Language, RecordId};
 use fmp12::schema::{DataType, FieldKind, SummaryOp};
 
 use crate::find::{Tbl, ids};
-use crate::{Database, Table};
+use crate::{Database, SortedBy, Table};
 
 /// The table as `fmfind` summarises it: a date, time or timestamp field
 /// summarised (out of FND-06's scope, 🔸 §5) reads as its serial number,
@@ -150,11 +150,11 @@ fn running(s: &Summary) -> bool {
     s.running && matches!(s.operation, Operation::Total | Operation::Count)
 }
 
-/// Sort keys of the field ids `sort`, as `fmfind` groups by them (the
-/// order does not change the groups).
-fn keys(sort: &[u32]) -> Vec<SortKey> {
+/// The keys `sort`, as `fmfind` groups by them (neither the order nor the
+/// language changes the groups).
+fn keys(sort: &[SortedBy]) -> Vec<SortKey> {
     sort.iter()
-        .map(|f| SortKey::new(&f.to_string(), FindOrder::Ascending))
+        .map(|k| SortKey::new(&k.name(), FindOrder::Ascending))
         .collect()
 }
 
@@ -176,7 +176,7 @@ pub fn summarize_sorted(
     field: u32,
     group: &[usize],
     found: &[usize],
-    sort: &[u32],
+    sort: &[SortedBy],
 ) -> Value {
     let Some((s, t)) = def(db, table, field) else {
         return Value::empty();
@@ -203,7 +203,7 @@ fn fraction(
     s: &Summary,
     group: &[usize],
     found: &[usize],
-    sort: &[u32],
+    sort: &[SortedBy],
 ) -> Vec<fs::Value> {
     let Some(start) = group
         .first()
@@ -215,7 +215,7 @@ fn fraction(
     let (records, keys) = (ids(found), keys(sort));
     let part = start..start + group.len();
     sort.iter()
-        .filter_map(|by| fs::sub_summaries(t, s, &records, &keys, &by.to_string()))
+        .filter_map(|by| fs::sub_summaries(t, s, &records, &keys, &by.name()))
         .flatten()
         .find(|(g, _)| *g == part)
         .map(|(_, v)| v)
@@ -234,7 +234,7 @@ pub fn summary_at(
     field: u32,
     record: usize,
     found: &[usize],
-    sort: &[u32],
+    sort: &[SortedBy],
 ) -> Value {
     repetition_at(db, (table, field, 1), record, found, sort)
 }
@@ -254,7 +254,7 @@ pub(crate) fn repetition_at(
     (table, field, rep): (u32, u32, u32),
     record: usize,
     found: &[usize],
-    sort: &[u32],
+    sort: &[SortedBy],
 ) -> Value {
     let Some((s, mut t)) = def(db, table, field) else {
         return Value::empty();
@@ -312,7 +312,7 @@ impl Summaries {
         (table, field): (u32, u32),
         record: usize,
         found: &[usize],
-        sort: &[u32],
+        sort: &[SortedBy],
     ) -> Value {
         let known = self.each.borrow().get(&field).cloned();
         let each = known.unwrap_or_else(|| {
@@ -345,7 +345,7 @@ impl Summaries {
         (table, field): (u32, u32),
         group: &[usize],
         found: &[usize],
-        sort: &[u32],
+        sort: &[SortedBy],
     ) -> Value {
         let Some((s, t)) = def(db, table, field) else {
             return Value::empty();
@@ -366,7 +366,7 @@ impl Summaries {
                 let mut parts = HashMap::new();
                 for (g, v) in sort
                     .iter()
-                    .filter_map(|by| fs::sub_summaries(&t, &s, &records, &keys, &by.to_string()))
+                    .filter_map(|by| fs::sub_summaries(&t, &s, &records, &keys, &by.name()))
                     .flatten()
                 {
                     parts.entry(g).or_insert_with(|| t.value(&s, v));
@@ -420,7 +420,7 @@ impl Summaries {
         level: usize,
         record: usize,
         found: &[usize],
-        sort: &[u32],
+        sort: &[SortedBy],
     ) -> Value {
         let Some(at) = self.position(record, found) else {
             return Value::empty();
@@ -463,7 +463,7 @@ struct KeptSet {
     /// file's stamp, and the active portal row.
     file: Option<(u64, Option<(u32, usize)>)>,
     found: Vec<usize>,
-    sort: Vec<u32>,
+    sort: Vec<SortedBy>,
     /// Per field, [`Database::held`].
     held: HashMap<u32, bool>,
     sums: Summaries,
@@ -521,28 +521,37 @@ impl Database {
         table: u32,
         fields: &[u32],
         found: &[usize],
-        sort: &[u32],
+        sort: &[SortedBy],
         f: impl FnOnce(&Summaries) -> Value,
     ) -> Option<Value> {
         let t = self.table(table)?;
-        if self.limits_view(table) || !fields.iter().all(|f| self.reads_open(t, *f)) {
+        // A related sort key is read from other tables.
+        let related = |f: &u32| f >> 16 != 0;
+        let open = |f: &u32| related(f) || self.reads_open(t, *f);
+        let followed =
+            |k: &SortedBy| k.own().is_some() || !fields.contains(&k.id()) || self.follows_openly(k);
+        if self.limits_view(table) || !fields.iter().all(open) || !sort.iter().all(followed) {
             return None;
         }
         let now = calc::value::current_locale();
         let of = (table, self.active_locale(), now);
         let stamp = t.records.stamp();
-        // (No field of the table, a related sort key: always empty.)
+        // (No field of the table: always empty.)
         // (By the first record's: those built in code keep no result.)
         let owner = self.foreign(table).unwrap_or(self);
         let stored = |f: &u32| {
-            (t.field(*f)).is_none_or(|x| {
-                x.kind == FieldKind::Normal && !t.is_global(*f)
-                    || x.kind == FieldKind::Calculated && owner.holds(table, 0, *f)
-            })
+            !related(f)
+                && (t.field(*f)).is_none_or(|x| {
+                    x.kind == FieldKind::Normal && !t.is_global(*f)
+                        || x.kind == FieldKind::Calculated && owner.holds(table, 0, *f)
+                })
         };
         let file = if fields.iter().all(stored) {
             None
-        } else if fields.iter().all(|f| stored(f) || self.steady(table, *f)) {
+        } else if fields
+            .iter()
+            .all(|f| stored(f) || related(f) || self.steady(table, *f))
+        {
             Some((self.data_stamp(), self.windows.portal_row))
         } else {
             return None;
@@ -587,6 +596,31 @@ impl Database {
         v
     }
 
+    /// Whether who reads now sees every value related sort key `k` is made
+    /// of, each the same until a record or a global is written.
+    fn follows_openly(&self, k: &SortedBy) -> bool {
+        let plain = |to: u32, f: u32| {
+            self.table_of(to).is_none_or(|t| {
+                let owner = self.foreign(t.id).unwrap_or(self);
+                let steady = (t.field(f)).is_none_or(|x| x.kind == FieldKind::Normal)
+                    || owner.holds(t.id, 0, f)
+                    || self.steady(t.id, f);
+                steady && !self.limits_view(t.id) && self.reads_open(t, f)
+            })
+        };
+        let joins = |r: &fmp12::graph::Relationship| {
+            let by = r.left_sort.iter().chain(&r.right_sort);
+            self.follows(r)
+                && by.map(|s| (s.to, s.field)).all(|(to, f)| plain(to, f))
+                && r.predicates.iter().all(|p| {
+                    p.op == fmp12::graph::JoinOp::Cartesian
+                        || plain(r.left, p.left_field) && plain(r.right, p.right_field)
+                })
+        };
+        let hops = self.path(k.from, k.key.to).unwrap_or_default();
+        plain(k.key.to, k.key.field) && hops.iter().all(|h| joins(&self.relationships[h.2]))
+    }
+
     /// Whether who reads now sees every value of `field`, when the account
     /// views all the records of `t` or none.
     fn reads_open(&self, t: &Table, field: u32) -> bool {
@@ -597,14 +631,14 @@ impl Database {
     }
 }
 
-/// The fields the value of summary field `field` is read from: `sort` only
-/// for a group, a restart or a subtotal.
-fn read(db: &Database, (table, field): (u32, u32), sort: &[u32], by_group: bool) -> Vec<u32> {
+/// The fields ([`SortedBy::id`]) the value of summary field `field` is read
+/// from: `sort` only for a group, a restart or a subtotal.
+fn read(db: &Database, (table, field): (u32, u32), sort: &[SortedBy], by_group: bool) -> Vec<u32> {
     let f = db.table(table).and_then(|t| t.field(field));
     let of = f.and_then(|f| Some(f.def.summary()?.field));
     let by = f.and_then(|f| f.def.summary_second());
     let sorted = by_group || by.is_some();
-    let sort = sort.iter().copied().filter(|_| sorted);
+    let sort = sort.iter().map(SortedBy::id).filter(|_| sorted);
     of.into_iter().chain(by).chain(sort).collect()
 }
 
@@ -614,7 +648,7 @@ pub(crate) fn kept_at(
     at: (u32, u32),
     record: usize,
     found: &[usize],
-    sort: &[u32],
+    sort: &[SortedBy],
 ) -> Value {
     let fields = read(db, at, sort, false);
     db.with_sums(at.0, &fields, found, sort, |s| {
@@ -624,7 +658,12 @@ pub(crate) fn kept_at(
 }
 
 /// [`Summaries::total`], worked out once.
-pub(crate) fn kept_total(db: &Database, at: (u32, u32), found: &[usize], sort: &[u32]) -> Value {
+pub(crate) fn kept_total(
+    db: &Database,
+    at: (u32, u32),
+    found: &[usize],
+    sort: &[SortedBy],
+) -> Value {
     let fields = read(db, at, sort, false);
     db.with_sums(at.0, &fields, found, sort, |s| s.total(db, at, found))
         .unwrap_or_else(|| summarize(db, at.0, at.1, found, found))
@@ -637,7 +676,7 @@ pub(crate) fn kept_part(
     record: usize,
     group: &[usize],
     found: &[usize],
-    sort: &[u32],
+    sort: &[SortedBy],
 ) -> Value {
     let fields = read(db, at, sort, true);
     let part = |s: &Summaries| match def(db, at.0, at.1) {
@@ -656,7 +695,7 @@ pub(crate) fn kept_group(
     level: usize,
     record: usize,
     found: &[usize],
-    sort: &[u32],
+    sort: &[SortedBy],
 ) -> Value {
     let fields = read(db, at, sort, true);
     let group = |s: &Summaries| s.of_group(db, at, level, record, found, sort);
@@ -668,19 +707,18 @@ pub(crate) fn kept_group(
 /// of `fields` (a break field and the sort fields before it), as index
 /// ranges into `found`, by `fmfind`'s group equality (FND-06 §2.5: text
 /// in its index language, case ignored and accents counted).
-pub fn groups(db: &Database, table: u32, found: &[usize], fields: &[u32]) -> Vec<Range<usize>> {
+pub fn groups(
+    db: &Database,
+    table: u32,
+    found: &[usize],
+    fields: &[SortedBy],
+) -> Vec<Range<usize>> {
     let Some(by) = fields.last() else {
         return std::iter::once(0..found.len())
             .filter(|g| !g.is_empty())
             .collect();
     };
-    fs::groups(
-        &Tbl { db, table },
-        &ids(found),
-        &keys(fields),
-        &by.to_string(),
-    )
-    .unwrap_or_default()
+    fs::groups(&Tbl { db, table }, &ids(found), &keys(fields), &by.name()).unwrap_or_default()
 }
 
 /// What [`paginate`] asks about a placed part: its text lines, and its
@@ -690,8 +728,8 @@ pub type Measures<'a> = (
     &'a dyn Fn(&fmstore::paginate::Placed) -> Option<f64>,
 );
 
-/// PRN-01: `found` (records of `table`, sorted by the keys `sort`: field
-/// ids in decimal; a name that is no field is the same for every record)
+/// PRN-01: `found` (records of `table`, sorted by the keys `sort`:
+/// [`SortedBy::name`]s; a name that is no field is the same for every record)
 /// split into pages by the clean-room `fmstore::paginate`.
 pub fn paginate(
     db: &Database,
@@ -717,7 +755,7 @@ pub fn paginate(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::tests::{AMOUNT, CITY, T, sample, summary_field};
+    use crate::tests::{AMOUNT, CITY, T, by, sample, summary_field};
 
     #[test]
     fn summary_operations() {
@@ -811,9 +849,12 @@ pub(crate) mod tests {
         let s = option_summary(&mut db, "Run", 1, AMOUNT, 0x15, CITY);
         let mut found: Vec<usize> = (0..5).collect();
         crate::sort(&db, T, &mut found, &[(CITY, crate::Order::Ascending)]);
-        let last = summarize_sorted(&db, T, s, &found, &found, &[CITY]);
+        let last = summarize_sorted(&db, T, s, &found, &found, &by(&[CITY]));
         assert_eq!(last.to_text(), "40", "a group: Rome's own");
-        assert_eq!(kept_total(&db, (T, s), &found, &[CITY]).to_text(), "100");
+        assert_eq!(
+            kept_total(&db, (T, s), &found, &by(&[CITY])).to_text(),
+            "100"
+        );
         let sums = Summaries::default();
         for _ in 0..2 {
             assert_eq!(sums.total(&db, (T, s), &found).to_text(), "100");
@@ -822,7 +863,7 @@ pub(crate) mod tests {
             found: Some(crate::FoundSet {
                 table: T,
                 records: &found,
-                sort: &[CITY],
+                sort: &by(&[CITY]),
             }),
             self_value: None,
         };
@@ -835,7 +876,7 @@ pub(crate) mod tests {
         let db = sample();
         let mut found: Vec<usize> = (0..5).collect();
         crate::sort(&db, T, &mut found, &[(CITY, crate::Order::Ascending)]);
-        let g = groups(&db, T, &found, &[CITY]);
+        let g = groups(&db, T, &found, &by(&[CITY]));
         assert_eq!(g, vec![0..1, 1..2, 2..5]);
     }
 
@@ -849,7 +890,7 @@ pub(crate) mod tests {
         let mut found: Vec<usize> = (0..5).collect();
         crate::sort(&db, T, &mut found, &[(CITY, crate::Order::Ascending)]);
         assert_eq!(found, [3, 1, 0, 4, 2]);
-        let g = groups(&db, T, &found, &[CITY]);
+        let g = groups(&db, T, &found, &by(&[CITY]));
         assert_eq!(g, vec![0..1, 1..2, 2..4, 4..5]);
     }
 
@@ -921,7 +962,7 @@ pub(crate) mod tests {
                 found: Some(crate::FoundSet {
                     table: T,
                     records: found,
-                    sort,
+                    sort: &by(sort),
                 }),
                 self_value: None,
             };
@@ -1038,7 +1079,7 @@ pub(crate) mod tests {
         let mut found = all.clone();
         crate::sort(&db, T, &mut found, &[(region, crate::Order::Ascending)]);
         assert_eq!(found, vec![0, 2, 6, 1, 4, 3, 5]);
-        let sort = [region];
+        let sort = by(&[region]);
         let body = [
             (10.0, 10.0, 1.0, 1.0, Some(1.0 / 6.0)),
             (40.0, 40.0, 2.0, 2.0, Some(0.5)),
@@ -1162,5 +1203,118 @@ pub(crate) mod tests {
             ev("GetRecordIDsFromFoundSet ( 0 )").unwrap().to_text(),
             "7\r1"
         );
+    }
+
+    /// A found set of [`sample`] sorted by field `f` of occurrence `to`,
+    /// then by City, its keys and their groups.
+    fn sorted(db: &Database, to: u32, f: u32) -> (Vec<usize>, Vec<SortedBy>, Vec<Range<usize>>) {
+        use fmp12::{graph::SortKey, scripts::SortOrder::Ascending};
+        let keys = [
+            SortKey::new(to, f, Ascending),
+            SortKey::new(T, CITY, Ascending),
+        ];
+        let mut found: Vec<usize> = (0..5).collect();
+        crate::sort_stored(db, T, &mut found, &keys, false);
+        let sort = SortedBy::all(T, &keys);
+        let groups = groups(db, T, &found, &sort);
+        (found, sort, groups)
+    }
+
+    /// What `GetSummary ( Total ; by )` gives on record `r`.
+    fn total_by(
+        db: &Database,
+        (found, sort): (&[usize], &[SortedBy]),
+        by: &str,
+        r: usize,
+    ) -> String {
+        let scope = crate::Scope {
+            found: Some(crate::FoundSet {
+                table: T,
+                records: found,
+                sort,
+            }),
+            self_value: None,
+        };
+        let src = format!("GetSummary ( Total ; {by} )");
+        let v = db.eval_source_in(&src, T, T, Some(r), &scope).unwrap();
+        v.to_text()
+    }
+
+    /// CAL-17 §2.10: a related sort key before the break field parts the
+    /// groups, as it does the order, and after an edit of its table too.
+    #[test]
+    fn a_related_key_parts_the_groups() {
+        use crate::tests::PETS;
+        let mut db = sample();
+        summary_field(&mut db, SummaryOp::Total, AMOUNT);
+        // Ada has a cat, Cy a fish, both of Rome as Ed, who has none.
+        let (found, sort, parts) = sorted(&db, PETS, 2);
+        assert_eq!(found, [3, 1, 4, 0, 2]);
+        assert_eq!(parts, [0..1, 1..2, 2..3, 3..4, 4..5]);
+        let set = (&found[..], &sort[..]);
+        assert_eq!(total_by(&db, set, "City", 0), "10");
+        assert_eq!(total_by(&db, set, "City", 2), "30");
+        // A related break field groups nothing (GS06).
+        assert_eq!(total_by(&db, set, "Pets::Pet", 0), "");
+        db.set_values(PETS, 2, &[(2, "CAT".into())]);
+        assert_eq!(total_by(&db, set, "City", 2), "40");
+    }
+
+    /// A sort by a field of a self-join occurrence is not one by the
+    /// table's own field of the same number.
+    #[test]
+    fn a_self_join_key_is_not_the_own_field() {
+        let mut db = sample();
+        summary_field(&mut db, SummaryOp::Total, AMOUNT);
+        // Boss, by the Note: Ada's is Cy, Cy's and Di's are Ada.
+        const BOSS: u32 = 140;
+        let mut boss = db.occurrences[0].clone();
+        (boss.id, boss.name) = (BOSS, "Boss".into());
+        db.occurrences.push(boss);
+        let mut rel = db.relationships[0].clone();
+        (rel.left, rel.right) = (T, BOSS);
+        rel.predicates.truncate(1);
+        let by = &mut rel.predicates[0];
+        (by.left_field, by.right_field) = (crate::tests::NOTE, crate::tests::NAME);
+        db.relationships.push(rel);
+        for (r, boss) in [(0, "Cy"), (1, ""), (2, "Ada"), (3, "Ada"), (4, "")] {
+            db.set_values(T, r, &[(crate::tests::NOTE, boss.into())]);
+        }
+        let (found, sort, parts) = sorted(&db, BOSS, crate::tests::NAME);
+        assert_eq!(found, [1, 4, 3, 2, 0]);
+        assert_eq!(parts, [0..1, 1..2, 2..3, 3..4, 4..5]);
+        assert_eq!(groups(&db, T, &found, &sort[..1]), [0..2, 2..4, 4..5]);
+        let set = (&found[..], &sort[..]);
+        assert_eq!(total_by(&db, set, "Name", 0), "");
+        assert!(sort[0].is(BOSS, crate::tests::NAME) && !sort[0].is(T, crate::tests::NAME));
+        // An edit of any field may change what the boss's record gives.
+        assert_eq!(db.match_fields(T, BOSS), None);
+    }
+
+    /// Groups kept while an account saw everything are not given to one
+    /// that may not view the related key's field: it is empty for all.
+    #[test]
+    fn a_hidden_related_key_parts_nothing() {
+        use crate::tests::PETS;
+        use fmp12::security;
+        let mut db = sample();
+        summary_field(&mut db, SummaryOp::Total, AMOUNT);
+        let (found, sort, _) = sorted(&db, PETS, 2);
+        db.access = crate::access::tests::access(|s| {
+            for t in [T, PETS] {
+                let mut a = security::TableAccess {
+                    access: security::RecordAccess::ALL,
+                    ..Default::default()
+                };
+                if t == PETS {
+                    a.fields.insert(2, security::NO_ACCESS);
+                }
+                s.tables.insert(t, a);
+            }
+        });
+        for (full, sum) in [(true, "10"), (false, "40"), (true, "10"), (false, "40")] {
+            db.access.elevated = full;
+            assert_eq!(total_by(&db, (&found, &sort), "City", 0), sum, "{full}");
+        }
     }
 }

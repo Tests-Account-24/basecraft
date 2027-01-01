@@ -1766,11 +1766,13 @@ fn a_scripts_sort_ends_the_kept_one_of_its_table() {
         field: ville,
         repetition: 1,
     };
-    let mut by = Step::new(id::SORT);
-    by.params = StepParams::Sort {
+    let mut step = Step::new(id::SORT);
+    let keys = vec![(key, SortOrder::Descending).into()];
+    let by = engine::SortedBy::all(b.id, &keys);
+    step.params = StepParams::Sort {
         dialog: false,
         restore: true,
-        keys: vec![(key, SortOrder::Descending).into()],
+        keys,
     };
     let mut go = Step::new(id::GO_TO_LAYOUT);
     go.params = StepParams::GoToLayout {
@@ -1780,19 +1782,19 @@ fn a_scripts_sort_ends_the_kept_one_of_its_table() {
     a.engine.as_mut().unwrap().scripts = vec![Script {
         id: 1,
         name: "S".into(),
-        steps: vec![by, go],
+        steps: vec![step, go],
         ..Default::default()
     }];
     a.last_sort
-        .insert(a.on(l.base_table), vec![(item, Order::Ascending)]);
+        .insert(a.on(l.base_table), vec![(item, Order::Ascending).into()]);
     a.start_run(move |e, x| e.start(x, 1, None));
     assert_eq!(a.table(), Some(l.base_table));
     assert!(!a.kept_sorts.contains_key(&a.on(b.base_table)));
     assert!(a.kept_sorts.contains_key(&a.on(l.base_table)));
-    assert_eq!(a.last_sort[&a.on(b.base_table)][0].0, ville);
+    assert_eq!(a.last_sort[&a.on(b.base_table)], by);
     // The next run knows the other table's sort.
     let w = a.whole_window().unwrap();
-    assert_eq!(w.saved[&b.id].sort, [ville]);
+    assert_eq!(w.saved[&b.id].sort, by);
     assert!(!w.saved[&b.id].sorted_now);
 }
 

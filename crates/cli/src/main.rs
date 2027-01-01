@@ -212,7 +212,12 @@ impl Doc {
 
     /// Record `i` of `t`; summary fields over the found set `found`
     /// sorted by fields `sort` (running totals up to the record…).
-    fn record_json(&self, t: &engine::Table, i: usize, found: Option<(&[usize], &[u32])>) -> Json {
+    fn record_json(
+        &self,
+        t: &engine::Table,
+        i: usize,
+        found: Option<(&[usize], &[engine::SortedBy])>,
+    ) -> Json {
         let mut fields = serde_json::Map::new();
         for f in &t.fields {
             let fs = found.map(|(records, sort)| engine::FoundSet {
@@ -553,7 +558,7 @@ struct Query {
 fn records(d: &Doc, table: &str, q: &Query) -> Res<Json> {
     let t = d.table(table)?;
     let found = found_set(d, t, q)?;
-    let sort: Vec<u32> = sort_keys(d, t, q)?.iter().map(|(f, _)| *f).collect();
+    let sort = sorted_by(d, t, q)?;
     let shown = &found[..found.len().min(q.limit.unwrap_or(usize::MAX))];
     Ok(json!({
         "table": t.name,
@@ -568,6 +573,11 @@ fn sort_keys(d: &Doc, t: &engine::Table, q: &Query) -> Res<Vec<(u32, Order)>> {
         .iter()
         .map(|(f, o)| Ok((d.field_id(t, f)?, *o)))
         .collect()
+}
+
+fn sorted_by(d: &Doc, t: &engine::Table, q: &Query) -> Res<Vec<engine::SortedBy>> {
+    let keys = sort_keys(d, t, q)?.into_iter();
+    Ok(keys.map(engine::SortedBy::from).collect())
 }
 
 /// Records matching `--find`/`--omit` (all records without them), in `--sort` order.
@@ -619,7 +629,7 @@ fn eval(d: &Doc, src: &str, table: Option<&str>, record: Option<u32>, q: &Query)
             .or_else(|| d.db.occurrences.iter().find(|o| o.base_table == t.id))
             .map_or(0, |o| o.id);
     let found = found_set(d, t, q)?;
-    let sort: Vec<u32> = sort_keys(d, t, q)?.iter().map(|(f, _)| *f).collect();
+    let sort = sorted_by(d, t, q)?;
     let rec = match record {
         Some(id) => Some(d.index_of(t.id, id)?),
         None => found.first().copied(),

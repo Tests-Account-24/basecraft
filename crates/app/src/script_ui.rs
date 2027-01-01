@@ -1334,7 +1334,7 @@ impl App {
             });
         }
         let file_name = format!("{}.fmp12", d.name);
-        let sort: Vec<u32> = self.current_sort().iter().map(|k| k.0).collect();
+        let sort = self.current_sort().to_vec();
 
         let out = engine::export::Export {
             db: &d.db,

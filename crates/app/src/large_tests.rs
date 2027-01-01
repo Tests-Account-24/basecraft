@@ -196,7 +196,7 @@ fn a_summary_in_a_list_views_sub_summary_is_its_groups() {
     d.db.add_field(&mut d.file, i.big.0, &run).unwrap();
     // Two groups, r0 and r1 then r120, each sorted by name.
     app.found.insert(app.on(i.big.0), vec![0, 1, 120]);
-    let sort = [group, i.name].map(|f| (f, Order::Ascending));
+    let sort = [group, i.name].map(|f| (f, Order::Ascending).into());
     app.last_sort.insert(app.on(i.big.0), sort.to_vec());
     let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
     let sub = |top, by| Part {
@@ -2131,7 +2131,7 @@ fn preview_lays_the_pages_out_once() {
         ..Default::default()
     });
     app.last_sort
-        .insert(app.on(i.big.0), vec![(i.name, Order::Ascending)]);
+        .insert(app.on(i.big.0), vec![(i.name, Order::Ascending).into()]);
     app.sorted.insert(app.on(i.big.0), true);
     app.mode = Some(Mode::Preview);
     let (first, mut h) = reads(|| shown_as(app, View::Form));
@@ -2189,7 +2189,7 @@ fn rows_with_summaries_read_the_table_once() {
     let o = d.layouts[h.state().layout].objects.last().unwrap();
     let found: Vec<usize> = (100..1334).collect();
     for (records, bold) in [(&found[..], true), (&found[1..], false)] {
-        let sort: &[u32] = &[group];
+        let sort = &[(group, Order::Ascending).into()];
         let table = i.big.0;
         let set = engine::FoundSet {
             table,
@@ -2430,7 +2430,7 @@ fn grouped(n: usize, m: usize) -> (App, Ids, u32, u32) {
         r.values.insert(group, format!("g{:03}", k / 120));
     }
     app.last_sort
-        .insert(app.on(i.big.0), vec![(group, Order::Ascending)]);
+        .insert(app.on(i.big.0), vec![(group, Order::Ascending).into()]);
     app.sorted.insert(app.on(i.big.0), true);
     (app, i, group, part)
 }
@@ -2466,7 +2466,7 @@ fn big_timings() {
         found: Some(engine::FoundSet {
             table: i.big.0,
             records: &all,
-            sort: &[group],
+            sort: &[(group, Order::Ascending).into()],
         }),
         self_value: None,
     };
@@ -2886,7 +2886,7 @@ fn written_timings() {
                     found: Some(engine::FoundSet {
                         table: i.big.0,
                         records: &all,
-                        sort: &[group],
+                        sort: &[(group, Order::Ascending).into()],
                     }),
                     self_value: None,
                 };

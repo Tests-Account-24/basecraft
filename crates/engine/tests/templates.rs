@@ -355,7 +355,7 @@ fn get_summary_by_break_field() {
         found: Some(engine::FoundSet {
             table: tid,
             records: &found,
-            sort: &[ty],
+            sort: &[(ty, Order::Ascending).into()],
         }),
         self_value: None,
     };

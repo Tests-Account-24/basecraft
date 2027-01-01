@@ -1,4 +1,5 @@
 use super::*;
+use engine::Order;
 use fmp12::layouts::{Bounds, HIDE_WHEN_PRINTING, Part, SLIDE_LEFT, SLIDE_UP};
 use fmp12::schema::{Summary, SummaryOp};
 
@@ -9,7 +10,7 @@ fn field_text(
     db: &Database,
     layout: &Layout,
     found: &[usize],
-    sort: &[(u32, Order)],
+    sort: &[SortedBy],
     band: &Band,
     f: u32,
 ) -> String {
@@ -18,7 +19,7 @@ fn field_text(
         layout,
         theme: None,
         found,
-        sort: &sort.iter().map(|s| s.0).collect::<Vec<_>>(),
+        sort,
         sums: &Default::default(),
         row: None,
         print: &Default::default(),
@@ -212,7 +213,7 @@ fn sorted(db: &Database) -> Vec<usize> {
 fn parts_follow_preview_order() {
     let db = db(&PEOPLE);
     let found = sorted(&db);
-    let sort = [(CITY, Order::Ascending)];
+    let sort = [(CITY, Order::Ascending).into()];
     let pages = paginate(&db, &db.layouts[0], &found, &sort, &Paper::letter());
     assert_eq!(pages.len(), 1);
     let kinds: Vec<(u64, Option<usize>)> = pages[0]
@@ -355,7 +356,7 @@ fn pdf_smoke() {
         &Charts::new(),
         1,
         &found,
-        &[(CITY, Order::Ascending)],
+        &[(CITY, Order::Ascending).into()],
         &Paper::letter(),
         None,
     )
@@ -628,7 +629,7 @@ fn running_totals_in_bodies_and_sub_summaries() {
     ]);
     db.tables[0].fields[3].def.summary_raw = raw;
     let found = sorted(&db);
-    let sort = [(CITY, Order::Ascending)];
+    let sort = [(CITY, Order::Ascending).into()];
     let layout = &db.layouts[0];
     let pages = paginate(&db, layout, &found, &sort, &Paper::letter());
     let shown = |kind: u64| -> Vec<String> {
@@ -663,7 +664,7 @@ fn running_totals_in_bodies_and_sub_summaries() {
 #[test]
 fn the_current_record_prints_alone_with_the_totals_of_all() {
     let db = db(&PEOPLE);
-    let (found, sort) = (sorted(&db), [(CITY, Order::Ascending)]);
+    let (found, sort) = (sorted(&db), [(CITY, Order::Ascending).into()]);
     let layout = &db.layouts[0];
     let print = PrintOptions {
         only: Some(2),
@@ -1200,6 +1201,9 @@ fn chart_points_follow_the_sort_and_the_part() {
         c
     };
     let at = |kind: u64, per_group: bool, y: &str, record: usize, sort: &[u32]| {
+        let sort: Vec<SortedBy> = (sort.iter())
+            .map(|f| (*f, Order::Ascending).into())
+            .collect();
         let mut p = part(kind, 0.0, 20.0);
         if kind == part::TRAILING_SUB_SUMMARY {
             p.break_field = Some((T, CITY));
@@ -1207,7 +1211,7 @@ fn chart_points_follow_the_sort_and_the_part() {
         let set = engine::FoundSet {
             table: T,
             records: &[0, 1, 2, 3],
-            sort,
+            sort: &sort,
         };
         let place = chart::Place::of(&db, Some(&p), set, Some(record), None);
         let d = chart::data(&db, &chart(per_group, y), T, set, Some(record), &place);
@@ -1546,7 +1550,7 @@ fn page_flags_while_printing() {
 fn prn01_breaks_titles_hiding_sliding() {
     let mut db = db(&PEOPLE);
     let found = sorted(&db);
-    let sort = [(CITY, Order::Ascending)];
+    let sort = [(CITY, Order::Ascending).into()];
     db.layouts[0].parts[1].options = fmstore::layouts::PART_PAGE_BREAK_BEFORE;
     let pages = paginate(&db, &db.layouts[0], &found, &sort, &Paper::letter());
     // Oslo, Paris, Rome: each group but the first on a new page.
@@ -1613,7 +1617,7 @@ fn prn01_breaks_titles_hiding_sliding() {
 fn first_page_number() {
     let db = db(&PEOPLE);
     let found = sorted(&db);
-    let sort = [(CITY, Order::Ascending)];
+    let sort = [(CITY, Order::Ascending).into()];
     let paper = Paper::letter();
     let five = PrintOptions {
         first_page: 5,
@@ -2700,7 +2704,7 @@ fn pdf_checkbox_set_items() {
         &Charts::new(),
         1,
         &found,
-        &[(CITY, Order::Ascending)],
+        &[(CITY, Order::Ascending).into()],
         &Paper::letter(),
         None,
     )
@@ -2736,7 +2740,7 @@ fn pdf_checkbox_set_of_related_values() {
         raw: Vec::new(),
     });
     let found = sorted(&db);
-    let sort = [(CITY, Order::Ascending)];
+    let sort = [(CITY, Order::Ascending).into()];
     let paper = Paper::letter();
     let (bytes, _) = pdf(&db, &Charts::new(), 1, &found, &sort, &paper, None).unwrap();
     assert!(has(&bytes, "(Ada) Tj"));
@@ -2823,7 +2827,7 @@ fn pdf_leaves_unseen_values_out() {
         t.fields.insert(CITY, NO_ACCESS);
         s.tables.insert(T, t);
     });
-    let sort = [(CITY, Order::Ascending)];
+    let sort = [(CITY, Order::Ascending).into()];
     let found = sorted(&db);
     let (bytes, _) = pdf(
         &db,

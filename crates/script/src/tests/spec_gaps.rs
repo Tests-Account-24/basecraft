@@ -378,7 +378,7 @@ fn a_new_record_is_sorted_when_the_order_is_kept() {
     for kept in [false, true] {
         let mut h = TestHost::new(PEOPLE);
         (h.win.sorted, h.win.sort_kept) = (true, kept);
-        h.win.sort = vec![NAME];
+        h.win.sort = SortedBy::all(T, &[SortKey::new(T, NAME, SortOrder::Ascending)]);
         let mut e = Engine::new(vec![]);
         for s in [
             plain(id::NEW_RECORD),

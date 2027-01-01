@@ -89,8 +89,12 @@ pub const NO_FIELD: u32 = 410;
 
 /// The name of a summary field's column « by G » of table `t`. 🔸 As IOX-D1
 /// R8 recommends in English.
-pub fn name_by(t: &crate::Table, name: String, by: Option<u32>) -> String {
-    match by.and_then(|g| t.field(g)) {
+pub fn name_by(db: &Database, t: &crate::Table, name: String, by: Option<u32>) -> String {
+    let field = |g: u32| match g >> 16 {
+        0 => t.field(g),
+        to => db.table_of(to)?.field(g & 0xFFFF),
+    };
+    match by.and_then(field) {
         Some(g) => format!("{name} by {}", g.name),
         None => name,
     }
@@ -169,7 +173,7 @@ pub fn values_through(
     record: usize,
     field_to: u32,
     field: u32,
-    (found, sort): (&[usize], &[u32]),
+    (found, sort): (&[usize], &[crate::SortedBy]),
 ) -> Vec<Value> {
     let Some(t) = db.table_of(field_to) else {
         return Vec::new();
@@ -222,7 +226,7 @@ pub struct Options {
     /// "Group by" fields (sort fields of the context table, outermost first).
     pub group_by: Vec<String>,
     /// The fields the found set is sorted by ([`Export::sort`]).
-    pub sort: Vec<u32>,
+    pub sort: Vec<crate::SortedBy>,
 }
 
 /// The *Options Excel* (IO-02 §2.1), their calculations evaluated.
@@ -308,7 +312,7 @@ pub struct Export<'a> {
     /// The fields `found` is sorted by, outermost first; empty when it is
     /// not: where running totals restart and a subtotaled fraction's group
     /// (FND-06 §2.4).
-    pub sort: &'a [u32],
+    pub sort: &'a [crate::SortedBy],
     /// Output file character set (CSV, tab, Merge, DBF).
     pub charset: Charset,
     /// Current layout (its id): its field objects' data formats.
@@ -326,7 +330,7 @@ impl Export<'_> {
     /// field before it in the sort changes, ticked or not (IOX-D1 R6).
     /// `None`: `found` is not sorted by it.
     fn groups_of(&self, by: u32) -> Option<Vec<Range<usize>>> {
-        let last = self.sort.iter().position(|&f| f == by)?;
+        let last = self.sort.iter().position(|k| k.id() == by)?;
         let table = self.db.table_of(self.to).map_or(0, |t| t.id);
         let fields = &self.sort[..=last];
         Some(crate::groups(self.db, table, self.found, fields))
@@ -336,9 +340,9 @@ impl Export<'_> {
     /// group of the ticked field that comes last in the sort. A ticked
     /// field that is not in the sort does not count (R7).
     fn rows(&self) -> (Vec<usize>, bool) {
-        let place = |f: &u32| self.sort.iter().position(|s| s == f);
+        let place = |f: &u32| self.sort.iter().position(|k| k.id() == *f);
         let finest = self.group_by.iter().filter_map(place).max();
-        match finest.and_then(|i| self.groups_of(self.sort[i])) {
+        match finest.and_then(|i| self.groups_of(self.sort[i].id())) {
             Some(g) => (g.iter().map(|g| g.start).collect(), true),
             None => ((0..self.found.len()).collect(), false),
         }
@@ -1118,7 +1122,7 @@ pub(crate) mod tests {
             formatted: false,
             file_name: "",
             group_by: &[crate::tests::CITY],
-            sort: &[crate::tests::CITY],
+            sort: &crate::tests::by(&[crate::tests::CITY]),
             charset: Default::default(),
             layout: None,
         };
@@ -1145,7 +1149,7 @@ pub(crate) mod tests {
             let o = Options {
                 format,
                 fields: names.to_vec(),
-                sort: sort.to_vec(),
+                sort: crate::tests::by(sort),
                 ..Default::default()
             };
             export(&db, T, &found, None, "", &o).unwrap()
@@ -1153,7 +1157,7 @@ pub(crate) mod tests {
         for sort in [&[CITY][..], &[]] {
             let shown = |f: &str, r: usize| {
                 let id = db.tables[0].field_by_name(f).unwrap().id;
-                crate::summary::summary_at(&db, T, id, r, &found, sort).to_text()
+                crate::summary::summary_at(&db, T, id, r, &found, &crate::tests::by(sort)).to_text()
             };
             let csv = String::from_utf8(run(Format::Csv, sort)).unwrap();
             for (line, &r) in csv.lines().zip(&found) {
@@ -1477,7 +1481,7 @@ pub(crate) mod tests {
                 formatted: false,
                 file_name: "",
                 group_by: if grouped { &[crate::tests::NAME] } else { &[] },
-                sort: &[crate::tests::NAME],
+                sort: &crate::tests::by(&[crate::tests::NAME]),
                 charset: Default::default(),
                 layout: None,
             };
@@ -1534,7 +1538,7 @@ pub(crate) mod tests {
                 formatted: false,
                 file_name: "",
                 group_by,
-                sort,
+                sort: &crate::tests::by(sort),
                 charset: Default::default(),
                 layout: None,
             };

@@ -61,7 +61,7 @@ use calc::Value;
 use engine::replace::{
     Direction, FindReplace, Hit, ReplaceWith, find_next, replace_field_contents,
 };
-use engine::{Database, Request};
+use engine::{Database, Request, SortedBy};
 use fmp12::graph::{RecordList, SortKey};
 use fmp12::scripts::{
     Calc, FieldRef, LayoutDest, RecordDest, Script, Step, StepParams, Target, id,
@@ -156,9 +156,9 @@ pub struct Window {
     /// the set again once the script is done, and the state stays 1 (§2.8,
     /// M03).
     pub sort_kept: bool,
-    /// Fields of the layout's table the found set is sorted by, in order
-    /// (GetSummary needs its break field among them); empty when unsorted.
-    pub sort: Vec<u32>,
+    /// What the found set is sorted by, in order (GetSummary needs its
+    /// break field among them); empty when unsorted.
+    pub sort: Vec<SortedBy>,
     /// A script sorted the found set since the host last read the window.
     pub sorted_now: bool,
     /// Find requests (Find mode) and the current one.
@@ -241,7 +241,7 @@ pub struct FoundState {
     pub sort_stale: bool,
     /// [`Window::sort_kept`].
     pub sort_kept: bool,
-    pub sort: Vec<u32>,
+    pub sort: Vec<SortedBy>,
     /// [`Window::sorted_now`].
     pub sorted_now: bool,
 }
@@ -266,14 +266,16 @@ impl FoundState {
         }
         // The first one when the current record was deleted since.
         let at = found.iter().position(|r| Some(id(*r)) == l.current);
-        let fields = keys.iter().map(|k| list_key(to, k));
         Some(FoundState {
             table: t.id,
             current: at.unwrap_or(0),
             found: found.into(),
             sorted,
             sort_kept: sorted && l.keep,
-            sort: fields.filter(|_| sorted).collect(),
+            sort: match sorted {
+                true => SortedBy::all(to, &keys),
+                false => Vec::new(),
+            },
             ..Default::default()
         })
     }
@@ -287,15 +289,6 @@ pub fn keys_left(db: &Database, keys: &[SortKey]) -> Vec<SortKey> {
             .is_some_and(|t| t.field(k.field).is_some())
     };
     keys.iter().filter(there).cloned().collect()
-}
-
-/// The field of a stored sort key of occurrence `to`, in [`Window::sort`]:
-/// a related one with its occurrence.
-pub fn list_key(to: u32, k: &SortKey) -> u32 {
-    match k.to == to {
-        true => k.field,
-        false => engine::related_key(k.to, k.field),
-    }
 }
 
 /// Records of a found set's table moved: `f` gives each index its new
@@ -3236,6 +3229,20 @@ impl Engine {
         Some(Flow::Suspend(Suspend::Dialog(d), Pending::Confirm))
     }
 
+    /// Sorts the window's found set by `keys`, as a script step does.
+    fn sort_found(host: &mut dyn Host, keys: &[SortKey]) {
+        let (_, to, _) = Self::context(host);
+        let mut found = host.window().found.clone();
+        engine::sort_stored(host.db(), to, &mut found, keys, false);
+        let w = host.window();
+        w.reorder(found);
+        w.sorted = true;
+        w.sort_stale = false;
+        w.sort_kept = false;
+        w.sorted_now = true;
+        w.sort = SortedBy::all(to, keys);
+    }
+
     /// Context of the current window: (table, occurrence, record).
     fn context(host: &mut dyn Host) -> (u32, u32, Option<usize>) {
         let w = host.window().clone();
@@ -4771,17 +4778,7 @@ impl Engine {
                 let keys = if *restore { &keys[..] } else { &[] };
                 may_sort(host.db(), keys.iter().map(|k| k.at()))?;
                 if !keys.is_empty() {
-                    let (table, to, _) = Self::context(host);
-                    let mut found = host.window().found.clone();
-                    engine::sort_stored(host.db(), to, &mut found, keys, false);
-                    let fields = sort_fields(host.db(), table, keys.iter().map(SortKey::at));
-                    let w = host.window();
-                    w.reorder(found);
-                    w.sorted = true;
-                    w.sort_stale = false;
-                    w.sort_kept = false;
-                    w.sorted_now = true;
-                    w.sort = fields;
+                    Self::sort_found(host, keys);
                 }
                 // With dialog: the Sort Records dialog, on the stored order.
                 if *dialog {
@@ -5628,13 +5625,13 @@ pub fn after_removal(del: &[usize], r: usize) -> Option<usize> {
 }
 
 /// Whether record `r` of `table`, `old` before it was edited, has another
-/// value in one of the fields `sort`.
+/// value in one of the keys `sort`.
 pub fn sort_key_changed(
     db: &Database,
     table: u32,
     r: usize,
     old: &engine::Record,
-    sort: &[u32],
+    sort: &[SortedBy],
 ) -> bool {
     let Some((t, now)) = db.table(table).and_then(|t| Some((t, t.records.get(r)?))) else {
         return false;
@@ -5652,24 +5649,20 @@ pub fn sort_key_changed(
         return false;
     }
     let deps = db.stored_dependents(table, &edited.into_iter().collect::<Vec<_>>());
-    sort.iter().any(|f| {
-        let key = engine::rep_key(*f, 1);
+    let changed = |f: u32| {
+        let key = engine::rep_key(f, 1);
         // ponytail: an unstored calculation counts as changed with any
         // edit of its record; its value before the edit is not known.
         old.values.get(&key) != now.values.get(&key)
-            || deps.contains(f)
-            // ponytail: a related key as an unstored calculation: any edit
-            // may have changed the match field (FND-04 §2.5).
-            || t.field(*f).is_none()
-            || (t.field(*f)).is_some_and(|f| f.calc.is_some() && !f.def.stored())
+            || deps.contains(&f)
+            || (t.field(f)).is_some_and(|f| f.calc.is_some() && !f.def.stored())
+    };
+    sort.iter().any(|k| match k.own() {
+        Some(f) => changed(f),
+        // The related record is another once the match fields change
+        // (FND-04 §2.5).
+        None => (db.match_fields(k.from, k.key.to)).is_none_or(|by| by.into_iter().any(changed)),
     })
-}
-
-/// The fields of `table` among sort keys, for [`Window::sort`].
-pub fn sort_fields(db: &Database, table: u32, keys: impl Iterator<Item = FieldRef>) -> Vec<u32> {
-    keys.filter(|f| db.table_of(f.to).is_some_and(|t| t.id == table))
-        .map(|f| f.field)
-        .collect()
 }
 
 #[cfg(test)]

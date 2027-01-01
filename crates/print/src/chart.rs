@@ -162,7 +162,7 @@ impl Place {
         let sub = [LEADING_SUB_SUMMARY, TRAILING_SUB_SUMMARY].contains(&p.kind);
         let first = [HEADER, LEADING_GRAND_SUMMARY, LEADING_SUB_SUMMARY, BODY];
         let level = p.break_field.filter(|_| sub);
-        let level = level.and_then(|b| found.sort.iter().position(|f| *f == b.1));
+        let level = level.and_then(|b| found.sort.iter().position(|k| k.is(b.0, b.1)));
         let around = |level: usize| {
             let at = found.records.iter().position(|r| Some(*r) == record)?;
             let by = &found.sort[..=level];
@@ -236,7 +236,7 @@ pub fn data(
     };
     let source = settings.source();
     let related: Vec<usize>;
-    let sort: Vec<u32>;
+    let sort: Vec<engine::SortedBy>;
     // The points, or none for the lines of the current record's values.
     let (occ, set, rows) = match source {
         Some(Source::FoundSet) => {
@@ -273,7 +273,8 @@ pub fn data(
                 });
             }
             related = r;
-            sort = own.iter().map(|e| e.field).collect();
+            let by = |e: &fmstore::relations::SortEntry| (e.field, engine::Order::Ascending).into();
+            sort = own.iter().map(by).collect();
             let set = FoundSet {
                 table,
                 records: &related,

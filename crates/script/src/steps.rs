@@ -1156,17 +1156,7 @@ impl Engine {
                 } else {
                     SortOrder::Ascending
                 };
-                let (table, to, _) = Self::context(host);
-                let mut found = host.window().found.clone();
-                engine::sort_stored(host.db(), to, &mut found, &[(f, o).into()], false);
-                let fields = crate::sort_fields(host.db(), table, std::iter::once(f));
-                let w = host.window();
-                w.reorder(found);
-                w.sorted = true;
-                w.sort_stale = false;
-                w.sort_kept = false;
-                w.sorted_now = true;
-                w.sort = fields;
+                Self::sort_found(host, &[(f, o).into()]);
                 Ok(Flow::Next)
             })(),
             // Transactions (REC-07): the records as they were at Open

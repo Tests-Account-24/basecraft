@@ -2816,13 +2816,13 @@ impl App {
     /// The sort fields ticked under « Group by ».
     fn ticked(&self, ex: &Export) -> Vec<u32> {
         let ticked = self.current_sort().iter().zip(&ex.group);
-        ticked.filter(|x| *x.1).map(|x| x.0.0).collect()
+        ticked.filter(|x| *x.1).map(|x| x.0.id()).collect()
     }
 
     fn export_file(&mut self, ex: &Export) -> Option<(String, Vec<u8>)> {
         let o = self.occ()?;
         let found = self.found(o).clone();
-        let sort: Vec<u32> = self.current_sort().iter().map(|k| k.0).collect();
+        let sort = self.current_sort().to_vec();
         let d = self.doc.as_ref()?;
         let columns: Vec<engine::export::Column> = ex
             .fields
@@ -2840,7 +2840,7 @@ impl App {
                     to,
                     table: tbl.id,
                     field: f,
-                    name: engine::export::name_by(tbl, name, by),
+                    name: engine::export::name_by(&d.db, tbl, name, by),
                     data_type: fd.data_type,
                     by,
                 })
@@ -3739,7 +3739,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
                     return;
                 };
                 let (to, found) = (o.0, self.found(o).clone());
-                let sort: Vec<u32> = self.sort_of(o).iter().map(|k| k.0).collect();
+                let sort = self.sort_of(o).to_vec();
                 let Some(d) = self.doc.as_ref() else { return };
                 let Some(tb) = d.db.table_of(fto).map(|t| t.id) else {
                     return;
@@ -4530,19 +4530,19 @@ définitivement le contenu de la rubrique \"{name}\"?"
         });
         // Ticked « Group by » fields, a summary field comes with its
         // subtotals: « summary by G ».
-        let sort: Vec<u32> = self.current_sort().iter().map(|k| k.0).collect();
+        let sort = self.current_sort();
         let entries = |ex: &Export, (to, f): (u32, u32)| -> Vec<(u32, u32, Option<u32>)> {
             let field = d.db.table_of(to).and_then(|t| t.field(f));
             let summary = to == to0 && field.is_some_and(|f| f.kind == FieldKind::Summary);
             let by = sort.iter().zip(&ex.group).filter(|g| summary && *g.1);
-            let by = by.map(|g| (to, f, Some(*g.0)));
+            let by = by.map(|g| (to, f, Some(g.0.id())));
             let all = by.chain([(to, f, None)]);
             all.filter(|e| !ex.fields.contains(e)).collect()
         };
         let sort_names: Vec<String> = self
             .current_sort()
             .iter()
-            .map(|(f, _)| label(ex.to, *f))
+            .map(|k| label(k.own().map_or(k.key.to, |_| ex.to), k.key.field))
             .collect();
         let mut done = None;
         let title = t("Specify Field Order for Export");
@@ -4667,7 +4667,7 @@ définitivement le contenu de la rubrique \"{name}\"?"
                     }
                     let mut s = label(to, f);
                     if let Some(t) = d.db.table_of(to) {
-                        s = engine::export::name_by(t, s, by);
+                        s = engine::export::name_by(&d.db, t, s, by);
                     }
                     let name = wpf::text(ui, r.min, 22.0, 2.0, &s, ROW_INK);
                     // Double-click takes a field out, as in FileMaker.
@@ -6046,7 +6046,7 @@ mod tests {
             (false, b"\"M\",\"1\"\r\n\"M\",\"6\"\r\n\"\xE9\",\"13\"\r\n"),
         ] {
             app.last_sort
-                .insert(o, vec![(size, engine::Order::Ascending)]);
+                .insert(o, vec![(size, engine::Order::Ascending).into()]);
             app.sorted.insert(o, sorted);
             app.open_export();
             let ex = app.m8.export.as_mut().unwrap();

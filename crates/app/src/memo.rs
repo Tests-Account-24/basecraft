@@ -12,7 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use engine::{Database, Order, Summaries};
+use engine::{Database, SortedBy, Summaries};
 use fmp12::layouts::{Layout, LayoutObject, Part};
 
 use crate::{Doc, Globals};
@@ -86,7 +86,7 @@ pub(crate) type Flow = Rc<(f64, Vec<usize>, Vec<(usize, usize, f64)>)>;
 pub(crate) struct Shown {
     table: u32,
     found: Vec<usize>,
-    sort: Vec<(u32, Order)>,
+    sort: Vec<SortedBy>,
     pub(crate) sums: Summaries,
     /// Table view's totals, by field.
     pub(crate) totals: RefCell<BTreeMap<u32, String>>,
@@ -291,7 +291,7 @@ impl Doc {
     }
 
     /// What is kept for the found set `found` of `table` in its sort.
-    pub(crate) fn shown(&self, table: u32, found: &[usize], sort: &[(u32, Order)]) -> Rc<Shown> {
+    pub(crate) fn shown(&self, table: u32, found: &[usize], sort: &[SortedBy]) -> Rc<Shown> {
         self.related_cache.now(&self.db, |k| {
             if let Some(s) = &k.shown
                 && (s.table, s.found.as_slice(), s.sort.as_slice()) == (table, found, sort)
@@ -311,14 +311,14 @@ impl Doc {
 }
 
 impl Shown {
-    /// [`crate::list_flow`] of this found set, `sort` its fields.
-    pub(crate) fn flow(&self, db: &Database, layout: &Layout, sort: &[u32]) -> Flow {
+    /// [`crate::list_flow`] of this found set.
+    pub(crate) fn flow(&self, db: &Database, layout: &Layout) -> Flow {
         if let Some((to, parts, f)) = &*self.flow.borrow()
             && (*to, parts) == (layout.table_occurrence, &layout.parts)
         {
             return f.clone();
         }
-        let f = Rc::new(crate::list_flow(db, layout, &self.found, sort));
+        let f = Rc::new(crate::list_flow(db, layout, &self.found, &self.sort));
         let kept = (layout.table_occurrence, layout.parts.clone(), f.clone());
         *self.flow.borrow_mut() = Some(kept);
         f

@@ -43,7 +43,7 @@ pub enum Refusal {
 
 pub use find::Scope as FindScope;
 pub use find::{
-    Found, Request, find, find_from, find_in, omit, quick_find, related_key, show_all,
+    Found, Request, SortedBy, find, find_from, find_in, omit, quick_find, related_key, show_all,
     show_omitted, sort, sort_from, sort_stored,
 };
 pub use fmfind;
@@ -2443,7 +2443,7 @@ impl Database {
             return Value::empty();
         };
         if f.kind == FieldKind::Summary && rep > 0 {
-            let at = |set: &[usize], sort: &[u32]| match rep {
+            let at = |set: &[usize], sort: &[SortedBy]| match rep {
                 1 => summary::kept_at(self, (table, field), record, set, sort),
                 // ponytail: worked out again each time; keep them as the
                 // first ones are if layouts show many.
@@ -4998,6 +4998,26 @@ impl Database {
         }
     }
 
+    /// The fields of `from`'s own record which its first related record of
+    /// `to` depends on; `None`: any of them, when the way there goes
+    /// through the same table again.
+    pub fn match_fields(&self, from: u32, to: u32) -> Option<Vec<u32>> {
+        let hops = self.path(from, to).unwrap_or_default();
+        let table = |to: u32| self.occurrences.iter().find(|o| o.id == to);
+        let table = |to: u32| table(to).map(|o| o.base_table);
+        if hops.iter().any(|h| table(h.1) == table(from)) {
+            return None;
+        }
+        let first = hops.first().map(|h| &self.relationships[h.2]);
+        let fields = first.iter().flat_map(|r| {
+            let left = r.left == from;
+            r.predicates
+                .iter()
+                .map(move |p| if left { p.left_field } else { p.right_field })
+        });
+        Some(fields.collect())
+    }
+
     /// The relationships from occurrence `from` to `to`: (a, b, index in
     /// `relationships`) per hop. `None` when they are not related.
     fn path(&self, from: u32, to: u32) -> Option<Vec<(u32, u32, usize)>> {
@@ -5708,7 +5728,7 @@ fn script_names(list: &[fmp12::scripts::Script]) -> Vec<(u32, String)> {
 pub struct FoundSet<'a> {
     pub table: u32,
     pub records: &'a [usize],
-    pub sort: &'a [u32],
+    pub sort: &'a [SortedBy],
 }
 
 /// What a calculation sees besides its record: the window's found set
@@ -6219,7 +6239,7 @@ impl calc::Context for RecordContext<'_, '_> {
         if sf == bf {
             return Ok(summary::kept_total(self.db, (t, sf), &found, sort));
         }
-        let Some(level) = sort.iter().position(|f| *f == bf) else {
+        let Some(level) = sort.iter().position(|k| k.own() == Some(bf)) else {
             return Ok(Value::empty());
         };
         let at = (t, sf);
@@ -6577,6 +6597,12 @@ pub(crate) mod tests {
     pub const BORN: u32 = 4;
     pub const NOTE: u32 = 5;
 
+    /// A sort by the table's own `fields`.
+    pub fn by(fields: &[u32]) -> Vec<SortedBy> {
+        let key = |f: &u32| (*f, Order::Ascending).into();
+        fields.iter().map(key).collect()
+    }
+
     /// `options` byte 0 = kind, 1 = data type.
     pub fn field(id: u32, name: &str, kind: u8, dt: u8) -> Field {
         let def = fmp12::schema::Field {
@@ -6711,7 +6737,7 @@ pub(crate) mod tests {
                 found: Some(FoundSet {
                     table: T,
                     records: &[0, 2, 1],
-                    sort,
+                    sort: &by(sort),
                 }),
                 self_value: None,
             };
@@ -7069,7 +7095,7 @@ pub(crate) mod tests {
         let fs = FoundSet {
             table: T,
             records: &found,
-            sort: &[NAME],
+            sort: &by(&[NAME]),
         };
         let tokens = compile("Get ( RecordNumber ) & \"/\" & Get ( FoundCount )");
         let v = db.eval_with_self(&tokens, T, 0, Some(0), &Value::empty(), Some(fs));

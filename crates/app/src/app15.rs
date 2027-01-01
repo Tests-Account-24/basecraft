@@ -9,6 +9,8 @@
 #![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_imports))]
 
 use eframe::egui;
+use engine::SortedBy;
+use fmp12::graph::SortKey;
 use fmp12::scripts::SortOrder;
 use script::snapshot::{self, Snapshot, SortField};
 
@@ -780,12 +782,11 @@ impl App {
                 .map_or(String::new(), |n| n.to_string_lossy().into_owned());
             paths.extend(addresses.iter().map(|a| format!("fmnet:/{a}/{name}")));
         }
-        let to = (l.table_occurrence & 0xFFF) as u32;
         // The user's own sort tells its options; a script's keeps the usual
         // ones.
         let sorted = self.current_sort();
         let kept = self.kept_sorts.get(&o).filter(|k| k.is(sorted));
-        let list = |i: usize| match kept?.keys[i].1 {
+        let list = |k: &SortKey| match k.order {
             SortOrder::Custom(v) | SortOrder::CustomReversed(v) => {
                 let list = d.db.value_lists.iter().find(|x| x.id == v)?;
                 Some((v, list.name.clone()))
@@ -794,10 +795,8 @@ impl App {
         };
         let sort = sorted
             .iter()
-            .enumerate()
-            .filter_map(|(i, (f, o))| {
-                let occ = if f >> 16 == 0 { to } else { f >> 16 };
-                let field = f & 0xFFFF;
+            .filter_map(|k| {
+                let (occ, field) = (k.key.to, k.key.field);
                 let name = d.db.table_of(occ)?.field(field)?.name.clone();
                 let table = d.db.occurrences.iter().find(|o| o.id == occ)?.name.clone();
                 Some(SortField {
@@ -805,8 +804,8 @@ impl App {
                     table,
                     id: field,
                     name,
-                    descending: *o == engine::Order::Descending,
-                    list: list(i),
+                    descending: k.key.order == SortOrder::Descending,
+                    list: list(&k.key),
                 })
             })
             .collect();
@@ -961,25 +960,28 @@ impl App {
         self.stale_sorts.remove(&o);
         let lists = self.doc.iter().flat_map(|d| &d.db.value_lists);
         let lists: Vec<u32> = lists.map(|v| v.id).collect();
+        let Some(d) = self.doc.as_ref() else { return };
         // False once a key is not the stored one.
         let mut whole = true;
-        let keys: Vec<_> = s
+        let keys: Vec<SortKey> = s
             .sort
             .iter()
             .map(|f| {
-                // ponytail: a field of another occurrence is taken for the
-                // layout's, so this order is not kept.
-                whole &= f.table_id & 0xFFF == u64::from(o.0);
                 let order = match f.list {
                     Some((v, _)) if lists.contains(&v) => SortOrder::Custom(v),
                     _ if f.descending => SortOrder::Descending,
                     _ => SortOrder::Ascending,
                 };
                 whole &= f.list.is_none() || matches!(order, SortOrder::Custom(_));
-                (f.id, order)
+                let of = (f.table_id & 0xFFF) as u32;
+                let id = script::criterion_key(&d.db, o.0, of, f.id);
+                let key = crate::browse::sort_key(o.0, id, order);
+                let of = d.db.table_of(key.to);
+                whole &= of.is_some_and(|t| t.field(key.field).is_some());
+                key
             })
             .collect();
-        self.last_sort.insert(o, crate::browse::orders(&keys));
+        self.last_sort.insert(o, SortedBy::all(o.0, &keys));
         if !keys.is_empty() {
             let kept = crate::browse::Kept {
                 keys,
@@ -1597,8 +1599,8 @@ mod tests {
             (SortOrder::Custom(list), true, false),
             (SortOrder::Descending, false, true),
         ] {
-            let keys = vec![(size, order)];
-            app.last_sort.insert(o, crate::browse::orders(&keys));
+            let keys = vec![SortKey::new(o.0, size, order)];
+            app.last_sort.insert(o, SortedBy::all(o.0, &keys));
             app.sorted.insert(o, true);
             let kept = crate::browse::Kept {
                 keys: keys.clone(),
