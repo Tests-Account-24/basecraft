@@ -767,6 +767,25 @@ fn shortcuts_do_not_leave_a_refused_entry() {
     assert_eq!(values(&h, "Bills", "Nom").len(), 2);
 }
 
+/// Text pasted into a field keeps its lines, whatever ends them, in the
+/// field's text and where the insertion point is.
+#[test]
+fn pasted_lines_stay_lines() {
+    for view in [View::Form, View::List] {
+        let mut h = run(no_portal(bills(1, 0, 1)));
+        h.state_mut().set_view(view);
+        h.run_steps(4);
+        enter(&mut h, 101, 0);
+        retype(&mut h, "Oslo");
+        h.event(egui::Event::Paste(", Rome\r\nBerne\nParis\r".into()));
+        h.run_steps(3);
+        typed(&mut h, "Bonn");
+        key(&mut h, Key::Tab);
+        let kept = "Oslo, Rome\rBerne\rParis\rBonn";
+        assert_eq!(values(&h, "Bills", "Ville")[0], kept, "{view:?}");
+    }
+}
+
 /// On a Mac, the keypad's Enter leaves the field and saves the record, where
 /// Return types a new line. A field with *Enter* among its options goes on to
 /// the next one instead, and a value refused keeps its field.
