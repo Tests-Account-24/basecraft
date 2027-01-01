@@ -11,12 +11,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use calc::Value;
 use calc::num;
-use fmfind::sort::{Order as FindOrder, SortKey};
+use fmfind::sort::SortKey;
 use fmfind::summary::{self as fs, Operation, Summary};
 use fmfind::{FieldType, Language, RecordId};
 use fmp12::schema::{DataType, FieldKind, SummaryOp};
 
-use crate::find::{Tbl, ids};
+use crate::find::{Tbl, ids, order_of};
 use crate::{Database, SortedBy, Table};
 
 /// The table as `fmfind` summarises it: a date, time or timestamp field
@@ -150,11 +150,11 @@ fn running(s: &Summary) -> bool {
     s.running && matches!(s.operation, Operation::Total | Operation::Count)
 }
 
-/// The keys `sort`, as `fmfind` groups by them (neither the order nor the
-/// language changes the groups).
-fn keys(sort: &[SortedBy]) -> Vec<SortKey> {
+/// The keys `sort`, as `fmfind` groups by them (the language doesn't change
+/// the groups, a value list does).
+fn keys(db: &Database, sort: &[SortedBy]) -> Vec<SortKey> {
     sort.iter()
-        .map(|k| SortKey::new(&k.name(), FindOrder::Ascending))
+        .map(|k| SortKey::new(&k.name(), order_of(db, k.key.order)))
         .collect()
 }
 
@@ -184,7 +184,7 @@ pub fn summarize_sorted(
     if running(&s)
         && let Some(pos) = group.last().and_then(|l| found.iter().position(|r| r == l))
     {
-        let mut per = fs::per_record(&t, &s, &ids(found), &keys(sort));
+        let mut per = fs::per_record(&t, &s, &ids(found), &keys(db, sort));
         return t.value(&s, per.swap_remove(pos));
     }
     if s.operation == Operation::Fraction && group.len() < found.len() {
@@ -212,7 +212,7 @@ fn fraction(
     else {
         return Vec::new();
     };
-    let (records, keys) = (ids(found), keys(sort));
+    let (records, keys) = (ids(found), keys(t.tbl.db, sort));
     let part = start..start + group.len();
     sort.iter()
         .filter_map(|by| fs::sub_summaries(t, s, &records, &keys, &by.name()))
@@ -264,7 +264,7 @@ pub(crate) fn repetition_at(
     match found.iter().position(|r| *r == record) {
         Some(pos) if own => t.value(
             &s,
-            fs::per_record(&t, &s, &ids(found), &keys(sort)).swap_remove(pos),
+            fs::per_record(&t, &s, &ids(found), &keys(db, sort)).swap_remove(pos),
         ),
         _ => t.value(&s, fs::over(&t, &s, &ids(found))),
     }
@@ -319,7 +319,7 @@ impl Summaries {
             let v = Arc::new(match def(db, table, field) {
                 None => Vec::new(),
                 Some((s, t)) if running(&s) || s.operation == Operation::Fraction => {
-                    fs::per_record(&t, &s, &ids(found), &keys(sort))
+                    fs::per_record(&t, &s, &ids(found), &keys(db, sort))
                         .into_iter()
                         .map(|v| t.value(&s, v))
                         .collect()
@@ -362,7 +362,7 @@ impl Summaries {
         {
             let known = self.parts.borrow().get(&field).cloned();
             let parts = known.unwrap_or_else(|| {
-                let (records, keys) = (ids(found), keys(sort));
+                let (records, keys) = (ids(found), keys(db, sort));
                 let mut parts = HashMap::new();
                 for (g, v) in sort
                     .iter()
@@ -718,7 +718,13 @@ pub fn groups(
             .filter(|g| !g.is_empty())
             .collect();
     };
-    fs::groups(&Tbl { db, table }, &ids(found), &keys(fields), &by.name()).unwrap_or_default()
+    fs::groups(
+        &Tbl { db, table },
+        &ids(found),
+        &keys(db, fields),
+        &by.name(),
+    )
+    .unwrap_or_default()
 }
 
 /// What [`paginate`] asks about a placed part: its text lines, and its
@@ -728,14 +734,14 @@ pub type Measures<'a> = (
     &'a dyn Fn(&fmstore::paginate::Placed) -> Option<f64>,
 );
 
-/// PRN-01: `found` (records of `table`, sorted by the keys `sort`:
-/// [`SortedBy::name`]s; a name that is no field is the same for every record)
-/// split into pages by the clean-room `fmstore::paginate`.
+/// PRN-01: `found` (records of `table`, sorted by the keys `sort`) split
+/// into pages by the clean-room `fmstore::paginate`, whose parts name their
+/// fields as [`SortedBy::name`] does.
 pub fn paginate(
     db: &Database,
     table: u32,
     found: &[usize],
-    sort: &[String],
+    sort: &[SortedBy],
     parts: &[fmstore::paginate::ReportPart],
     setup: &fmstore::paginate::PageSetup,
     (lines, heights): Measures,
@@ -743,11 +749,7 @@ pub fn paginate(
     let mut set = fmfind::sort::FoundSet::new(ids(found));
     if !sort.is_empty() {
         set.state = fmfind::sort::SortState::Sorted;
-        let keys = sort
-            .iter()
-            .map(|f| SortKey::new(f, FindOrder::Ascending))
-            .collect();
-        set.spec = Some(fmfind::sort::SortSpec::new(keys));
+        set.spec = Some(fmfind::sort::SortSpec::new(keys(db, sort)));
     }
     fmstore::paginate::paginate_slid(parts, &Tbl { db, table }, &set, setup, lines, heights)
 }
@@ -892,6 +894,34 @@ pub(crate) mod tests {
         assert_eq!(found, [3, 1, 0, 4, 2]);
         let g = groups(&db, T, &found, &by(&[CITY]));
         assert_eq!(g, vec![0..1, 1..2, 2..4, 4..5]);
+    }
+
+    #[test]
+    fn groups_by_a_value_list() {
+        // FileMaker Pro 26.0.1 on a Mac: the records of one entry of the
+        // list are one group, whatever their accents.
+        let mut db = sample();
+        let cities = ["Rome", "Róme", "(Rome", "Oslo", "ROME"];
+        for (r, city) in cities.iter().enumerate() {
+            let values = &mut db.tables[0].records[r].values;
+            values.insert(CITY, city.to_string());
+        }
+        db.value_lists.push(fmp12::valuelists::ValueList {
+            id: 1,
+            name: "Cities".into(),
+            source: fmp12::valuelists::Source::Custom("Rome".into()),
+            raw: Vec::new(),
+        });
+        let count = summary_field(&mut db, SummaryOp::Count, CITY);
+        let key = fmp12::graph::SortKey::new(T, CITY, fmp12::scripts::SortOrder::Custom(1));
+        let mut found: Vec<usize> = (0..5).collect();
+        crate::sort_stored(&db, T, &mut found, &[key], false);
+        assert_eq!(found, [0, 1, 4, 3, 2]);
+        let sort = SortedBy::all(T, &[key]);
+        assert_eq!(groups(&db, T, &found, &sort), [0..3, 3..4, 4..5]);
+        // GetSummary on the record with the accent.
+        let get = kept_group(&db, (T, count), 0, 1, &found, &sort);
+        assert_eq!(get.to_text(), "3");
     }
 
     /// Summary field of `op` over `field` with option byte `flags` and

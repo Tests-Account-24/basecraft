@@ -17,7 +17,7 @@ use std::fmt;
 
 use cal02::Number;
 
-use super::{Env, FieldType, Language, RecordId, Scalar, Table, key};
+use super::{Env, FieldType, Language, RecordId, Scalar, Table, words};
 
 pub mod stored;
 
@@ -123,8 +123,8 @@ enum Val {
     /// The value, and the accent tie-break of text.
     Value(Scalar, Vec<u8>),
     /// Not a value of the field type (`abc` in a number field): after
-    /// every value. 🔸 Invalid values compare by their text key.
-    Invalid(Vec<u8>),
+    /// every value, all alike.
+    Invalid,
 }
 
 impl Val {
@@ -135,9 +135,9 @@ impl Val {
             (Val::Empty, _) => Ordering::Less,
             (_, Val::Empty) => Ordering::Greater,
             (Val::Value(a, x), Val::Value(b, y)) => a.cmp(b).then_with(|| x.cmp(y)),
-            (Val::Value(..), Val::Invalid(_)) => Ordering::Less,
-            (Val::Invalid(_), Val::Value(..)) => Ordering::Greater,
-            (Val::Invalid(a), Val::Invalid(b)) => a.cmp(b),
+            (Val::Value(..), Val::Invalid) => Ordering::Less,
+            (Val::Invalid, Val::Value(..)) => Ordering::Greater,
+            (Val::Invalid, Val::Invalid) => Ordering::Equal,
         }
     }
 
@@ -147,23 +147,35 @@ impl Val {
         match (self, o) {
             (Val::Empty, Val::Empty) => true,
             (Val::Value(a, _), Val::Value(b, _)) => a.cmp(b).is_eq(),
-            (Val::Invalid(a), Val::Invalid(b)) => a == b,
+            (Val::Invalid, Val::Invalid) => true,
             _ => false,
         }
     }
 }
 
-/// A text's sort key (REC-03c) and accent tie-break. Leading spaces are
-/// passed over, and in the weighted languages leading `@` and `#` too
-/// (§2.2: `@home` sorts as `home`); inside the text they count, in the
-/// collation's own order (space < `-` < `@` < `#` < letters). A character
-/// the tables do not cover falls back to *Unicode*.
-fn text_val(lang: Language, raw: &str) -> Val {
-    let s = if lang.weighted() {
-        raw.trim_start_matches(|c: char| c.is_whitespace() || c == '@' || c == '#')
-    } else {
-        raw.trim_start()
+/// What a text sorts by. In the weighted languages it begins with the first
+/// word of its first line (§2.2: `@home`, `(home)` and `"home"` sort as
+/// `home`), in *Unicode* only spaces are passed over. A first line without
+/// any word is empty, whatever follows it.
+fn from_first_word(lang: Language, raw: &str) -> &str {
+    let line_break = |c| matches!(c, '\r' | '\n' | '\u{2028}' | '\u{2029}');
+    let passed = |c: char| match words::class(c) {
+        _ if line_break(c) => false,
+        _ if !lang.weighted() => matches!(c, ' ' | '\u{3000}'),
+        // Spaces that join words.
+        None => !matches!(c, '\u{a0}' | '\u{202f}' | '\u{85}'),
+        // Symbols such as `★`, but not the emoji blocks.
+        Some(class) => class == words::Class::Emoji && c < '\u{1f000}',
     };
+    let s = raw.trim_start_matches(passed);
+    if s.starts_with(line_break) { "" } else { s }
+}
+
+/// The sort key (REC-03c) and accent tie-break of a text, or of its part from
+/// the first word on ([`from_first_word`]). Every character of it counts, in the collation's own order
+/// (space < `-` < `@` < `#` < letters). A character the tables do not cover
+/// falls back to *Unicode*.
+fn text_val(lang: Language, s: &str) -> Val {
     let k = fmcollate::sort_key(lang, s)
         .or_else(|_| fmcollate::sort_key(Language::Unicode, s))
         .ok()
@@ -174,15 +186,53 @@ fn text_val(lang: Language, raw: &str) -> Val {
 }
 
 fn value_of(env: &Env, ty: FieldType, lang: Language, raw: &str) -> Val {
-    if raw.is_empty() {
+    // A value without any word (`?`, `-`) is among the empty ones.
+    let s = from_first_word(lang, raw);
+    if s.is_empty() {
         return Val::Empty;
     }
     match ty {
-        FieldType::Text => text_val(lang, raw),
+        FieldType::Text => text_val(lang, s),
         _ => match env.scalar(ty, raw) {
             Some(v) => Val::Value(v, Vec::new()),
-            None => Val::Invalid(key(lang, raw)),
+            None => Val::Invalid,
         },
+    }
+}
+
+/// The entries of a value list a key sorts by (§2.4).
+struct Entries(Option<Vec<Val>>);
+
+impl Entries {
+    fn new(env: &Env, ty: FieldType, lang: Language, order: &Order) -> Self {
+        let (Order::ValueList(items) | Order::ReversedValueList(items)) = order else {
+            return Self(None);
+        };
+        let entry = |i: &String| match i.as_str() {
+            "-" => Val::Empty,
+            i => Self::value(env, ty, lang, i),
+        };
+        Self(Some(items.iter().map(entry).collect()))
+    }
+
+    /// What is compared with an entry: unlike in the order of the other
+    /// records, the signs before a text's first word count.
+    fn value(env: &Env, ty: FieldType, lang: Language, raw: &str) -> Val {
+        match value_of(env, ty, lang, raw) {
+            Val::Value(..) if ty == FieldType::Text => text_val(lang, raw),
+            v => v,
+        }
+    }
+
+    /// The place of the entry `raw` belongs to, the last one when several
+    /// are the same value; after all of them without one.
+    fn place(&self, env: &Env, ty: FieldType, lang: Language, raw: &str) -> usize {
+        let Some(items) = &self.0 else {
+            return usize::MAX;
+        };
+        let v = Self::value(env, ty, lang, raw);
+        let at = items.iter().rposition(|i| i.matches(&v));
+        at.unwrap_or(usize::MAX)
     }
 }
 
@@ -192,13 +242,14 @@ fn value_of(env: &Env, ty: FieldType, lang: Language, raw: &str) -> Val {
 /// expansion (`Straße` ≠ `strasse`: [`fmcollate::sort_key`] expands `ß`
 /// and `æ`, but the accent tie-break marks the expanded letter, so the
 /// pair still differs). *Unicode*: the same code units. Numbers compare
-/// by value (`1,5` = `1,50`). Every empty value is one group.
+/// by value (`1,5` = `1,50`). Every empty value is one group, and so are
+/// those that belong to one entry of the value list sorted by.
 #[derive(Debug, Clone)]
-pub struct GroupKey(Val);
+pub struct GroupKey(usize, Val);
 
 impl PartialEq for GroupKey {
     fn eq(&self, o: &Self) -> bool {
-        self.0.cmp(&o.0).is_eq()
+        self.0 == o.0 && (self.0 < usize::MAX || self.1.cmp(&o.1).is_eq())
     }
 }
 
@@ -208,7 +259,25 @@ impl Eq for GroupKey {}
 /// language); `None` when the table has no such field.
 pub fn group_key<T: Table + ?Sized>(table: &T, field: &str, value: &str) -> Option<GroupKey> {
     let (ty, lang) = table.field(field)?;
-    Some(GroupKey(value_of(&Env::new(table, 0), ty, lang, value)))
+    let v = value_of(&Env::new(table, 0), ty, lang, value);
+    Some(GroupKey(usize::MAX, v))
+}
+
+/// The [`GroupKey`]s of `records`, sorted by `key`.
+pub(crate) fn group_keys<T: Table + ?Sized>(
+    table: &T,
+    key: &SortKey,
+    records: &[RecordId],
+) -> Option<Vec<GroupKey>> {
+    let (ty, lang) = table.field(&key.field)?;
+    let env = Env::new(table, 0);
+    let items = Entries::new(&env, ty, lang, &key.order);
+    let of = |&r: &RecordId| {
+        let raw = table.value(r, &key.field);
+        let place = items.place(&env, ty, lang, &raw);
+        GroupKey(place, value_of(&env, ty, lang, &raw))
+    };
+    Some(records.iter().map(of).collect())
 }
 
 /// One key, ready: each record's (value-list rank, value).
@@ -273,18 +342,7 @@ pub fn sort<T: Table + ?Sized>(
             FieldType::Text => k.language.unwrap_or(index_lang),
             _ => index_lang,
         };
-        let items: Option<Vec<Val>> = match &k.order {
-            Order::ValueList(items) | Order::ReversedValueList(items) => Some(
-                items
-                    .iter()
-                    .map(|i| match i.as_str() {
-                        "-" => Val::Empty,
-                        i => value_of(&env, ty, lang, i),
-                    })
-                    .collect(),
-            ),
-            _ => None,
-        };
+        let items = Entries::new(&env, ty, lang, &k.order);
         let vals = recs
             .iter()
             .map(|&id| {
@@ -292,18 +350,14 @@ pub fn sort<T: Table + ?Sized>(
                     Some((o, f)) => ctx.related_value(id, o, f).unwrap_or_default(),
                     None => table.value(id, &k.field),
                 };
-                let v = value_of(&env, ty, lang, &raw);
-                let rank = items
-                    .as_ref()
-                    .and_then(|items| items.iter().position(|i| i.matches(&v)))
-                    .unwrap_or(usize::MAX);
-                (rank, v)
+                let rank = items.place(&env, ty, lang, &raw);
+                (rank, value_of(&env, ty, lang, &raw))
             })
             .collect();
         cols.push(Column {
             vals,
             descending: k.order == Order::Descending,
-            value_list: items.is_some(),
+            value_list: items.0.is_some(),
             reversed: matches!(k.order, Order::ReversedValueList(_)),
         });
     }

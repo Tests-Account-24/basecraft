@@ -505,10 +505,29 @@ pub fn sort_from(
     }
 }
 
+/// The order of a stored key, with its value list. A list of related values
+/// only is ignored, whatever the current record (SCH-06 v1.4 §2.3.1).
+pub(crate) fn order_of(db: &Database, order: fmp12::scripts::SortOrder) -> fmfind::sort::Order {
+    use fmfind::sort::Order as By;
+    use fmp12::scripts::SortOrder;
+    let list = |v: u32| match Resolving::enter(db, (0, v)) {
+        Some(_here) => db.kept_list(v, || db.value_list_typed(v)).to_vec(),
+        None => Vec::new(),
+    };
+    match order {
+        SortOrder::Ascending => By::Ascending,
+        SortOrder::Descending => By::Descending,
+        SortOrder::Custom(v) if db.list_from(v).is_some() => By::Ascending,
+        // 🔸 Not observed.
+        SortOrder::CustomReversed(v) if db.list_from(v).is_some() => By::Descending,
+        SortOrder::Custom(v) => By::ValueList(list(v)),
+        SortOrder::CustomReversed(v) => By::ReversedValueList(list(v)),
+    }
+}
+
 /// [`sort_from`] by stored keys (FND-04 §2.9): of a Sort Records step, a
 /// relationship or a portal, with their value list, language and summary
-/// field. A value list of related values only is ignored, whatever the
-/// current record (SCH-06 v1.4 §2.3.1).
+/// field.
 pub fn sort_stored(
     db: &Database,
     from: u32,
@@ -516,26 +535,11 @@ pub fn sort_stored(
     keys: &[fmp12::graph::SortKey],
     blanks_last: bool,
 ) {
-    use fmfind::sort::Order as By;
-    use fmp12::scripts::SortOrder;
     let Some(t) = db.table_of(from) else { return };
-    let list = |v: u32| match Resolving::enter(db, (0, v)) {
-        Some(_here) => db.kept_list(v, || db.value_list_typed(v)).to_vec(),
-        None => Vec::new(),
-    };
     let keys = keys
         .iter()
         .map(|k| {
-            let order = match k.order {
-                SortOrder::Ascending => By::Ascending,
-                SortOrder::Descending => By::Descending,
-                SortOrder::Custom(v) if db.list_from(v).is_some() => By::Ascending,
-                // 🔸 Not observed.
-                SortOrder::CustomReversed(v) if db.list_from(v).is_some() => By::Descending,
-                SortOrder::Custom(v) => By::ValueList(list(v)),
-                SortOrder::CustomReversed(v) => By::ReversedValueList(list(v)),
-            };
-            let mut key = SortKey::new("", order);
+            let mut key = SortKey::new("", order_of(db, k.order));
             // 0 is none; 🔸 a language not known sorts in the field's own.
             key.language = u16::try_from(k.language)
                 .ok()

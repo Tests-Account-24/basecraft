@@ -320,8 +320,8 @@ fn paginate_as(
     // The records placed, all in one group when it is one alone: `found` is
     // what the summaries cover (PRT-D2 R9).
     let placed = only.as_ref().map_or(found, std::slice::from_ref);
-    let keys = sort.iter().map(SortedBy::name);
-    let keys: Vec<String> = keys.filter(|_| only.is_none()).collect();
+    let sorted_by = if only.is_none() { sort } else { &[] };
+    let keys: Vec<String> = sorted_by.iter().map(SortedBy::name).collect();
     // The printable area as the page: y from the top margin.
     let setup = PageSetup {
         width: paper.width - paper.margins[1] - paper.margins[3],
@@ -430,7 +430,7 @@ fn paginate_as(
         Some(parts[part].height - shorter)
     };
     let measures: engine::Measures = (&lines, &heights);
-    let pages = engine::paginate(db, table, placed, &keys, &parts, &setup, measures);
+    let pages = engine::paginate(db, table, placed, sorted_by, &parts, &setup, measures);
     pages
         .into_iter()
         .map(|page| {
