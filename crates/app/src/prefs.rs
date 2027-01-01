@@ -73,6 +73,16 @@ pub fn t(key: &'static str) -> &'static str {
         "Set cache to:" => "Fixer le cache à :",
         "Cache size" => "Taille du cache",
         "MB" => "Mo",
+        "The cache is always on. The current size is" => {
+            "Mémoire cache activée en permanence. La taille actuelle est de"
+        }
+        "(or as needed)" => "(ou si nécessaire)",
+        "Enabled plug-ins" => "Plug-ins activés",
+        "Select an item to see its description. Click a check box to enable it." => {
+            "Sélectionnez un élément pour en obtenir la description. Cliquez sur une case à cocher pour l'activer."
+        }
+        "Configure..." => "Configurer...",
+        "Show Plug-ins Folder" => "Afficher le dossier plug-in",
         "The default size is 128 MB." => "La taille par défaut est de 128 Mo.",
         "Save cache contents:" => "Enregistrer le contenu du cache :",
         "During idle time" => "Lorsque l'ordinateur est inactif",
@@ -580,6 +590,12 @@ impl App {
                     wpf::text(ui, o, 35.0, 192.0, t("User name:"), INK);
                     let r = at(o, [106.0, 188.0, 534.0, 22.0]);
                     wpf::text_box(ui, r, &mut p.user, t("User name"), true);
+                    // VIS-10 §2: the session's name while none is set; grey,
+                    // and not stored.
+                    if p.user.is_empty() && get().user.trim().is_empty() {
+                        let name = calc::functions::user_name();
+                        wpf::caption(ui, o, 110.0, 192.0, &name, wpf::INK_OFF);
+                    }
                     wpf::text(ui, o, 35.0, 223.0, t("User interface language:"), INK);
                     let langs = [
                         (None, t("Same as system")),
@@ -775,9 +791,12 @@ impl App {
                         p.extra.insert("cache_mb".into(), n.max(1).to_string());
                     }
                     wpf::text(ui, o, 226.0, 110.0, t("MB"), INK);
+                    let note = t("The cache is always on. The current size is");
+                    let note = format!("{note} {} {}.", get().value("cache_mb"), t("MB"));
+                    wpf::text(ui, o, 35.0, 132.0, &note, INK);
                     let note = t("The default size is 128 MB.");
-                    wpf::text(ui, o, 35.0, 138.0, note, INK);
-                    wpf::text(ui, o, 35.0, 166.0, t("Save cache contents:"), INK);
+                    wpf::text(ui, o, 35.0, 148.0, note, INK);
+                    wpf::text(ui, o, 35.0, 168.0, t("Save cache contents:"), INK);
                     let idle = p.value("save_cache") == "idle";
                     if wpf::radio(ui, o, 35.0, 188.0, t("During idle time"), idle, true) {
                         p.extra.insert("save_cache".into(), "idle".into());
@@ -799,15 +818,26 @@ impl App {
                     };
                     let cur = mins.iter().find(|m| m.0 == now).map_or("", |m| m.1);
                     let items: Vec<_> = mins.iter().map(|&(v, n)| (v, n, v == now)).collect();
-                    let r = at(o, [60.0 + wpf::width(ui, every) + 4.0, 206.0, 110.0, 21.0]);
+                    let x = 60.0 + wpf::width(ui, every) + 4.0;
+                    wpf::text(ui, o, x + 116.0, 210.0, t("(or as needed)"), INK);
+                    let r = at(o, [x, 206.0, 110.0, 21.0]);
                     if let Some(v) = wpf::combo(ui, r, "prefs_save_cache", cur, !idle, &items) {
                         p.extra.insert("save_cache".into(), v.into());
                     }
                 }
-                // §2.5: the plug-in list is Tools › Add-ons' own.
+                // §2.5: BaseCraft runs no plug-in, the list is empty.
                 3 => {
+                    wpf::text(ui, o, 24.0, 76.0, t("Enabled plug-ins"), INK);
+                    wpf::list_box(ui, at(o, [24.0, 96.0, 674.0, 250.0]), rgb(0x828790));
+                    let s =
+                        t("Select an item to see its description. Click a check box to enable it.");
+                    wpf::para(ui, at(o, [24.0, 356.0, 674.0, 45.0]), s);
+                    let r = at(o, [24.0, 412.0, 90.0, 22.0]);
+                    wpf::button(ui, r, t("Configure..."), false, false);
+                    let r = at(o, [120.0, 412.0, 180.0, 22.0]);
+                    wpf::button(ui, r, t("Show Plug-ins Folder"), false, false);
                     let label = t("Allow solutions to install files");
-                    flag(ui, p, 80.0, "install_plugins", label, 33.0);
+                    flag(ui, p, 448.0, "install_plugins", label, 24.0);
                 }
                 // §2.5: the host and plug-in list is not kept (empty).
                 4 => {
@@ -990,6 +1020,23 @@ mod tests {
         let before = get();
         let got = dialog(&|p| p.recent_max = 3, "Cancel");
         assert_eq!(got, before, "P09");
+        // VIS-10 §2: the session's name shown while none is set, not stored.
+        let system = calc::functions::user_name();
+        let shown = |user: &str| {
+            let mut h = crate::ui_tests::harness_for(App::default());
+            h.state_mut().prefs = Some(Prefs {
+                user: user.into(),
+                ..get()
+            });
+            h.run_steps(2);
+            let shown = h.query_by_label(&system).is_some();
+            h.get_by_label(t("OK")).click();
+            h.run_steps(2);
+            (shown, get().user)
+        };
+        assert_eq!(shown(""), (true, String::new()));
+        assert_eq!(shown("Ada"), (false, "Ada".into()));
+        shown("");
         // The recent files list: hidden while off, kept.
         set_recent_for_test(vec!["C:\\a.fmp12".into()]);
         assert_eq!(recent().len(), 1);

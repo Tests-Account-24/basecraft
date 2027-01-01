@@ -25,11 +25,11 @@ pub const FIELD_DENIED: u32 = 201;
 /// FileMaker's alert when a privilege does not allow an action.
 pub const DENIED_MESSAGE: &str = "Your access privileges do not allow you to perform this action.";
 
-/// The file's accounts and privileges, with the accounts' clock set to
-/// local time first (SEC-01 v1.3: key `0A` and the expiry check are
+/// The file's accounts and privileges, with fmlocale's clock (the accounts'
+/// and the two-digit years') set to local time first (SEC-01 v1.3: key `0A` and the expiry check are
 /// local, calc's clock).
 pub(crate) fn load_security(file: &fmp12::File) -> Result<Security, fmp12::Error> {
-    security::set_utc_offset(calc::functions::utc_offset_secs);
+    fmlocale::set_utc_offset(calc::functions::utc_offset_secs);
     Security::load(file)
 }
 

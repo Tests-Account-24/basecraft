@@ -5,20 +5,20 @@
 //! byte for byte, except the 32-byte form (§2.6, O6): its missing
 //! OnWindowTransaction reference and field byte read as empty, and it is
 //! written back as 34 bytes. The fixed groups (🔸) are kept opaque, and so are the
-//! option bits not in §2.2 ([`Flags::other`]). A reference is `00` or a
-//! length byte, `01` and the identifier; an identifier above 255 is
-//! written big-endian in as many bytes as it needs (🔸 §5).
+//! option bits not in §2.2 ([`Flags::other`]). A reference is `00` or
+//! the length-prefixed key form of SCR-01 §2.3.1 (`02 01 09` = 9, `03 02
+//! 80 23` = 163); 🔸 no identifier of 128 or more was seen in this value.
 //!
 //! The final byte is OnWindowTransaction's « Nom de rubrique », `00` when
 //! empty (🔸 deduced); anything else is kept raw in
 //! [`FileOptions::transaction_field`].
 
 use crate::scripts::{
-    PAGE_SETUP, PageComm, PrintJob, ScriptError, encode_print_blocks, print_blocks, read_cut,
-    write_cut,
+    PAGE_SETUP, PageComm, PrintJob, ScriptError, encode_print_blocks, length_prefixed,
+    print_blocks, read_cut, write_cut,
 };
 use crate::stream::{FileError, Key};
-use crate::tables::{commit, items_under};
+use crate::tables::{commit, items_under, key_number, parse_id_value};
 use crate::tree::{ItemKey, lookup};
 use crate::update::{Layout, UpdateError, Written, put};
 
@@ -195,29 +195,29 @@ fn fixed<const N: usize>(r: &mut &[u8]) -> Option<[u8; N]> {
     take(r, N)?.try_into().ok()
 }
 
-/// A reference: `00`, or a length, `01` and the identifier.
+/// A reference: `00`, or a length and an [`crate::tables::id_value`].
+/// BaseCraft wrote before `01` and the plain big-endian identifier
+/// (`02 01 A3`), which differs from 128 on: still read, no valid key looks
+/// like it.
 fn read_ref(r: &mut &[u8]) -> Option<Option<u32>> {
     let n = usize::from(*take(r, 1)?.first()?);
     if n == 0 {
         return Some(None);
     }
-    let (&tag, id) = take(r, n)?.split_first()?;
-    if tag != 1 || id.is_empty() || id.len() > 4 {
-        return None;
-    }
-    Some(Some(id.iter().fold(0, |a, &b| a << 8 | u32::from(b))))
+    let v = take(r, n)?;
+    let old = || {
+        let id = v
+            .strip_prefix(&[1])
+            .filter(|k| (1..=4).contains(&k.len()))?;
+        let id = id.iter().fold(0, |a, &b| a << 8 | u32::from(b));
+        key_number(id).map(|_| id)
+    };
+    Some(Some(parse_id_value(v).or_else(old)?))
 }
 
+/// (An identifier beyond the key numbers names no script or layout: none.)
 fn write_ref(out: &mut Vec<u8>, id: Option<u32>) {
-    let Some(id) = id else {
-        out.push(0);
-        return;
-    };
-    let be = id.to_be_bytes();
-    let skip = be.iter().take(3).take_while(|&&b| b == 0).count();
-    out.push((5 - skip) as u8);
-    out.push(1);
-    out.extend_from_slice(&be[skip..]);
+    out.extend(id.and_then(length_prefixed).unwrap_or(vec![0]));
 }
 
 impl FileOptions {

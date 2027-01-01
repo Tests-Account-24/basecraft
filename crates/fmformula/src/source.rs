@@ -3,6 +3,7 @@
 use crate::codes::{self, Code};
 use crate::token::{BRACED_FIELD, BRACED_OCCURRENCE, Form, Num, QUALIFIED, Str, Tok, encode};
 use crate::{Error, Names};
+use cal01::lex::{is_keyword, lex, name_char, name_end, split_name, word_end};
 use cal01::{Context, LocaleElements, Value};
 
 /// Both stored forms of a formula text.
@@ -95,16 +96,6 @@ pub fn compile(
     })
 }
 
-const NOT_NAME: &str = "+-*/^&=≠<>≤≥();,\"¶[]";
-
-fn name_char(c: char) -> bool {
-    !c.is_whitespace() && !NOT_NAME.contains(c)
-}
-
-fn is_keyword(w: &str) -> bool {
-    matches!(w.to_lowercase().as_str(), "and" | "or" | "xor" | "not")
-}
-
 /// A lexed piece: a finished token, or a name still to classify.
 enum Raw {
     Tok(Tok),
@@ -117,22 +108,6 @@ fn raw(src: &str, dec: char) -> Result<Vec<Raw>, Error> {
     let at = |i: usize| cs.get(i).copied();
     let text = |a: usize, b: usize| cs[a..b].iter().collect::<String>();
     let digit = |i: usize| at(i).is_some_and(|c| c.is_ascii_digit());
-    let word_end = |mut i: usize| {
-        // A quoted part `${…}` runs to its `}` (`T::${a-b}`), as in cal01.
-        while let Some(c) = at(i) {
-            if c == '$' && at(i + 1) == Some('{') {
-                while at(i).is_some_and(|c| c != '}') {
-                    i += 1;
-                }
-                i = (i + 1).min(cs.len());
-            } else if name_char(c) {
-                i += 1;
-            } else {
-                break;
-            }
-        }
-        i
-    };
     let digits_end = |mut i: usize| {
         while digit(i) {
             i += 1;
@@ -238,25 +213,37 @@ fn raw(src: &str, dec: char) -> Result<Vec<Raw>, Error> {
                     let j = i + 1 + usize::from(matches!(at(i + 1), Some('+' | '-')));
                     if digit(j) {
                         let e = digits_end(j);
-                        exp = text(i + 1, e).parse::<i64>().ok();
+                        exp = Some(text(i + 1, e).parse().unwrap_or(i64::MAX));
                         i = e;
                     }
                 }
                 if at(i).is_some_and(name_char) {
                     // Digits glued to a name: a name (`1_000`).
-                    i = word_end(i);
+                    i = word_end(&at, i);
                     out.push(Raw::Word(text(start, i)));
                     continue;
                 }
-                Tok::Num(number(&int, &frac, exp)?)
+                let byte = |i: usize| cs[..i].iter().map(|c| c.len_utf8()).sum();
+                Tok::Num(number(&int, &frac, exp).map_err(|_| {
+                    Error::Syntax(cal01::SyntaxError {
+                        code: 1218,
+                        span: byte(start)..byte(i),
+                    })
+                })?)
             }
             '$' if next == Some('{') => {
-                i = word_end(i);
+                while at(i).is_some_and(|c| c != '}') {
+                    i += 1;
+                }
+                i = (i + 1).min(cs.len());
+                if at(i) == Some(':') && at(i + 1) == Some(':') {
+                    i = name_end(&at, i); // `${T}::f`, one name
+                }
                 out.push(Raw::Word(text(start, i)));
                 continue;
             }
             '$' => {
-                i = word_end(i + 1 + usize::from(next == Some('$')));
+                i = word_end(&at, i + 1 + usize::from(next == Some('$')));
                 Tok::Var(Str::new(&text(start, i)))
             }
             '(' | ')' | '[' | ']' | ';' | ',' => {
@@ -297,25 +284,7 @@ fn raw(src: &str, dec: char) -> Result<Vec<Raw>, Error> {
                 })
             }
             _ => {
-                // Words separated by blanks join, except keywords
-                // (CAL-01 §2.1).
-                i = word_end(i);
-                if !is_keyword(&text(start, i)) {
-                    loop {
-                        let mut j = i;
-                        while matches!(at(j), Some(' ' | '\t')) {
-                            j += 1;
-                        }
-                        if j == i || !at(j).is_some_and(name_char) {
-                            break;
-                        }
-                        let k = word_end(j);
-                        if is_keyword(&text(j, k)) {
-                            break;
-                        }
-                        i = k;
-                    }
-                }
+                i = name_end(&at, i);
                 if i == start {
                     return Err(Error::Malformed("unexpected character"));
                 }
@@ -331,6 +300,11 @@ fn raw(src: &str, dec: char) -> Result<Vec<Raw>, Error> {
 /// A literal `int,frac e exp` as a constant (§2.3), flagged as written
 /// with an exponent.
 fn number(int: &str, frac: &str, exp: Option<i64>) -> Result<Num, Error> {
+    // 🔸 CAL-D3 R3: an exponent of at most 799; refused before the zeros
+    // are written out.
+    if exp.is_some_and(|e| e.unsigned_abs() > 799) {
+        return Err(Error::Unsupported("number"));
+    }
     let digits = format!("{int}{frac}");
     let point = int.len() as i64 + exp.unwrap_or(0);
     let (i, f) = if point <= 0 {
@@ -465,16 +439,24 @@ pub fn lex_source(src: &str, loc: &LocaleElements, names: &dyn Names) -> Result<
                         id,
                     }
                 } else {
-                    let (table, name) = match w.split_once("::") {
-                        Some((t, f)) if !t.is_empty() => (Some(unquote(t)), unquote(f)),
-                        _ => (None, unquote(w)),
-                    };
+                    let (table, name) = split_name(w);
                     let r = names
                         .field_id(table, name)
                         .ok_or_else(|| Error::Unresolved(w.clone()))?;
+                    // 🔸 CAL-D3 R7: how each name was written is kept.
+                    let mut flag = 0;
+                    if w.ends_with(&format!("${{{name}}}")) {
+                        flag |= BRACED_FIELD;
+                    }
+                    if let Some(t) = table {
+                        flag |= QUALIFIED;
+                        if w.starts_with(&format!("${{{t}}}")) {
+                            flag |= BRACED_OCCURRENCE;
+                        }
+                    }
                     Tok::Field {
                         whole: false,
-                        flag: if table.is_some() { QUALIFIED } else { 0 },
+                        flag,
                         r,
                         rep: 1,
                     }
@@ -490,7 +472,13 @@ pub fn lex_source(src: &str, loc: &LocaleElements, names: &dyn Names) -> Result<
                     && !matches!(sig(i + 1), Some(Raw::Tok(Tok::LBracket)));
             }
             Tok::LBracket => {
-                let defs = matches!(frames.last(), Some((Frame::Let { defs: true, .. }, ..)));
+                // After a variable or a field, a repetition.
+                let list = matches!(
+                    out.iter().rev().find(|t: &&Tok| !t.is_trivia()),
+                    Some(Tok::LParen | Tok::Semi)
+                );
+                let defs =
+                    list && matches!(frames.last(), Some((Frame::Let { defs: true, .. }, ..)));
                 frames.push((
                     if defs { Frame::Defs } else { Frame::Bracket },
                     scope.len(),
@@ -546,10 +534,63 @@ pub fn lex_source(src: &str, loc: &LocaleElements, names: &dyn Names) -> Result<
     Ok(out)
 }
 
-fn unquote(s: &str) -> &str {
-    s.strip_prefix("${")
-        .and_then(|s| s.strip_suffix('}'))
-        .unwrap_or(s)
+/// A field reference as formula text: each name is written `${name}` when
+/// `flag` says it was typed so, or when the bare one would read as something
+/// else (CAL-01 §2.1): it holds an operator, starts with a digit, is a
+/// keyword, a constant, a function written without `(`, or one of `taken`
+/// (lower case). 🔸 When FileMaker quotes by itself was not observed.
+///
+/// A name the resolver quoted itself, and the « … Missing » markers, stay
+/// as they are.
+// ponytail: `}` has no escape: a name holding one next to an operator is
+// written so that it is refused, not misread.
+pub fn field_text(
+    flag: u8,
+    table: Option<&str>,
+    name: &str,
+    loc: &LocaleElements,
+    taken: &dyn Fn(&str) -> bool,
+) -> String {
+    // `s`, written between `a` and `b`, is read back as one name.
+    let part = |a: &str, s: &str, b: &str, typed: bool, free: bool| {
+        let whole = format!("{a}{s}{b}");
+        let one = || {
+            let toks = lex(&whole, loc.decimal_sep);
+            matches!(&toks[0].tok, cal01::lex::Tok::Word(w) if *w == whole)
+        };
+        let typed = typed && !s.contains('}');
+        if s.starts_with("${") && s.ends_with('}')
+            || s.ends_with(" Missing>")
+            || (free && !typed && one())
+        {
+            s.to_string()
+        } else {
+            format!("${{{s}}}")
+        }
+    };
+    let braced = flag & BRACED_FIELD != 0;
+    match table {
+        Some(t) => {
+            let occurrence = flag & BRACED_OCCURRENCE != 0;
+            // 🔸 CAL-D10 R4: after `::`, a `$` ends the name.
+            let (t_free, free) = (!t.contains("::"), !name.contains('$'));
+            format!(
+                "{}::{}",
+                part("", t, "::x", occurrence, t_free),
+                part("x::", name, "", braced, free)
+            )
+        }
+        None => {
+            let lw = name.to_lowercase();
+            let free = !name.contains("::")
+                && !is_keyword(&lw)
+                && lw != "pi"
+                && codes::constant_named(name).is_none()
+                && !codes::function_named(name).is_some_and(codes::bare)
+                && !taken(&lw);
+            part("", name, "", braced, free)
+        }
+    }
 }
 
 /// The formula text FileMaker shows for `05` (§2.1): numbers canonical with
@@ -568,22 +609,6 @@ pub fn shown_text(toks: &[Tok], loc: &LocaleElements, names: &dyn Names) -> Resu
     text_of(toks, loc, names, true)
 }
 
-/// `name` as written in a formula: `${…}` when it was typed so, or when
-/// it would not read back as one name (a field renamed `Prix-HT` since).
-fn braced(name: String, typed: bool) -> String {
-    let plain = || {
-        let one = raw(&name, '.').is_ok_and(|w| matches!(&w[..], [Raw::Word(_)]));
-        one && codes::constant_named(&name).is_none()
-            && !name.eq_ignore_ascii_case("pi")
-            && !codes::function_named(&name).is_some_and(codes::bare)
-    };
-    // (The evaluator's names come with their `${…}`; no `}` can be in one.)
-    if name.starts_with("${") || name.contains('}') || !typed && plain() {
-        return name;
-    }
-    format!("${{{name}}}")
-}
-
 fn text_of(
     toks: &[Tok],
     loc: &LocaleElements,
@@ -591,6 +616,14 @@ fn text_of(
     shown: bool,
 ) -> Result<String, Error> {
     let mut s = String::new();
+    // The names a bare field name would be read as: the formula's Let
+    // names, the function's parameters and the custom functions.
+    let local = |n: &str| {
+        toks.iter()
+            .any(|t| matches!(t, Tok::Local(l) if l.as_str().to_lowercase() == n))
+            || names.parameters().iter().any(|p| p.to_lowercase() == n)
+            || names.custom_function_id(n).is_some()
+    };
     for t in toks {
         match t {
             Tok::Num(n) => s += &n.to_text(loc.decimal_sep),
@@ -613,13 +646,12 @@ fn text_of(
                 let missing = || {
                     Error::Unresolved(format!("field {} of occurrence {}", r.field, r.occurrence))
                 };
-                if flag & QUALIFIED != 0 || r.occurrence != names.context() {
-                    let name = names.occurrence_name(r.occurrence).ok_or_else(missing)?;
-                    s += &braced(name, flag & BRACED_OCCURRENCE != 0);
-                    s += "::";
-                }
+                let table = match flag & QUALIFIED != 0 || r.occurrence != names.context() {
+                    true => Some(names.occurrence_name(r.occurrence).ok_or_else(missing)?),
+                    false => None,
+                };
                 let name = names.field_name(*r).ok_or_else(missing)?;
-                s += &braced(name, flag & BRACED_FIELD != 0);
+                s += &field_text(*flag, table.as_deref(), &name, loc, &local);
             }
             Tok::Var(v) | Tok::Local(v) | Tok::Space(v) => s += v.as_str(),
             Tok::Op(c) => s += codes::op(*c).ok_or(Error::Malformed("operator"))?,

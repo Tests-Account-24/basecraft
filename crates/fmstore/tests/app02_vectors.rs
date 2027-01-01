@@ -102,17 +102,31 @@ fn samples(t: &mut Tally) {
         }),
         || format!("{db:?}"),
     );
-    let big = FileOptions {
-        on_window_open: Some(0x1234),
-        ..FileOptions::default()
-    };
-    let e = big.encode();
-    t.check(
-        "§5 id above 255 (🔸 chosen: 03 01 1234)",
-        e.windows(4).any(|w| w == [3, 1, 0x12, 0x34])
-            && FileOptions::decode(&e) == Some(big.clone()),
-        || format!("{e:02X?}"),
-    );
+    // The key form of SCR-01 §2.3.1 and SCR-04 §2.5 (128, 141, 163), and
+    // the plain big-endian one BaseCraft wrote before, read only.
+    let plain = FileOptions::default().encode();
+    for (id, form, old) in [
+        (127, "02 01 7F", "02 01 7F"),
+        (128, "03 02 8000", "02 01 80"),
+        (141, "03 02 800D", "02 01 8D"),
+        (163, "03 02 8023", "02 01 A3"),
+        (300, "03 02 80AC", "03 01 012C"),
+        (0x1234, "03 02 91B4", "03 01 1234"),
+    ] {
+        let o = FileOptions {
+            on_first_window_open: Some(id),
+            ..FileOptions::default()
+        };
+        let with = |r: &str| [&plain[..6], &hex(r), &plain[7..]].concat();
+        let e = o.encode();
+        t.check(
+            &format!("§2.1 reference to {id}: {form}"),
+            e == with(form)
+                && FileOptions::decode(&e).as_ref() == Some(&o)
+                && FileOptions::decode(&with(old)).as_ref() == Some(&o),
+            || format!("{e:02X?}"),
+        );
+    }
     // §2.6 O6: the 32-byte form reads as the 34-byte one, written as 34.
     let short = FileOptions::decode(&a[..32]);
     t.check(

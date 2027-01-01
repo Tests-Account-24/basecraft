@@ -97,6 +97,8 @@ fn number_ok(cell: &str, v: &Option<Value>) -> bool {
 
 #[test]
 fn cal15_vectors_through_calc() {
+    // FileMaker's answers are of 2026: `3/3` and `1/1/57` follow the year.
+    fmlocale::set_clock(|| std::time::Duration::from_secs(1_797_292_800));
     let (mut passed, mut skipped, mut unparsed) = (0, 0, vec![]);
     let mut failures = vec![];
     for line in TSV.lines().skip(1) {

@@ -37,6 +37,8 @@ fn unescape(s: &str) -> String {
 
 #[test]
 fn filemaker_oracle() {
+    // FileMaker's answers are of 2026: `3/3` and `1/1/57` follow the year.
+    fmlocale::set_clock(|| std::time::Duration::from_secs(1_797_292_800));
     let tsv = include_str!("oracle.tsv");
     let (mut n, mut known, mut failures, mut still_differ) = (0, false, vec![], 0);
     for line in tsv.lines() {

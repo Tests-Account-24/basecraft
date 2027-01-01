@@ -759,10 +759,11 @@ pub(crate) enum Typed<'a> {
     Text(&'a str),
 }
 
-/// The current calendar year, for two-digit years in dates (CAL-15).
-fn current_year() -> i32 {
-    let days = fmlocale::unix_now().as_secs() / 86_400;
-    let serial = cal15::cal::serial(1970, 1, 1) + i64::try_from(days).unwrap_or(0);
+/// The current calendar year on the computer's clock, as calc's: for dates
+/// with a year of two digits or none (CAL-15).
+pub fn current_year() -> i32 {
+    let days = fmlocale::local_secs().div_euclid(86_400);
+    let serial = cal15::cal::serial(1970, 1, 1) + days;
     i32::try_from(cal15::cal::ymd(serial).0).unwrap_or(2026)
 }
 

@@ -192,8 +192,11 @@ fn names_in_braces() -> R {
         assert_eq!(source_text(&toks, loc(), &n)?, shown);
         // Typed again, it names the same field.
         let again = encode(&lex_source(shown, loc(), &n)?, Form::Source)?;
-        let plain = if shown.contains("::") { "04" } else { "00" };
-        assert_eq!(again, reference(plain), "{shown}");
+        // The flag says how the names stand in the text.
+        let written = (shown.contains("${") && shown.ends_with('}')) as u8
+            + 2 * shown.contains("}::") as u8
+            + 4 * shown.contains("::") as u8;
+        assert_eq!(again, reference(&format!("0{written}")), "{shown}");
         source_expr(&toks, loc(), &n)?;
     }
     Ok(())

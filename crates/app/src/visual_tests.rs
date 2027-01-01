@@ -398,6 +398,8 @@ const WINDOWS: &[Vis] = &[
         open: |h| {
             h.state_mut().prefs = Some(prefs::Prefs {
                 french: Some(true),
+                // (Else the box shows this computer's account.)
+                user: "user".into(),
                 ..Default::default()
             })
         },

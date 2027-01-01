@@ -3661,7 +3661,7 @@ impl StepEditor {
             Some(true) => {
                 let src = d.text.clone();
                 if !src.trim().is_empty()
-                    && let Err(e) = names.compile_typed(&src)
+                    && let Err(e) = names.compile_typed(&crate::fr_names::english(&src))
                 {
                     d.error = Some(crate::i18n::calc_error(&e));
                     return false;
@@ -5138,7 +5138,7 @@ pub(crate) fn calc_editor(
                     .unwrap_or_default()
                 {
                     if ui.selectable_label(false, &f.name).double_clicked() {
-                        text.push_str(&format!("{to_name}::{}", f.name));
+                        text.push_str(&fmp12::calc::field_text(Some(&to_name), &f.name));
                     }
                 }
             });
