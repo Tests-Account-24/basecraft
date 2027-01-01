@@ -83,8 +83,9 @@ struct Naming {
     asks: bool,
 }
 
-/// The heights of the header row and of a row where the file keeps none.
-const HEIGHTS: (f32, f32) = (25.0, 22.0);
+/// The heights of the header row and of a row where the file keeps none, but
+/// on a Mac ([`made_heights`]).
+const HEIGHTS: (f64, f64) = (25.0, 22.0);
 /// The rows' left margin and the « + » column.
 const MARGIN: f32 = 23.0;
 const PLUS: f32 = 16.0;
@@ -278,24 +279,106 @@ fn kept_table(d: &Doc, layout: &Layout, field: (u32, u32)) -> Table {
 }
 
 /// The heights of the header row and of a row of `layout`'s table.
-fn heights(layout: &Layout) -> (f32, f32) {
-    let kept = layout.table.heights;
-    kept.map_or(HEIGHTS, |(head, row)| (head as f32, row as f32))
+fn heights(db: &engine::Database, layout: &Layout) -> (f32, f32) {
+    let made = || match cfg!(target_os = "macos") {
+        true => made_heights(db, layout, form_objects(layout).into_iter().map(Some)),
+        false => HEIGHTS,
+    };
+    let (head, row) = layout.table.heights.unwrap_or_else(made);
+    (head as f32, row as f32)
 }
 
-/// An empty row of the table, `size`d, the `current` one's margin lighter.
-fn paint_row(ui: &mut egui::Ui, size: egui::Vec2, current: bool) -> egui::Rect {
+/// The `n`th row of the table, `size`d and empty, its margin marked where it is
+/// the `current` one.
+fn paint_row(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    (n, current): (usize, bool),
+    frame: &Frame,
+) -> egui::Rect {
     let (row, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let p = ui.painter();
-    let margin = egui::Rect::from_min_size(row.min, egui::vec2(MARGIN, size.y));
-    p.rect_filled(row, 0.0, rgb(0xF9F9F9));
-    p.rect_filled(margin, 0.0, rgb(if current { 0xE6E6E6 } else { 0xBFBFBF }));
-    p.hline(
-        row.x_range(),
-        row.bottom() - 0.5,
-        Stroke::new(1.0, rgb(0xBABABA)),
-    );
+    p.rect_filled(row, 0.0, rgb(frame.rows[n % 2]));
+    let line = Stroke::new(1.0, rgb(frame.line));
+    p.hline(row.x_range(), row.bottom() - 0.5, line);
+    paint_margin(p, row, frame.margins[usize::from(current)], frame);
     row
+}
+
+/// The margin beside `row`, its left and its right half filled.
+fn paint_margin(p: &egui::Painter, row: egui::Rect, [left, right]: [u32; 2], frame: &Frame) {
+    let margin = row.with_max_x(row.left() + MARGIN);
+    p.rect_filled(margin, 0.0, rgb(right));
+    if left != right {
+        p.rect_filled(margin.with_max_x(margin.center().x), 0.0, rgb(left));
+    }
+    let [line, title_line] = [frame.line, frame.title_line].map(|c| Stroke::new(1.0, rgb(c)));
+    let mac = cfg!(target_os = "macos");
+    let under = if mac { title_line } else { line };
+    p.hline(margin.x_range(), margin.bottom() - 0.5, under);
+    if mac {
+        p.vline(margin.right() - 0.5, margin.y_range(), title_line);
+    }
+    if frame.edged {
+        p.vline(margin.right() + 0.5, margin.y_range(), line);
+    }
+}
+
+/// The column under the titles' « + », beside `row`.
+fn paint_last(p: &egui::Painter, row: egui::Rect, frame: &Frame) {
+    let last = egui::Rect::from_min_size(row.right_top(), egui::vec2(PLUS, row.height()));
+    let line = Stroke::new(1.0, rgb(frame.line));
+    p.rect_filled(last, 0.0, rgb(frame.after));
+    p.hline(last.x_range(), last.bottom() - 0.5, line);
+    p.vline(last.right() - 0.5, last.y_range(), line);
+}
+
+/// Draws `text` in `cell`, as wide as the cell lets it: a line that starts
+/// in the cell and ends below it is cut there.
+fn cell_line(ui: &egui::Ui, cell: egui::Rect, text: &str, lk: &Look) {
+    let clip = cell.intersect(ui.clip_rect());
+    if text.is_empty() || !clip.is_positive() {
+        return;
+    }
+    let below = match lk.valign {
+        0 => crate::display::line_height(lk) as f32,
+        _ => 0.0,
+    };
+    let at = cell.with_max_y(cell.bottom() + below);
+    let p = ui.painter().with_clip_rect(clip);
+    crate::display::draw(&p, &a_cell(), lk, at, Some(text), false);
+}
+
+/// The object a cell is drawn as.
+fn a_cell() -> LayoutObject {
+    LayoutObject {
+        kind: kind::FIELD,
+        ..Default::default()
+    }
+}
+
+/// The name of `lk`'s font.
+fn family(lk: &Look) -> &str {
+    let named = lk.family.as_deref().and_then(|f| f.split(',').next());
+    named.unwrap_or("Segoe UI")
+}
+
+/// The style of column `at` (occurrence, field): its field's on the form, or
+/// its own where the field is only in the table.
+fn column_style(layout: &Layout, at: (u32, u32)) -> ObjectStyle {
+    let like = column_object(layout, Some(at.1)).and_then(|i| layout.objects.get(i));
+    let apart = like
+        .and_then(|o| o.field)
+        .is_none_or(|x| x.1 as u32 != at.1);
+    let own = kept_style(layout, at).filter(|_| apart);
+    own.or_else(|| like.map(|o| ObjectStyle::parse(&o.style_raw)))
+        .unwrap_or_default()
+}
+
+/// The style of column `at` in the table that the file keeps.
+fn kept_style(layout: &Layout, at: (u32, u32)) -> Option<ObjectStyle> {
+    let kept = layout.table.columns.iter().find(|c| c.field == at)?;
+    (!kept.style_raw.is_empty()).then(|| ObjectStyle::parse(&kept.style_raw))
 }
 
 /// The box over heading `cell` where the name `n` is typed, and what ends
@@ -406,7 +489,7 @@ fn cell_value(
     d: &Doc,
     (format, to, f): (&Format, u32, u32),
     (v, stored): (&calc::Value, Option<&str>),
-    (font, room): (&egui::FontId, f32),
+    (font, room): (egui::FontId, f32),
 ) -> (String, Option<egui::Color32>) {
     let data_type = d.db.shown_type(Some((to.into(), f.into(), 1)));
     let shown = print::format::apply_stored(format, v, data_type, stored, &d.db.locale);
@@ -415,7 +498,7 @@ fn cell_value(
     let field = d.db.table_of(to).and_then(|t| t.field(f));
     let fits = || {
         let text = text.clone();
-        let text = ui.painter().layout_no_wrap(text, font.clone(), rgb(0));
+        let text = ui.painter().layout_no_wrap(text, font, rgb(0));
         text.size().x <= room
     };
     if field.is_some_and(|f| f.data_type == DataType::Number) && !fits() {
@@ -545,7 +628,60 @@ struct PaperLook {
     title_fill: u32,
 }
 
+/// What the cells stand in on the screen.
+struct Frame {
+    /// The fill of a row, and of the next one.
+    rows: [u32; 2],
+    line: u32,
+    /// The titles' fill, above their middle and below it.
+    titles: [u32; 2],
+    title_line: u32,
+    /// The margin's fill in its left and its right half, beside a row and
+    /// beside the current one.
+    margins: [[u32; 2]; 2],
+    /// The fill of the row for a new record and of the column for a new field.
+    after: u32,
+    /// The first column has a line on its left too.
+    edged: bool,
+}
+
 impl PaperLook {
+    /// The same table on the screen. (Elsewhere than on a Mac as FileMaker
+    /// Pro 26 draws it on Windows.)
+    fn frame(&self, layout: &Layout) -> Frame {
+        if !cfg!(target_os = "macos") {
+            return Frame {
+                rows: [0xF9F9F9; 2],
+                line: 0xBABABA,
+                titles: [0xE1E1E1; 2],
+                title_line: 0xBFBFBF,
+                margins: [[0xBFBFBF; 2], [0xE6E6E6; 2]],
+                after: 0xABABAB,
+                edged: false,
+            };
+        }
+        let striped = self.system && layout.usual_options() & setup::STRIPES != 0;
+        Frame {
+            rows: [0xFFFFFF, if striped { 0xF6F4F5 } else { 0xFFFFFF }],
+            line: self.line,
+            titles: match self.system {
+                true => [self.title_fill; 2],
+                false => [self.title_fill, 0xD4D4D4],
+            },
+            title_line: self.title_line,
+            margins: match self.system {
+                true => [[self.title_fill; 2], [0xBFBFBF; 2]],
+                false => [[0xE1E1E1, 0xD5D5D5], [0xBFBFBF, 0xB4B4B4]],
+            },
+            after: if self.system {
+                self.title_fill
+            } else {
+                0xABABAB
+            },
+            edged: !self.system,
+        }
+    }
+
     fn of(layout: &Layout) -> Self {
         let on = |bit| cfg!(target_os = "macos") && layout.usual_options() & bit != 0;
         let system = on(setup::SYSTEM_APPEARANCE);
@@ -563,14 +699,19 @@ impl PaperLook {
         }
     }
 
-    /// The type of a title over a column like the field of `style`: the first
-    /// column's is the one of all titles.
-    fn title(&self, theme: Option<&Theme>, style: &ObjectStyle) -> Vec<Rule> {
+    /// A title in a row `head` high over a column like the field of `style`:
+    /// the first column's type is the one of all titles.
+    fn title(&self, theme: Option<&Theme>, style: &ObjectStyle, head: f64) -> Vec<Rule> {
         let mut rules = self.type_of(theme, style, &[prop::UNDERLINE]);
         if self.roomy {
             let bold = |element| (element, prop::FONT_WEIGHT, Value::Enum(2));
             rules.extend([theme::SELF, theme::TEXT].map(bold));
         }
+        // In the middle, on one line.
+        let line = crate::display::line_height(&printed(theme, &rules));
+        rules.extend(room([((head - line) / 2.0).max(0.0), 0.0, 0.0, 0.0]));
+        rules.push((theme::SELF, prop::VERTICAL_ALIGN, Value::Enum(0)));
+        rules.push((theme::SELF, prop::TEXT_ALIGN, Value::Enum(2)));
         rules
     }
 
@@ -959,16 +1100,7 @@ impl App {
         let theme = theme::of_layout(&d.db.themes, layout);
         let [head, high] = [0, 1].map(|p| paper.parts[p].height);
         for ((to, f, title), width) in own.chain(related.into_iter().zip(widths)) {
-            let parse = |raw: &Vec<u8>| ObjectStyle::parse(raw);
-            let kept = layout.table.columns.iter().find(|c| c.field == (to, f));
-            let kept = kept.map(|c| &c.style_raw).filter(|s| !s.is_empty());
-            let kept = kept.map(parse);
-            let like = column_object(layout, Some(f)).and_then(|i| layout.objects.get(i));
-            // (A field that isn't on the form looks as its column does.)
-            let apart = like.and_then(|o| o.field).is_none_or(|x| x.1 as u32 != f);
-            let style = kept.clone().filter(|_| apart);
-            let style = style.or_else(|| like.map(|o| parse(&o.style_raw)));
-            let style = style.unwrap_or_default();
+            let (style, kept) = (column_style(layout, (to, f)), kept_style(layout, (to, f)));
             let (left, right) = (paper.width, paper.width + f64::from(width));
             let first = paper.width == 0.0;
             paper.width = right;
@@ -995,14 +1127,9 @@ impl App {
                     ..o
                 });
             };
-            // The title in the middle, on one line.
-            let in_type = || as_printed.title(theme.as_deref(), &style);
-            let mut rules = title_type.get_or_insert_with(in_type).clone();
+            let in_type = || as_printed.title(theme.as_deref(), &style, head);
+            let rules = title_type.get_or_insert_with(in_type).clone();
             let line = printed(theme.as_deref(), &rules);
-            let gap = (head - crate::display::line_height(&line)) / 2.0;
-            rules.extend(room([gap.max(0.0), 0.0, 0.0, 0.0]));
-            rules.push((theme::SELF, prop::VERTICAL_ALIGN, Value::Enum(0)));
-            rules.push((theme::SELF, prop::TEXT_ALIGN, Value::Enum(2)));
             let title = LayoutObject {
                 kind: kind::TEXT,
                 text: Some(shortened(&title, &line, f64::from(width) - 2.0)),
@@ -1073,8 +1200,8 @@ impl App {
         ui: &mut egui::Ui,
         t: u32,
         layout: &Layout,
-        looks: &[Look],
-        cells: &[((u32, u32), f32)],
+        frame: &Frame,
+        cells: &[((u32, u32), f32, Look)],
     ) {
         let globals = self.engine.as_ref().map(|e| e.session.globals.clone());
         let globals = globals.unwrap_or_default();
@@ -1085,26 +1212,16 @@ impl App {
         }
         // Each column's field as the layout shows it, in a cell's look.
         let columns: Vec<(LayoutObject, Look, f32)> = (cells.iter())
-            .map(|&((to, f), width)| {
+            .map(|&((to, f), width, ref look)| {
                 let own = LayoutObject {
                     kind: kind::FIELD,
                     field: Some((to.into(), f.into(), 1)),
                     field_flags: field_flags::FO_DEFAULT,
                     ..Default::default()
                 };
-                let font = column_object(layout, Some(f)).and_then(|i| looks.get(i));
-                let look = Look {
-                    color: rgb(0x282828),
-                    padding: [0.0, 2.0, 0.0, 2.0],
-                    font_size: font.map_or(12.0, |l| l.font_size),
-                    family: font.and_then(|l| l.family.clone()),
-                    fonts: font.map(|l| l.fonts.clone()).unwrap_or_default(),
-                    font_faces: font.map(|l| l.font_faces.clone()).unwrap_or_default(),
-                    ..Default::default()
-                };
                 (
                     front(d, layout, (to, f)).cloned().unwrap_or(own),
-                    look,
+                    look.clone(),
                     width,
                 )
             })
@@ -1132,7 +1249,7 @@ impl App {
             grow: None,
         };
         let wide = MARGIN + cells.iter().map(|x| x.1).sum::<f32>();
-        let size = egui::vec2(wide, heights(layout).1);
+        let size = egui::vec2(wide, heights(&d.db, layout).1);
         // The insertion point asked for goes to the current request's row.
         let asked = crate::find_focus_id();
         let mut focus = ui.data_mut(|d| d.remove_temp::<u64>(asked));
@@ -1144,7 +1261,7 @@ impl App {
                 Some(r) if !current => &mut r.0,
                 _ => &mut self.request,
             };
-            let row = paint_row(ui, size, current);
+            let row = paint_row(ui, size, (i, current), frame);
             if ui.input(|x| x.pointer.any_pressed()) && ui.rect_contains_pointer(row) {
                 entered = Some(i);
             }
@@ -1163,7 +1280,7 @@ impl App {
                 painter.vline(
                     cell.right() - 0.5,
                     cell.y_range(),
-                    Stroke::new(1.0, rgb(0xBABABA)),
+                    Stroke::new(1.0, rgb(frame.line)),
                 );
                 let Some((to, f, _)) = o.field else { continue };
                 let (to, f) = ((to & 0xFFF) as u32, f as u32);
@@ -1235,18 +1352,6 @@ impl App {
             })
             .collect();
         let look = |f: Option<u32>| column_object(layout, f).and_then(|i| looks.get(i));
-        let field_look = |f: Option<u32>| {
-            let lk = look(f);
-            let family = lk
-                .and_then(|l| l.family.as_deref())
-                .and_then(|f| f.split(',').next())
-                .unwrap_or("Segoe UI")
-                .to_string();
-            let size = lk.map_or(12.0, |l| l.font_size);
-            let (ff, _, _) =
-                crate::fonts::family(lk.and_then(|l| l.family.as_deref()), false, false);
-            (family, egui::FontId::new(size, ff), size)
-        };
         let layout_to = (layout.table_occurrence & 0xFFF) as u32;
         let (related, rel_widths) = related_columns(d, layout);
         let hides = |to: u32, f: u32| concealed(d, layout, (to, f));
@@ -1256,7 +1361,26 @@ impl App {
             .map(|f| self.views.width(d, layout, *f))
             .collect();
         let total_w = widths.iter().sum::<f32>() + rel_widths.iter().sum::<f32>();
-        let (head, high) = heights(layout);
+        let (head, high) = heights(&d.db, layout);
+        // As on paper: the fields' own type, and FileMaker's frame.
+        let as_printed = PaperLook::of(layout);
+        let frame = as_printed.frame(layout);
+        let theme = theme::of_layout(&d.db.themes, layout);
+        let theme = theme.as_deref();
+        let own = cols.iter().map(|f| (layout_to, *f));
+        let of_other = related.iter().map(|r| (r.0, r.1));
+        let in_cell = |at| {
+            let (style, kept) = (column_style(layout, at), kept_style(layout, at));
+            printed(
+                theme,
+                &as_printed.cell(theme, &style, kept.as_ref(), high.into()),
+            )
+        };
+        let first = own.clone().chain(of_other.clone()).next();
+        let cells: Vec<Look> = own.map(in_cell).collect();
+        let rel_cells: Vec<Look> = of_other.map(in_cell).collect();
+        let title_style = first.map(|at| column_style(layout, at)).unwrap_or_default();
+        let title_look = printed(theme, &as_printed.title(theme, &title_style, head.into()));
         let mut action: Option<Action> = None;
         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let full = ui.available_width().max(MARGIN + total_w + PLUS);
@@ -1266,39 +1390,45 @@ impl App {
         let window = ui.clip_rect();
         let hdr = hdr.translate(egui::vec2(0.0, (window.top() - hdr.top()).max(0.0)));
         let painter = ui.painter_at(hdr);
-        painter.rect_filled(hdr, 0.0, rgb(0xE1E1E1));
+        let mac = cfg!(target_os = "macos");
+        let (strip, margin) = if frame.edged {
+            let end = MARGIN + total_w + if find { 0.0 } else { PLUS };
+            (hdr.with_max_x(hdr.left() + end), MARGIN / 2.0)
+        } else {
+            (hdr, MARGIN)
+        };
+        painter.rect_filled(strip, 0.0, rgb(frame.titles[0]));
+        let low = strip.min + egui::vec2(margin, head / 2.0);
+        let low = egui::Rect::from_min_max(low, strip.max);
+        painter.rect_filled(low, 0.0, rgb(frame.titles[1]));
+        let title_line = Stroke::new(1.0, rgb(frame.title_line));
+        if mac {
+            painter.vline(hdr.left() + MARGIN - 0.5, hdr.y_range(), title_line);
+        }
         painter.hline(
             hdr.x_range(),
             hdr.bottom() - 0.5,
-            Stroke::new(1.0, rgb(0xBABABA)),
+            Stroke::new(1.0, rgb(frame.line)),
         );
         chrome::region(
             ui,
             egui::Rect::from_min_max(hdr.min + egui::vec2(MARGIN, 0.0), hdr.max),
             tv("Table header"),
         );
-        let title = |ui: &egui::Ui, cell: egui::Rect, s: &str, f: Option<u32>, salt, sense| {
-            let (family, font, size) = field_look(f);
-            let p = ui.painter();
-            p.text(
-                cell.center(),
-                egui::Align2::CENTER_CENTER,
-                s,
-                font,
-                rgb(0x282828),
-            );
-            p.vline(
-                cell.right() - 0.5,
-                cell.y_range(),
-                Stroke::new(1.0, rgb(0xBFBFBF)),
-            );
+        let title = |ui: &egui::Ui, cell: egui::Rect, s: &str, salt, sense| {
+            // Named without its sort arrow.
+            let label = s.trim_end_matches(['▲', '▼']).trim_end();
+            let (lk, arrow) = (&title_look, &s[label.len()..]);
+            let width = f64::from(cell.width()) - 2.0;
+            let width = width - crate::display::one_line_width(lk, arrow);
+            cell_line(ui, cell, &(shortened(label, lk, width) + arrow), lk);
+            ui.painter()
+                .vline(cell.right() - 0.5, cell.y_range(), title_line);
             let r = ui
                 .interact(cell, ui.scope_id().with(("col", salt)), sense)
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            // Named without its sort arrow.
-            let label = s.trim_end_matches(['▲', '▼']).trim_end().to_owned();
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColumnHeader, true, &label));
-            crate::fonts::note(ui.ctx(), r.id, &family, size);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColumnHeader, true, label));
+            crate::fonts::note(ui.ctx(), r.id, family(lk), lk.font_size);
             r
         };
         // The fields without a column, each to show one.
@@ -1336,7 +1466,7 @@ impl App {
                 }
                 _ => "",
             };
-            let r = title(ui, cell, &format!("{name}{arrow}"), Some(f), (0, f), own);
+            let r = title(ui, cell, &format!("{name}{arrow}"), (0, f), own);
             if find {
                 continue;
             }
@@ -1426,12 +1556,12 @@ impl App {
         }
         // ponytail: related columns are read-only, not sortable nor
         // resizable; add when the table view keeps occurrence columns.
-        for (k, (_, f, name)) in related.iter().enumerate() {
+        for (k, (_, _, name)) in related.iter().enumerate() {
             let cell = egui::Rect::from_min_size(
                 egui::pos2(x, hdr.top()),
                 egui::vec2(rel_widths[k], head),
             );
-            title(ui, cell, name, Some(*f), (1, k as u32), still);
+            title(ui, cell, name, (1, k as u32), still);
             x += rel_widths[k];
         }
         // What the header covers is neither drawn nor clicked.
@@ -1440,8 +1570,11 @@ impl App {
             ui.set_clip_rect(below);
             let own = cols.iter().map(|f| (layout_to, *f)).zip(widths);
             let related = related.iter().map(|r| (r.0, r.1)).zip(rel_widths);
-            let cells: Vec<_> = own.chain(related).collect();
-            return self.request_rows(ui, t, layout, looks, &cells);
+            let looks = cells.into_iter().chain(rel_cells);
+            let cells: Vec<_> = (own.chain(related).zip(looks))
+                .map(|((field, width), lk)| (field, width, lk))
+                .collect();
+            return self.request_rows(ui, t, layout, &frame, &cells);
         }
         let told = !self.messages.is_empty();
         let me = (self.win.id, lid);
@@ -1463,7 +1596,11 @@ impl App {
         // « + »: a new field; its menu shows a hidden one.
         let plus = egui::Rect::from_min_size(egui::pos2(x, hdr.top()), egui::vec2(PLUS, head));
         let p = ui.painter();
-        p.rect_filled(plus, 0.0, rgb(0xD4D4D4));
+        if mac {
+            p.vline(plus.right() - 0.5, plus.y_range(), title_line);
+        } else {
+            p.rect_filled(plus, 0.0, rgb(0xD4D4D4));
+        }
         p.text(
             plus.center(),
             egui::Align2::CENTER_CENTER,
@@ -1523,42 +1660,58 @@ impl App {
         let mut pressed = false;
         let mut dirty = false;
         let row_w = MARGIN + total_w;
-        let paint = |ui: &egui::Ui, cell: egui::Rect, v: &str, font, color: Option<_>| {
-            let color = color.unwrap_or(rgb(0x282828));
-            let g = ui.painter().layout_no_wrap(v.to_owned(), font, color);
-            // Right after the column's line (FileMaker Pro 26.0.1).
-            let at = egui::pos2(cell.left(), cell.center().y - g.size().y / 2.0);
-            ui.painter().with_clip_rect(cell).galley(at, g, color);
-        };
-        let room = |cell: egui::Rect| cell.width() - 1.0;
-        let cell_text = |ui: &egui::Ui, cell: egui::Rect, v: &(String, _), title: &str, f: u32| {
-            let (v, color) = (v.0.as_str(), v.1);
-            let (family, font, size) = field_look(Some(f));
-            let r = ui.interact(
-                cell,
-                ui.scope_id()
-                    .with(("ro", cell.min.x as i32, cell.min.y as i32)),
-                egui::Sense::click(),
-            );
-            let empty = v.is_empty();
-            r.widget_info(|| {
-                let mut info = egui::WidgetInfo::labeled(egui::Role::Cell, true, title);
-                // An empty related cell is named by its column (VIS-33).
-                if !(empty && title.starts_with("::")) {
-                    info.label = None;
-                    info.current_text_value = Some(v.to_owned());
-                }
-                info
+        let paint = |ui: &egui::Ui, cell: egui::Rect, v: &str, lk: &Look, color: Option<_>| {
+            let own = color.map(|color| Look {
+                color,
+                ..lk.clone()
             });
-            // An empty cell has no text: the table's own font.
-            if empty {
-                crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
-            } else {
-                crate::fonts::note(ui.ctx(), r.id, &family, size);
-            }
-            paint(ui, cell, v, font, color);
-            r
+            cell_line(ui, cell, v, own.as_ref().unwrap_or(lk));
         };
+        // (Less the column's line.)
+        let room = |lk: &Look, cell: egui::Rect| {
+            let text = crate::display::text_box(lk, kind::FIELD, cell);
+            (lk.font(), text.width() - 1.0)
+        };
+        // A cell's own fill, and the column's line.
+        let behind = |ui: &egui::Ui, cell: egui::Rect, lk: &Look| {
+            if let Some(fill) = lk.background {
+                let inside = cell.with_max_y(cell.bottom() - 1.0);
+                ui.painter().rect_filled(inside, 0.0, fill);
+            }
+            ui.painter().vline(
+                cell.right() - 0.5,
+                cell.y_range(),
+                Stroke::new(1.0, rgb(frame.line)),
+            );
+        };
+        let cell_text =
+            |ui: &egui::Ui, cell: egui::Rect, v: &(String, _), title: &str, lk: &Look| {
+                let (v, color) = (v.0.as_str(), v.1);
+                let r = ui.interact(
+                    cell,
+                    ui.scope_id()
+                        .with(("ro", cell.min.x as i32, cell.min.y as i32)),
+                    egui::Sense::click(),
+                );
+                let empty = v.is_empty();
+                r.widget_info(|| {
+                    let mut info = egui::WidgetInfo::labeled(egui::Role::Cell, true, title);
+                    // An empty related cell is named by its column (VIS-33).
+                    if !(empty && title.starts_with("::")) {
+                        info.label = None;
+                        info.current_text_value = Some(v.to_owned());
+                    }
+                    info
+                });
+                // An empty cell has no text: the table's own font.
+                if empty {
+                    crate::fonts::note(ui.ctx(), r.id, "Segoe UI", 11.0);
+                } else {
+                    crate::fonts::note(ui.ctx(), r.id, family(lk), lk.font_size);
+                }
+                paint(ui, cell, v, lk, color);
+                r
+            };
         // The rows in sight, and the one whose cell has the focus (egui
         // takes the focus from an editor not shown).
         let (top, clip) = (ui.cursor().top(), ui.clip_rect());
@@ -1609,7 +1762,11 @@ impl App {
             let rec = found[i];
             gap(ui, i - next);
             next = i + 1;
-            let row = paint_row(ui, egui::vec2(row_w, high), i == cur);
+            let size = egui::vec2(row_w, high);
+            let row = paint_row(ui, size, (i, i == cur), &frame);
+            if mac {
+                paint_last(ui.painter(), row, &frame);
+            }
             if ui.input(|x| x.pointer.any_pressed()) && ui.rect_contains_pointer(row) {
                 clicked_row = Some(i);
                 pressed = true;
@@ -1619,18 +1776,18 @@ impl App {
             let arrows = entered == Some(i);
             let mut x = row.left() + MARGIN;
             for (k, &f) in cols.iter().enumerate() {
-                let w = widths[k];
-                let cell = egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(w, high));
-                ui.painter().vline(
-                    cell.right() - 0.5,
-                    cell.y_range(),
-                    Stroke::new(1.0, rgb(0xBABABA)),
-                );
+                let (w, in_cell) = (widths[k], &cells[k]);
+                let mut cell =
+                    egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(w, high));
+                if k == 0 && frame.edged {
+                    cell.min.x += 1.0;
+                }
+                behind(ui, cell, in_cell);
                 x += w;
                 let (name, is_calc, _) = names.get(&f).cloned().unwrap_or_default();
                 if !d.db.can_see(t, rec, f) {
                     let text = (tr(engine::NO_ACCESS_TEXT).to_owned(), None);
-                    cell_text(ui, cell, &text, &name, f);
+                    cell_text(ui, cell, &text, &name, in_cell);
                     continue;
                 }
                 // A picture or a file is drawn, as in the other views: no
@@ -1680,11 +1837,11 @@ impl App {
                             None,
                         )
                     } else {
-                        let (of, font) = ((&formats[k], layout_to, f), field_look(Some(f)).1);
+                        let of = (&formats[k], layout_to, f);
                         let v = (&v, d.db.stored_rep(t, rec, f, 1));
-                        cell_value(ui, d, of, v, (&font, room(cell)))
+                        cell_value(ui, d, of, v, room(in_cell, cell))
                     };
-                    let r = cell_text(ui, cell, &v, &name, f);
+                    let r = cell_text(ui, cell, &v, &name, in_cell);
                     // APP-10 C15, as in the other views: a calculation has
                     // the field's menu, a summary none.
                     if is_calc && !sums.contains(&f) {
@@ -1694,7 +1851,7 @@ impl App {
                             find: None,
                         };
                         let info = infos.get(k).and_then(Option::as_ref);
-                        context::offer_calculation(&r, focus, f, info, field_look(Some(f)).2);
+                        context::offer_calculation(&r, focus, f, info, in_cell.font_size);
                     }
                     continue;
                 }
@@ -1750,7 +1907,7 @@ impl App {
                         let arrow = arrows && o.field_flags & field_flags::ARROW != 0;
                         let at = (edit_id, cell, arrow, open);
                         let list = (&items, &texts, &was[..]);
-                        let (r, pick) = controls::pop_up(ui, lk, at, list, &more.0);
+                        let (r, pick) = controls::pop_up(ui, in_cell, at, list, &more.0);
                         (r.gained_focus(), pick)
                     };
                     if entered {
@@ -1788,18 +1945,16 @@ impl App {
                 });
                 let keys = controls::drop_keys(ui, edit_id);
                 let focused = ui.memory(|m| m.has_focus(edit_id));
-                let (family, font, size) = field_look(Some(f));
                 // Not entered, a cell shows its field's format.
                 let shown = (!focused && !hidden[k]).then(|| {
                     let v = d.db.value_rep(t, rec, f, 1);
                     let v = (&v, d.db.stored_rep(t, rec, f, 1));
                     let of = (&formats[k], layout_to, f);
-                    cell_value(ui, d, of, v, (&font, room(cell)))
+                    cell_value(ui, d, of, v, room(in_cell, cell))
                 });
                 let Some(s) = d.db.table_mut(t, rec).and_then(|x| x.raw_edit(rec, f)) else {
                     continue;
                 };
-                let shown = shown.filter(|(text, color)| text != s || color.is_some());
                 let was = s.clone();
                 let held = crate::system_edit(ui, edit_id, s, sys_loc.as_ref());
                 if prohibited {
@@ -1827,27 +1982,47 @@ impl App {
                 };
                 // Not entered, a concealed text does not tell its length.
                 let dots = hidden[k] && !focused;
-                let color = if dots || shown.is_some() {
-                    egui::Color32::TRANSPARENT
-                } else {
-                    rgb(0x282828)
+                let color = match focused {
+                    true => in_cell.color,
+                    false => egui::Color32::TRANSPARENT,
                 };
+                // What is typed stands where the text was drawn.
+                let inside = crate::display::text_box(in_cell, kind::FIELD, cell);
+                let mut margin = egui::Margin {
+                    left: (inside.left() - cell.left()).round() as i8,
+                    right: (cell.right() - inside.right()).round() as i8,
+                    ..egui::Margin::ZERO
+                };
+                let mut down = egui::Align::Center;
+                if focused && in_cell.valign != 1 {
+                    let like = a_cell();
+                    let (line, _) = crate::display::edit_place(&like, in_cell, cell, buf.as_str());
+                    let half = ui.fonts_mut(|f| f.row_height(&in_cell.font())) / 2.0;
+                    if in_cell.valign == 0 {
+                        down = egui::Align::Min;
+                        margin.top = (line.center().y - half - cell.top()).round() as i8;
+                    } else {
+                        down = egui::Align::Max;
+                        margin.bottom = (cell.bottom() - half - line.center().y).round() as i8;
+                    }
+                }
+                let across = [egui::Align::Min, egui::Align::Center, egui::Align::Max];
                 // (An editor higher than its cell does not push the next row.)
                 let r = ui.place(
                     cell,
-                    egui::TextEdit::singleline(buf)
+                    in_cell
+                        .edit(buf)
                         .id(edit_id)
                         .password(hidden[k])
-                        .frame(egui::Frame::NONE)
-                        .align(egui::Align2::LEFT_CENTER)
-                        .font(font.clone())
+                        .align(egui::Align2([across[in_cell.align as usize], down]))
+                        .frame(egui::Frame::NONE.inner_margin(margin))
                         .text_color(color)
                         .min_size(cell.size()),
                 );
                 if dots {
-                    paint(ui, cell, crate::controls::bullets(s), font, None);
+                    paint(ui, cell, crate::controls::bullets(s), in_cell, None);
                 } else if let Some((text, color)) = shown {
-                    paint(ui, cell, &text, font, color);
+                    paint(ui, cell, &text, in_cell, color);
                 }
                 // APP-10 §2.1: the field's menu, as in the other views.
                 context::after_editor(ui, &r, before);
@@ -1857,14 +2032,14 @@ impl App {
                     find: None,
                 };
                 let info = infos.get(k).and_then(Option::as_ref);
-                context::offer_field(&r, focus, f, info, size);
+                context::offer_field(&r, focus, f, info, in_cell.font_size);
                 if r.has_focus() {
                     crate::toolbar::set_focus(ui.ctx(), focus);
                     if let Some(lk) = look(Some(f)) {
                         crate::textstyle::remember(ui.ctx(), edit_id, lk);
                     }
                 }
-                crate::fonts::note(ui.ctx(), r.id, &family, size);
+                crate::fonts::note(ui.ctx(), r.id, family(in_cell), in_cell.font_size);
                 // (egui says so of a read-only text too.)
                 let mut changed = r.changed() && !prohibited;
                 let typed = changed;
@@ -1942,11 +2117,7 @@ impl App {
             for (k, (to, f, name)) in related.iter().enumerate() {
                 let w = rel_widths[k];
                 let cell = egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(w, high));
-                ui.painter().vline(
-                    cell.right() - 0.5,
-                    cell.y_range(),
-                    Stroke::new(1.0, rgb(0xBABABA)),
-                );
+                behind(ui, cell, &rel_cells[k]);
                 x += w;
                 let v = d
                     .related(layout_to, rec, *to)
@@ -1960,12 +2131,12 @@ impl App {
                             let v = crate::controls::bullets(&d.db.plain_text(&v));
                             return Some((v.to_owned(), None));
                         }
-                        let (of, font) = ((&rel_formats[k], *to, *f), field_look(Some(*f)).1);
+                        let of = (&rel_formats[k], *to, *f);
                         let v = (&v, d.db.stored_rep(at, *r, *f, 1));
-                        Some(cell_value(ui, d, of, v, (&font, room(cell))))
+                        Some(cell_value(ui, d, of, v, room(&rel_cells[k], cell)))
                     })
                     .unwrap_or_default();
-                cell_text(ui, cell, &v, name, *f);
+                cell_text(ui, cell, &v, name, &rel_cells[k]);
             }
         }
         gap(ui, found.len() - next);
@@ -1981,8 +2152,20 @@ impl App {
         // on disk (SCH-05 §2.12, X69).
         if !fixed {
             let (row, _) = ui.allocate_exact_size(egui::vec2(row_w, high), egui::Sense::click());
-            ui.painter().rect_filled(row, 0.0, rgb(0xABABAB));
-            ui.painter().text(
+            let p = ui.painter();
+            p.rect_filled(row, 0.0, rgb(frame.after));
+            if mac {
+                let line = Stroke::new(1.0, rgb(frame.line));
+                p.hline(row.x_range(), row.bottom() - 0.5, line);
+                let mut x = row.left() + MARGIN;
+                for w in widths.iter().chain(&rel_widths) {
+                    x += w;
+                    p.vline(x - 0.5, row.y_range(), line);
+                }
+                paint_last(p, row, &frame);
+                paint_margin(p, row, frame.margins[0], &frame);
+            }
+            p.text(
                 egui::pos2(row.left() + MARGIN / 2.0, row.center().y),
                 egui::Align2::CENTER_CENTER,
                 "+",
@@ -1998,6 +2181,14 @@ impl App {
             if r.clicked() {
                 action = Some(Box::new(|a: &mut App| a.new_record()));
             }
+        }
+        // On a Mac the margin goes on to the window's bottom.
+        let end = egui::pos2(hdr.left(), ui.cursor().top());
+        let rest = egui::Rect::from_min_max(end, egui::pos2(end.x + MARGIN, clip.bottom()));
+        if mac && rest.is_positive() {
+            let p = ui.painter();
+            p.rect_filled(rest, 0.0, rgb(0xE5E5E5));
+            p.vline(rest.right() - 0.5, rest.y_range(), title_line);
         }
         // Total row.
         let totals: Vec<(usize, u32)> = cols

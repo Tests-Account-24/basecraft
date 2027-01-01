@@ -1698,8 +1698,9 @@ mod tests {
         let (mut h, t, se) = harness();
         h.state_mut().set_view(View::Table);
         h.run_steps(3);
-        // The second row's cell under the header sE.
-        let p = at(&h, "sE") + egui::vec2(0.0, 12.0 + 22.0 + 11.0);
+        // The second row's cell under the header sE. (On a Mac the rows are
+        // lower.)
+        let p = at(&h, "sE") + egui::vec2(0.0, 38.0);
         right_click(&mut h, p);
         assert_eq!(rows(&menu(&mut h)), strs(&C01));
         click_item(&mut h, "Rechercher les enregistrements correspondants");
@@ -1774,7 +1775,7 @@ mod tests {
         use fmp12::schema_edit::FieldSpec;
         let (mut h, t, se, _) =
             with_field(&FieldSpec::calculated("kG", DataType::Text, "sE & \"!\""));
-        let p = at(&h, "kG") + egui::vec2(0.0, 12.0 + 22.0 + 11.0);
+        let p = at(&h, "kG") + egui::vec2(0.0, 38.0);
         right_click(&mut h, p);
         let r = rows(&menu(&mut h));
         assert!(!r.iter().any(|x| x.starts_with("Insertion")), "{r:?}");

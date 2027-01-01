@@ -652,7 +652,7 @@ fn table_view_prints_its_table() {
     }
     // The first row's values, from the first one's left.
     let row = |h: &Harness<'_, App>| -> Vec<(String, f32)> {
-        let texts = drawn(h);
+        let texts = seen(h);
         let first = texts.iter().find(|t| t.0 == "r0").unwrap().1;
         let same = |t: &&(String, egui::Pos2)| (t.1.y - first.y).abs() < 3.0;
         let from = |t: &(String, egui::Pos2)| (t.0.clone(), t.1.x - first.x);
@@ -951,6 +951,91 @@ fn a_printed_cell_stands_where_its_column_says() {
     assert_eq!(cells(&form), [(1, 12.0, 0.0, 0.0), (2, 20.0, 0.0, 0.0)]);
 }
 
+/// On the screen a cell looks as it does on paper: its field's type, its
+/// colours and its side, a long text on several lines. On a Mac the layout's
+/// Table View Properties may take the colours and make large type smaller.
+#[test]
+fn a_cell_looks_like_its_field() {
+    use fmp12::layouts::setup::{SYSTEM_APPEARANCE, USUAL};
+    use fmp12::theme::{Length, NORMAL, Rgba, SELF, Unit, Value, prop, with_local_prop};
+    let (mut app, i) = big(1, 0);
+    let (value, unit, a) = (20.0, Unit::Pt, 1.0);
+    let ink = |g| {
+        Value::Color(Rgba {
+            r: 1.0,
+            g,
+            b: 0.0,
+            a,
+        })
+    };
+    let rules = [
+        (prop::FONT_SIZE, Value::Length(Length { value, unit })),
+        (prop::TEXT_ALIGN, Value::Enum(3)),
+        (prop::COLOR, ink(0.0)),
+        (prop::BACKGROUND_COLOR, ink(1.0)),
+    ];
+    let set =
+        |raw: Vec<u8>, (p, v): &(u32, Value)| with_local_prop(&raw, SELF, NORMAL, *p, Some(v));
+    place(&mut app, (i.big.1, i.name), 0.0).style_raw = rules.iter().fold(Vec::new(), set);
+    let db = &mut app.doc.as_mut().unwrap().db;
+    db.set_values(i.big.0, 0, &[(i.name, ["Ada"; 9].join(" "))]);
+    // The size, the colour and the end of the cell's first line, whether its
+    // own fill is painted, and how far down the line stands.
+    let mut looks = |options, columns| {
+        let l = &mut app.doc.as_mut().unwrap().layouts[app.layout];
+        (l.options, l.table.heights) = (options, Some((20.0, 160.0)));
+        l.table.columns = columns;
+        let mut h = shown_as(std::mem::take(&mut app), View::Table);
+        h.run_steps(3);
+        let mut lines = Vec::new();
+        let mut filled = false;
+        for c in &h.output().shapes {
+            match &c.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("Ada") => {
+                    let like = &t.galley.job.sections[0].format;
+                    let rows = t.galley.rows.iter().map(|r| r.rect());
+                    let ends = rows.map(|r| t.pos + r.right_top().to_vec2());
+                    if like.color != Color32::TRANSPARENT {
+                        lines.extend(ends.map(|at| (like.font_id.size, like.color, at)));
+                    }
+                }
+                egui::Shape::Rect(r) => filled |= r.fill == Color32::YELLOW,
+                _ => {}
+            }
+        }
+        app = std::mem::take(h.state_mut());
+        let (size, color, end) = lines[0];
+        assert!(lines.len() > 1 && lines[1].2.y > end.y, "{lines:?}");
+        ((size, color, filled, end.x.round()), end.y)
+    };
+    let (own, top) = looks(USUAL & !SYSTEM_APPEARANCE, Vec::new());
+    assert_eq!((own.0, own.1, own.2), (20.0, Color32::RED, true));
+    let (usual, _) = looks(USUAL, Vec::new());
+    let expected = match cfg!(target_os = "macos") {
+        true => (16.0, Color32::BLACK, false, own.3 - 6.0),
+        false => own,
+    };
+    assert_eq!(usual, expected);
+    // A column kept in the file says where the text stands.
+    let low = with_local_prop(
+        &[],
+        SELF,
+        NORMAL,
+        prop::VERTICAL_ALIGN,
+        Some(&Value::Enum(2)),
+    );
+    let column = fmp12::layouts::Column {
+        field: (i.big.1, i.name),
+        width: 120.0,
+        hidden: false,
+        added: false,
+        style_raw: low,
+    };
+    let (kept, lower) = looks(USUAL & !SYSTEM_APPEARANCE, vec![column]);
+    assert_eq!(kept, own);
+    assert!(lower > top + 10.0, "{top} {lower}");
+}
+
 /// A title too long for its column ends in an ellipsis on paper.
 #[test]
 fn a_long_title_is_shortened_on_paper() {
@@ -1020,8 +1105,8 @@ fn a_tables_cells_conceal() {
     h.run_steps(3);
     let row = |h: &Harness<'_, App>| -> Vec<String> {
         let texts = seen(h).into_iter().map(|t| t.0);
-        let row = texts.skip_while(|t| t != "::Pay").skip(1);
-        row.filter(|t| t != "+").collect()
+        let row = texts.skip_while(|t| t != "::Pay");
+        row.filter(|t| t != "::Pay" && t != "+").collect()
     };
     let told = |h: &Harness<'_, App>| {
         let all = h.root().children_recursive();
@@ -1437,9 +1522,16 @@ fn table_view_has_the_files_sizes() {
 
     let h = opened(in_table(kept, l, &[7], vec![0xFF; 3]));
     let (name, amount) = (title(&h, "Name"), title(&h, "Amount"));
-    assert_eq!(name.size(), egui::vec2(120.0, 25.0));
+    // On a Mac as high as on paper.
+    let layout = h.state().doc.as_ref().unwrap().layouts[h.state().layout].clone();
+    let paper = h.state().table_on_paper(i.big.0, &layout);
+    let [head, row] = match cfg!(target_os = "macos") {
+        true => [0, 1].map(|p| paper.parts[p].height as f32),
+        false => [25.0, 22.0],
+    };
+    assert_eq!(name.size(), egui::vec2(120.0, head));
     assert_eq!((amount.left(), amount.width()), (name.right(), 75.0));
-    assert_eq!(steps(&h), [-120.0, 22.0]);
+    assert_eq!(steps(&h), [-120.0, row]);
 }
 
 /// Where the file keeps no table, the columns are the fields of the form's
