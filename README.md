@@ -123,6 +123,8 @@ Every rule counts the same, common or rare, and some still have to be confirmed 
 FileMaker Pro. What we are working on now is in the
 [open issues](https://github.com/ripleyXLR8/basecraft/issues).
 
+![Progress of BaseCraft, in three parts because the way of counting changed twice. Features that work: 34 % to 96 % on 27 and 28 November 2026. Features, stricter count: 83 % to 88 % from 1 to 29 December. Behaviour rules followed: 80 % on 30 December to 85 % on 1 January 2027.](assets/progress.png)
+
 <details>
 <summary><b>Features present, by milestone</b></summary>
 
