@@ -406,7 +406,10 @@ pub fn uses(
         fired(c, &triggers.file);
         triggers.open_layout.map(|l| c.layout(l));
     });
-    say(crate::i18n::tr("File Options"), found);
+    say(
+        crate::addons_ui::l("Options de fichier", "File Options"),
+        found,
+    );
     Ok(out)
 }
 
