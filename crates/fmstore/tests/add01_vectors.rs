@@ -604,6 +604,30 @@ fn add01_vectors() {
         || format!("{:?}", man.skipped),
     );
 
+    // A layout that is not in the package: what follows Go to Layout would
+    // act on another one, so the whole script is off.
+    let mut lost = from_archive.clone();
+    let whole = text(&lost, "template.xml");
+    let edited = whole.replace("<LayoutReference id=\"", "<LayoutReference id=\"9");
+    assert_ne!(whole, edited);
+    lost.insert("template.xml".into(), edited.into_bytes());
+    let mut tgt4 = target();
+    ok(install(
+        &mut tgt4,
+        &lost,
+        "fr",
+        None,
+        WHO,
+        Layout::default(),
+    ));
+    let scripts = ok(read_scripts(&tgt4));
+    let add1 = scripts.values().find(|s| s.name == "ADD1");
+    t.check(
+        "a script that lost where it goes is off",
+        add1.is_some_and(|s| s.steps.len() == 3 && s.steps.iter().all(|s| !s.enabled)),
+        || format!("{add1:?}"),
+    );
+
     // A second install into a target holding fnd 2: « 3 ».
     let mut tgt2 = target();
     ok(install(

@@ -10,9 +10,13 @@ use crate::scripts::{
 use crate::xmlcopy::{NO_PARAMETERS, step_name};
 use crate::xmlimport::Element;
 
-/// The steps that decide which others run: If, Else If, Loop, Exit Loop If
-/// and the transaction steps.
-const CONTROL: [u16; 7] = [68, 125, 71, 72, 205, 206, 207];
+/// The steps that decide which others run (If, Else If, Loop, Exit Loop If,
+/// Exit Script, the transaction steps) and those that decide which record,
+/// field or window the next ones act on (Go to…, finds, New and Select
+/// Window): without one of these the rest would write in another place.
+const CONTROL: [u16; 21] = [
+    68, 125, 71, 72, 103, 205, 206, 207, 6, 16, 17, 22, 28, 74, 99, 122, 123, 126, 127, 145, 228,
+];
 /// The steps IO-07 writes without `ParameterValues` when they say nothing.
 const MAY_BE_BARE: [u16; 16] = [
     28, 30, 31, 72, 76, 81, 103, 116, 120, 127, 148, 150, 157, 195, 196, 208,
