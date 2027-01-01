@@ -652,12 +652,13 @@ fn keystroke(e: &egui::Event, mods: egui::Modifiers) -> Option<(String, egui::Mo
             ..
         } if !modifiers.command => {
             let c = match key {
+                // (Pressed in FileMaker Pro 26.0.1 on a Mac.)
                 Home => 1,
+                PageUp => 2,
+                PageDown => 3,
                 End => 4,
                 Backspace => 8,
                 Tab => 9,
-                PageUp => 11,
-                PageDown => 12,
                 Enter if crate::editing::keypad_enter() => 10,
                 Enter => 13,
                 Escape => 27,
@@ -667,9 +668,14 @@ fn keystroke(e: &egui::Event, mods: egui::Modifiers) -> Option<(String, egui::Mo
                 ArrowRight => 30,
                 ArrowDown => 31,
                 Delete => 127,
+                // macOS's own character for a function key, as FileMaker
+                // gives it for F5 (🔸 the others, and other systems).
+                k if cfg!(target_os = "macos") && (F1..=F35).contains(k) => {
+                    0xF704 + (*k as u32 - F1 as u32)
+                }
                 _ => return None,
             };
-            Some((char::from(c).to_string(), *modifiers))
+            Some((char::from_u32(c)?.to_string(), *modifiers))
         }
         _ => None,
     }
@@ -700,6 +706,15 @@ mod tests {
             Some("\r".into())
         );
         assert_eq!(keystroke(&k(egui::Key::A), none), None);
+        // Home, Page Up, Page Down and End; a function key on a Mac.
+        let code = |key| keystroke(&k(key), none).map(|x| x.0.chars().map(u32::from).sum());
+        use egui::Key::{End, F1, F5, Home, PageDown, PageUp};
+        assert_eq!(
+            [Home, PageUp, PageDown, End].map(code),
+            [1, 2, 3, 4].map(Some)
+        );
+        let mac = cfg!(target_os = "macos");
+        assert_eq!([F1, F5].map(code), [63236, 63240].map(|c| mac.then_some(c)));
         assert_eq!(
             keystroke(&egui::Event::Text("é".into()), none).map(|x| x.0),
             Some("é".into())
