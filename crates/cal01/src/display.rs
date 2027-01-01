@@ -359,14 +359,19 @@ fn number(
     system: &'static LocaleElements,
 ) -> String {
     use NumberStyle as N;
-    if matches!(f.style, N::AsEntered | N::General) {
+    if f.style == N::AsEntered {
         return stored.into();
     }
     let l = cal02::Locale {
         decimal: loc.decimal_sep,
         month_first: false,
     };
-    let Ok(Some(n)) = cal02::text_to_number(stored, &l) else {
+    let n = cal02::text_to_number(stored, &l).ok().flatten();
+    if f.style == N::General {
+        let short = n.and_then(|n| general(&n.visible(), loc.decimal_sep));
+        return short.unwrap_or_else(|| stored.into());
+    }
+    let Some(n) = n else {
         return String::new();
     };
     let mut x = n.visible();
@@ -414,6 +419,54 @@ fn number(
         Negative::Absolute6 | Negative::Absolute7 => inner,
     };
     format!("{outside}{signed}")
+}
+
+/// `x` in General format, as FileMaker Pro 26.0.1 shortens it; `None` when it
+/// shows as typed, because eight digits are enough to write it (`0.00012345`:
+/// the zeros after the point count, the one before it doesn't). At most nine
+/// digits, without a zero before the point; from 1,000,000,000 on, five
+/// digits and an exponent: `1.2346E+09`. Below 0.0001, ten digits and an
+/// exponent where nine decimals would lose some: `3.333333333E-6`.
+/// (FileMaker shows 999999999.9 as `1E-9`. Here it is `1E+09`.)
+pub fn general(x: &Decimal, dec: char) -> Option<String> {
+    // The digits of |x|, its last one's exponent, and how many of the digits
+    // stand before the point (below 0.1: less than none).
+    let parts = |x: &Decimal| {
+        let (ds, e) = x.abs().digits();
+        let whole = ds.len() as i64 + e;
+        (ds, e, whole)
+    };
+    let sign = if x.is_negative() { "-" } else { "" };
+    let (ds, e, whole) = parts(x);
+    let written = if e < 0 {
+        (-e).max(ds.len() as i64)
+    } else {
+        whole
+    };
+    if written <= 8 {
+        return None;
+    }
+    if whole <= 9 && (written == 9 || whole > -4) {
+        let short = x.round(9 - whole.max(0));
+        if parts(&short).2 <= 9 {
+            let s = plain(&short, None, None, dec);
+            let s = s.strip_prefix('0').filter(|s| !s.is_empty()).unwrap_or(&s);
+            return Some(format!("{sign}{s}"));
+        }
+    }
+    let most = if whole > 0 { 5 } else { 10 };
+    let (ds, _, whole) = parts(&x.round(most - whole));
+    let (first, rest) = ds.split_at(1);
+    let point = if rest.is_empty() {
+        String::new()
+    } else {
+        dec.to_string()
+    };
+    let power = match whole - 1 {
+        p if p < 0 => p.to_string(),
+        p => format!("+{p:02}"),
+    };
+    Some(format!("{sign}{first}{point}{rest}E{power}"))
 }
 
 /// |x| in positional form: `decimals` fixed (padded), else as few as

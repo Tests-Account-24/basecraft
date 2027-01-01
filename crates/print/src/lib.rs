@@ -1104,14 +1104,15 @@ fn symbol(
 
 /// The text a value merged in a text object shows, whatever placeholder it
 /// comes from: in the object's own data formats `format` (LAY-D4 R23, R24),
-/// else in the active locale's form (LOC-01 §2.4).
+/// else in the active locale's form (LOC-01 §2.4). A General number keeps
+/// all its digits here (FileMaker Pro 26.0.1).
 // ponytail: the negative colour is left out (LAY-D4 R25, to observe).
 pub fn merged_text(
     db: &Database,
     format: Option<&fmp12::formats::Format>,
     v: &calc::Value,
 ) -> String {
-    let own = |f| format::apply_stored(f, v, DataType::Text, None, &db.locale);
+    let own = |f| format::apply(f, v, &db.locale);
     format
         .and_then(own)
         .map_or_else(|| db.plain_text(v), |x| x.0)
