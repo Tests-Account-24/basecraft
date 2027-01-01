@@ -552,3 +552,45 @@ fn sch06_vectors() {
     }
     s.report();
 }
+
+/// The re-sort orders the field the list is sorted by, and only text; each
+/// row keeps the second value it stands for (§2.3).
+#[test]
+fn the_resort_follows_the_sort_field() {
+    let row = |id, t: &str, n: &str| (id, [t.to_string(), n.to_string(), String::new()]);
+    let f = File {
+        name: "x",
+        lists: BTreeMap::new(),
+        rows: vec![
+            row(1, "b", "10"),
+            row(2, "a", "9"),
+            row(3, "c", "100"),
+            row(4, "a", "2"),
+        ],
+        current: None,
+        other: None,
+    };
+    let items = |first, second: Option<u32>| {
+        let l = ValueList {
+            id: 1,
+            name: "l".into(),
+            def: Some(VlDef {
+                second_options: second.map_or(0, |_| BY_SECOND),
+                second: second.map_or(FieldRef::default(), |s| FieldRef::new(FND, s)),
+                resort: Some(Resort::new(Lang::French)),
+                ..VlDef::field(FieldRef::new(FND, first))
+            }),
+            values: Vec::new(),
+            uid: None,
+            meta: Default::default(),
+        };
+        fmstore::valuelists::rows_of(&f, &l, 0)
+    };
+    let row = |v: &str, second: Option<&str>| (v.to_string(), second.map(String::from));
+    let numbers = ["2", "9", "10", "100"].map(|v| row(v, None));
+    assert_eq!(items(N, None), numbers, "numbers keep their order");
+    let want = [("a", "2"), ("a", "9"), ("b", "10"), ("c", "100")];
+    assert_eq!(items(T, Some(N)), want.map(|(v, s)| row(v, Some(s))));
+    let want = [("9", "a"), ("10", "b"), ("100", "c")];
+    assert_eq!(items(N, Some(T)), want.map(|(v, s)| row(v, Some(s))));
+}

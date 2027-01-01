@@ -1602,12 +1602,13 @@ impl<'a> Paster<'a> {
         let mut values = vec![];
         let def = match source.unwrap_or("Custom") {
             "Custom" => {
+                // (Empty lines are values: SCH-06 V32.)
                 values = kid(e, "CustomValues")
                     .and_then(|c| kid(c, "Text"))
                     .map(Element::text)
                     .unwrap_or_default()
+                    .replace("\r\n", "\r")
                     .split(['\r', '\n'])
-                    .filter(|v| !v.is_empty())
                     .map(String::from)
                     .collect();
                 VlDef::new(valuelists::CUSTOM)

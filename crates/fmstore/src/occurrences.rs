@@ -646,7 +646,8 @@ pub fn add_source(
 
 /// Changes data source `id` (SCH-05 §2.1): its name `10` (and name index,
 /// [`rename_entry`]) and its path list `82`. The same values change
-/// nothing; keys `72`–`74` are kept as they are.
+/// nothing, a path list read as [`DataSource::paths`] not in the §2.2 form
+/// included; keys `72`–`74` are kept as they are.
 pub fn set_source(
     file: &mut Vec<u8>,
     id: u32,
@@ -668,12 +669,14 @@ pub fn set_source(
     if new.name != old.name {
         rename_entry(&mut m, &src_base(), id, &new.name, who)?;
     }
-    let v = encode_paths(paths).ok_or(EncodeError::KeyOverflow)?;
-    let e = join(
-        &src_base(),
-        &[&[ENTRIES], &key_number(id).ok_or(TableError::NoId)?],
-    );
-    m.insert(ItemKey::value(join(&e, &[&[PATHS]])), v);
+    if paths != old.paths {
+        let v = encode_paths(paths).ok_or(EncodeError::KeyOverflow)?;
+        let e = join(
+            &src_base(),
+            &[&[ENTRIES], &key_number(id).ok_or(TableError::NoId)?],
+        );
+        m.insert(ItemKey::value(join(&e, &[&[PATHS]])), v);
+    }
     commit(file, &before, &m, layout)?;
     Ok(())
 }
@@ -728,4 +731,33 @@ pub fn delete_source(
     touch(&mut m, &h, who)?;
     commit(file, &before, &m, layout)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A rename keeps the stored path list, one that is not read included.
+    #[test]
+    fn a_rename_keeps_the_path_list() {
+        let who = Author {
+            user: "u",
+            account: "a",
+        };
+        let header = crate::header::Header::new(0x1000);
+        let mut f = crate::tree::build_items(header, &[], Layout::default()).unwrap();
+        let paths = [SourcePath::parse("file:x")];
+        let id = add_source(&mut f, "a", &paths, who, Layout::default()).unwrap();
+        let before = items(&f).unwrap();
+        let mut m = before.clone();
+        let e = join(&src_base(), &[&[ENTRIES], &key_number(id).unwrap()]);
+        let at = ItemKey::value(join(&e, &[&[PATHS]]));
+        let odd = vec![0, 0, 0, 9, 1];
+        m.insert(at.clone(), odd.clone());
+        commit(&mut f, &before, &m, Layout::default()).unwrap();
+        let shown = read_sources(&f).unwrap()[&id].paths.clone();
+        set_source(&mut f, id, "b", &shown, who, Layout::default()).unwrap();
+        assert_eq!(read_sources(&f).unwrap()[&id].name, "b");
+        assert_eq!(items(&f).unwrap()[&at], odd);
+    }
 }

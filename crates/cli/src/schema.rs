@@ -633,7 +633,8 @@ fn value_list_source(
                 }) = src.as_mut()
                 {
                     match a.as_str() {
-                        "--second-only" => *second_only = true,
+                        // (The dialog sorts by the field it shows.)
+                        "--second-only" => (*second_only, *sort_by_second) = (true, true),
                         "--sort-second" => *sort_by_second = true,
                         "--no-second" => {
                             *second = None;

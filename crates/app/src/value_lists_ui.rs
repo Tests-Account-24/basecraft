@@ -92,6 +92,9 @@ pub fn t(key: &'static str) -> &'static str {
         "Related Tables" => "Tables liées",
         "Unrelated Tables" => "Tables non liées",
         "<None>" => "<Aucune>",
+        "Choose the table the related values start from." => {
+            "Choisissez la table à partir de laquelle inclure les valeurs liées."
+        }
         "Show values only from second field" => "Afficher uniq. les valeurs de la 2e rub.",
         "Sort values using:" => "Trier les valeurs à l'aide de :",
         "First field" => "Première rubrique",
@@ -120,13 +123,14 @@ struct Row {
 }
 
 /// *Rubriques pour la liste de valeurs*.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Fields {
     to: u32,
     field: Option<u32>,
     second: Option<(u32, Option<u32>)>,
     second_only: bool,
     sort_by_second: bool,
+    /// The starting occurrence; 0 until one is chosen.
     related_from: Option<u32>,
     /// « Trier de nouveau… »: the REC-03c language code.
     resort: Option<u32>,
@@ -166,7 +170,10 @@ struct Edit {
     other_lists: Option<(u32, Vec<(u32, String)>)>,
     /// The field dialog, open, with the choice it falls back to.
     choosing: Option<Fields>,
-    alert: Option<&'static str>,
+    alert: Option<String>,
+    /// How many data sources the dialog had added when this opened: Cancel
+    /// drops those added since.
+    sources: usize,
     /// The name was selected (on open).
     named: bool,
 }
@@ -184,6 +191,7 @@ impl Edit {
             choosing: None,
             named: false,
             alert: None,
+            sources: 0,
         };
         match &r.source {
             Source::Custom(v) => e.values = v.replace('\r', "\n"),
@@ -216,12 +224,15 @@ impl Edit {
         e
     }
 
-    /// The source: custom values kept as typed (a final return dropped).
+    /// The source: custom values kept as typed (a final return dropped),
+    /// also for « another file » with no file chosen (APP-06 §2.2).
     fn source(&self) -> Source {
-        if let Some((source, list)) = self.other.filter(|_| !self.custom) {
+        let other = self.other.filter(|_| !self.custom);
+        if let Some((source, list)) = other.filter(|o| o.0 != 0) {
             return Source::External { source, list };
         }
-        match self.fields.source().filter(|_| !self.custom) {
+        let by_field = !self.custom && other.is_none();
+        match self.fields.source().filter(|_| by_field) {
             Some(s) => s,
             None => {
                 let v = self.values.strip_suffix('\n').unwrap_or(&self.values);
@@ -264,9 +275,82 @@ struct Dialog {
     /// The current file's folder.
     dir: Option<std::path::PathBuf>,
     error: Option<String>,
+    /// Manage Database… was chosen in a list of tables.
+    manage: bool,
+}
+
+/// The file with the dialog's changes in it.
+struct Changed {
+    bytes: Vec<u8>,
+    /// The ids there of the data sources added in the dialog.
+    sources: std::collections::BTreeMap<u32, u32>,
 }
 
 impl Dialog {
+    /// The editor on the row `at`, or on a new one.
+    fn edit(&mut self, at: Option<usize>, r: &Row) {
+        let sources = self.new_sources.len();
+        self.edit = Some(Edit {
+            sources,
+            ..Edit::of(at, r)
+        });
+    }
+
+    /// Drops the data sources added after the first `n`.
+    fn drop_sources(&mut self, n: usize, external: &mut crate::external_ui::State) {
+        for (id, ..) in self.new_sources.drain(n..) {
+            self.sources.retain(|s| s.0 != id);
+            self.lists_of.remove(&id);
+            external.forget_asked(id);
+        }
+    }
+
+    /// `d`'s file with the changes: the data sources added, the lists
+    /// deleted, changed, then the new ones. `d` itself is not touched.
+    fn written(&self, d: &crate::Doc) -> Result<Changed, String> {
+        // APP-06 v1.1 §2.4: the sources added in the dialog first, in
+        // catalog `20`; their lists then point at their ids.
+        let mut sources = std::collections::BTreeMap::new();
+        let mut bytes = d.file.bytes().to_vec();
+        let (user, account) = crate::author_names(d);
+        let who = fmstore::tables::Author {
+            user: &user,
+            account: &account,
+        };
+        for (tmp, name, line, _) in &self.new_sources {
+            let lines = crate::sources_ui::path_lines(line);
+            let lay = fmstore::update::Layout::default();
+            let id = fmstore::occurrences::add_source(&mut bytes, name, &lines, who, lay)
+                .map_err(|e| e.to_string())?;
+            sources.insert(*tmp, id);
+        }
+        let file = d.file.replaced(bytes).map_err(|e| e.to_string())?;
+        let mut ed = d.db.editor(&file).map_err(|e| e.to_string())?;
+        for id in &self.deleted {
+            ed.delete_value_list(*id).map_err(|e| e.to_string())?;
+        }
+        let mut rows: Vec<_> = self.rows.iter().filter(|r| r.changed).cloned().collect();
+        for r in &mut rows {
+            if let Source::External { source, .. } = &mut r.source
+                && let Some(id) = sources.get(source)
+            {
+                *source = *id;
+            }
+        }
+        // Together: two lists may swap their names.
+        let changed: Vec<_> = rows
+            .iter()
+            .filter_map(|r| Some((r.id?, r.name.as_str(), &r.source)))
+            .collect();
+        ed.set_value_lists(&changed).map_err(|e| e.to_string())?;
+        for r in rows.iter().filter(|r| r.id.is_none()) {
+            ed.add_value_list(&r.name, &r.source)
+                .map_err(|e| format!("{}: {e}", r.name))?;
+        }
+        let bytes = ed.finish().map_err(|e| e.to_string())?;
+        Ok(Changed { bytes, sources })
+    }
+
     fn changed(&self) -> bool {
         !self.deleted.is_empty()
             || !self.new_sources.is_empty()
@@ -274,8 +358,8 @@ impl Dialog {
     }
 
     /// APP-06 v1.1 §2.4: a data source for the file at `path`, named after
-    /// it (`W10.fmp12` → `W10`), path `file:W10` in the current file's
-    /// folder; an absolute `filewin:` path elsewhere (🔸 not in the spec).
+    /// it (`W10.fmp12` → `W10`), its path line
+    /// [`crate::sources_ui::path_line`].
     /// A source of that name already there is used instead. Its id.
     fn source_for(&mut self, path: &std::path::Path) -> u32 {
         let name = path
@@ -288,12 +372,7 @@ impl Dialog {
         {
             return s.0;
         }
-        let line = if path.parent() == self.dir.as_deref() {
-            format!("file:{name}")
-        } else {
-            let full = path.to_string_lossy().replace('\\', "/");
-            format!("filewin:/{}", full.trim_start_matches('/'))
-        };
+        let line = crate::sources_ui::path_line(path, self.dir.as_deref());
         let id = NEW_SOURCE - self.new_sources.len() as u32;
         self.new_sources
             .push((id, name.clone(), line, path.to_path_buf()));
@@ -475,13 +554,27 @@ impl App {
             ctx.data_mut(|m| m.remove::<Dialog>(dialog_id()));
             return;
         };
+        // Opened from a list of tables: this dialog waits under it, then
+        // sees the data sources made there.
+        if self.manage_db.is_some() {
+            return;
+        }
+        if std::mem::take(&mut dlg.manage) {
+            let all = fmstore::occurrences::read_sources(d.file.bytes()).unwrap_or_default();
+            let new = &dlg.new_sources;
+            dlg.sources.retain(|s| new.iter().any(|n| n.0 == s.0));
+            let all = all.into_values().map(|s| (s.id, s.name));
+            dlg.sources.splice(0..0, all);
+        }
+        let can_manage = self.may_do(&crate::menus::Act::ManageDatabase);
         let external = &mut self.external;
         let db = &d.db;
         let title = format!("{} \"{}\"", t("Manage Value Lists for"), d.name);
-        let mut close = None;
+        let (mut close, mut keys) = (None, (false, None));
         // VIS-05: 650 × 300 px; buttons 72 × 22.
         let shut = wpf::dialog(ctx, "manage_value_lists", &title, [650.0, 300.0], |ui| {
             use wpf::{INK, ROW_INK, at};
+            keys = crate::fmclip::keys(ui.ctx());
             let o = wpf::origin(ui);
             let intro = t(
                 "Value lists provide predefined values for entering, validating and organizing data. You can show them as checkboxes, drop-down lists and more.",
@@ -572,7 +665,9 @@ impl App {
                             )
                         });
                         wpf::handle(ui, at(o, [17.0, 131.0, 16.0, 16.0]), INK);
-                        hits.push(wpf::text(ui, o, 35.0, 131.0, &row.name, ROW_INK));
+                        let w = wpf::width(ui, &row.name).min(171.0);
+                        let r = at(o, [35.0, 131.0, w, 15.0]);
+                        hits.push(wpf::text_in(ui, r, &row.name, &row.name, ROW_INK));
                         let w = wpf::width(ui, source).min(104.0);
                         hits.push(wpf::text_in(
                             ui,
@@ -595,7 +690,8 @@ impl App {
                             dlg.selected = Some(i);
                         }
                         if hits.iter().any(|h| h.double_clicked()) {
-                            dlg.edit = Some(Edit::of(Some(i), row));
+                            let row = row.clone();
+                            dlg.edit(Some(i), &row);
                         }
                     }
                 });
@@ -608,12 +704,13 @@ impl App {
                     source: Source::Custom(String::new()),
                     changed: true,
                 };
-                dlg.edit = Some(Edit::of(None, &r));
+                dlg.edit(None, &r);
             }
             if wpf::button(ui, b(88.0), t("Edit…"), sel.is_some(), false).clicked()
                 && let Some(i) = sel
             {
-                dlg.edit = Some(Edit::of(Some(i), &dlg.rows[i]));
+                let row = dlg.rows[i].clone();
+                dlg.edit(Some(i), &row);
             }
             if wpf::button(ui, b(164.0), t("Duplicate"), sel.is_some(), false).clicked()
                 && let Some(i) = sel
@@ -688,7 +785,7 @@ impl App {
                 e.other_lists = Some((src, l.clone()));
             }
             if dlg.edit.is_some() {
-                editor(ui.ctx(), db, &mut dlg);
+                editor(ui.ctx(), db, &mut dlg, external, can_manage);
             }
             if dlg.discard {
                 discard(ui.ctx(), &mut dlg, &mut close);
@@ -713,8 +810,14 @@ impl App {
                 });
             });
         }
+        if dlg.edit.is_none() && !dlg.discard && close.is_none() {
+            self.value_list_clipboard(ctx, &mut dlg, keys);
+        }
         let done = match close {
-            Some(false) => true,
+            Some(false) => {
+                dlg.drop_sources(0, &mut self.external);
+                true
+            }
             Some(true) => match self.apply_value_lists(&dlg) {
                 Ok(()) => true,
                 Err(e) => {
@@ -728,53 +831,106 @@ impl App {
             if done {
                 m.remove::<Dialog>(dialog_id());
             } else {
-                m.insert_temp(dialog_id(), dlg);
+                m.insert_temp(dialog_id(), dlg.clone());
             }
         });
+        if !done && dlg.manage {
+            self.open_manage_database();
+        }
     }
 
-    /// Writes the dialog's changes in one schema edit: deletions, changes,
-    /// then new lists; nothing is written when one fails.
+    /// Ctrl+C copies the selected list as the dialog has it (IO-08 C7);
+    /// Ctrl+V adds the lists on the clipboard to the dialog, a taken name
+    /// with « 2 »: the file gets them on OK, as the other changes.
+    fn value_list_clipboard(
+        &self,
+        ctx: &egui::Context,
+        dlg: &mut Dialog,
+        (copied, pasted): (bool, Option<Option<String>>),
+    ) {
+        let Some(d) = self.doc.as_ref() else { return };
+        let row = dlg.selected.and_then(|i| dlg.rows.get(i)).cloned();
+        if copied && let Some(row) = row {
+            let copy = || {
+                let (file, id) = match row.id.filter(|_| !row.changed) {
+                    Some(id) => (None, id),
+                    None => {
+                        let bytes = dlg.written(d)?.bytes;
+                        let file = d.file.replaced(bytes).map_err(|e| e.to_string())?;
+                        let lists =
+                            fmp12::valuelists::value_lists(&file).map_err(|e| e.to_string())?;
+                        let id = lists.iter().find(|l| l.name == row.name).map(|l| l.id);
+                        (Some(file), id.ok_or("value list")?)
+                    }
+                };
+                let sel = fmstore::clipboard::Selection::ValueLists(&[id]);
+                let file = file.as_ref().unwrap_or(&d.file);
+                crate::fmclip::copy(Some(ctx), file, sel, d.db.active_locale())
+            };
+            if let Err(e) = copy() {
+                dlg.error = Some(e);
+            }
+        }
+        let Some(xml) = pasted.and_then(|t| crate::fmclip::snippet(t.as_deref())) else {
+            return;
+        };
+        let paste = || {
+            let Changed { mut bytes, sources } = dlg.written(d)?;
+            let to = fmstore::clipboard::Target::File;
+            let p = crate::fmclip::paste(&mut bytes, &xml, to, &d.db)?;
+            let file = d.file.replaced(bytes).map_err(|e| e.to_string())?;
+            let all = fmp12::valuelists::value_lists(&file).map_err(|e| e.to_string())?;
+            let made = |id| p.created.iter().any(|c| c.0 == "ValueList" && c.1 == id);
+            let mut rows: Vec<Row> = (all.into_iter().filter(|l| made(l.id)))
+                .map(|l| Row {
+                    id: None,
+                    name: l.name,
+                    source: l.source,
+                    changed: true,
+                })
+                .collect();
+            // A source of the dialog's keeps the id it has here.
+            for r in &mut rows {
+                if let Source::External { source, .. } = &mut r.source
+                    && let Some((tmp, _)) = sources.iter().find(|(_, id)| *id == source)
+                {
+                    *source = *tmp;
+                }
+            }
+            Ok::<_, String>((rows, p.skipped))
+        };
+        match paste() {
+            Ok((rows, skipped)) => {
+                dlg.error = crate::fmclip::left_out(&skipped);
+                if !rows.is_empty() {
+                    dlg.rows.extend(rows);
+                    dlg.selected = Some(dlg.rows.len() - 1);
+                }
+            }
+            Err(e) => dlg.error = Some(e),
+        }
+    }
+
+    /// Writes the dialog's changes in one schema edit ([`Dialog::written`]);
+    /// nothing is written when one fails.
     fn apply_value_lists(&mut self, dlg: &Dialog) -> Result<(), String> {
-        if self.doc.is_none() || !dlg.changed() {
-            return Ok(());
-        }
-        // APP-06 v1.1 §2.4: the sources added in the dialog first, in
-        // catalog `20`; their lists then point at their ids.
-        let mut ids = std::collections::BTreeMap::new();
-        for (tmp, name, line, _) in &dlg.new_sources {
-            let id = self.add_data_source(name, line)?;
-            self.external.answered_as(*tmp, id);
-            ids.insert(*tmp, id);
-        }
-        let Some(d) = self.doc.as_mut() else {
+        let Some(d) = self.doc.as_mut().filter(|_| dlg.changed()) else {
             return Ok(());
         };
         crate::design::write_layouts(d)?;
-        let mut ed = d.db.editor(&d.file).map_err(|e| e.to_string())?;
-        for id in &dlg.deleted {
-            ed.delete_value_list(*id).map_err(|e| e.to_string())?;
-        }
-        let mut rows: Vec<_> = dlg.rows.iter().filter(|r| r.changed).cloned().collect();
-        for r in &mut rows {
-            if let Source::External { source, .. } = &mut r.source
-                && let Some(id) = ids.get(source)
-            {
-                *source = *id;
+        let Changed { bytes, sources } = dlg.written(d)?;
+        d.db.reload_schema(&mut d.file, bytes)
+            .map_err(|e| e.to_string())?;
+        for (tmp, _, line, _) in &dlg.new_sources {
+            let Some(&id) = sources.get(tmp) else {
+                continue;
+            };
+            self.external.answered_as(*tmp, id);
+            if let Some(e) = self.engine.as_mut() {
+                let lines = crate::sources_ui::path_lines(line);
+                e.more.sources.insert(id, lines);
             }
         }
-        // Together: two lists may swap their names.
-        let changed: Vec<_> = rows
-            .iter()
-            .filter_map(|r| Some((r.id?, r.name.as_str(), &r.source)))
-            .collect();
-        ed.set_value_lists(&changed).map_err(|e| e.to_string())?;
-        for r in rows.iter().filter(|r| r.id.is_none()) {
-            ed.add_value_list(&r.name, &r.source)
-                .map_err(|e| format!("{}: {e}", r.name))?;
-        }
-        d.db.reload_schema(&mut d.file, ed.finish().map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
         self.dirty = true;
         self.refresh_external_lists();
         Ok(())
@@ -782,7 +938,13 @@ impl App {
 }
 
 /// *Modifier la liste*, and *Rubriques pour la liste de valeurs* over it.
-fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
+fn editor(
+    ctx: &egui::Context,
+    db: &engine::Database,
+    dlg: &mut Dialog,
+    external: &mut crate::external_ui::State,
+    can_manage: bool,
+) {
     use wpf::{INK, at};
     let active_to = dlg.active_to;
     let rows = dlg.rows.clone();
@@ -923,8 +1085,9 @@ fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
         );
         let r = at(o, [296.0, 200.0, 146.0, 124.0]);
         wpf::para_named(ui, r, &format!("{a} / {b}"), &format!("{a}\n\n{b}"));
-        // A list of another file needs both choices.
-        let ready = e.custom || e.other.is_none_or(|(s, l)| s != 0 && l != 0);
+        // Once a file is chosen, a list of it is needed (APP-06 §2.4; with
+        // no file, §2.2, the list keeps its custom values).
+        let ready = e.custom || e.other.is_none_or(|(s, l)| s == 0 || l != 0);
         if wpf::button(ui, at(o, [298.0, 346.0, 75.0, 22.0]), t("OK"), ready, true).clicked() {
             close = Some(true);
         }
@@ -944,7 +1107,7 @@ fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
         close = Some(false);
     }
     if e.choosing.is_some() {
-        fields_dialog(ctx, db, e, active_to);
+        dlg.manage |= fields_dialog(ctx, db, e, active_to, can_manage);
     }
     // V11–V12: « Ouvrir fichier »; the file chosen is the source at once,
     // its list `<inconnu>`.
@@ -955,14 +1118,16 @@ fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
         }
     }
     let Some(e) = dlg.edit.as_mut() else { return };
-    if let Some(msg) = e.alert {
+    if let Some(msg) = &e.alert {
+        let mut ok = false;
         egui::Modal::new(dialog_id().with("alert")).show(ctx, |ui| {
             ui.set_max_width(420.0);
-            ui.label(t(msg));
-            if ui.button(t("OK")).clicked() {
-                e.alert = None;
-            }
+            ui.label(msg);
+            ok = ui.button(t("OK")).clicked();
         });
+        if ok {
+            e.alert = None;
+        }
     }
     match close {
         Some(true) => {
@@ -972,19 +1137,28 @@ fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
                 .enumerate()
                 .any(|(i, r)| Some(i) != e.at && r.name.to_lowercase() == name.to_lowercase());
             if name.is_empty() || name.chars().count() > 100 {
-                e.alert =
-                    Some("You must specify a name of no more than 100 characters for this item.");
+                let text =
+                    t("You must specify a name of no more than 100 characters for this item.");
+                e.alert = Some(text.into());
                 return;
             }
             if taken {
-                e.alert = Some("This name is already in use. Please specify a unique name.");
+                let text = t("This name is already in use. Please specify a unique name.");
+                e.alert = Some(text.into());
                 return;
             }
+            let was = e.at.and_then(|i| rows.get(i));
+            // What was not touched stays as the file has it, whatever this
+            // dialog can show of it.
+            let source = match was {
+                Some(r) if Edit::of(e.at, r).source() == e.source() => r.source.clone(),
+                _ => e.source(),
+            };
             let row = Row {
-                id: e.at.and_then(|i| rows.get(i)).and_then(|r| r.id),
+                id: was.and_then(|r| r.id),
+                changed: was.is_none_or(|r| r.changed || r.name != name || r.source != source),
                 name,
-                source: e.source(),
-                changed: true,
+                source,
             };
             let at = e.at.filter(|i| *i < dlg.rows.len());
             dlg.edit = None;
@@ -996,15 +1170,52 @@ fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
                 }
             }
         }
-        Some(false) => dlg.edit = None,
+        Some(false) => {
+            let n = e.sources;
+            dlg.edit = None;
+            dlg.drop_sources(n, external);
+        }
         None => {}
     }
 }
 
+/// Why `f` cannot start its related values where it says; `None` when it
+/// can.
+// 🔸 APP-06 §5: what FileMaker stores for no starting table, or one that is
+// not related, is not known: both are refused here.
+fn bad_start(db: &engine::Database, f: &Fields) -> Option<String> {
+    let start = f.related_from?;
+    let name = |to: u32| {
+        let o = db.occurrences.iter().find(|o| o.id == to);
+        o.map(|o| o.name.clone())
+    };
+    let (Some(from), Some(to)) = (name(start), name(f.to)) else {
+        return Some(t("Choose the table the related values start from.").into());
+    };
+    if db.is_related(start, f.to) {
+        return None;
+    }
+    Some(if i18n::french() {
+        format!(
+            "La table “{from}” n'est pas liée à “{to}”, la table de la première rubrique. Choisissez une table liée."
+        )
+    } else {
+        format!(
+            "The table “{from}” is not related to “{to}”, the table of the first field. Choose a related table."
+        )
+    })
+}
+
 /// *Rubriques pour la liste de valeurs*: OK keeps the fields; Cancel
 /// goes back to what was chosen before (custom values when no field was).
-/// Drawn as measured (VIS-42).
-fn fields_dialog(ctx: &egui::Context, db: &engine::Database, e: &mut Edit, active_to: u32) {
+/// Drawn as measured (VIS-42). True when Manage Database… was chosen.
+fn fields_dialog(
+    ctx: &egui::Context,
+    db: &engine::Database,
+    e: &mut Edit,
+    active_to: u32,
+    can_manage: bool,
+) -> bool {
     use wpf::{INK, at};
     let name_of = |to: u32| {
         db.occurrences
@@ -1017,13 +1228,23 @@ fn fields_dialog(ctx: &egui::Context, db: &engine::Database, e: &mut Edit, activ
         .iter()
         .map(|o| (o.id, o.name.clone()))
         .collect();
-    // A table drop-down (the editable look) over `r`; true when changed.
+    let manage = std::cell::Cell::new(false);
+    // A table drop-down (the editable look) over `r`, Manage Database… last
+    // (APP-06 §2.3); true when changed.
     let occurrence = |ui: &mut egui::Ui, r: egui::Rect, salt: &str, to: &mut u32, on: bool| {
-        let items: Vec<_> = occurrences
-            .iter()
-            .map(|(id, n)| (*id, n.as_str(), *id == *to))
-            .collect();
-        let picked = wpf::combo_look(ui, r, salt, &name_of(*to), on, &items, true);
+        let mut picked = None;
+        wpf::combo_menu(ui, r, salt, &name_of(*to), on, true, |ui| {
+            for (id, n) in &occurrences {
+                if ui.selectable_label(*id == *to, n).clicked() {
+                    picked = Some(*id);
+                }
+            }
+            ui.separator();
+            let b = egui::Button::selectable(false, i18n::tr("Manage Database…"));
+            if ui.add_enabled(can_manage, b).clicked() {
+                manage.set(true);
+            }
+        });
         if let Some(p) = picked.filter(|p| p != to) {
             *to = p;
             return true;
@@ -1063,7 +1284,9 @@ fn fields_dialog(ctx: &egui::Context, db: &engine::Database, e: &mut Edit, activ
         };
     let mut close = None;
     let list = e.name.clone();
-    let Some(f) = e.choosing.as_mut() else { return };
+    let Some(f) = e.choosing.as_mut() else {
+        return false;
+    };
     let title = format!("{} \"{list}\"", t("Specify Fields for Value List"));
     // VIS-42: a 560 × 492 px client area.
     let shut = wpf::dialog(ctx, "vl_fields", &title, [560.0, 492.0], |ui| {
@@ -1128,29 +1351,43 @@ fn fields_dialog(ctx: &egui::Context, db: &engine::Database, e: &mut Edit, activ
         if wpf::radio_in(ui, r, label, related, first) {
             related = true;
         }
-        let from = f.related_from.unwrap_or(active_to);
-        let current = |to: u32| format!("{} (“{}”)", t("Current Table"), name_of(to));
-        let shown = match f.related_from {
-            None => t("<unknown>").to_string(),
-            Some(to) if to == active_to => current(to),
-            Some(to) => name_of(to),
+        // `<unknown>` until one is chosen (APP-06 §2.3).
+        let from = f.related_from.unwrap_or(0);
+        let cur = format!("{} (“{}”)", t("Current Table"), name_of(active_to));
+        let shown = match from {
+            0 => t("<unknown>").to_string(),
+            to if to == active_to => cur.clone(),
+            to => name_of(to),
         };
-        // ponytail: one flat menu (the current table, then the related and
-        // the unrelated ones), without FileMaker's group headings.
+        // The current table, then the related and the unrelated ones under
+        // their greyed headings.
         let (rel, unrel): (Vec<_>, Vec<_>) = db
             .occurrences
             .iter()
             .filter(|x| x.id != active_to)
             .partition(|x| db.is_related(active_to, x.id));
-        let cur = current(active_to);
-        let mut items = vec![(active_to, cur.as_str(), from == active_to)];
-        items.extend(
-            rel.iter()
-                .chain(&unrel)
-                .map(|x| (x.id, x.name.as_str(), x.id == from)),
-        );
         let r = at(o, [293.0, 372.0, 258.0, 21.0]);
-        let pick = wpf::combo_look(ui, r, "vl_from", &shown, related, &items, true);
+        let mut pick = None;
+        wpf::combo_menu(ui, r, "vl_from", &shown, related, true, |ui| {
+            let head = |ui: &mut egui::Ui, s: &str| {
+                ui.add_enabled(false, egui::Button::selectable(false, s));
+            };
+            if active_to != 0 && ui.selectable_label(from == active_to, &cur).clicked() {
+                pick = Some(active_to);
+            }
+            for (h, list) in [(t("Related Tables"), &rel), (t("Unrelated Tables"), &unrel)] {
+                ui.separator();
+                head(ui, h);
+                if list.is_empty() {
+                    head(ui, t("<None>"));
+                }
+                for x in list {
+                    if ui.selectable_label(x.id == from, &x.name).clicked() {
+                        pick = Some(x.id);
+                    }
+                }
+            }
+        });
         if !related {
             wpf::region(ui, r, t("Related table list"));
         }
@@ -1162,12 +1399,25 @@ fn fields_dialog(ctx: &egui::Context, db: &engine::Database, e: &mut Edit, activ
         // FileMaker sorts by the field it shows, unless told otherwise after.
         f.sort_by_second |= only.clicked() && f.second_only;
         wpf::text(ui, o, 11.0, 429.0, t("Sort values using:"), INK);
+        // Showing only the second field leaves no choice (SCH-06 §2.2).
+        let free = !(two && f.second_only);
         let r = at(o, [166.0, 428.0, 114.0, 16.0]);
-        if wpf::radio_in(ui, r, t("First field"), !f.sort_by_second, first) {
+        let (label, on) = (t("First field"), !f.sort_by_second);
+        // (VIS-42 §4: black although no field is chosen yet.)
+        if !first {
+            wpf::radio_bare(ui, r, label, on, false);
+            ui.painter().text(
+                r.min + egui::vec2(19.0, -1.0),
+                egui::Align2::LEFT_TOP,
+                label,
+                chrome::font(wpf::PX),
+                INK,
+            );
+        } else if wpf::radio_in(ui, r, label, on, free) {
             f.sort_by_second = false;
         }
         let r = at(o, [291.0, 428.0, 112.0, 16.0]);
-        if wpf::radio_in(ui, r, t("Second field"), f.sort_by_second, two) {
+        if wpf::radio_in(ui, r, t("Second field"), f.sort_by_second, two && free) {
             f.sort_by_second = true;
         }
         // SCH-06 §2.2: the re-sort language, a REC-03c code.
@@ -1198,7 +1448,12 @@ fn fields_dialog(ctx: &egui::Context, db: &engine::Database, e: &mut Edit, activ
     }
     match close {
         Some(true) => {
-            if let Some(f) = e.choosing.take() {
+            // (The choice the list has already is not asked about again.)
+            let same = e.choosing.as_ref() == Some(&e.fields);
+            e.alert = (e.choosing.as_ref().filter(|_| !same)).and_then(|f| bad_start(db, f));
+            if e.alert.is_none()
+                && let Some(f) = e.choosing.take()
+            {
                 e.fields = f;
             }
         }
@@ -1210,6 +1465,7 @@ fn fields_dialog(ctx: &egui::Context, db: &engine::Database, e: &mut Edit, activ
         }
         None => {}
     }
+    manage.get()
 }
 
 /// The languages of « Trier de nouveau… » (REC-03c `languages.tsv`, the
@@ -1537,6 +1793,232 @@ mod tests {
         i18n::set_french(None);
     }
 
+    /// The shop's dialog, in English, its lists' file unchanged so far.
+    fn shop() -> Harness<'static, App> {
+        let mut h = harness_for(shop_app());
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        h.state_mut().open_value_lists(&ctx);
+        h.run_steps(2);
+        h
+    }
+
+    fn set(h: &mut Harness<'_, App>, f: impl FnOnce(&mut Dialog)) {
+        let mut dlg = dialog(h).unwrap();
+        f(&mut dlg);
+        h.ctx.data_mut(|m| m.insert_temp(dialog_id(), dlg));
+        h.run_steps(2);
+    }
+
+    fn bytes(h: &Harness<'_, App>) -> Vec<u8> {
+        h.state().doc.as_ref().unwrap().file.bytes().to_vec()
+    }
+
+    /// An OK that is refused leaves no data source behind, and the next one
+    /// succeeds; a source added in an editor that is cancelled is not kept.
+    #[test]
+    fn a_refused_ok_writes_nothing() {
+        let mut h = shop();
+        click(&mut h, t("New…"));
+        click(&mut h, t("Use value list from another file:"));
+        let add = |h: &mut Harness<'_, App>| {
+            h.get_all_by_role(egui::accesskit::Role::ComboBox)
+                .find(|n| n.accesskit_node().value().as_deref() == Some(t("<unknown>")))
+                .unwrap()
+                .click();
+            h.run_steps(3);
+            let file = std::env::temp_dir().join("basecraft_l14_absent.fmp12");
+            OPEN_FILE.with(|p| *p.borrow_mut() = Some(file));
+            click(h, t("Add FileMaker Data Source…"));
+        };
+        add(&mut h);
+        assert_eq!(dialog(&h).unwrap().new_sources.len(), 1);
+        click(&mut h, t("Cancel"));
+        let dlg = dialog(&h).unwrap();
+        assert!(dlg.new_sources.is_empty() && !dlg.changed());
+
+        click(&mut h, t("New…"));
+        click(&mut h, t("Use value list from another file:"));
+        add(&mut h);
+        with_edit(&mut h, |e| e.other.as_mut().unwrap().1 = 1);
+        click(&mut h, t("OK"));
+        let bad = Row {
+            id: None,
+            name: "bad".into(),
+            source: Source::Field {
+                to: 9999,
+                field: 1,
+                second: None,
+                second_only: false,
+                sort_by_second: false,
+                related_from: None,
+                resort: None,
+            },
+            changed: true,
+        };
+        set(&mut h, |d| d.rows.push(bad));
+        let sources = |h: &Harness<'_, App>| {
+            let all = fmstore::occurrences::read_sources(&bytes(h)).unwrap();
+            all.into_values().map(|s| s.name).collect::<Vec<_>>()
+        };
+        let before = sources(&h);
+        click(&mut h, t("OK"));
+        assert!(dialog(&h).unwrap().error.is_some());
+        assert_eq!(sources(&h), before, "a source of a refused OK");
+        set(&mut h, |d| drop(d.rows.pop()));
+        click(&mut h, t("OK"));
+        assert!(dialog(&h).is_none());
+        assert_eq!(sources(&h).len(), before.len() + 1);
+    }
+
+    /// Edit Value List's OK with nothing changed writes nothing, also for a
+    /// list this dialog cannot show.
+    #[test]
+    fn ok_without_a_change_keeps_the_list() {
+        let mut h = shop();
+        let source = Source::Unknown(9);
+        let row = Row {
+            id: Some(77),
+            name: "odd".into(),
+            source: source.clone(),
+            changed: false,
+        };
+        set(&mut h, |d| {
+            d.rows.push(row);
+            d.selected = Some(d.rows.len() - 1);
+        });
+        let before = bytes(&h);
+        click(&mut h, t("Edit…"));
+        click(&mut h, t("OK"));
+        let dlg = dialog(&h).unwrap();
+        assert!(!dlg.changed());
+        assert_eq!(dlg.rows.last().unwrap().source, source);
+        click(&mut h, t("OK"));
+        assert!(dialog(&h).is_none());
+        assert_eq!(bytes(&h), before);
+    }
+
+    /// A long name is cut at its column's edge.
+    #[test]
+    fn a_long_name_is_cut() {
+        let mut h = shop();
+        let name = "A value list with a name much longer than its column";
+        set(&mut h, |d| {
+            let mut r = d.rows[0].clone();
+            (r.id, r.name) = (None, name.into());
+            d.rows.push(r);
+        });
+        let widths = h.get_all_by_label(name).map(|n| n.rect().width());
+        assert!(widths.fold(0.0, f32::max) <= 171.0);
+    }
+
+    /// Ctrl+C and Ctrl+V: the copy waits for OK, its empty lines kept;
+    /// Cancel drops it.
+    #[test]
+    fn a_list_copied_and_pasted() {
+        let _one = crate::fmclip::tests::ONE.lock();
+        let mut h = shop();
+        set(&mut h, |d| {
+            d.rows.push(Row {
+                id: None,
+                name: "gaps".into(),
+                source: Source::Custom("\ra\r\rb".into()),
+                changed: true,
+            });
+            d.selected = Some(d.rows.len() - 1);
+        });
+        let before = bytes(&h);
+        h.event(egui::Event::Copy);
+        h.run_steps(2);
+        let xml = crate::fmclip::snippet(None).unwrap();
+        assert!(xml.contains("name=\"gaps\""), "{xml}");
+        h.event(egui::Event::Paste(xml));
+        h.run_steps(2);
+        let dlg = dialog(&h).unwrap();
+        assert_eq!(dlg.error, None);
+        let r = dlg.rows.last().unwrap();
+        assert!(r.id.is_none() && r.name != "gaps", "{r:?}");
+        assert_eq!(r.source, Source::Custom("\ra\r\rb".into()));
+        assert_eq!(bytes(&h), before, "before OK");
+        let name = r.name.clone();
+        click(&mut h, t("OK"));
+        let db = &h.state().doc.as_ref().unwrap().db;
+        let v = db.value_lists.iter().find(|v| v.name == name).unwrap();
+        assert_eq!(db.value_list_values(v.id), ["", "a", "", "b"]);
+    }
+
+    /// The fields' dialog: related values start from no table until one is
+    /// chosen, and one that is not related is refused there; showing only
+    /// the second field leaves no choice of the sort; Manage Database… opens
+    /// over the dialogs, which wait.
+    #[test]
+    fn the_fields_dialogs_choices() {
+        let mut h = shop();
+        let db = &h.state().doc.as_ref().unwrap().db;
+        let to = |n: &str| db.occurrences.iter().find(|o| o.name == n).unwrap().id;
+        let (clients, invoices) = (to("Clients"), to("Invoices"));
+        let field = db.table_of(clients).unwrap().fields[0].id;
+        click(&mut h, t("New…"));
+        click(&mut h, t("Use values from field:"));
+        let choose = |h: &mut Harness<'_, App>, f: &dyn Fn(&mut Fields)| {
+            with_edit(h, |e| f(e.choosing.as_mut().unwrap()));
+        };
+        choose(&mut h, &|f| (f.to, f.field) = (clients, Some(field)));
+        click(&mut h, t("Include only related values starting from:"));
+        let chosen = |h: &Harness<'_, App>| dialog(h).unwrap().edit.unwrap().choosing;
+        assert_eq!(chosen(&h).unwrap().related_from, Some(0));
+        click(&mut h, t("OK"));
+        h.get_by_label(t("Choose the table the related values start from."));
+        click(&mut h, t("OK"));
+        choose(&mut h, &|f| f.related_from = Some(clients));
+        click(&mut h, t("OK"));
+        assert!(chosen(&h).is_some(), "the list's own table is not related");
+        h.get_by_label_contains("“Clients” is not related to “Clients”");
+        click(&mut h, t("OK"));
+
+        // The menu's headings; the related table is taken.
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .rfind(|n| {
+                n.accesskit_node()
+                    .value()
+                    .is_some_and(|v| v.contains("Clients"))
+            })
+            .unwrap()
+            .click();
+        h.run_steps(3);
+        assert!(!enabled(&h, t("Related Tables")) && !enabled(&h, t("Unrelated Tables")));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+
+        let first = |h: &Harness<'_, App>| {
+            let all = h.get_all_by_label(t("First field"));
+            !all.last().unwrap().accesskit_node().is_disabled()
+        };
+        choose(&mut h, &|f| {
+            f.related_from = Some(invoices);
+            f.second = Some((clients, Some(field)));
+        });
+        assert!(first(&h));
+        click(&mut h, t("Show values only from second field"));
+        assert!(!first(&h));
+
+        h.get_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|n| n.accesskit_node().value().as_deref() == Some("Clients"))
+            .unwrap()
+            .click();
+        h.run_steps(3);
+        click(&mut h, i18n::tr("Manage Database…"));
+        assert!(h.state().manage_db.is_some());
+        h.state_mut().manage_db = None;
+        h.run_steps(3);
+        click(&mut h, t("OK"));
+        assert!(chosen(&h).is_none());
+        assert_eq!(
+            dialog(&h).unwrap().edit.unwrap().fields.related_from,
+            Some(invoices)
+        );
+    }
+
     /// A new list attached to the Size field as a pop-up menu in the
     /// Inspector; Browse picks a value from it.
     #[test]
@@ -1684,12 +2166,21 @@ mod tests {
         h.run_steps(2);
         click(&mut h, "Créer...");
         click(&mut h, "Utiliser la liste d'un autre fichier :");
-        let ok = h.get_all_by_label("OK").last().unwrap();
-        assert!(
-            ok.accesskit_node().is_disabled(),
-            "a source and a list first"
-        );
+        let ok = |h: &Harness<'_, App>| {
+            let ok = h.get_all_by_label("OK").last().unwrap();
+            !ok.accesskit_node().is_disabled()
+        };
+        // §2.2: with no file chosen, the list stays a custom one.
+        with_edit(&mut h, |e| e.values = "typed".into());
+        assert!(ok(&h));
+        click(&mut h, "OK");
+        let row = dialog(&h).unwrap().rows.pop().unwrap();
+        assert_eq!(row.source, Source::Custom("typed".into()));
+        click(&mut h, "Supprimer");
+        click(&mut h, "Créer...");
+        click(&mut h, "Utiliser la liste d'un autre fichier :");
         with_edit(&mut h, |e| e.other = Some((src, 0)));
+        assert!(!ok(&h), "a list of the file chosen first");
         h.run_steps(4);
         // A new file is protected (SEC-06 §2.2): asked, in FileMaker's
         // words but for how long the answer holds.

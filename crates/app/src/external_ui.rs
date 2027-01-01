@@ -22,6 +22,11 @@
 //! ([`App::take_written`]).
 //! A record open in one of them is not to be edited in the other
 //! ([`App::open_in_other_files`], SCH-05 §2.8).
+//!
+//! SCH-05 §2.8 (X34): while it is in use here and in no window of its own,
+//! other programs can read it, not write, replace or rename it ([`Lock`]).
+//! One a crash left open is checked first, as any file opened
+//! ([`readable`], STO-05 §2.4.2).
 // ponytail: so that window shows a change made here once committed, not
 // while it is pending (X21); one database for both would.
 //!
@@ -41,6 +46,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use eframe::egui;
@@ -67,6 +74,109 @@ thread_local! {
     /// A file shown deletes records of files further on, which may be any
     /// of those open.
     static FURTHER: Cell<bool> = const { Cell::new(false) };
+    /// The locks of the files in use, one for all that use a file.
+    #[cfg(not(target_arch = "wasm32"))]
+    static LOCKS: RefCell<Vec<(PathBuf, Weak<Lock>)>> = const { RefCell::new(Vec::new()) };
+    /// The files left open by a crash that were checked, as they were then,
+    /// and whether they are damaged.
+    // ponytail: until BaseCraft is quit: opened again unchanged, such a file
+    // is not checked, nor its check logged, a second time.
+    #[cfg(not(target_arch = "wasm32"))]
+    static CHECKED: RefCell<Vec<(PathBuf, Stamp, bool)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The handle that keeps other programs from writing a file (Windows: it
+/// shares reading only; Unix: an advisory lock, which BaseCraft heeds). It
+/// goes with the last [`Source`] of the file, and while BaseCraft itself
+/// writes the file ([`let_go`]).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Lock(RefCell<Option<std::fs::File>>);
+
+/// The lock of the file at `path`, not held yet.
+#[cfg(not(target_arch = "wasm32"))]
+fn lock_of(path: &Path) -> Rc<Lock> {
+    let path = full(path);
+    LOCKS.with_borrow_mut(|all| {
+        all.retain(|l| l.1.strong_count() > 0);
+        let known = all.iter().find(|l| l.0 == path);
+        known.and_then(|l| l.1.upgrade()).unwrap_or_else(|| {
+            let lock = Rc::new(Lock::default());
+            all.push((path, Rc::downgrade(&lock)));
+            lock
+        })
+    })
+}
+
+/// Opens the file at `path` to this program only. The handle is let go of
+/// before anything is put in its place.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn alone(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true).write(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut o, 0);
+    let f = o.open(path)?;
+    #[cfg(unix)]
+    if let Err(std::fs::TryLockError::WouldBlock) = f.try_lock() {
+        return Err(std::io::ErrorKind::ResourceBusy.into());
+    }
+    Ok(f)
+}
+
+/// Whether `e` of [`alone`] says that another program holds the file:
+/// Windows' sharing violation, Unix's lock.
+#[cfg(not(target_arch = "wasm32"))]
+fn held(e: &std::io::Error) -> bool {
+    cfg!(windows) && e.raw_os_error() == Some(32) || e.kind() == std::io::ErrorKind::ResourceBusy
+}
+
+/// Lets go of the lock on the file at `path`, for BaseCraft to write it; the
+/// next frame takes it again while a file here uses it ([`share`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn let_go(path: &Path) {
+    let path = full(path);
+    LOCKS.with_borrow(|all| {
+        for l in all.iter().filter(|l| l.0 == path) {
+            if let Some(l) = l.1.upgrade() {
+                l.0.take();
+            }
+        }
+    });
+}
+
+/// Every lock, for a test that plays another program.
+#[cfg(test)]
+pub(crate) fn let_go_of_all() {
+    let all = LOCKS.with_borrow(|all| all.iter().map(|l| l.0.clone()).collect::<Vec<_>>());
+    all.iter().for_each(|p| let_go(p));
+}
+
+/// Takes the locks of the files used by another file and open in none of
+/// the windows of `open`, which hold theirs themselves.
+#[cfg(not(target_arch = "wasm32"))]
+fn take_locks(main: &App, open: &[PathBuf]) {
+    for a in std::iter::once(main).chain(&main.others) {
+        for s in a.external.sources.values() {
+            let path = full(&s.path);
+            if open.contains(&path) {
+                s.lock.0.take();
+                continue;
+            }
+            let mut lock = s.lock.0.borrow_mut();
+            if lock.is_some() {
+                continue;
+            }
+            let mut o = std::fs::OpenOptions::new();
+            o.read(true);
+            #[cfg(windows)]
+            std::os::windows::fs::OpenOptionsExt::share_mode(&mut o, 1); // FILE_SHARE_READ
+            let f = o.open(path).ok();
+            #[cfg(unix)]
+            let f = f.filter(|f| f.try_lock_shared().is_ok());
+            *lock = f;
+        }
+    }
 }
 
 /// A record of [`OPEN`]: where it is open ([`crate::windows::State::file`]),
@@ -97,6 +207,8 @@ pub(crate) fn share(main: &mut App, open: &[PathBuf]) {
         return WROTE.with_borrow_mut(Vec::clear);
     }
     let open: Vec<PathBuf> = open.iter().map(|p| full(p)).collect();
+    #[cfg(not(target_arch = "wasm32"))]
+    take_locks(main, &open);
     WROTE.with_borrow_mut(|w| w.retain(|(p, _)| open.contains(p)));
     main.publish();
     main.others.iter_mut().for_each(App::publish);
@@ -196,13 +308,16 @@ pub(crate) struct Reference {
 
 /// Why [`State::reference`] gives no file.
 enum Closed {
-    Unreadable,
+    /// 802, or 805 for a damaged file.
+    Unreadable(u32),
     /// Protected, and the user was not asked yet.
     Ask(Box<fmp12::File>),
     Refused,
 }
 
 struct Source {
+    #[cfg(not(target_arch = "wasm32"))]
+    lock: Rc<Lock>,
     path: PathBuf,
     file: fmp12::File,
     /// The file's date and size on disk then; `None`: to read again.
@@ -280,7 +395,7 @@ impl State {
     /// file's data by reference comes through here (but
     /// [`App::reread_external`], for a file in use already).
     fn reference(&mut self, source: u32, path: &Path) -> Result<Reference, Closed> {
-        let file = readable(path).ok_or(Closed::Unreadable)?;
+        let file = readable(path).map_err(Closed::Unreadable)?;
         let path = full(path);
         let known = self.access.get(&source).filter(|(p, _)| *p == path);
         let (full, session) = match known.map(|(_, a)| a.clone()) {
@@ -318,6 +433,12 @@ impl State {
     /// Whether the user is still to answer for `source`.
     pub(crate) fn asking(&self, source: u32) -> bool {
         self.ask.contains_key(&source)
+    }
+
+    /// The source `tmp` will not be in the file: what was asked about it goes.
+    pub(crate) fn forget_asked(&mut self, tmp: u32) {
+        self.access.remove(&tmp);
+        self.ask.remove(&tmp);
     }
 
     /// The source asked about as `tmp` is now `source` of the file.
@@ -429,7 +550,7 @@ impl State {
                 .find(|(_, s)| full(&s.path) == at)
                 .map(|(k, _)| *k),
         };
-        let file = readable(&path)?;
+        let file = readable(&path).ok()?;
         let allowed = self.allowed.get(&(from.clone(), at.clone())).cloned();
         let protected = fmstore::fileaccess::is_protected(file.bytes());
         if protected && allowed.is_none() {
@@ -521,12 +642,47 @@ fn window_session(path: &Path) -> Option<Option<Session>> {
     SESSIONS.with_borrow(|all| all.iter().find(|x| x.0 == path).map(|x| x.1.clone()))
 }
 
-/// The file at `path`, when it can be read without a password of its own.
-fn readable(path: &Path) -> Option<fmp12::File> {
-    fmstore::session::read_path(path)
-        .ok()
-        .filter(|b| !fmp12::ear::is_encrypted(b))
-        .and_then(|b| fmp12::File::from_bytes(b).ok())
+/// The file at `path`, when it can be read without a password of its own;
+/// else 802, or 805 when it was left open by a crash and is damaged.
+fn readable(path: &Path) -> Result<fmp12::File, u32> {
+    let bytes = fmstore::session::read_path(path).map_err(|_| 802u32)?;
+    if fmp12::ear::is_encrypted(&bytes) {
+        return Err(802);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if damaged_by_a_crash(path, &bytes) {
+        return Err(805);
+    }
+    fmp12::File::from_bytes(bytes).map_err(|_| 802)
+}
+
+/// STO-05 §2.4.2 for the file at `path`, read as `bytes`: checked as the
+/// file of a window is ([`crate::unclean_check`]), unless a window here or
+/// another program has it open now.
+#[cfg(not(target_arch = "wasm32"))]
+fn damaged_by_a_crash(path: &Path, bytes: &[u8]) -> bool {
+    use fmstore::header::{FLAG_CLEAN, FLAG_OFFSET};
+    if bytes.get(FLAG_OFFSET).is_none_or(|f| *f == FLAG_CLEAN) || crate::windows::listed(path) {
+        return false;
+    }
+    let (at, stamp) = (full(path), stamp(path));
+    let known = CHECKED.with_borrow(|all| {
+        let same = |c: &&(PathBuf, Stamp, bool)| c.0 == at && Some(c.1) == stamp;
+        all.iter().find(same).map(|c| c.2)
+    });
+    if let Some(damaged) = known {
+        return damaged;
+    }
+    let_go(&at);
+    if alone(&at).is_err_and(|e| held(&e)) {
+        return false;
+    }
+    let damaged = crate::unclean_check(path, bytes).1.is_some();
+    CHECKED.with_borrow_mut(|all| {
+        all.retain(|c| c.0 != at);
+        all.extend(stamp.map(|s| (at, s, damaged)));
+    });
+    damaged
 }
 
 /// SEC-06 §2.4; 🔸 our English words.
@@ -577,6 +733,8 @@ impl Source {
     /// The file at `path`, just read as `db`.
     fn new(path: PathBuf, file: fmp12::File, db: &Database) -> Source {
         Source {
+            #[cfg(not(target_arch = "wasm32"))]
+            lock: lock_of(&path),
             stamp: stamp(&path),
             leads: db.deletes_further(),
             full_access: db.own_full_access(),
@@ -633,8 +791,13 @@ impl Source {
         if meta.permissions().readonly() {
             return Err(no(300, "est en lecture seule.", "is read-only."));
         }
-        // STO-05 §2.4.2: left open by another program, or by a crash.
-        if fmstore::session::Recovery::of(self.file.bytes()).is_some() {
+        // STO-05 §2.4.2: left open by another program, or by a crash. A
+        // sound file is written as usual once [`Self::unchanged`] has seen
+        // that nobody holds it.
+        // ponytail: only Windows tells that of any program; elsewhere such
+        // a file is not written until it was opened and closed on its own.
+        let left = fmstore::session::Recovery::of(self.file.bytes());
+        if left.is_some_and(|r| !(cfg!(windows) && r.ok())) {
             return Err(no(
                 300,
                 "est utilisé par un autre programme ou n'a pas été fermé correctement.",
@@ -649,20 +812,12 @@ impl Source {
     fn unchanged(&mut self) -> Result<(), Refusal> {
         let name = self.name();
         let no = |code, fr, en| refusal(code, &name, fr, en);
-        let mut o = std::fs::OpenOptions::new();
-        o.read(true).write(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            o.share_mode(0);
-        }
+        let_go(&self.path);
         let mut now = Vec::new();
-        let r = o
-            .open(full(&self.path))
-            .and_then(|mut f| std::io::Read::read_to_end(&mut f, &mut now));
+        let r =
+            alone(&full(&self.path)).and_then(|mut f| std::io::Read::read_to_end(&mut f, &mut now));
         match r {
-            // Windows' sharing violation.
-            Err(e) if e.raw_os_error() == Some(32) => Err(no(
+            Err(e) if held(&e) => Err(no(
                 300,
                 "est utilisé par un autre programme.",
                 "is in use by another program.",
@@ -1168,10 +1323,9 @@ impl App {
             // Not readable now (being written, or gone): what was read
             // stays, and is not written over it.
             s.stamp = Some(stamp(&s.path).unwrap_or((std::time::UNIX_EPOCH, 0)));
-            let file = fmstore::session::read_path(&s.path)
-                .ok()
-                .and_then(|b| fmp12::File::from_bytes(b).ok());
-            let Some(file) = file else { continue };
+            let Ok(file) = readable(&s.path) else {
+                continue;
+            };
             match d.db.reload_foreign(source, &file) {
                 Ok(mut db) => {
                     #[cfg(not(target_arch = "wasm32"))]
@@ -1504,7 +1658,7 @@ impl App {
             .map_or(String::new(), |s| s.to_string_lossy().into_owned());
         match self.external.reference(source, path) {
             Ok(r) => self.log_in_external(source, path, name, r),
-            Err(Closed::Unreadable) => self.external_failed(source, 802, &name),
+            Err(Closed::Unreadable(code)) => self.external_failed(source, code, &name),
             Err(Closed::Refused) => self.external_closed(source, u32::from(NOT_AUTHORIZED)),
             Err(Closed::Ask(file)) => {
                 let refused = (full(path), Access::Refused);
@@ -1620,7 +1774,7 @@ impl App {
     }
 
     /// The file of data source `source` stays closed: 100 missing, 802 not
-    /// readable, 212 login refused (no alert after the login dialog), 825
+    /// readable, 805 damaged, 212 login refused (no alert after the login dialog), 825
     /// protected and not allowed (SEC-06 §2.4).
     pub(crate) fn external_failed(&mut self, source: u32, code: u32, name: &str) {
         if source == WANTED {
@@ -1631,6 +1785,10 @@ impl App {
             let opener = self.doc.as_ref().map_or("", |d| &d.name);
             let text = match (code, i18n::french()) {
                 (825, _) => refused_text(opener, name),
+                // STO-05 §2.4.2.
+                (805, _) => fmstore::english::shown(&fmstore::session::damaged_alert(&format!(
+                    "{name}.fmp12"
+                ))),
                 (100, true) => {
                     format!("Le fichier “{name}” n'a pas pu être ouvert. (Introuvable)")
                 }

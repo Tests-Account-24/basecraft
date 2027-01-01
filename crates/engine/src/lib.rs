@@ -3043,6 +3043,20 @@ impl Database {
         self.list_items(id, record, true)
     }
 
+    /// [`Database::value_list_shown`], each with the second field's value it
+    /// stands for when the list is sorted by that field: the same value may
+    /// come back for another one (SCH-06 §2.3).
+    pub fn value_list_rows(
+        &self,
+        id: u32,
+        record: Option<(u32, usize)>,
+    ) -> Vec<(String, Option<String>)> {
+        if self.value_list_access(id) == fmp12::security::NO_ACCESS {
+            return Vec::new();
+        }
+        self.rows_in(id, record, true, false)
+    }
+
     /// The occurrence value list `id` takes its related values from
     /// (« Include only related values starting from »).
     pub(crate) fn list_from(&self, id: u32) -> Option<u32> {
@@ -3152,6 +3166,17 @@ impl Database {
         shown: bool,
         plain: bool,
     ) -> Vec<String> {
+        let rows = self.rows_in(id, record, shown, plain);
+        rows.into_iter().map(|r| r.0).collect()
+    }
+
+    fn rows_in(
+        &self,
+        id: u32,
+        record: Option<(u32, usize)>,
+        shown: bool,
+        plain: bool,
+    ) -> Vec<(String, Option<String>)> {
         let view = ValueListView {
             db: self,
             record,
@@ -3163,7 +3188,7 @@ impl Database {
         let Some(l) = lists.get(&id) else {
             return Vec::new();
         };
-        fmstore::valuelists::items_of(&view, l, 0)
+        fmstore::valuelists::rows_of(&view, l, 0)
     }
 
     /// Whether fields showing value list `id` display other texts than

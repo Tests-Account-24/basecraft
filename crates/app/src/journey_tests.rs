@@ -1174,6 +1174,7 @@ impl J {
 
     /// The gaps found, as a failure; the test's folders removed.
     pub(crate) fn finish(self) {
+        crate::external_ui::let_go_of_all();
         for d in &self.tmp {
             let _ = std::fs::remove_dir_all(d);
         }

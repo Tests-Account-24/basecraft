@@ -107,7 +107,7 @@ pub(crate) fn list_rows(
     current: &str,
     typing: Option<(&[egui::Event], Language)>,
     more: &[Ask],
-    label: impl Fn(&String) -> String,
+    label: impl Fn(usize) -> String,
 ) -> Option<Pick> {
     let n = values.len() + more.len();
     let id = ui.scope_id().with("at_hand");
@@ -179,8 +179,8 @@ pub(crate) fn list_rows(
                 at.typed_at = now;
                 if let Some((_, lang)) = typing {
                     let sorted = at.sorted.get_or_insert_with(|| {
-                        let key = |(i, v)| (primary(lang, &label(v)), i);
-                        let mut all: Sorted = values.iter().enumerate().map(key).collect();
+                        let key = |i| (primary(lang, &label(i)), i);
+                        let mut all: Sorted = (0..values.len()).map(key).collect();
                         all.sort();
                         all.into()
                     });
@@ -190,8 +190,8 @@ pub(crate) fn list_rows(
                     at.row = sorted.get(to).map(|k| k.1).or(last);
                 } else {
                     let typed = at.typed.to_lowercase();
-                    let starts = |v: &String| label(v).to_lowercase().starts_with(&typed);
-                    at.row = values.iter().position(starts).or(at.row);
+                    let starts = |i: &usize| label(*i).to_lowercase().starts_with(&typed);
+                    at.row = (0..values.len()).find(starts).or(at.row);
                 }
             }
             Event::Key {
@@ -247,11 +247,13 @@ pub(crate) fn list_rows(
         egui::pos2(all.left(), row_top(first)),
         egui::pos2(all.right(), row_top(end)),
     );
+    // (The first one: a value may come back for another second field's.)
+    let checked = values.iter().position(|v| v == current);
+    let checked = checked.filter(|_| typing.is_none());
     ui.scope_builder(egui::UiBuilder::new().max_rect(seen), |ui| {
         for i in first..end {
-            let value = values.get(i);
-            let text = match value {
-                Some(v) => one_line(&label(v)),
+            let text = match values.get(i) {
+                Some(_) => one_line(&label(i)),
                 None => item(more[i - values.len()]).to_string(),
             };
             // Named by its place: scrolling keeps a pressed row's id.
@@ -259,7 +261,7 @@ pub(crate) fn list_rows(
             if row.inner.clicked() {
                 picked = Some(i);
             }
-            if typing.is_none() && value.is_some_and(|v| v == current) {
+            if checked == Some(i) {
                 let c = row.inner.rect.left_center() + Vec2::new(9.0, 0.0);
                 let points = [(-4.0, 0.0), (-1.0, 3.0), (4.0, -4.0)];
                 let points = points.map(|(x, y)| c + Vec2::new(x, y)).to_vec();
@@ -467,7 +469,7 @@ pub(crate) fn drop_list(
                         egui::ScrollArea::vertical()
                             .max_height(room)
                             .show(ui, |ui| {
-                                let label = |v: &String| list.1.get(v).unwrap_or(v).clone();
+                                let label = |i: usize| list.1[i].clone();
                                 let rows = (&list.0[..], &*list.2);
                                 list_rows(ui, rows, s, Some((keys, lang)), more, label)
                             })
@@ -604,8 +606,8 @@ pub(crate) fn pop_open(ctx: &egui::Context, id: egui::Id) -> bool {
 }
 
 /// LAY-15 §2.7: the pop-up menu `id` in `r` on value `s`, with its arrow
-/// (`arrow`): its button and its menu, which show the values as `texts` has
-/// them, and what was picked in the menu, whose first row lies over the
+/// (`arrow`): its button, which shows the value as `texts` has it, its menu,
+/// each row its own text of `list`, and what was picked in the menu, whose first row lies over the
 /// field. `list` is read only while it is open ([`pop_open`], `open`).
 pub(crate) fn pop_up(
     ui: &mut egui::Ui,
@@ -614,7 +616,6 @@ pub(crate) fn pop_up(
     (list, texts, s): (&crate::memo::Items, &Texts, &str),
     more: &[Ask],
 ) -> (egui::Response, Option<Pick>) {
-    let label = |v: &String| shown(texts, v).to_string();
     let shown = shown(texts, s);
     let b = pop_button(id);
     let back = b.with("back");
@@ -672,10 +673,9 @@ pub(crate) fn pop_up(
                         let none = egui::Button::new(t("<no values defined>"));
                         ui.add_enabled(false, none);
                     }
-                    let all = list.0.iter().map(|v| texts.get(v).unwrap_or(v));
-                    let longest = all.max_by_key(|t| t.chars().count());
+                    let longest = list.3.iter().max_by_key(|t| t.chars().count());
                     let rows = (&list.0[..], longest.map_or("", String::as_str));
-                    list_rows(ui, rows, s, None, more, label)
+                    list_rows(ui, rows, s, None, more, |i| list.3[i].clone())
                 })
                 .inner
         });
@@ -757,8 +757,8 @@ pub(crate) fn dialog(ctx: &egui::Context, id: egui::Id, ask: Ask, name: &str) ->
         ctx.data_mut(|d| d.insert_temp(pop_button(id).with("back"), true));
         return ok.then(|| text.replace('\n', "\r"));
     }
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    ok.then(|| lines.join("\r"))
+    // As typed, empty lines too (SCH-06 V32).
+    ok.then(|| text.replace('\n', "\r"))
 }
 
 /// The field text after the "Other…" dialog of a checkbox set: the list

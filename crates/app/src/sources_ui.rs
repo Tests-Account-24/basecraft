@@ -5,11 +5,12 @@
 //! the source editor, whose OK adds one with
 //! `fmstore::occurrences::add_source`, its lines typed as in FileMaker
 //! (`file:dsx`, `file:../ds/dsx.fmp12`, `filewin:/C:/…`, `$$chemin`),
-//! separated by `;` or line breaks. *Modifier...* opens it on the source
-//! selected, OK writes it back (`fmstore::occurrences::set_source`),
+//! one per line. *Modifier...* opens it on the source
+//! selected, OK changes it (`fmstore::occurrences::set_source`),
 //! *Supprimer* deletes it
 //! (`fmstore::occurrences::delete_source`, refused while an occurrence or
-//! a value list uses it). Open File / Close File on a source are the
+//! a value list uses it). The file gets these [`Change`]s on the list's
+//! OK. Open File / Close File on a source are the
 //! script engine's (`script::datafiles`). [`source_file`] reads a source's
 //! file, for value lists of another file (`external_ui.rs` opens it for
 //! table occurrences).
@@ -26,7 +27,7 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
-use fmstore::occurrences::{SourcePath, read_sources};
+use fmstore::occurrences::{DataSource, SourcePath, read_sources};
 
 use crate::{App, i18n, wpf};
 
@@ -34,10 +35,24 @@ pub(crate) fn l(fr: &'static str, en: &'static str) -> &'static str {
     if i18n::french() { fr } else { en }
 }
 
+/// A change to the file's data sources.
+#[derive(Clone)]
+enum Change {
+    Add(String, Vec<SourcePath>),
+    Set(u32, String, Vec<SourcePath>),
+    Delete(u32),
+}
+
 #[derive(Clone, Default)]
 struct Dialog {
+    /// What was changed since the dialog opened, and the file with it: only
+    /// the sources are read from there.
+    changes: Vec<Change>,
+    bytes: Option<std::sync::Arc<Vec<u8>>>,
     name: String,
+    /// The path list, one per line, and as the source has it.
     paths: String,
+    stored: Vec<SourcePath>,
     /// The source clicked in the list.
     selected: Option<u32>,
     error: Option<String>,
@@ -45,6 +60,42 @@ struct Dialog {
     odbc: Option<Odbc>,
     /// « Modifier la source de données » open over the list.
     editing: bool,
+}
+
+impl Dialog {
+    /// Nothing selected or typed; the changes stay.
+    fn fresh(&mut self) -> Dialog {
+        Dialog {
+            changes: std::mem::take(&mut self.changes),
+            bytes: self.bytes.take(),
+            ..Dialog::default()
+        }
+    }
+
+    /// The editor, on the source selected or a new one.
+    fn edit(&mut self, source: Option<&DataSource>) {
+        *self = Dialog {
+            selected: source.map(|s| s.id),
+            name: source.map_or(String::new(), |s| s.name.clone()),
+            paths: source.map_or(String::new(), |s| shown(&s.paths, "\n")),
+            stored: source.map_or(Vec::new(), |s| s.paths.clone()),
+            editing: true,
+            ..self.fresh()
+        };
+    }
+
+    /// The path list typed: the stored one while it reads the same.
+    fn lines(&self) -> Vec<SourcePath> {
+        match self.paths == shown(&self.stored, "\n") {
+            true => self.stored.clone(),
+            false => path_lines(&self.paths),
+        }
+    }
+}
+
+fn shown(paths: &[SourcePath], between: &str) -> String {
+    let all: Vec<String> = paths.iter().map(SourcePath::display).collect();
+    all.join(between)
 }
 
 /// §2.5 the ODBC panel.
@@ -118,13 +169,34 @@ pub(crate) fn source_file(
     external.lists_file(id, &source_path(bytes, dir, id).ok()?)
 }
 
-fn path_lines(paths: &str) -> Vec<SourcePath> {
+/// A path list as typed, one per line (a `;` may be part of a name).
+pub(crate) fn path_lines(paths: &str) -> Vec<SourcePath> {
     paths
-        .split([';', '\r', '\n'])
+        .split(['\r', '\n'])
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(SourcePath::parse)
         .collect()
+}
+
+/// The path line of a file chosen, for a file in `dir`: `file:W10` next to
+/// it, else its full path in the form of this computer (🔸 not in the spec).
+pub(crate) fn path_line(path: &Path, dir: Option<&Path>) -> String {
+    if path.parent() == dir {
+        let name = path.file_stem().unwrap_or_default();
+        return format!("file:{}", name.to_string_lossy());
+    }
+    let full = path.to_string_lossy();
+    if cfg!(windows) {
+        let full = full.replace('\\', "/");
+        return format!("filewin:/{}", full.trim_start_matches('/'));
+    }
+    let scheme = if cfg!(target_os = "macos") {
+        "filemac"
+    } else {
+        "file"
+    };
+    format!("{scheme}:{full}")
 }
 
 /// The dialog is open (SCR-25 §2.9: a script waits on it).
@@ -169,83 +241,90 @@ impl App {
 
     /// Adds data source `name` with the path lines of `paths` (SCH-05
     /// §2.2) and gives Open File its lines; its id.
+    #[cfg(test)]
     pub(crate) fn add_data_source(&mut self, name: &str, paths: &str) -> Result<u32, String> {
-        let d = self.doc.as_mut().ok_or("no file")?;
-        let lines = path_lines(paths);
-        let (user, account) = crate::author_names(d);
-        let who = fmstore::tables::Author {
-            user: &user,
-            account: &account,
-        };
-        let mut b = d.file.bytes().to_vec();
-        let lay = fmstore::update::Layout::default();
-        let id = fmstore::occurrences::add_source(&mut b, name, &lines, who, lay)
-            .map_err(|e| e.to_string())?;
-        d.file = d.file.replaced(b).map_err(|e| e.to_string())?;
-        self.dirty = true;
-        if let Some(e) = self.engine.as_mut() {
-            e.more.sources.insert(id, lines);
-        }
-        Ok(id)
+        let add = Change::Add(name.into(), path_lines(paths));
+        Ok(self.change_sources(&[add])?[0])
     }
 
     /// Gives data source `id` the name `name` and the path lines of
     /// `paths` (SCH-05 §2.1, §2.2).
+    #[cfg(test)]
     pub(crate) fn set_data_source(
         &mut self,
         id: u32,
         name: &str,
         paths: &str,
     ) -> Result<(), String> {
-        let lines = path_lines(paths);
-        self.write_sources(|b, who, lay| {
-            fmstore::occurrences::set_source(b, id, name, &lines, who, lay)
-        })?;
-        if let Some(e) = self.engine.as_mut() {
-            e.more.sources.insert(id, lines);
-        }
-        self.forget_external(id);
-        self.refresh_external_lists();
-        Ok(())
+        let set = Change::Set(id, name.into(), path_lines(paths));
+        self.change_sources(&[set]).map(|_| ())
     }
 
     /// Deletes data source `id`; refused while it is used.
+    #[cfg(test)]
     pub(crate) fn delete_data_source(&mut self, id: u32) -> Result<(), String> {
-        self.write_sources(|b, who, lay| fmstore::occurrences::delete_source(b, id, who, lay))?;
-        if let Some(e) = self.engine.as_mut() {
-            e.more.sources.remove(&id);
-        }
-        self.forget_external(id);
-        Ok(())
+        self.change_sources(&[Change::Delete(id)]).map(|_| ())
     }
 
-    fn write_sources(
-        &mut self,
-        f: impl FnOnce(
-            &mut Vec<u8>,
-            fmstore::tables::Author<'_>,
-            fmstore::update::Layout,
-        ) -> Result<(), fmstore::occurrences::GraphError>,
-    ) -> Result<(), String> {
-        // The source's file is let go of ([`App::forget_external`]).
-        if self.foreign_pending() {
+    /// The open file's bytes with `changes` made, all or none, and the
+    /// source each one is about.
+    fn changed_sources(&self, changes: &[Change]) -> Result<(Vec<u8>, Vec<u32>), String> {
+        use fmstore::occurrences::{add_source, delete_source, set_source};
+        let d = self.doc.as_ref().ok_or("no file")?;
+        let (user, account) = crate::author_names(d);
+        let who = fmstore::tables::Author {
+            user: &user,
+            account: &account,
+        };
+        let lay = fmstore::update::Layout::default;
+        let mut b = d.file.bytes().to_vec();
+        let ids = changes.iter().map(|c| match c {
+            Change::Add(name, lines) => add_source(&mut b, name, lines, who, lay()),
+            Change::Set(id, name, lines) => {
+                set_source(&mut b, *id, name, lines, who, lay()).map(|()| *id)
+            }
+            Change::Delete(id) => delete_source(&mut b, *id, who, lay()).map(|()| *id),
+        });
+        let ids = ids.collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+        Ok((b, ids))
+    }
+
+    /// Makes `changes` in the open file and gives Open File the new lines.
+    fn change_sources(&mut self, changes: &[Change]) -> Result<Vec<u32>, String> {
+        // The file of a source changed is let go of
+        // ([`App::forget_external`]).
+        let lets_go = changes.iter().any(|c| !matches!(c, Change::Add(..)));
+        if lets_go && self.foreign_pending() {
             return Err(l(
                 "Des modifications d'un autre fichier ne sont pas enregistrées.",
                 "Changes to another file are not saved yet.",
             )
             .into());
         }
+        if changes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (b, ids) = self.changed_sources(changes)?;
         let d = self.doc.as_mut().ok_or("no file")?;
-        let (user, account) = crate::author_names(d);
-        let who = fmstore::tables::Author {
-            user: &user,
-            account: &account,
-        };
-        let mut b = d.file.bytes().to_vec();
-        f(&mut b, who, fmstore::update::Layout::default()).map_err(|e| e.to_string())?;
         d.file = d.file.replaced(b).map_err(|e| e.to_string())?;
         self.dirty = true;
-        Ok(())
+        for (c, id) in changes.iter().zip(&ids) {
+            if let Some(e) = self.engine.as_mut() {
+                match c {
+                    Change::Add(_, lines) | Change::Set(_, _, lines) => {
+                        e.more.sources.insert(*id, lines.clone());
+                    }
+                    Change::Delete(_) => drop(e.more.sources.remove(id)),
+                }
+            }
+            if !matches!(c, Change::Add(..)) {
+                self.forget_external(*id);
+            }
+        }
+        if lets_go {
+            self.refresh_external_lists();
+        }
+        Ok(ids)
     }
 
     /// SCH-06 §2.3 (`e1`, `e2`): the items of every value list of another
@@ -282,19 +361,18 @@ impl App {
             return;
         };
         let Some(d) = self.doc.as_ref() else { return };
-        let sources: Vec<(u32, String, String)> = read_sources(d.file.bytes())
-            .unwrap_or_default()
-            .into_values()
-            .map(|s| {
-                let p: Vec<String> = s.paths.iter().map(SourcePath::display).collect();
-                (s.id, s.name, p.join("; "))
-            })
-            .collect();
+        let bytes = dlg.bytes.as_ref().map_or(d.file.bytes(), |b| &b[..]);
+        let sources = read_sources(bytes).unwrap_or_default();
+        let dir = d
+            .path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf);
         let title = l(
             "Gérer les sources de données externes",
             "Manage External Data Sources",
         );
-        let (mut close, mut delete, mut save) = (false, false, false);
+        let (mut close, mut delete, mut save) = (None, false, false);
         let shut = wpf::dialog(ctx, "data_sources", title, [510.0, 355.0], |ui| {
             use wpf::{INK, at};
             let o = wpf::origin(ui);
@@ -329,69 +407,68 @@ impl App {
                 wpf::header_cell(ui, at(o, [x, 123.0, w, 20.0]), name);
                 wpf::text(ui, o, x + 4.0, 125.0, name, INK);
             }
-            for (i, (id, name, paths)) in sources.iter().enumerate() {
-                let y = 143.0 + 20.0 * i as f32;
-                let r = at(o, [13.0, y, 485.0, 20.0]);
-                if dlg.selected == Some(*id) {
-                    ui.painter()
-                        .rect_filled(r, 0.0, crate::chrome::rgb(0xCCE8FF));
+            wpf::scrolled(ui, at(o, [13.0, 143.0, 485.0, 198.0]), "ds_rows", |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                for (id, s) in &sources {
+                    let size = egui::vec2(ui.available_width(), 20.0);
+                    let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    if dlg.selected == Some(*id) {
+                        ui.painter()
+                            .rect_filled(r, 0.0, crate::chrome::rgb(0xCCE8FF));
+                    }
+                    let cell = |x: f32, w: f32, text: &str| {
+                        let r = at(r.min, [x, 2.0, w, 15.0]);
+                        wpf::cell(ui, r, w, text, INK)
+                    };
+                    let hits = [
+                        wpf::row(ui, r, ("ds_row", *id)),
+                        cell(6.0, 112.0, &s.name),
+                        cell(126.0, 112.0, "FileMaker"),
+                        cell(246.0, r.width() - 254.0, &shown(&s.paths, "; ")),
+                    ];
+                    if hits.iter().any(|h| h.clicked()) {
+                        dlg.selected = Some(*id);
+                        dlg.error = None;
+                    }
+                    if hits.iter().any(|h| h.double_clicked()) {
+                        dlg.edit(Some(s));
+                    }
                 }
-                let hits = [
-                    wpf::row(ui, r, ("ds_row", *id)),
-                    wpf::cell(ui, at(o, [19.0, y + 2.0, 112.0, 15.0]), 112.0, name, INK),
-                    wpf::cell(
-                        ui,
-                        at(o, [139.0, y + 2.0, 112.0, 15.0]),
-                        112.0,
-                        "FileMaker",
-                        INK,
-                    ),
-                    wpf::cell(ui, at(o, [259.0, y + 2.0, 231.0, 15.0]), 231.0, paths, INK),
-                ];
-                if hits.iter().any(|h| h.clicked()) {
-                    dlg.selected = Some(*id);
-                    dlg.name = name.clone();
-                    dlg.paths = paths.clone();
-                    dlg.error = None;
-                }
-                if hits.iter().any(|h| h.double_clicked()) {
-                    dlg.editing = true;
-                }
-            }
-            let sel = dlg.selected.is_some();
+            });
+            let sel = dlg.selected.and_then(|id| sources.get(&id));
+            // VIS-102m: the default button is this one, not OK.
             if wpf::button(
                 ui,
                 at(o, [11.0, 352.0, 72.0, 22.0]),
                 l("Créer...", "New..."),
                 true,
-                false,
+                true,
             )
             .clicked()
             {
-                dlg = Dialog {
-                    editing: true,
-                    ..Dialog::default()
-                };
+                dlg.edit(None);
             }
             let r = at(o, [88.0, 352.0, 72.0, 22.0]);
-            if wpf::button(ui, r, l("Modifier...", "Edit..."), sel, false).clicked() {
-                dlg.editing = true;
+            let change = l("Modifier...", "Edit...");
+            if wpf::button(ui, r, change, sel.is_some(), false).clicked() {
+                dlg.edit(sel);
             }
             let r = at(o, [164.0, 352.0, 72.0, 22.0]);
-            if wpf::button(ui, r, l("Supprimer", "Delete"), sel, false).clicked() {
+            if wpf::button(ui, r, l("Supprimer", "Delete"), sel.is_some(), false).clicked() {
                 delete = true;
             }
-            // ponytail: each change is written at once, so Annuler closes
-            // as OK does (nothing left to undo).
-            if wpf::button(ui, at(o, [352.0, 352.0, 72.0, 22.0]), "OK", true, true).clicked() {
-                close = true;
+            if wpf::button(ui, at(o, [352.0, 352.0, 72.0, 22.0]), "OK", true, false).clicked() {
+                close = Some(true);
             }
             let r = at(o, [428.0, 352.0, 72.0, 22.0]);
             if wpf::button(ui, r, l("Annuler", "Cancel"), true, false).clicked() {
-                close = true;
+                close = Some(false);
             }
         });
-        if dlg.editing && source_editor(ctx, &mut dlg) {
+        if shut {
+            close = Some(false);
+        }
+        if dlg.editing && source_editor(ctx, &mut dlg, dir.as_deref()) {
             save = true;
         }
         if let Some(x) = dlg.odbc.as_mut().filter(|_| dlg.editing) {
@@ -407,35 +484,53 @@ impl App {
                 .into(),
             );
         }
-        if save {
-            let (name, paths) = (dlg.name.trim().to_string(), dlg.paths.clone());
-            let r = match dlg.selected {
-                Some(id) => self.set_data_source(id, &name, &paths).map(|()| id),
-                None => self.add_data_source(&name, &paths),
+        let change = if save {
+            let (name, lines) = (dlg.name.trim().to_string(), dlg.lines());
+            Some(match dlg.selected {
+                Some(id) => Change::Set(id, name, lines),
+                None => Change::Add(name, lines),
+            })
+        } else {
+            dlg.selected.filter(|_| delete).map(Change::Delete)
+        };
+        if let Some(c) = change {
+            let same = match &c {
+                Change::Set(id, name, lines) => sources
+                    .get(id)
+                    .is_some_and(|s| s.name == *name && s.paths == *lines),
+                _ => false,
             };
-            match r {
-                Ok(id) => {
+            let mut all = dlg.changes.clone();
+            all.extend((!same).then(|| c.clone()));
+            match self.changed_sources(&all) {
+                Ok((b, ids)) => {
+                    let id = match &c {
+                        Change::Add(..) => ids.last().copied(),
+                        Change::Set(id, ..) => Some(*id),
+                        Change::Delete(_) => None,
+                    };
                     dlg = Dialog {
-                        selected: Some(id),
-                        name,
-                        paths,
+                        bytes: (!all.is_empty()).then(|| b.into()),
+                        changes: all,
+                        selected: id,
                         ..Dialog::default()
                     };
                 }
                 Err(e) => dlg.error = Some(e),
             }
         }
-        if let Some(id) = dlg.selected.filter(|_| delete) {
-            match self.delete_data_source(id) {
-                Ok(()) => dlg = Dialog::default(),
-                Err(e) => dlg.error = Some(e),
-            }
+        if close == Some(true)
+            && !dlg.editing
+            && let Err(e) = self.change_sources(&dlg.changes)
+        {
+            dlg.error = Some(e);
+            close = None;
         }
         if dlg.error.is_some() && !dlg.editing {
             self.error = dlg.error.take();
         }
         ctx.data_mut(|m| {
-            if (close || shut) && !dlg.editing {
+            if close.is_some() && !dlg.editing {
                 m.remove::<Dialog>(dialog_id());
             } else {
                 m.insert_temp(dialog_id(), dlg);
@@ -447,7 +542,7 @@ impl App {
 /// « Modifier la source de données » (VIS-102: 600 × 650 px): *Nom*,
 /// *Type* FileMaker (its path list) or ODBC (§2.5's panel). True when OK
 /// was clicked; Annuler and the close box go back to the list.
-fn source_editor(ctx: &egui::Context, dlg: &mut Dialog) -> bool {
+fn source_editor(ctx: &egui::Context, dlg: &mut Dialog, dir: Option<&Path>) -> bool {
     use wpf::{INK, at};
     let mut ok = false;
     let title = l("Modifier la source de données", "Edit Data Source");
@@ -482,17 +577,25 @@ fn source_editor(ctx: &egui::Context, dlg: &mut Dialog) -> bool {
             egui::StrokeKind::Inside,
         );
         match dlg.odbc.as_mut() {
+            // §2.5; 🔸 the places.
             None => {
-                let caption = l("Chemin d'accès :", "File Path:");
-                wpf::text(ui, o, 24.0, 131.0, caption, INK);
-                let r = at(o, [24.0, 150.0, 554.0, 22.0]);
-                wpf::text_box(
-                    ui,
-                    r,
-                    &mut dlg.paths,
-                    l("Chemin d'accès", "File Path"),
-                    true,
+                let caption = l(
+                    "Liste de chemins d'accès de fichier (dans l'ordre de recherche)",
+                    "File path list (in search order)",
                 );
+                let r = at(o, [24.0, 127.0, 130.0, 22.0]);
+                let add = l("Ajouter un fichier...", "Add File...");
+                if wpf::button(ui, r, add, true, false).clicked()
+                    && let Some(p) = crate::value_lists_ui::open_file(dir)
+                {
+                    if !dlg.paths.is_empty() && !dlg.paths.ends_with('\n') {
+                        dlg.paths.push('\n');
+                    }
+                    dlg.paths.push_str(&path_line(&p, dir));
+                }
+                wpf::text(ui, o, 24.0, 160.0, caption, INK);
+                let r = at(o, [24.0, 180.0, 554.0, 180.0]);
+                wpf::text_box(ui, r, &mut dlg.paths, caption, true);
             }
             Some(x) => odbc_panel(ui, o, x),
         }
@@ -502,7 +605,8 @@ fn source_editor(ctx: &egui::Context, dlg: &mut Dialog) -> bool {
         // §2.5: OK stays greyed while the source is incomplete (an ODBC
         // one without a DSN).
         let filled = match &dlg.odbc {
-            None => !dlg.paths.trim().is_empty(),
+            // (A stored list that cannot be read is kept as it is.)
+            None => !dlg.paths.trim().is_empty() || dlg.selected.is_some() && dlg.stored.is_empty(),
             Some(x) => !x.dsn.is_empty(),
         };
         let ready = !dlg.name.trim().is_empty() && filled;
@@ -595,6 +699,122 @@ mod tests {
         assert_eq!(h.state().doc.as_ref().unwrap().file.bytes(), &before[..]);
     }
 
+    /// The dialog's changes reach the file on OK, all undone by Cancel; a
+    /// text abandoned in the editor does not come back; a rename keeps a
+    /// path with a `;`; *Add File...* gives a path line.
+    #[test]
+    fn the_dialog_writes_on_ok() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = shop_app();
+        let a = app.add_data_source("a", "file:x;y").unwrap();
+        for i in 0..20 {
+            app.add_data_source(&format!("s{i}"), "file:s").unwrap();
+        }
+        let mut h = crate::ui_tests::harness_for(app);
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        let bytes = |h: &egui_kittest::Harness<'_, App>| {
+            h.state().doc.as_ref().unwrap().file.bytes().to_vec()
+        };
+        let click = |h: &mut egui_kittest::Harness<'_, App>, l: &str| {
+            h.get_all_by_label(l).last().unwrap().click();
+            h.run_steps(3);
+        };
+        let edit = |h: &mut egui_kittest::Harness<'_, App>, f: &dyn Fn(&mut super::Dialog)| {
+            let mut dlg = ctx
+                .data(|m| m.get_temp::<super::Dialog>(super::dialog_id()))
+                .unwrap();
+            f(&mut dlg);
+            ctx.data_mut(|m| m.insert_temp(super::dialog_id(), dlg));
+            h.run_steps(2);
+        };
+        let before = bytes(&h);
+        let dirty = h.state().dirty;
+        for ok in [false, true] {
+            h.state_mut().open_data_sources(&ctx);
+            h.run_steps(2);
+            // More rows than the list is high: they are cut and scroll.
+            let bar = h.query_all_by_role(eframe::egui::accesskit::Role::ScrollBar);
+            assert!(bar.count() > 0, "no scroll bar");
+            click(&mut h, "a");
+            click(&mut h, "Edit...");
+            edit(&mut h, &|d| {
+                (d.name, d.paths) = ("z".into(), "file:z".into())
+            });
+            click(&mut h, "Cancel");
+            click(&mut h, "Edit...");
+            edit(&mut h, &|d| {
+                assert_eq!((&d.name[..], &d.paths[..]), ("a", "file:x;y"));
+                d.name = "b".into();
+            });
+            click(&mut h, "OK");
+            h.get_by_label("b");
+            click(&mut h, "s0");
+            click(&mut h, "Delete");
+            click(&mut h, "New...");
+            edit(&mut h, &|d| {
+                (d.name, d.paths) = ("n".into(), "file:n".into())
+            });
+            let file = std::env::temp_dir().join("basecraft_l14.fmp12");
+            crate::value_lists_ui::OPEN_FILE.with(|p| *p.borrow_mut() = Some(file));
+            click(&mut h, "Add File...");
+            click(&mut h, "OK");
+            assert_eq!(bytes(&h), before, "before OK");
+            click(&mut h, if ok { "OK" } else { "Cancel" });
+            assert!(!super::is_open(&ctx));
+            if !ok {
+                assert_eq!(bytes(&h), before, "Cancel");
+                assert_eq!(h.state().dirty, dirty);
+            }
+        }
+        let all = fmstore::occurrences::read_sources(&bytes(&h)).unwrap();
+        let paths = |n: &str| {
+            let s = all.values().find(|s| s.name == n).unwrap();
+            super::shown(&s.paths, "\n")
+        };
+        assert_eq!(all[&a].name, "b");
+        assert_eq!(all[&a].paths.len(), 1, "{:?}", all[&a].paths);
+        assert_eq!(paths("b"), "file:x;y");
+        assert!(!all.values().any(|s| s.name == "s0"));
+        let n = paths("n");
+        assert!(
+            n.starts_with("file:n\nfile") && n.ends_with("basecraft_l14.fmp12"),
+            "{n}"
+        );
+        let engine = h.state().engine.as_ref().unwrap();
+        assert_eq!(engine.more.sources.len(), all.len());
+    }
+
+    /// The DSN list scrolls too, its rows never under the buttons.
+    #[test]
+    fn many_dsns_scroll() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = crate::ui_tests::harness_for(shop_app());
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        h.state_mut().open_data_sources_as(&ctx, true);
+        let mut dlg = ctx
+            .data(|m| m.get_temp::<super::Dialog>(super::dialog_id()))
+            .unwrap();
+        let rows = (0..30).map(|i| (format!("dsn {i}"), "driver".into()));
+        dlg.odbc.as_mut().unwrap().pick = Some((rows.collect(), None));
+        ctx.data_mut(|m| m.insert_temp(super::dialog_id(), dlg));
+        h.run_steps(3);
+        let ok = h.get_all_by_label("OK").last().unwrap().rect().top();
+        let bars = h.query_all_by_role(eframe::egui::accesskit::Role::ScrollBar);
+        assert!(
+            bars.map(|b| b.rect())
+                .any(|b| b.bottom() < ok && b.height() > 150.0)
+        );
+        assert!(
+            h.get_all_by_label("OK")
+                .last()
+                .unwrap()
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
     /// SCH-05 through BaseCraft: the sources added as the dialog does,
     /// X06 (the stored path list of `rel`), then X01–X05 and §2.4's other
     /// rows with Open File / Close File steps written into the file by
@@ -609,7 +829,7 @@ mod tests {
         let mut app = shop_app();
         let mut id = std::collections::BTreeMap::new();
         for (name, paths) in [
-            ("multi", "file:absent; file:dsx"),
+            ("multi", "file:absent\nfile:dsx"),
             ("vlx", "file:vlx"),
             ("var", "$$chemin"),
             ("mac", "filemac:/Vol/dir/dsx.fmp12"),
@@ -920,22 +1140,26 @@ fn dsn_dialog(ctx: &egui::Context, x: &mut Odbc) {
             at(o, [164.0, 111.0, 257.0, 20.0]),
             l("Pilote", "Driver"),
         );
-        for (i, (dsn, driver)) in list.iter().enumerate() {
-            let y = 131.0 + 20.0 * i as f32;
-            let r = at(o, [9.0, y, 416.0, 20.0]);
-            if sel == Some(i) {
-                ui.painter()
-                    .rect_filled(r, 0.0, crate::chrome::rgb(0xCCE8FF));
+        wpf::scrolled(ui, at(o, [9.0, 131.0, 416.0, 188.0]), "dsn_rows", |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            for (i, (dsn, driver)) in list.iter().enumerate() {
+                let size = egui::vec2(ui.available_width(), 20.0);
+                let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                if sel == Some(i) {
+                    ui.painter()
+                        .rect_filled(r, 0.0, crate::chrome::rgb(0xCCE8FF));
+                }
+                let w = r.width() - 167.0;
+                let hits = [
+                    wpf::row(ui, r, ("dsn_row", i)),
+                    wpf::cell(ui, at(r.min, [6.0, 0.0, 145.0, 20.0]), 145.0, dsn, INK),
+                    wpf::cell(ui, at(r.min, [159.0, 0.0, w, 20.0]), w, driver, INK),
+                ];
+                if hits.iter().any(|h| h.clicked()) {
+                    sel = Some(i);
+                }
             }
-            let hits = [
-                wpf::row(ui, r, ("dsn_row", i)),
-                wpf::cell(ui, at(o, [15.0, y, 145.0, 20.0]), 145.0, dsn, INK),
-                wpf::cell(ui, at(o, [168.0, y, 249.0, 20.0]), 249.0, driver, INK),
-            ];
-            if hits.iter().any(|h| h.clicked()) {
-                sel = Some(i);
-            }
-        }
+        });
         if wpf::button(
             ui,
             at(o, [265.0, 328.0, 75.0, 22.0]),

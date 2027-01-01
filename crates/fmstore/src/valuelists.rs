@@ -26,8 +26,9 @@
 //!   references are not checked against the occurrences and fields;
 //! - sorted by the second field, a group whose first created record has
 //!   an empty first field returns an empty line (§5, not observed);
-//! - the re-sort orders by the returned (first field) text in the stored
-//!   language, primary keys, ties kept in the field's order;
+//! - the re-sort orders the text of the field the list is sorted by, in the
+//!   stored language, primary keys, ties kept in the field's order; numbers,
+//!   dates and times keep theirs;
 //! - a value of ignorable characters only (no collation key) groups with
 //!   the other such values.
 
@@ -521,24 +522,33 @@ pub fn value_list_items(f: &dyn ValueListFile, file: &str, name: &str) -> Vec<St
 
 /// The items of list `l` of file `f`.
 pub fn items_of(f: &dyn ValueListFile, l: &ValueList, depth: u8) -> Vec<String> {
+    rows_of(f, l, depth).into_iter().map(|r| r.0).collect()
+}
+
+/// [`items_of`], each with the second field's value it stands for when the
+/// list follows that field (§2.3: one item per distinct second value, so a
+/// first value may come back).
+pub fn rows_of(f: &dyn ValueListFile, l: &ValueList, depth: u8) -> Vec<(String, Option<String>)> {
     let Some(d) = &l.def else {
         return Vec::new();
     };
     match d.kind {
         // V32: every stored line, empty ones included (none at the end).
-        CUSTOM => custom_lines(&l.values).to_vec(),
+        CUSTOM => (custom_lines(&l.values).iter())
+            .map(|v| (v.clone(), None))
+            .collect(),
         // A depth cap against lists of files that refer back.
         EXTERNAL if depth < 8 => f
             .source(d.data_source)
             .and_then(|x| {
-                Some(items_of(
+                Some(rows_of(
                     x,
                     x.value_lists().get(&d.external_list)?,
                     depth + 1,
                 ))
             })
             .unwrap_or_default(),
-        FIELD => field_items(f, d),
+        FIELD => field_rows(f, d),
         _ => Vec::new(),
     }
 }
@@ -589,7 +599,7 @@ fn val(raw: &str, ty: DataType, lang: Lang, locale: &'static LocaleElements) -> 
 }
 
 /// §4 "Evaluating a field list".
-fn field_items(f: &dyn ValueListFile, d: &VlDef) -> Vec<String> {
+fn field_rows(f: &dyn ValueListFile, d: &VlDef) -> Vec<(String, Option<String>)> {
     let locale = f.locale();
     let sort = if d.by_second() { d.second } else { d.first };
     let (Some((fty, flang)), Some((sty, slang))) = (
@@ -605,10 +615,10 @@ fn field_items(f: &dyn ValueListFile, d: &VlDef) -> Vec<String> {
     } else {
         f.records(d.first.occurrence)
     };
-    // (sort key, first-field text) per line of a record's sort value
+    // (sort key, its text, first-field text) per line of a record's sort value
     // (SCH-D5 R11), in creation order; a stable sort keeps the first
     // created first.
-    let mut rows: Vec<(Val, String)> = Vec::new();
+    let mut rows: Vec<(Val, String, String)> = Vec::new();
     for &r in &recs {
         let s = f.value(sort.occurrence, r, sort.field);
         for line in s.split(['\r', '\n']).filter(|l| !l.is_empty()) {
@@ -618,20 +628,23 @@ fn field_items(f: &dyn ValueListFile, d: &VlDef) -> Vec<String> {
             } else {
                 line.to_string()
             };
-            rows.push((val(line, sty, slang, locale), shown));
+            rows.push((val(line, sty, slang, locale), line.to_string(), shown));
         }
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     rows.dedup_by(|b, a| a.0.cmp(&b.0).is_eq());
-    let mut out: Vec<String> = rows
-        .into_iter()
-        .map(|(_, s)| match val(&s, fty, flang, locale) {
-            Val::Invalid(_) if !s.is_empty() => "?".to_string(),
-            _ => s,
-        })
-        .collect();
-    if let Some(lang) = d.resort.as_ref().and_then(Resort::lang) {
-        out.sort_by_cached_key(|s| text_key(lang, s));
+    if let Some(lang) = d.resort.as_ref().and_then(Resort::lang)
+        && matches!(sty, DataType::Text | DataType::Container)
+    {
+        rows.sort_by_cached_key(|r| text_key(lang, &r.1));
     }
-    out
+    rows.into_iter()
+        .map(|(_, line, s)| {
+            let s = match val(&s, fty, flang, locale) {
+                Val::Invalid(_) if !s.is_empty() => "?".to_string(),
+                _ => s,
+            };
+            (s, d.by_second().then_some(line))
+        })
+        .collect()
 }

@@ -501,6 +501,7 @@ impl OnDisk {
             .is_none_or(|(p, s)| p != path || !s.io().is_at(path))
         {
             self.close();
+            external_ui::let_go(path);
             // No file there yet (a new path): written whole.
             match std::fs::metadata(path) {
                 Ok(m) if m.permissions().readonly() => {
@@ -566,6 +567,7 @@ impl OnDisk {
     /// `path`; it is refused when it changed since [`Self::seen`].
     fn replace(&mut self, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
         self.close();
+        external_ui::let_go(path);
         if self.seen.as_ref().is_some_and(|(p, _)| p == path) {
             match std::fs::read(path) {
                 Ok(now) => self.check(path, &now)?,
@@ -604,6 +606,7 @@ impl OnDisk {
     /// after a crash: closing the window then closes it cleanly, §2.4).
     fn hold(&mut self, path: &std::path::Path) {
         self.close();
+        external_ui::let_go(path);
         if let Ok(s) = fmstore::session::Session::open_path(path)
             && self.check(path, s.image()).is_ok()
         {
@@ -930,6 +933,7 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     fn load_path(&mut self, p: &std::path::Path) {
         // A commit cut by a crash is undone first.
+        external_ui::let_go(p);
         fmstore::session::repair_path(p);
         match fmstore::session::read_path(p) {
             Ok(b) => {
@@ -6283,6 +6287,10 @@ fn list_more(
         controls::open(ctx, id, Ask::EditValues, values);
     }
     if let Some(text) = controls::dialog(ctx, id, Ask::EditValues, &v.name) {
+        // The empty lines at the end are not kept (SCH-06 V32).
+        if text.trim_end_matches('\r') == values.trim_end_matches('\r') {
+            return more;
+        }
         let (vl, name) = (v.id, v.name.clone());
         let source = Source::Custom(text);
         match doc.db.set_value_list(&mut doc.file, vl, &name, &source) {
@@ -7500,9 +7508,14 @@ fn typed_items(db: &Database, (table, field): (u32, u32), items: memo::Items) ->
         return items;
     };
     let form = |v: &String| system_form(v, ty, &db.locale);
-    let labels = items.1.iter().map(|(v, l)| (form(v), l.clone()));
+    // (A row without a text of its own shows its value.)
+    let texts = |all: &[String]| {
+        let rows = items.0.iter().zip(all);
+        rows.map(|(v, l)| if v == l { form(v) } else { l.clone() })
+            .collect()
+    };
     let values = items.0.iter().map(form).collect();
-    Rc::new((values, labels.collect(), items.2.clone()))
+    Rc::new((values, texts(&items.1), items.2.clone(), texts(&items.3)))
 }
 
 /// [`typed_items`] for what a field shows for them.

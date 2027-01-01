@@ -55,6 +55,13 @@ pub fn is_open(open: &[PathBuf], p: &std::path::Path) -> bool {
     open.iter().any(|q| fmstore::session::same_file(q, p))
 }
 
+/// Whether the file at `p` is open in a window of this program, as listed
+/// when the frame began.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn listed(p: &std::path::Path) -> bool {
+    PATHS.with_borrow(|open| is_open(open, p))
+}
+
 /// 🔸 Our wording: the specs do not give FileMaker's.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_already(p: &std::path::Path) -> String {

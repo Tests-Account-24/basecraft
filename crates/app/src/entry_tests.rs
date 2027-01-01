@@ -4141,6 +4141,68 @@ fn an_open_pop_up_menu_of_two_fields() {
     assert_eq!(values(&h, "Bills", "Id")[0], "2");
 }
 
+/// SCH-06 V32: « Edit… » keeps the empty lines of a list, and its OK with
+/// nothing changed does not write the file.
+#[test]
+fn editing_a_list_keeps_its_empty_lines() {
+    let mut app = liste(1, ff::ARROW | ff::EDIT_VALUES, "Six");
+    let d = app.doc.as_mut().unwrap();
+    let id = d.db.value_lists.iter().find(|v| v.name == "Liste");
+    let id = id.unwrap().id;
+    let source = fmp12::valuelists::Source::Custom("\rUn\r\rDeux".into());
+    (d.db.set_value_list(&mut d.file, id, "Liste", &source)).unwrap();
+    let mut h = run(app);
+    let bytes = |h: &Harness<'_, App>| h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+    let before = bytes(&h);
+    for (text, want) in [
+        ("", "\rUn\r\rDeux"),
+        ("\n\nTrois\n", "\rUn\r\rDeux\r\rTrois"),
+    ] {
+        arrow(&mut h);
+        click_row(&mut h, "Edit…");
+        if !text.is_empty() {
+            typed(&mut h, text);
+        }
+        h.get_by_label("OK").click();
+        h.run_steps(4);
+        let d = h.state().doc.as_ref().unwrap();
+        assert_eq!(d.db.value_list_values(id).join("\r"), want);
+        assert_eq!(bytes(&h) == before, text.is_empty(), "{text:?}");
+    }
+}
+
+/// SCH-06 §2.3: two records with the same first field's value are two rows
+/// of the list, each with its own second value.
+#[test]
+fn a_list_shows_each_second_value() {
+    for (display, second_only, want) in [
+        (1, true, ["B1", "B2"]),
+        (2, true, ["B1", "B2"]),
+        (2, false, ["1 B1", "1 B2"]),
+    ] {
+        let mut app = drop_downs(0);
+        let li = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        let list = d.db.value_lists.iter_mut().find(|v| v.name == "Bills");
+        match &mut list.unwrap().source {
+            fmp12::valuelists::Source::Field { second_only: s, .. } => *s = second_only,
+            _ => unreachable!(),
+        }
+        let bills = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+        let (t, id) = (bills.id, bills.field_by_name("Id").unwrap().id);
+        d.db.set_values(t, 1, &[(id, "1".into())]);
+        let l = &mut d.layouts[li];
+        l.objects.retain(|o| o.id == 102);
+        l.objects[0].display = display;
+        let mut h = run(app);
+        enter(&mut h, 102, 0);
+        for v in want {
+            let n = h.query_all_by_role_and_label(Role::Button, v).count();
+            assert_eq!(n, 1, "display {display}: {v}");
+        }
+    }
+}
+
 /// A list showing only its second field: the field shows the value it holds,
 /// the list the second one's, and a pick stores the first one's.
 #[test]

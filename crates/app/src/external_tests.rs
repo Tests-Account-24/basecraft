@@ -180,7 +180,8 @@ fn journey_portal_on_another_files_table() {
     assert!(j.menu(&["File", "Manage", "External Data Sources…"]));
     assert!(j.click("New..."), "New...");
     assert!(j.type_into("Name:", "Shop"));
-    assert!(j.type_into("File Path", "file:orders"));
+    let list = j.lowest_input().unwrap();
+    j.type_at(list, "file:orders");
     assert!(j.click("OK"), "the source editor's OK");
     assert!(j.click("OK"), "External Data Sources' OK");
 
@@ -1070,7 +1071,96 @@ fn elsewhere(path: &Path, r: usize, value: &str) {
     let t = db.tables[0].id;
     let amount = db.tables[0].field_by_name("Amount").unwrap().id;
     db.set_values(t, r, &[(amount, value.into())]);
+    crate::external_ui::let_go_of_all();
     std::fs::write(path, db.save(&f).unwrap()).unwrap();
+}
+
+/// SCH-05 X34: another program reads a file in use here, and cannot write
+/// it; BaseCraft can, from both windows, and lets go of it on closing.
+#[test]
+fn x34_a_file_in_use_is_locked() {
+    use crate::external_ui::alone;
+    let (mut j, main, other) = start("ext_lock", Some(orders(None)));
+    on_orders(&mut j, &main);
+    let locked = |why: &str| {
+        assert!(alone(&other).is_err(), "{why}: not locked");
+        #[cfg(windows)]
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&other)
+                .is_err()
+        );
+        assert_eq!(rows(&other).len(), 3, "{why}: readable");
+    };
+    locked("shown");
+    edit(&mut j, "301", "999");
+    assert!(j.h.state_mut().commit(), "{:?}", j.app().alert);
+    j.run(3);
+    assert_eq!(amounts(&other)[0], "999");
+    locked("after a commit");
+
+    let ctx = j.h.ctx.clone();
+    // In a window of its own too: each of the two writes it.
+    j.h.state_mut().open_path(&other);
+    j.run(4);
+    let a = &mut j.h.state_mut().others[0];
+    let d = a.doc.as_mut().unwrap();
+    let (t, f) = (d.db.tables[0].id, d.db.tables[0].field_by_name("Amount"));
+    let f = f.unwrap().id;
+    d.db.set_values(t, 1, &[(f, "502.5".into())]);
+    a.dirty = true;
+    a.save(&ctx);
+    assert!(a.error.is_none() && a.alert.is_none(), "{:?}", a.error);
+    j.run(4);
+    assert_eq!(amounts(&other)[1], "502.5");
+    j.h.state_mut().others.clear();
+    j.run(4);
+    locked("its window closed");
+
+    j.h.state_mut().external = Default::default();
+    assert!(alone(&other).is_ok(), "still locked");
+    j.finish();
+}
+
+/// STO-05 §2.4.2: a file left open by a crash is checked before it is used.
+/// Sound, it is used and written, then closed properly; damaged, it is not
+/// opened, with FileMaker's alert. Nothing is written by the check.
+#[test]
+fn a_crashed_file_is_checked() {
+    let mut b = orders(None);
+    b[0x800] = 0;
+    let (mut j, main, other) = start("ext_crashed", Some(b.clone()));
+    on_orders(&mut j, &main);
+    assert!(shows(&j, "301"));
+    assert_eq!(std::fs::read(&other).unwrap(), b, "written by the check");
+    let log = fmstore::recover::log_path(&other);
+    let lines = std::fs::read(&log).unwrap().len();
+    edit(&mut j, "301", "999");
+    let done = j.h.state_mut().commit();
+    assert_eq!(done, cfg!(windows), "{:?}", j.app().alert);
+    if done {
+        j.run(3);
+        assert_eq!(amounts(&other)[0], "999");
+        let now = std::fs::read(&other).unwrap();
+        assert!(fmstore::session::Recovery::of(&now).is_none());
+        assert_eq!(std::fs::read(&log).unwrap().len(), lines, "logged once");
+    }
+    j.finish();
+
+    b[2 * 4096 + 4..2 * 4096 + 8].copy_from_slice(&9999u32.to_be_bytes());
+    let (mut j, main, other) = start("ext_damaged", Some(b.clone()));
+    open(&mut j, &main);
+    j.run(4);
+    let said = j
+        .app()
+        .messages
+        .iter()
+        .filter(|m| m.1.contains("orders.fmp12"));
+    assert_eq!(said.count(), 1, "{:?}", j.app().messages);
+    assert!(!shows(&j, "301"));
+    assert_eq!(std::fs::read(&other).unwrap(), b);
+    j.finish();
 }
 
 /// The other file changed on disk: read again when nothing is edited, not
@@ -1291,6 +1381,7 @@ fn the_sessions_account_is_tried_on_the_other_file() {
     assert_eq!(total(&j), "404");
 
     let before = orders(Some(("clerk", true)));
+    crate::external_ui::let_go_of_all();
     std::fs::write(&other, &before).unwrap();
     login(&mut j);
     assert!(j.app().security.login.is_some());
@@ -1339,6 +1430,7 @@ fn the_other_file_may_be_missing_encrypted_or_a_cycle() {
 
     // Open in another window at the same time.
     let before = orders(None);
+    crate::external_ui::let_go_of_all();
     std::fs::write(&other, &before).unwrap();
     open(&mut j, &other);
     j.h.state_mut().open_path(&main);
@@ -1386,7 +1478,8 @@ fn editing_a_source_keeps_unsaved_layout_edits() {
     assert!(j.menu(&["File", "Manage", "External Data Sources…"]));
     assert!(j.click("orders"), "the source");
     assert!(j.click("Edit..."), "Edit...");
-    assert!(j.type_into("File Path", "file:gone; file:orders"));
+    let list = j.lowest_input().unwrap();
+    j.type_at(list, "file:gone\nfile:orders");
     assert!(j.click("OK"), "the source editor's OK");
     assert!(j.click("OK"), "External Data Sources' OK");
     j.run(4);
@@ -1684,7 +1777,8 @@ fn editing_a_source_commits_another_files_record_first() {
     assert_eq!(amounts(&other), ["999", "502", "103"]);
     assert!(j.click("orders"), "the source");
     assert!(j.click("Edit..."), "Edit...");
-    assert!(j.type_into("File Path", "file:gone; file:orders"));
+    let list = j.lowest_input().unwrap();
+    j.type_at(list, "file:gone\nfile:orders");
     assert!(j.click("OK"), "the source editor's OK");
     assert!(j.click("OK"), "External Data Sources' OK");
     j.run(4);

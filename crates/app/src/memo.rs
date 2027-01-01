@@ -20,9 +20,10 @@ use crate::{Doc, Globals};
 /// Related records by (from occurrence, record, to occurrence).
 type RelatedSets = BTreeMap<(u32, usize, u32), Vec<usize>>;
 
-/// Items of a value list, what they show when it shows its second field
-/// only, and the longest text shown.
-pub(crate) type Items = Rc<(Vec<String>, BTreeMap<String, String>, String)>;
+/// The values of a value list, what a drop-down list shows for each (its
+/// second field's value when it shows that field only), the longest of
+/// these, and what a pop-up menu shows for each.
+pub(crate) type Items = Rc<(Vec<String>, Vec<String>, String, Vec<String>)>;
 
 /// What a pop-up menu, checkboxes and radio buttons show for a value list's
 /// values ([`Database::value_list_texts`]); a value not in it, as it is.
@@ -174,7 +175,7 @@ impl Doc {
         v
     }
 
-    /// Value list `id`'s values and labels, for drawing on record `at`
+    /// Value list `id`'s [`Items`], for drawing on record `at`
     /// (occurrence, record) of the layout or a portal row, none in a find
     /// request ([`Database::value_list_record`]).
     pub(crate) fn list_items(&self, id: u32, at: Option<(u32, usize)>) -> Items {
@@ -183,11 +184,22 @@ impl Doc {
         if let Some(v) = memo.now(&self.db, |k| k.items.get(&(id, at)).cloned()) {
             return v;
         }
-        let values = self.db.value_list_shown(id, at);
-        let labels = self.db.value_list_labels(id, at).unwrap_or_default();
-        let shown = values.iter().map(|v| labels.get(v).unwrap_or(v));
-        let longest = shown.max_by_key(|s| s.chars().count()).cloned();
-        let v = Rc::new((values, labels, longest.unwrap_or_default()));
+        let (only, texts) = (self.db.shows_second_only(id), self.list_texts(id, at));
+        let (mut values, mut labels, mut menu) = (Vec::new(), Vec::new(), Vec::new());
+        // Each row's own text: the same value may come back for another
+        // value of the second field (SCH-06 §2.3).
+        for (v, second) in self.db.value_list_rows(id, at) {
+            let text = match second {
+                Some(s) if only || v.is_empty() => s,
+                Some(s) => format!("{v} {s}"),
+                None => texts.get(&v).unwrap_or(&v).clone(),
+            };
+            labels.push(if only { text.clone() } else { v.clone() });
+            menu.push(text);
+            values.push(v);
+        }
+        let longest = labels.iter().max_by_key(|s| s.chars().count()).cloned();
+        let v = Rc::new((values, labels, longest.unwrap_or_default(), menu));
         memo.now(&self.db, |k| k.items.insert((id, at), v.clone()));
         v
     }

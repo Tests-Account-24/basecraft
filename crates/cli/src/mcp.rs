@@ -1178,6 +1178,12 @@ mod tests {
         let db = engine::Database::open(&path).unwrap();
         assert_eq!(db.relationships.len(), 2);
         assert_eq!(db.value_lists.len(), 2);
+        let names = db.value_lists.iter().find(|v| v.name == "Names").unwrap();
+        use fmp12::valuelists::Source;
+        assert!(
+            matches!(&names.source, Source::Field { sort_by_second, .. } if *sort_by_second),
+            "sorted by the field it shows"
+        );
         let t = db.tables.iter().find(|t| t.name == "Invoices").unwrap();
         let f = t.field_by_name("ClientName").unwrap();
         assert!(f.def.lookup().is_some());
