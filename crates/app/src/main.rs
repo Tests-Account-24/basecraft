@@ -4826,10 +4826,12 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
+        let all = self.engine.as_ref().map_or(&[][..], |e| &e.scripts);
+        let folders = design::script_folders(all);
         let (Some(ds), Some(d)) = (self.designer.as_mut(), self.doc.as_mut()) else {
             return;
         };
-        ds.dialogs(ctx, d, &scripts);
+        ds.dialogs(ctx, d, &scripts, folders);
         ds.keep_view();
         let ops = std::mem::take(&mut ds.controls.script_ops);
         self.layout_script_ops(ops);

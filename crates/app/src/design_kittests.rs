@@ -116,6 +116,18 @@ fn chart_created_retyped_and_saved() {
     let (id, c) = chart(&h).expect("OK inserts the chart");
     let kind = |c: &fmstore::charts::Chart| c.settings.as_ref().and_then(|s| s.kind());
     assert_eq!(kind(&c), Some(fmstore::charts::ChartKind::Bar));
+    // 400 × 200 where the drag began; the series' default name stored.
+    let b = &(designer(&h).layout.objects.iter())
+        .find(|o| o.id == id)
+        .unwrap()
+        .bounds;
+    assert_eq!(
+        (b.left, b.top, b.right, b.bottom),
+        (20.0, 140.0, 420.0, 340.0)
+    );
+    let name = c.calc(fmstore::charts::series_name(1)).unwrap();
+    let name = design::objects::calc_text(h.state().doc.as_ref().unwrap(), &name.source);
+    assert_eq!(name, if fr { "\"Série 1\"" } else { "\"Series 1\"" });
     let steps = h.state_mut().designer.as_mut().unwrap().undo_steps();
     assert_eq!(steps.0, Some(Action::New));
     // Format › Chart Setup… on the selected chart: Bar → Line.
@@ -297,10 +309,29 @@ fn chart_section(h: &mut Harness<'_, App>, en: &'static str, fr: &'static str) {
     h.run_steps(2);
 }
 
-/// The *Bulles* boxes' name for series `k`.
-fn bubble_box(en: &'static str, k: u8) -> String {
-    let fr = crate::i18n::french();
-    format!("{} ({} {k})", tr(en), if fr { "Série" } else { "Series" })
+/// The *Bulles* boxes' name.
+fn bubble_box(en: &'static str) -> &'static str {
+    match en {
+        "X-axis data" if crate::i18n::french() => "Données de l’axe X",
+        _ => tr(en),
+    }
+}
+
+/// Chart Setup's list of series: from the one shown, `from`, to `to`.
+fn pick_series(h: &mut Harness<'_, App>, from: u8, to: u8) {
+    let word = if crate::i18n::french() {
+        "Série"
+    } else {
+        "Series"
+    };
+    let name = |k: u8| format!("{word} {k}");
+    h.get_all_by_role(egui::accesskit::Role::ComboBox)
+        .find(|n| n.accesskit_node().value().as_deref() == Some(name(from).as_str()))
+        .unwrap()
+        .click();
+    h.run_steps(2);
+    h.get_by_label(&name(to)).click();
+    h.run_steps(2);
 }
 
 /// A calculation from its text.
@@ -373,39 +404,36 @@ fn bubble_series_edited_and_saved() {
     let fr = crate::i18n::french();
     let l = |en: &'static str, f: &'static str| if fr { f } else { en };
     let y = l("Y-axis data", "Données de l’axe Y");
+    let leftover = chart_of(&h, 11).calc(fmstore::charts::X_DATA).cloned();
     chart_setup(&mut h, 11);
+    // (A series is added after the one shown.)
+    pick_series(&mut h, 1, 2);
     for (k, v) in [(3, "31"), (4, "41")] {
         h.get_by_label(l("Add Y Series", "Ajouter une série de Y"))
             .click();
         h.run_steps(2);
         retype(&mut h, y, v);
         if k == 3 {
-            chart_section(&mut h, "Data Source", "Source de données");
-            retype(&mut h, &bubble_box("X-axis data", 3), "33");
-            retype(&mut h, &bubble_box("Radius data", 3), "35");
-            retype(&mut h, &bubble_box("Label data", 3), "36");
-            chart_section(&mut h, "Chart", "Graphique");
+            retype(&mut h, bubble_box("X-axis data"), "33");
+            retype(&mut h, bubble_box("Radius data"), "35");
+            retype(&mut h, bubble_box("Label data"), "36");
         }
     }
     // The first series, by the list, then « − ».
-    let name = |k: u8| format!("{} {k}", l("Series", "Série"));
-    h.get_all_by_role(egui::accesskit::Role::ComboBox)
-        .find(|n| n.accesskit_node().value().as_deref() == Some(name(4).as_str()))
-        .unwrap()
-        .click();
-    h.run_steps(2);
-    h.get_by_label(&name(1)).click();
-    h.run_steps(2);
+    pick_series(&mut h, 4, 1);
     h.get_by_label("−").click();
     h.run_steps(2);
-    chart_section(&mut h, "Data Source", "Source de données");
-    retype(&mut h, &bubble_box("Radius data", 1), "99");
+    retype(&mut h, bubble_box("Radius data"), "99");
     chart_done(&mut h);
     let c = saved_bubbles(&mut h);
+    // The X data of the types before *Bulles* stays (CHT-01 §2.4).
+    assert_eq!(c.calc(fmstore::charts::X_DATA), leftover.as_ref());
+    let named = |k: u8| format!("\"{} {k}\"", l("Series", "Série"));
+    let (third, fourth) = (named(3), named(4));
     let mut want: Vec<(u16, String)> = [
         (1, ["21", "22", "23", "24", "99", "26"]),
-        (2, ["31", "", "33", "", "35", "36"]),
-        (3, ["41", "", "", "", "", ""]),
+        (2, ["31", &third, "33", "", "35", "36"]),
+        (3, ["41", &fourth, "", "", "", ""]),
     ]
     .into_iter()
     .flat_map(|(p, t)| slots(3, p).into_iter().zip(t.map(String::from)))
@@ -462,11 +490,10 @@ fn old_bubble_size_is_shown_and_moved() {
     );
     let before = chart_of(&h, 11);
     chart_setup(&mut h, 11);
-    chart_section(&mut h, "Data Source", "Source de données");
-    let radius = bubble_box("Radius data", 1);
+    let radius = bubble_box("Radius data");
     let shown = |h: &Harness<'_, App>| {
         h.get_all_by_role(egui::accesskit::Role::TextInput)
-            .find(|n| n.accesskit_node().label().as_deref() == Some(radius.as_str()))
+            .find(|n| n.accesskit_node().label().as_deref() == Some(radius))
             .unwrap()
             .accesskit_node()
             .value()
@@ -475,8 +502,7 @@ fn old_bubble_size_is_shown_and_moved() {
     chart_done(&mut h);
     assert_eq!(chart_of(&h, 11), before);
     chart_setup(&mut h, 11);
-    chart_section(&mut h, "Data Source", "Source de données");
-    retype(&mut h, &radius, "");
+    retype(&mut h, radius, "");
     chart_done(&mut h);
     let c = saved_bubbles(&mut h);
     let want = [
@@ -485,6 +511,83 @@ fn old_bubble_size_is_shown_and_moved() {
         (bubble_radius(2, 2), "7"),
     ];
     assert_eq!(chart_calcs(&h, &c), want.map(|(k, s)| (k, s.to_string())));
+}
+
+/// « Ajouter une série de Y » puts the new series after the one shown
+/// (CHT-01 H11: 1, 3, 2).
+#[test]
+fn chart_series_added_after_the_one_shown() {
+    let mut h = charts_layout();
+    let old = chart_of(&h, 2).series_list();
+    chart_setup(&mut h, 2);
+    let fr = crate::i18n::french();
+    let l = |en: &'static str, f: &'static str| if fr { f } else { en };
+    h.get_by_label(l("Add Y Series", "Ajouter une série de Y"))
+        .click();
+    h.run_steps(2);
+    retype(&mut h, l("Y-axis data", "Données de l’axe Y"), "3");
+    chart_done(&mut h);
+    let now = chart_of(&h, 2).series_list();
+    assert_eq!((old.len(), now.len()), (2, 3));
+    assert_eq!((&now[0].data, &now[2].data), (&old[0].data, &old[1].data));
+    assert_eq!((&now[0].name, &now[2].name), (&old[0].name, &old[1].name));
+}
+
+/// Related records: the table is « <inconnu> » until one is picked, and a
+/// chart stored so stays so.
+#[test]
+fn chart_related_table_waits_for_a_pick() {
+    let mut h = charts_layout();
+    let ds = h.state_mut().designer.as_mut().unwrap();
+    let o = ds.layout.objects.iter_mut().find(|o| o.id == 2).unwrap();
+    let s = o.chart.as_mut().unwrap().settings.as_mut().unwrap();
+    s.set_source(fmstore::charts::Source::Related).unwrap();
+    s.set_related_table(None).unwrap();
+    let before = chart_of(&h, 2);
+    chart_setup(&mut h, 2);
+    chart_section(&mut h, "Data Source", "Source de données");
+    let unknown = crate::browse::t("<unknown>");
+    assert!(
+        h.get_all_by_role(egui::accesskit::Role::ComboBox).any(|n| n
+            .accesskit_node()
+            .value()
+            .as_deref()
+            == Some(unknown))
+    );
+    chart_done(&mut h);
+    assert_eq!(chart_of(&h, 2), before);
+}
+
+/// *Secteurs* (CHT-01 §2.2): its headings and its options in place of the
+/// axes'; the triangle folds them.
+#[test]
+fn pie_chart_setup_has_its_options() {
+    let mut h = charts_layout();
+    chart_setup(&mut h, 2);
+    let fr = crate::i18n::french();
+    let l = |en: &'static str, f: &'static str| if fr { f } else { en };
+    let axes = l("Axis Options", "Options des axes");
+    assert!(h.query_all_by_label(axes).next().is_some());
+    pick_kind(&mut h, "Column", "Pie");
+    shot(&mut h, "cht_setup_pie");
+    h.get_all_by_label(l("Category Labels", "Etiquettes des catégories"))
+        .next()
+        .unwrap();
+    h.get_all_by_label(l("Slice Data", "Données des secteurs"))
+        .next()
+        .unwrap();
+    h.get_by_label(tr("Percentages")).click();
+    h.run_steps(2);
+    h.get_by_label(tr("Real values")).click();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Options")
+        .click();
+    h.run_steps(2);
+    assert!(h.query_by_label(tr("Real values")).is_none());
+    assert!(h.query_all_by_label(axes).next().is_none());
+    chart_done(&mut h);
+    let s = chart_of(&h, 2).settings.unwrap();
+    assert_eq!((s.percentages(), s.real_values()), (Some(true), Some(true)));
 }
 
 /// Chart Setup's colours have no opacity to pick (the PDF draws none): a

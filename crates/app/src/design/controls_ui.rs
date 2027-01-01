@@ -141,6 +141,7 @@ pub fn t(key: &'static str) -> &'static str {
         "Segment label" => "Libellé du segment",
         "Segment type" => "Type de segment",
         "Button" => "Bouton",
+        "Enter text for the label." => "Saisir le texte pour l'étiquette.",
         _ => key,
     }
 }
@@ -171,6 +172,20 @@ fn action_of(o: &LayoutObject) -> ActionKind {
     }
 }
 
+/// What *Définir le script* shows of the action `s`: its script, if in this
+/// file, and its parameter.
+fn script_shown(doc: &Doc, s: &Step) -> (Option<u32>, String) {
+    match &s.params {
+        StepParams::PerformScript { script, parameter } => (
+            script.filter(|_| s.script_source().is_none()),
+            (parameter.as_ref())
+                .map(|c| super::objects::calc_text(doc, &c.0))
+                .unwrap_or_default(),
+        ),
+        _ => Default::default(),
+    }
+}
+
 /// A calculation dialog over a text box: (text, occurrence, search).
 pub(crate) type CalcEdit = (String, u32, String);
 
@@ -181,6 +196,8 @@ pub(crate) struct ScriptDlg {
     pub(crate) script: Option<u32>,
     param: String,
     search: String,
+    /// The folder whose scripts are listed.
+    folder: Option<usize>,
     calc: Option<CalcEdit>,
     error: Option<String>,
 }
@@ -209,6 +226,9 @@ pub(crate) enum ScriptOp {
     Delete(u32),
 }
 
+/// A tab as it was: its panel, label and place.
+type WasTab = (u64, String, Option<(u32, u32)>);
+
 /// *Configuration du panneau à onglets*.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TabDlg {
@@ -221,9 +241,16 @@ pub(crate) struct TabDlg {
     /// *Nom d'onglet* (calculation text) and what it showed when filled.
     pub(crate) name: String,
     shown: String,
+    /// The place of the default front tab in `tabs`.
     front: usize,
+    /// The choices of *Tab Justification* and *Tab Width*; past the last:
+    /// as they are (a file's are not known 🔸).
     justify: usize,
     width: usize,
+    /// The tab control as it was: its panels, labels and tab places, the
+    /// front one.
+    was: Vec<WasTab>,
+    was_front: usize,
     value: String,
     unit: usize,
     share: bool,
@@ -251,6 +278,8 @@ pub(crate) struct Controls {
     /// VIS-77: the slide control whose « Configuration du panneau à
     /// volets » is open.
     pub(crate) slide: Option<u64>,
+    /// The setup panel just opened: its label box takes the keyboard.
+    focus: bool,
     /// *Définir…* of a panel's calculation: (object, its dialog).
     panel_calc: Option<(u64, CalcEdit)>,
 }
@@ -284,6 +313,15 @@ fn title_width(label: &str) -> f64 {
     f64::from((label.chars().count() as u32 * 8 + 32).max(60))
 }
 
+const JUSTIFY: [&str; 4] = ["Left", "Center", "Right", "Full"];
+const WIDTHS: [&str; 5] = [
+    "Label Width",
+    "Label Width + Margin of:",
+    "Width of Widest Label",
+    "Minimum of:",
+    "Fixed Width of:",
+];
+
 /// Points per unit of the width box: points, inches, centimeters.
 const UNITS: [(&str, f64); 3] = [
     ("Points", 1.0),
@@ -292,23 +330,55 @@ const UNITS: [(&str, f64); 3] = [
 ];
 
 impl TabDlg {
-    /// Tab (offset, width) pairs for a control `w` wide.
+    /// What OK changes of an existing control: (anything, its tabs' places).
+    fn changes(&self) -> (bool, bool) {
+        let same =
+            |(t, w): (&(Option<u64>, String), &(u64, String, _))| t.0 == Some(w.0) && t.1 == w.1;
+        let moved = self.justify < JUSTIFY.len()
+            || self.width < WIDTHS.len()
+            || self.tabs.len() != self.was.len()
+            || !self.tabs.iter().zip(&self.was).all(same);
+        (moved || self.front != self.was_front, moved)
+    }
+
+    /// Tab (offset, width) pairs for a control `w` wide. With the width left
+    /// as it is, a tab whose label is the same keeps its own; with the
+    /// justification left as it is, the first tab stays where it was and
+    /// they overlap as they did (LAY-02: by 1 in FileMaker's).
     fn places(&self, w: f64) -> Vec<(u32, u32)> {
+        let old: Vec<(f64, f64)> = (self.was.iter().filter_map(|x| x.2))
+            .map(|(x, w)| (f64::from(x), f64::from(w)))
+            .collect();
+        // (All one width: a fixed or the widest one.)
+        let one =
+            (old.first().map(|p| p.1)).filter(|w| old.len() > 1 && old.iter().all(|p| p.1 == *w));
+        let kept = |t: &(Option<u64>, String)| {
+            let w = self.was.iter().find(|w| Some(w.0) == t.0 && w.1 == t.1);
+            w.and_then(|w| w.2).map(|p| f64::from(p.1)).or(one)
+        };
         let v = self.value.replace(',', ".").parse::<f64>().unwrap_or(0.0) * UNITS[self.unit].1;
         let titles: Vec<f64> = self.tabs.iter().map(|t| title_width(&t.1)).collect();
         let widest = titles.iter().copied().fold(0.0, f64::max);
         let mut ws: Vec<f64> = titles
             .iter()
-            .map(|tw| match self.width {
+            .zip(&self.tabs)
+            .map(|(tw, t)| match self.width {
                 1 => tw + v,
                 2 => widest,
                 3 => tw.max(v),
                 4 => v.max(1.0),
-                _ => *tw,
+                0 => *tw,
+                _ => kept(t).unwrap_or(*tw),
             })
             .collect();
-        let total: f64 = ws.iter().sum();
+        let over = match old[..] {
+            [a, b, ..] if self.justify >= JUSTIFY.len() => (a.0 + a.1 - b.0).clamp(0.0, 1.0),
+            _ => 0.0,
+        };
+        let total: f64 = ws.iter().sum::<f64>() - over * (ws.len() as f64 - 1.0);
+        let first = old.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
         let mut x = match self.justify {
+            n if n >= JUSTIFY.len() && !old.is_empty() => first.min((w - total).max(0.0)),
             1 => ((w - total) / 2.0).max(0.0),
             2 => (w - total).max(0.0),
             _ => 0.0,
@@ -321,7 +391,7 @@ impl TabDlg {
         ws.iter()
             .map(|tw| {
                 let p = (x.round() as u32, tw.round() as u32);
-                x += tw;
+                x += tw - over;
                 p
             })
             .collect()
@@ -411,14 +481,18 @@ impl Designer {
             .map(|o| o.id)
     }
 
-    /// A button, or (LAY-02 v1.14 §2.5) a text object to make a grouped
-    /// button of.
+    /// A button, or (LAY-02 v1.14 §2.5, VIS-16 §4) a text or field object
+    /// to make a grouped button of.
+    fn button_selected(&self) -> Option<u64> {
+        self.one_selected(&[kind::BUTTON, kind::TEXT, kind::FIELD])
+    }
+
     pub fn can_button_setup(&self) -> bool {
-        self.one_selected(&[kind::BUTTON, kind::TEXT]).is_some()
+        self.button_selected().is_some()
     }
 
     pub fn open_button_setup_selected(&mut self) {
-        self.controls.button = self.one_selected(&[kind::BUTTON, kind::TEXT]);
+        self.controls.button = self.button_selected();
     }
 
     /// The tab control selected (or the one of a selected tab panel).
@@ -482,6 +556,7 @@ impl Designer {
     /// `bar`), closing the other panels.
     pub(super) fn open_panel(&mut self, popover: Option<u64>, bar: Option<(u64, usize)>) {
         self.controls.button = None;
+        self.controls.focus = true;
         self.controls.popover = popover;
         self.controls.bar = bar;
         self.controls.slide = None;
@@ -592,6 +667,13 @@ impl Designer {
                 .iter()
                 .position(|p| Some(p.id) == c.active_child)
                 .unwrap_or(0);
+            d.was = panels
+                .iter()
+                .map(|p| (p.id, p.text.clone().unwrap_or_default(), p.tab))
+                .collect();
+            d.was_front = d.front;
+            d.justify = JUSTIFY.len();
+            d.width = WIDTHS.len();
         }
         self.controls.tabs = Some(d);
     }
@@ -609,6 +691,10 @@ impl Designer {
     /// OK of the tab control dialog: one `Nouveau` step for a new control,
     /// one `Formatage` step for a change.
     pub(crate) fn apply_tabs(&mut self, d: &TabDlg) {
+        let (changed, moved) = d.changes();
+        if d.edit.is_some() && !changed {
+            return;
+        }
         let labels: Vec<String> = d.tabs.iter().map(|t| t.1.clone()).collect();
         let c = match d.edit {
             None => {
@@ -664,7 +750,9 @@ impl Designer {
                             },
                         ),
                     };
-                    if let Some(o) = self.object_mut(id) {
+                    if let Some(o) = self.object_mut(id)
+                        && o.text.as_deref().unwrap_or_default() != l
+                    {
                         o.text = Some(l.clone());
                     }
                     ids.push(id);
@@ -691,13 +779,16 @@ impl Designer {
         };
         let panels = self.panels_of(c);
         let w = d.rect.right - d.rect.left;
-        for (p, place) in panels.iter().zip(d.places(w)) {
+        let places = if moved { d.places(w) } else { Vec::new() };
+        for (p, place) in panels.iter().zip(places) {
             if let Some(o) = self.object_mut(*p) {
                 o.tab = Some(place);
             }
         }
         let front = panels.get(d.front).or(panels.first()).copied();
-        if let Some(o) = self.object_mut(c) {
+        // (A file that stores none keeps none while it is the same.)
+        let was = d.was.get(d.was_front).map(|w| w.0);
+        if let Some(o) = self.object_mut(c).filter(|_| front != was) {
             o.active_child = front;
         }
     }
@@ -714,7 +805,10 @@ impl Designer {
         match (text, c) {
             (Some(text), _) => {
                 if let Some((id, _)) = self.controls.panel_calc.take() {
-                    self.set_label_calc(doc, id, &text);
+                    match self.set_label_calc(doc, id, &text) {
+                        Ok(()) => drop(self.extra.calcs.remove(&(id, "label"))),
+                        Err(why) => self.refuse(why),
+                    }
                 }
             }
             (None, None) => self.controls.panel_calc = None,
@@ -758,16 +852,16 @@ impl Designer {
         } else {
             action_of(&o)
         };
-        let mut picked = action;
+        let mut picked = None;
         let mut style = None;
         let has_icon = o
             .icon
             .is_some_and(|i| i.position != ly::icon_position::LABEL_ONLY);
         let position = o.icon.map_or(ly::icon_position::LABEL_ONLY, |i| i.position);
         // LAY-02 v1.14 §2.5: another object (a text) given an action is a
-        // grouped button: only *Action :*, 60 px higher.
+        // grouped button: only *Action :*, 42 px higher (VIS-16 §4).
         let grouped = o.kind != kind::BUTTON;
-        let dy = if grouped { -60.0 } else { 0.0 };
+        let dy = if grouped { -42.0 } else { 0.0 };
         let mut current = None;
         let mut arrow = o.arrow_cursor;
         let file = format!("{} (“{}.fmp12”)", t("Current File"), doc.name);
@@ -825,7 +919,7 @@ impl Designer {
                 if grouped {
                     let m = t("This is a grouped button. Only its action can be changed.");
                     ui.put(
-                        r(17.0, 30.0, 258.0, 36.0),
+                        r(16.0, 41.0, 250.0, 30.0),
                         egui::Label::new(egui::RichText::new(m).color(wpf::INK)).wrap(),
                     );
                 }
@@ -886,7 +980,7 @@ impl Designer {
                     true,
                     &items,
                 ) {
-                    picked = a;
+                    picked = Some(a);
                 }
                 let perf = o
                     .button
@@ -992,8 +1086,8 @@ impl Designer {
                 x.arrow_cursor = arrow;
             }
         }
-        if picked != action {
-            self.pick_action(&o, picked);
+        if let Some(a) = picked {
+            self.pick_action(doc, &o, a);
         }
         if !open {
             self.controls.button = None;
@@ -1001,22 +1095,30 @@ impl Designer {
     }
 
     /// The label calculation of `id` (a popover's title, a segment's
-    /// label) from *Définir…*; an empty one keeps an empty text. Not
-    /// changed when it does not compile.
-    fn set_label_calc(&mut self, doc: &Doc, id: u64, text: &str) {
-        let tokens = if text.trim().is_empty() {
-            fmp12::save::text_literal_tokens("")
-        } else {
-            match super::objects::compile(doc, text) {
-                Ok(t) => t,
-                Err(_) => return,
+    /// label) as typed: an empty one keeps an empty text, an unknown name
+    /// is a text constant (as the accessibility boxes'). Not changed when
+    /// refused (`Err`: why).
+    fn set_label_calc(&mut self, doc: &Doc, id: u64, text: &str) -> Result<(), &'static str> {
+        let tokens = super::accessibility::typed_calc(doc, text)?
+            .unwrap_or_else(|| fmp12::save::text_literal_tokens(""));
+        if self.object(id).map(|o| o.label.as_ref()) != Some(Some(&tokens)) {
+            self.touch("label");
+            if let Some(o) = self.object_mut(id) {
+                o.label = Some(tokens);
             }
-        };
-        self.touch("label");
-        self.extra.calcs.remove(&(id, "label"));
-        if let Some(o) = self.object_mut(id) {
-            o.label = Some(tokens);
         }
+        Ok(())
+    }
+
+    /// The text typed in `id`'s label box refused ([`Self::set_label_calc`]):
+    /// its alert is shown, the panel stays as it is.
+    fn label_refused(&mut self, doc: &Doc, id: u64) -> bool {
+        let typed = (self.object(id)).and_then(|_| self.extra.calcs.get(&(id, "label")));
+        let why = typed.and_then(|s| super::accessibility::typed_calc(doc, s).err());
+        if let Some(why) = why {
+            self.refuse(why);
+        }
+        why.is_some()
     }
 
     /// The frame of APP-09 v1.1 §2.5's setup panels: floating beside
@@ -1194,7 +1296,7 @@ impl Designer {
             .map(|l| super::objects::calc_text(doc, l))
             .unwrap_or_default();
         let buf = self.extra.calcs.entry((id, "label")).or_insert(cur);
-        let changed = wpf::text_box(ui, r, buf, t("Specify Calculation"), true).changed();
+        let resp = wpf::text_box(ui, r, buf, t("Specify Calculation"), true);
         let text = buf.clone();
         let pen = egui::Rect::from_min_size(r.right_top(), egui::vec2(26.0, 26.0));
         let pencil = wpf::tool_button(
@@ -1218,18 +1320,14 @@ impl Designer {
             let to = (self.layout.table_occurrence & 0xFFF) as u32;
             self.controls.panel_calc = Some((id, (text.clone(), to, String::new())));
         }
-        if changed {
-            let tokens = if text.trim().is_empty() {
-                Some(fmp12::save::text_literal_tokens(""))
-            } else {
-                super::objects::compile(doc, &text).ok()
-            };
-            if let Some(tokens) = tokens {
-                self.touch("label");
-                if let Some(o) = self.object_mut(id) {
-                    o.label = Some(tokens);
-                }
-            }
+        if resp.changed() {
+            // (Refused while it is typed: said when the box is left.)
+            let _ = self.set_label_calc(doc, id, &text);
+        }
+        if resp.lost_focus() && !pencil.is_pointer_button_down_on() && !self.label_refused(doc, id)
+        {
+            // Shown again as stored.
+            self.extra.calcs.remove(&(id, "label"));
         }
     }
 
@@ -1259,6 +1357,9 @@ impl Designer {
                     .object(id)
                     .and_then(|o| o.text.clone())
                     .unwrap_or_default();
+                if std::mem::take(&mut d.controls.focus) {
+                    wpf::select_all(ui, t("Label"));
+                }
                 wpf::text_box(
                     ui,
                     at(org, [17.0, 87.0, 249.0, 26.0]),
@@ -1303,7 +1404,7 @@ impl Designer {
                     if shown != before {
                         d.touch("popover_title");
                         if let Some(x) = d.object_mut(pop) {
-                            super::show_title_bar(x, shown, crate::i18n::tr("Popover"));
+                            super::show_title_bar(x, shown);
                         }
                     }
                 }
@@ -1316,7 +1417,7 @@ impl Designer {
                 }
             },
         );
-        if !open {
+        if !open && !pop.is_some_and(|p| self.label_refused(doc, p)) {
             self.controls.popover = None;
         }
     }
@@ -1563,19 +1664,7 @@ impl Designer {
                 let lefts = [90.0, 120.0, 150.0, 180.0, 210.0, 240.0, 271.0];
                 d.style_row(ui, doc, seg, org, &lefts, 41.0);
                 // *Segment actif :*, *Aucun* by default.
-                let to_id = (d.layout.table_occurrence & 0xFFF) as u32;
-                let table = doc.db.table_of(to_id).map_or(0, |t| t.id);
-                let names: Vec<(u64, String)> = segs
-                    .iter()
-                    .filter_map(|s| d.object(*s))
-                    .map(|s| {
-                        let n = match &s.label {
-                            Some(l) => doc.db.eval_tokens(l, table, to_id, None).to_text(),
-                            None => s.text.clone().unwrap_or_default(),
-                        };
-                        (s.id, n)
-                    })
-                    .collect();
+                let names = d.segment_names(doc, &segs);
                 let active = d.object(bar).and_then(|b| b.selected);
                 wpf::text_in(
                     ui,
@@ -1634,7 +1723,14 @@ impl Designer {
                 if strip(ui, 240.0, 31.0, "▶", "Next segment", at + 1 < segs.len()) {
                     to = at + 1;
                 }
+                if std::mem::take(&mut d.controls.focus) {
+                    wpf::select_all(ui, t("Specify Calculation"));
+                }
                 d.label_calc_box(ui, doc, seg, at_([21.0, 214.0, 224.0, 26.0]));
+                // VIS-98: under the box, in grey.
+                let hint = t("Enter text for the label.");
+                let r = at_([21.0, 240.0, 168.0, 15.0]);
+                wpf::text_in(ui, r, hint, hint, rgb(0xACACAC));
                 // 🔸 the other segment type (*Popover* expected).
                 let button = t("Button");
                 let r = at_([78.0, 261.0, 136.0, 26.0]);
@@ -1672,12 +1768,14 @@ impl Designer {
                 let r = at_([17.0, 324.0, 258.0, 26.0]);
                 if let Some(picked) =
                     wpf::combo(ui, r, "bar_panel_action", name(action), true, &items)
-                    && picked != action
                 {
-                    d.pick_action(&o, picked);
+                    d.pick_action(doc, &o, picked);
                 }
             },
         );
+        if (!open || to != at) && self.label_refused(doc, seg) {
+            return;
+        }
         self.controls.bar = open.then_some((bar, to));
     }
 
@@ -1720,17 +1818,23 @@ impl Designer {
         self.set_icon(id, icon);
     }
 
-    /// *Action :* changed on button `o`: none at once; Perform Script and
-    /// Single Step through their dialogs.
-    fn pick_action(&mut self, o: &LayoutObject, picked: ActionKind) {
+    /// *Action :* chosen on button `o`: none at once; Perform Script and
+    /// Single Step through their dialogs, filled with the action it has.
+    fn pick_action(&mut self, doc: &Doc, o: &LayoutObject, picked: ActionKind) {
         let id = o.id;
         self.controls.script = None;
         self.controls.step = None;
         match picked {
             ActionKind::None => self.set_action(id, None),
             ActionKind::Script => {
+                let (script, param) = match o.button.as_ref() {
+                    Some(s) => script_shown(doc, s),
+                    None => Default::default(),
+                };
                 self.controls.script = Some(ScriptDlg {
                     id,
+                    script,
+                    param,
                     ..Default::default()
                 })
             }
@@ -1752,6 +1856,7 @@ impl Designer {
         };
         let mut close = None;
         let scripts = self.extra.scripts.clone();
+        let folders = self.extra.folders.clone();
         let mut ops = Vec::new();
         let to = (self.layout.table_occurrence & 0xFFF) as u32;
         // VIS-30: « Définir le script », a 282 × 398 px client area.
@@ -1774,8 +1879,18 @@ ou dans un autre fichier spécifié."
                 let r = wpf::at(o, [11.0, 74.0, 258.0, 21.0]);
                 wpf::combo(ui, r, "ss_file", &file, true, &[(0, file.as_str(), true)]);
                 let r = wpf::at(o, [11.0, 102.0, 130.0, 21.0]);
+                // *Show All*, then the script folders.
                 let all = t("Show All");
-                wpf::combo(ui, r, "ss_filter", all, true, &[(0, all, true)]);
+                let mut items = vec![(None, all, d.folder.is_none())];
+                items.extend(
+                    (folders.iter().enumerate())
+                        .map(|(i, f)| (Some(i), f.0.as_str(), d.folder == Some(i))),
+                );
+                let cur = d.folder.and_then(|i| folders.get(i));
+                let shown = cur.map_or(all, |f| f.0.as_str());
+                if let Some(f) = wpf::combo(ui, r, "ss_filter", shown, true, &items) {
+                    d.folder = f;
+                }
                 chrome::glass(
                     ui.painter(),
                     wpf::at(o, [159.0, 105.0, 16.0, 16.0]),
@@ -1794,8 +1909,10 @@ ou dans un autre fichier spécifié."
                     .show(&mut rows, |ui| {
                         ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                         ui.add_space(1.0);
-                        for (sid, name) in
-                            scripts.iter().filter(|s| s.1.to_lowercase().contains(&q))
+                        for (sid, name) in scripts
+                            .iter()
+                            .filter(|s| cur.is_none_or(|f| f.1.contains(&s.0)))
+                            .filter(|s| s.1.to_lowercase().contains(&q))
                         {
                             let (r, _) = ui
                                 .allocate_exact_size(egui::vec2(256.0, 20.0), egui::Sense::hover());
@@ -1827,13 +1944,13 @@ ou dans un autre fichier spécifié."
                     ops.push(ScriptOp::Delete(s));
                 }
                 // 🔸 APP-09 names an options button but not what it does: it
-                // opens nothing.
+                // is greyed.
                 let r = wpf::at(o, [56.0, 313.0, 34.0, 22.0]);
                 wpf::tool_button(
                     ui,
                     r,
                     "Action ⚙ ▾",
-                    true,
+                    false,
                     [chrome::rgb(0xDDDDDD), chrome::rgb(0x707070)],
                     |p, r, c| {
                         let g = r.left_center() + egui::vec2(11.0, 0.0);
@@ -1885,15 +2002,23 @@ ou dans un autre fichier spécifié."
         match close {
             Some(true) => {
                 let Some(s) = d.script else { return };
-                let mut step = fmp12::scripts::targeted_step(step_id::PERFORM_SCRIPT, s);
-                // A script chosen again keeps the « current script » option.
-                if let Some(old) = self
+                let old = self
                     .object(d.id)
-                    .and_then(|o| o.button.as_ref())
-                    .filter(|b| b.id == step_id::PERFORM_SCRIPT)
-                {
-                    step.arg = old.arg;
-                }
+                    .and_then(|o| o.button.clone())
+                    .filter(|b| b.id == step_id::PERFORM_SCRIPT);
+                let was = old.as_ref().map(|o| script_shown(doc, o));
+                let mut step = match (old, &was) {
+                    // Nothing changed: the action as it is.
+                    (Some(_), Some(w)) if w.0 == d.script && w.1 == d.param => return,
+                    // Its script chosen again: the step with its options.
+                    (Some(old), Some(w)) if w.0 == d.script => old,
+                    (old, _) => {
+                        let mut step = fmp12::scripts::targeted_step(step_id::PERFORM_SCRIPT, s);
+                        // Another one keeps the « current script » option.
+                        step.arg = old.map_or(step.arg, |o| o.arg);
+                        step
+                    }
+                };
                 let parameter = if d.param.trim().is_empty() {
                     None
                 } else {
@@ -1912,8 +2037,8 @@ ou dans un autre fichier spécifié."
                 };
                 self.set_action(d.id, Some(step));
             }
-            // Annuler: the action goes back to none.
-            Some(false) => self.set_action(d.id, None),
+            // Annuler: the action stays (none on a new button, APP-09 B03).
+            Some(false) => {}
             None => self.controls.script = Some(d),
         }
     }
@@ -2102,31 +2227,37 @@ ou dans un autre fichier spécifié."
                 wpf::region(ui, r, t("Default front tab list"));
             }
             wpf::text(ui, o, 278.0, 99.0, t("Tab Justification"), INK);
-            let just = ["Left", "Center", "Right", "Full"];
-            let items: Vec<_> = just
+            let items: Vec<_> = JUSTIFY
                 .iter()
                 .enumerate()
                 .map(|(i, n)| (i, t(n), i == d.justify))
                 .collect();
             let r = at(o, [278.0, 118.0, 199.0, 21.0]);
-            if let Some(i) = wpf::combo(ui, r, "tab_justify", t(just[d.justify]), true, &items) {
+            if let Some(i) = wpf::combo(
+                ui,
+                r,
+                "tab_justify",
+                JUSTIFY.get(d.justify).map_or("—", |n| t(n)),
+                true,
+                &items,
+            ) {
                 d.justify = i;
             }
             wpf::text(ui, o, 278.0, 159.0, t("Tab Width"), INK);
-            let widths = [
-                "Label Width",
-                "Label Width + Margin of:",
-                "Width of Widest Label",
-                "Minimum of:",
-                "Fixed Width of:",
-            ];
-            let items: Vec<_> = widths
+            let items: Vec<_> = WIDTHS
                 .iter()
                 .enumerate()
                 .map(|(i, n)| (i, t(n), i == d.width))
                 .collect();
             let r = at(o, [278.0, 178.0, 199.0, 21.0]);
-            if let Some(i) = wpf::combo(ui, r, "tab_width", t(widths[d.width]), true, &items) {
+            if let Some(i) = wpf::combo(
+                ui,
+                r,
+                "tab_width",
+                WIDTHS.get(d.width).map_or("—", |n| t(n)),
+                true,
+                &items,
+            ) {
                 d.width = i;
             }
             // 🔸 the value and its unit: hidden in VIS-47, placed below.
@@ -2181,6 +2312,9 @@ ou dans un autre fichier spécifié."
             {
                 d.tabs.remove(i);
                 d.sel = None;
+                if i < d.front {
+                    d.front -= 1;
+                }
                 d.front = d.front.min(d.tabs.len().saturating_sub(1));
             }
             if wpf::button(ui, b(320.0, 382.0), "OK", !d.tabs.is_empty(), false).clicked() {
@@ -2198,8 +2332,16 @@ ou dans un autre fichier spécifié."
             && from < d.tabs.len()
         {
             let x = d.tabs.remove(from);
-            d.tabs.insert(to.min(d.tabs.len()), x);
-            d.sel = Some(to.min(d.tabs.len() - 1));
+            let to = to.min(d.tabs.len());
+            d.tabs.insert(to, x);
+            d.sel = Some(to);
+            // The front tab stays the same tab.
+            d.front = match d.front {
+                f if f == from => to,
+                f if from < f && f <= to => f - 1,
+                f if to <= f && f < from => f + 1,
+                f => f,
+            };
         }
         if let Some(text) = calc_dialog(ctx, doc, &mut d.calc) {
             d.name = text;
@@ -2230,7 +2372,16 @@ pub(super) fn calc_dialog(
     doc: &Doc,
     c: &mut Option<CalcEdit>,
 ) -> Option<String> {
-    calc_dialog_titled(ctx, doc, c, t("Specify Calculation"), None, None)
+    let title = t("Specify Calculation");
+    calc_dialog_titled(ctx, doc, c, title, None, None, &|s| formula_ok(doc, s))
+}
+
+/// Whether *OK* takes formula `s`: none, or one that compiles.
+pub(crate) fn formula_ok(doc: &Doc, s: &str) -> Result<(), String> {
+    if s.trim().is_empty() {
+        return Ok(());
+    }
+    super::objects::compile(doc, s).map(drop)
 }
 
 /// LAY-09 v1.12 §2.1.5: the result types of a layout calculation's
@@ -2245,7 +2396,8 @@ pub(crate) const RESULT_TYPES: [(&str, &str); 5] = [
 
 /// [`calc_dialog`] under `title`, with `note` above the formula (LAY-09
 /// v1.11 §2.1.4's « Calcul »), and with `result` its « Le résultat du
-/// calcul est » list ([`RESULT_TYPES`], v1.12 §2.1.5).
+/// calcul est » list ([`RESULT_TYPES`], v1.12 §2.1.5). *OK* on a formula
+/// `check` refuses says why and keeps the dialog open with its text.
 pub(crate) fn calc_dialog_titled(
     ctx: &egui::Context,
     doc: &Doc,
@@ -2253,7 +2405,9 @@ pub(crate) fn calc_dialog_titled(
     title: &str,
     note: Option<&str>,
     result: Option<&mut usize>,
+    check: &dyn Fn(&str) -> Result<(), String>,
 ) -> Option<String> {
+    let refused = egui::Id::NULL.with("controls_calc_error");
     let (text, to, search) = c.as_mut()?;
     let mut close = None;
     egui::Modal::new(egui::Id::NULL.with("controls_calc")).show(ctx, |ui| {
@@ -2285,15 +2439,28 @@ pub(crate) fn calc_dialog_titled(
                     });
             });
         }
+        // (Until the text changes.)
+        if let Some((_, e)) = ui
+            .data(|d| d.get_temp::<(String, String)>(refused))
+            .filter(|x| x.0 == *text)
+        {
+            ui.colored_label(egui::Color32::from_rgb(190, 40, 40), e);
+        }
         ui.horizontal(|ui| {
             if ui.button("OK").clicked() {
-                close = Some(true);
+                match check(text) {
+                    Ok(()) => close = Some(true),
+                    Err(e) => drop(ui.data_mut(|d| d.insert_temp(refused, (text.clone(), e)))),
+                }
             }
             if ui.button(t("Cancel")).clicked() {
                 close = Some(false);
             }
         });
     });
+    if close.is_some() {
+        ctx.data_mut(|d| d.remove_temp::<(String, String)>(refused));
+    }
     match close {
         Some(true) => c.take().map(|x| x.0),
         Some(false) => {
@@ -3150,7 +3317,7 @@ mod tests {
         // The panel's title box sets the popover's title.
         let app = h.state_mut();
         let (doc, d) = (app.doc.as_ref().unwrap(), app.designer.as_mut().unwrap());
-        d.set_label_calc(doc, pop, "\"Titre\"");
+        d.set_label_calc(doc, pop, "\"Titre\"").unwrap();
         let shown = d.object(pop).and_then(|p| p.label.clone()).unwrap();
         assert_eq!(super::super::objects::calc_text(doc, &shown), "\"Titre\"");
         // B14: the bar at once, three segments, « 1 sur 3 ».

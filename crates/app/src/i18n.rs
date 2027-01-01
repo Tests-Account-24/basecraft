@@ -510,8 +510,8 @@ pub fn tr(key: &'static str) -> &'static str {
         "Conditional Formatting" => "Mise en forme conditionnelle",
         "Conditional Formatting…" => "Mise en forme conditionnelle…",
         "Currency symbol" => "Symbole monétaire",
-        "Current Found Set" => "Ensemble trouvé actif",
-        "Current Record (delimited data)" => "Enregistrement actif (données délimitées)",
+        "Current Found Set" => "Jeu d'enregistrements trouvés actuel",
+        "Current Record (delimited data)" => "Enregistrement actuel (données délimitées)",
         "Custom" => "Personnalisé",
         "Data source" => "Source de données",
         "Decimal" => "Décimal",
@@ -602,8 +602,8 @@ pub fn tr(key: &'static str) -> &'static str {
         "Only a BaseCraft theme takes new styles." => {
             "Seul un thème BaseCraft reçoit de nouveaux styles."
         }
-        "Values" => "Valeurs",
         "Percentages" => "Pourcentages",
+        "Real values" => "Valeurs réelles",
         "Decimal places" => "Décimales",
         "Sort related records by" => "Ordre de tri des enregistrements liés",
         "Add Sort Field" => "Ajouter une rubrique de tri",
@@ -686,7 +686,7 @@ pub fn tr(key: &'static str) -> &'static str {
         "Bar" => "Barres",
         "Area" => "Aires",
         "Pie" => "Secteurs",
-        "Positive/Negative" => "Positif/Négatif",
+        "Positive/Negative" => "Colonnes positif-négatif",
         "Stacked Column" => "Colonnes empilées",
         "Stacked Bar" => "Barres empilées",
         "Bubble" => "Bulles",
@@ -735,8 +735,11 @@ pub fn tr(key: &'static str) -> &'static str {
         "Fixed number of decimal digits" => "Nombre fixe de décimales",
         "Use thousands separator" => "Utiliser le séparateur des milliers",
         "Use system separators" => "Utiliser les séparateurs du système",
-        "Leading" => "Devant",
-        "Negative in red" => "Négatif en rouge",
+        "Symbol" => "Symbole",
+        "Color of negatives" => "Couleur des négatifs",
+        "Scientific notation" => "Notation scientifique",
+        "System short time" => "Heure système courte",
+        "System long time" => "Heure système longue",
         "Hide zero" => "Masquer le zéro",
         "Day" => "Jour",
         "Weekday (abbreviated)" => "Jour de la semaine (abrégé)",
@@ -851,6 +854,8 @@ mod tests {
         "Action",
         // VIS-87: FileMaker's French check box reads « Action: » too.
         "Action:",
+        // The Inspector's number formats.
+        "Notation",
         // IO-05 §2.3: the SELECT tab's list.
         "Tables",
         // APP-03 §2.4: the cache intervals read the same.

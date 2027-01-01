@@ -6,13 +6,13 @@
 use std::collections::BTreeMap;
 
 use eframe::egui::{self, Color32, Rect, Stroke, StrokeKind, Vec2};
-use fmformula::script_calc::{operand_source, operator_source, stored_value};
+use fmformula::script_calc::{operand_source, operator_source, shown_value, stored_value};
 use fmp12::formats::{DateFormat, Format, Lead, Negative, Notation, NumberStyle, TimeStyle};
 use fmp12::layouts::{self as ly, Bounds, Condition, Layout, LayoutObject, kind, op};
 use fmp12::theme::{self, NORMAL, ObjectStyle, SELF};
 use fmstore::charts::{self as ch, Chart, ChartKind as Kind, Source};
 use fmstore::fields::DataType;
-use fmstore::layouts::{Effects, MASK_TEXT_COLOR};
+use fmstore::layouts::{CondStyle, Effects, MASK_TEXT_COLOR};
 use fmstore::scripts::{Calc, SortEntry};
 use fmstore::undo::Action;
 
@@ -50,11 +50,10 @@ type TriggerEdit = (
 #[derive(Default)]
 pub(super) struct Extra {
     /// Conditional Formatting: object, conditions being edited, selected row.
-    cond: Option<(u64, Vec<CondRow>, usize)>,
+    cond: Option<CondDlg>,
     /// Set Tab Order: its panel open, the arrows' numbers being edited.
     pub(super) tabs: Option<TabEdit>,
-    /// Web Viewer Setup: rectangle (or the object edited), address.
-    web: Option<(Bounds, Option<u64>, String)>,
+    web: Option<WebEdit>,
     /// Calculation text being typed per (object, slot).
     pub(super) calcs: BTreeMap<(u64, &'static str), String>,
     /// Chart Setup: the chart being edited.
@@ -74,6 +73,8 @@ pub(super) struct Extra {
     pub(super) a11y: super::accessibility::State,
     /// Scripts of the file (id, name), for the script trigger pickers.
     pub(super) scripts: Vec<(u32, String)>,
+    /// Its script folders ([`super::script_folders`]).
+    pub(super) folders: Vec<(String, std::collections::BTreeSet<u32>)>,
     /// Script trigger parameters being typed per (object, event).
     params: BTreeMap<(u64, u16), String>,
     /// Format › Set Script Triggers…: the object, its triggers being
@@ -82,6 +83,21 @@ pub(super) struct Extra {
     /// Button icons added in Layout mode, by store id, not yet in the
     /// document (`Designer::apply` moves them to `Database::pictures`).
     pub(super) pictures: BTreeMap<u32, fmp12::containers::Stored>,
+}
+
+/// Web Viewer Setup while open.
+struct WebEdit {
+    /// Where a new web viewer goes.
+    rect: Bounds,
+    /// The one edited.
+    edit: Option<u64>,
+    /// The address, and as it was shown at first.
+    url: String,
+    was: String,
+    /// The options ([`WEB_OPTIONS`]), with the bits not known.
+    flags: u64,
+    /// *Définir…* of the address.
+    calc: Option<super::controls_ui::CalcEdit>,
 }
 
 /// Chart Setup's fields: the calculations as text; the type, source,
@@ -105,6 +121,8 @@ struct ChartEdit {
     sel: usize,
     /// *Indiquer le calcul* open for a box ([`ChartEdit::text`]'s index).
     calc: Option<(u8, super::controls_ui::CalcEdit)>,
+    /// *Options des axes* closed.
+    folded: bool,
 }
 
 /// One Y series of Chart Setup; the last three are *Bulles*' (CHT-01 v1.1
@@ -118,6 +136,21 @@ struct SeriesEdit {
     x: String,
     radius: String,
     labels: String,
+}
+
+impl SeriesEdit {
+    /// The `n`th series made, with its default name (CHT-02: a text).
+    fn new(n: usize) -> SeriesEdit {
+        let word = if crate::i18n::french() {
+            "Série"
+        } else {
+            "Series"
+        };
+        SeriesEdit {
+            name: format!("\"{word} {n}\""),
+            ..Default::default()
+        }
+    }
 }
 
 /// Objects that get a tab-order arrow (LAY-06 v1.10 §2.2.1: fields, the
@@ -359,22 +392,22 @@ fn paint_arrow(p: &egui::Painter, outline: &[egui::Pos2], body: Rect, n: &str, s
 
 const CHART_KINDS: [(Kind, &str); 10] = [
     (Kind::Column, "Column"),
+    (Kind::StackedColumn, "Stacked Column"),
+    (Kind::PositiveNegativeColumn, "Positive/Negative"),
     (Kind::Bar, "Bar"),
+    (Kind::StackedBar, "Stacked Bar"),
+    (Kind::Pie, "Pie"),
     (Kind::Line, "Line"),
     (Kind::Area, "Area"),
-    (Kind::Pie, "Pie"),
-    (Kind::PositiveNegativeColumn, "Positive/Negative"),
-    (Kind::StackedColumn, "Stacked Column"),
-    (Kind::StackedBar, "Stacked Bar"),
-    (Kind::Bubble, "Bubble"),
     (Kind::Scatter, "Scatter"),
+    (Kind::Bubble, "Bubble"),
 ];
 
 /// A chart type's name: the chart context of the shared keys ("Line" is
-/// the line tool's "Trait" elsewhere, FileMaker's chart type "Courbe").
+/// the line tool's "Trait" elsewhere, FileMaker's chart type "Courbes").
 fn chart_kind_tr(n: &'static str) -> &'static str {
     match n {
-        "Line" if crate::i18n::french() => "Courbe",
+        "Line" if crate::i18n::french() => "Courbes",
         _ => tr(n),
     }
 }
@@ -488,6 +521,7 @@ impl ChartEdit {
             section: 0,
             sel: 0,
             calc: None,
+            folded: false,
         }
     }
 
@@ -509,11 +543,12 @@ impl ChartEdit {
             x_title: String::new(),
             y_title: String::new(),
             x: String::new(),
-            series: vec![SeriesEdit::default()],
+            series: vec![SeriesEdit::new(1)],
             error: None,
             section: 0,
             sel: 0,
             calc: None,
+            folded: false,
         })
     }
 
@@ -639,7 +674,7 @@ fn chart_source_rows(ui: &mut egui::Ui, doc: &Doc, e: &mut ChartEdit, related: &
     let table = s.related_table().map(|t| t & 0xFFF);
     let mut sort = s.related_sort().unwrap_or_default();
     let before = (table, sort.clone());
-    let mut to = table.or(related.first().map(|r| r.0));
+    let mut to = table;
     ui.vertical(|ui| {
         ui.radio_value(&mut src, Source::FoundSet, tr("Current Found Set"));
         ui.radio_value(
@@ -658,9 +693,10 @@ fn chart_source_rows(ui: &mut egui::Ui, doc: &Doc, e: &mut ChartEdit, related: &
                 related
                     .iter()
                     .find(|r| Some(r.0) == to)
-                    .map_or("", |r| r.1.as_str()),
+                    .map_or(crate::browse::t("<unknown>"), |r| r.1.as_str()),
             )
             .show_ui(ui, |ui| {
+                ui.selectable_value(&mut to, None, crate::browse::t("<unknown>"));
                 for (id, n) in related {
                     ui.selectable_value(&mut to, Some(*id), n);
                 }
@@ -760,26 +796,11 @@ fn chart_pick<T: Copy + PartialEq>(
 type Setter<T> = fn(&mut ch::Settings, T) -> Result<(), ch::ChartError>;
 
 /// Chart Setup's options in the block (CHT-02 §2.2, §2.5): style, colours,
-/// background, legend, data points, and the pie's labels or the other
-/// types' grids. Only the values the spec gives are offered. A setter
+/// background, legend, and data points and grids but for a pie
+/// ([`pie_options`]). Only the values the spec gives are offered. A setter
 /// refuses only an unreadable block: then nothing changes.
 fn chart_options(ui: &mut egui::Ui, s: &mut ch::Settings, kind: Kind) {
     use ch::{Background, LegendFrame, LegendPosition, Rgba};
-    fn check(
-        ui: &mut egui::Ui,
-        s: &mut ch::Settings,
-        label: &'static str,
-        get: fn(&ch::Settings) -> Option<bool>,
-        set: Setter<bool>,
-    ) {
-        let stored = get(s);
-        let mut on = stored.unwrap_or(false);
-        // Greyed where the block cannot be read.
-        let b = ui.add_enabled(stored.is_some(), egui::Checkbox::new(&mut on, tr(label)));
-        if b.changed() {
-            let _ = set(s, on);
-        }
-    }
     fn colour(
         ui: &mut egui::Ui,
         s: &mut ch::Settings,
@@ -852,7 +873,7 @@ fn chart_options(ui: &mut egui::Ui, s: &mut ch::Settings, kind: Kind) {
         ch::Settings::set_background_colour,
     );
     ui.separator();
-    check(
+    chart_check(
         ui,
         s,
         "Show legend",
@@ -891,36 +912,59 @@ fn chart_options(ui: &mut egui::Ui, s: &mut ch::Settings, kind: Kind) {
         ch::Settings::set_legend_background,
     );
     ui.separator();
-    let points = if kind == Kind::Pie {
-        "Show values on chart"
-    } else {
-        "Show data points on chart"
-    };
-    check(
+    if kind == Kind::Pie {
+        return;
+    }
+    chart_check(
         ui,
         s,
-        points,
+        "Show data points on chart",
         ch::Settings::data_labels,
         ch::Settings::set_data_labels,
     );
-    if kind != Kind::Pie {
-        check(
-            ui,
-            s,
-            "Major grid",
-            ch::Settings::major_grid,
-            ch::Settings::set_major_grid,
-        );
-        check(
-            ui,
-            s,
-            "Minor grid",
-            ch::Settings::minor_grid,
-            ch::Settings::set_minor_grid,
-        );
-        return;
+    chart_check(
+        ui,
+        s,
+        "Major grid",
+        ch::Settings::major_grid,
+        ch::Settings::set_major_grid,
+    );
+    chart_check(
+        ui,
+        s,
+        "Minor grid",
+        ch::Settings::minor_grid,
+        ch::Settings::set_minor_grid,
+    );
+}
+
+/// A check box of the chart's block; greyed where it cannot be read.
+fn chart_check(
+    ui: &mut egui::Ui,
+    s: &mut ch::Settings,
+    label: &'static str,
+    get: fn(&ch::Settings) -> Option<bool>,
+    set: Setter<bool>,
+) {
+    let stored = get(s);
+    let mut on = stored.unwrap_or(false);
+    let b = ui.add_enabled(stored.is_some(), egui::Checkbox::new(&mut on, tr(label)));
+    if b.changed() {
+        let _ = set(s, on);
     }
-    check(
+}
+
+/// *Secteurs*' *Options* (CHT-01 §2.2; 🔸 *Type de données* and *Format*
+/// have no known storage).
+fn pie_options(ui: &mut egui::Ui, s: &mut ch::Settings) {
+    chart_check(
+        ui,
+        s,
+        "Show values on chart",
+        ch::Settings::data_labels,
+        ch::Settings::set_data_labels,
+    );
+    chart_check(
         ui,
         s,
         "Percentages",
@@ -931,7 +975,7 @@ fn chart_options(ui: &mut egui::Ui, s: &mut ch::Settings, kind: Kind) {
     let mut dec = s.decimals().unwrap_or(0);
     ui.add_enabled_ui(s.percentages() == Some(true), |ui| {
         ui.horizontal(|ui| {
-            let name = ui.label(tr("Decimal places"));
+            let name = ui.label(tr("Fixed number of decimal digits"));
             let max = dec.max(10);
             let b = ui.add(egui::DragValue::new(&mut dec).range(0..=max));
             if b.labelled_by(name.id).changed() {
@@ -939,17 +983,31 @@ fn chart_options(ui: &mut egui::Ui, s: &mut ch::Settings, kind: Kind) {
             }
         });
     });
-    check(
+    chart_check(
         ui,
         s,
-        "Values",
+        "Real values",
         ch::Settings::real_values,
         ch::Settings::set_real_values,
     );
 }
 
-/// A condition as the dialog edits it.
+/// « Mise en forme conditionnelle » while open.
 #[derive(Clone)]
+struct CondDlg {
+    id: u64,
+    rows: Vec<CondRow>,
+    at: usize,
+    /// The selected row has to be scrolled to.
+    reveal: bool,
+    /// Why *OK* was refused (the row at fault is selected).
+    error: Option<String>,
+    /// *Définir…* of the selected row's formula.
+    calc: Option<super::controls_ui::CalcEdit>,
+}
+
+/// A condition as the dialog edits it.
+#[derive(Clone, PartialEq)]
 struct CondRow {
     op: u64,
     formula: String,
@@ -999,7 +1057,6 @@ pub(super) fn names(doc: &Doc) -> script::text::Names<'_> {
     }
 }
 
-/// Calculation text of a token stream (context 0: `TO::Field`).
 /// LAY-09 v1.11 §2.1.3: *Autre symbole…*'s list: the `Get` parameters,
 /// under their French names in the French UI, alphabetical (accents and
 /// case aside), with their symbol numbers (1000 + the CAL-42b code).
@@ -1034,16 +1091,18 @@ pub(crate) fn other_symbols() -> Vec<(String, u32)> {
     v
 }
 
+/// Calculation text of a token stream (context 0: `TO::Field`), in the
+/// UI's language and the computer's separators: [`compile`] reads it back.
 pub(crate) fn calc_text(doc: &Doc, tokens: &[u8]) -> String {
     let s = fmp12::calc::decompile(tokens, 0, &names(doc)).unwrap_or_default();
-    calc::parser::localize(&s, doc.db.active_locale())
+    crate::fr_names::display(&calc::parser::localize(&s, doc.db.active_locale()))
 }
 
 /// [`calc_text`] for display only (a line break typed inside quotes reads
 /// `¶`): never compile it back.
 pub(crate) fn calc_shown(doc: &Doc, tokens: &[u8]) -> String {
     let s = fmp12::calc::shown(tokens, 0, &names(doc)).unwrap_or_default();
-    calc::parser::localize(&s, doc.db.active_locale())
+    crate::fr_names::display(&calc::parser::localize(&s, doc.db.active_locale()))
 }
 
 /// The data type of the field object `o` shows; text for other objects.
@@ -1056,9 +1115,16 @@ fn field_type(doc: &Doc, o: Option<&LayoutObject>) -> DataType {
         .unwrap_or(DataType::Text)
 }
 
+/// A formula as typed or shown by [`calc_text`]: French function names are
+/// read in the French UI.
 pub(crate) fn compile(doc: &Doc, src: &str) -> Result<Vec<u8>, String> {
+    let src = if crate::i18n::french() {
+        crate::fr_names::english(src)
+    } else {
+        src.to_string()
+    };
     names(doc)
-        .compile_typed(src)
+        .compile_typed(&src)
         .map(|c| c.0)
         .map_err(|e| crate::i18n::calc_error(&e))
 }
@@ -1069,7 +1135,8 @@ fn color32(c: theme::Rgba) -> Color32 {
 }
 
 impl CondRow {
-    fn read(doc: &Doc, k: &Condition) -> CondRow {
+    /// `k` on a field of type `ty`.
+    fn read(doc: &Doc, k: &Condition, ty: DataType) -> CondRow {
         let rules = theme::rules(
             fmp12::pb::Msg::parse(&k.style())
                 .and_then(|m| m.bytes(1))
@@ -1081,6 +1148,11 @@ impl CondRow {
         let mask = Effects::decode(&k.format).map_or(ly::MASK_ON, |e| e.mask);
         let (text_on, fill_on) = (mask & MASK_TEXT_COLOR != 0, mask & ly::MASK_FILL != 0);
         use theme::PropsExt;
+        // A date is stored month/day/year (17–20 hold a number of days).
+        let value = |v: &str| match k.op {
+            op::BETWEEN..=op::ENDING => shown_value(v, ty, doc.db.active_locale()),
+            _ => v.to_string(),
+        };
         CondRow {
             op: k.op,
             formula: if k.op == op::FORMULA {
@@ -1091,8 +1163,8 @@ impl CondRow {
             } else {
                 String::new()
             },
-            value1: k.value1.clone(),
-            value2: k.value2.clone(),
+            value1: value(&k.value1),
+            value2: value(&k.value2),
             color: props
                 .color(theme::prop::COLOR)
                 .filter(|_| text_on)
@@ -1108,6 +1180,8 @@ impl CondRow {
             icon: rules
                 .get(&(theme::ICON, NORMAL))
                 .and_then(|p| p.color(theme::prop::ICON_COLOR))
+                // LAY-05 §2.4: none is stored 0, 0, 0, 0.
+                .filter(|c| c.a > 0.0)
                 .map(color32),
             enabled: mask & ly::MASK_ON != 0,
             orig: Some(k.clone()),
@@ -1132,54 +1206,84 @@ impl CondRow {
         }
     }
 
-    /// The condition, its style built as FileMaker's dialog does (local
-    /// properties of `.self` in the normal state, mask 1 when on, + 2 with
-    /// a text colour, + 4 with a fill); its formula compiled. A value condition
-    /// (LAY-05 §2.4) stores its operand in `05` and its values in `01` /
-    /// `06` (a date as month/day/year), read for a field of type `ty`
-    /// ([`operand_source`], [`stored_value`]); kept as read while the
-    /// row's test is unchanged.
+    /// The condition: as stored while the row is as read; else only what
+    /// the user changed, over the stored effects or, for a new one, over the
+    /// block FileMaker writes (LAY-05 §2.4, every property there). Mask 1
+    /// is the row's checkbox, + 2 a text colour, + 4 a fill. A value
+    /// condition (LAY-05 §2.4) stores its operand in `05` and its values in
+    /// `01` / `06` (a date as month/day/year), read for a field of type
+    /// `ty` ([`operand_source`], [`stored_value`]); kept as read while the
+    /// row's test is unchanged, compiled when it has none (pasted).
     fn build(&self, doc: &Doc, ty: DataType) -> Result<Condition, String> {
-        let mut style: Vec<u8> = Vec::new();
-        let mut set = |id: u32, v: Option<theme::Value>| {
-            style = theme::with_local_prop(&style, SELF, NORMAL, id, v.as_ref());
+        let base = self.orig.clone().unwrap_or_else(|| Condition {
+            format: Effects::new(&CondStyle::default(), 0).encode(),
+            ..Default::default()
+        });
+        let was = CondRow::read(doc, &base, ty);
+        if *self == was {
+            return Ok(base);
+        }
+        let mut style = base.style();
+        let mut set = |part: u32, id: u32, v: theme::Value| {
+            style = theme::with_local_prop(&style, part, NORMAL, id, Some(&v));
         };
-        set(
-            theme::prop::COLOR,
-            self.color.map(|c| theme::Value::Color(rgba(c))),
-        );
-        set(
-            theme::prop::BACKGROUND_COLOR,
-            self.fill.map(|c| theme::Value::Color(rgba(c))),
-        );
-        if self.bold {
-            set(theme::prop::FONT_WEIGHT, Some(theme::Value::Enum(2)));
-        }
-        if self.italic {
-            set(theme::prop::FONT_STYLE, Some(theme::Value::Enum(2)));
-        }
-        if self.underline {
-            set(theme::prop::UNDERLINE, Some(theme::Value::Enum(1)));
-        }
-        if self.strike {
-            set(theme::prop::STRIKETHROUGH, Some(theme::Value::Enum(1)));
-        }
-        if let Some(c) = self.icon {
-            let v = theme::Value::Color(rgba(c));
-            style = theme::with_local_prop(
-                &style,
+        // What a colour turned off is stored as.
+        let black = theme::Rgba {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
+        let clear = theme::Rgba { a: 0.0, ..black };
+        for (part, id, c, old, none) in [
+            (SELF, theme::prop::COLOR, self.color, was.color, black),
+            (
+                SELF,
+                theme::prop::BACKGROUND_COLOR,
+                self.fill,
+                was.fill,
+                rgba(Color32::WHITE),
+            ),
+            (
                 theme::ICON,
-                NORMAL,
                 theme::prop::ICON_COLOR,
-                Some(&v),
-            );
+                self.icon,
+                was.icon,
+                clear,
+            ),
+        ] {
+            if c != old {
+                set(part, id, theme::Value::Color(c.map_or(none, rgba)));
+            }
         }
-        let base = self.orig.clone().unwrap_or_default();
+        for (id, on, old, values) in [
+            (theme::prop::FONT_WEIGHT, self.bold, was.bold, [1, 2]),
+            (theme::prop::FONT_STYLE, self.italic, was.italic, [1, 2]),
+            (
+                theme::prop::UNDERLINE,
+                self.underline,
+                was.underline,
+                [0, 1],
+            ),
+            (theme::prop::STRIKETHROUGH, self.strike, was.strike, [0, 1]),
+        ] {
+            if on != old {
+                set(SELF, id, theme::Value::Enum(values[usize::from(on)]));
+            }
+        }
         let same = self.orig.is_some()
-            && (self.op, self.value1.as_str(), self.value2.as_str())
-                == (base.op, base.value1.as_str(), base.value2.as_str())
-            && (self.op != op::FORMULA
-                || base.calc.as_ref().map(|t| calc_text(doc, t)).as_ref() == Some(&self.formula));
+            && (base.calc.is_some() || self.op == op::FORMULA)
+            && (self.op, &self.value1, &self.value2, &self.formula)
+                == (was.op, &was.value1, &was.value2, &was.formula);
+        let bits = [
+            (ly::MASK_ON, self.enabled),
+            (MASK_TEXT_COLOR, self.color.is_some()),
+            (ly::MASK_FILL, self.fill.is_some()),
+        ];
+        let mask = Effects::decode(&base.format).map_or(0, |e| e.mask);
+        let mask = bits
+            .iter()
+            .fold(mask, |m, &(b, on)| if on { m | b } else { m & !b });
         let mut k = if same {
             base
         } else {
@@ -1212,38 +1316,36 @@ impl CondRow {
                 format: base.format,
             }
         };
-        let mask = if self.enabled { ly::MASK_ON } else { 0 }
-            | if self.color.is_some() {
-                MASK_TEXT_COLOR
-            } else {
-                0
-            }
-            | if self.fill.is_some() {
-                ly::MASK_FILL
-            } else {
-                0
-            };
         k.format = k.with_style(&style, mask);
         Ok(k)
     }
 }
 
 /// Number format choices of the Inspector (LAY-03 §2.2).
-const NUMBER_FORMATS: [&str; 6] = [
+const NUMBER_FORMATS: [&str; 7] = [
     "As entered",
     "General",
     "Decimal",
     "Currency",
     "Percent",
     "Boolean",
+    "Scientific notation",
 ];
-const NUMBER_STYLES: [NumberStyle; 6] = [
+const NUMBER_STYLES: [NumberStyle; 7] = [
     NumberStyle::AsEntered,
     NumberStyle::General,
     NumberStyle::Decimal,
     NumberStyle::Currency,
     NumberStyle::Percent,
     NumberStyle::Boolean,
+    NumberStyle::Scientific,
+];
+/// *Notation* (LAY-03 §2.4): where the symbol goes, none in Décimal only.
+const NOTATIONS: [(Notation, &str); 4] = [
+    (Notation::None, "None"),
+    (Notation::SymbolSign, "#-1234"),
+    (Notation::SignSymbol, "-#1234"),
+    (Notation::After, "-1234#"),
 ];
 /// The negative styles of the inspector's list (§2.3); 6 and 7 are kept.
 const NEGATIVES: [Negative; 6] = [
@@ -1376,7 +1478,7 @@ impl Designer {
             kind: kind::POPOVER,
             bounds: pop,
             style_raw: new_style(POPOVER_TYPE),
-            label: Some(fmp12::save::text_literal_tokens(tr("Popover"))),
+            label: Some(fmp12::save::text_literal_tokens(super::POPOVER_TITLE)),
             ..Default::default()
         });
         let b = self.add(LayoutObject {
@@ -1384,7 +1486,6 @@ impl Designer {
             bounds: rect,
             options: ly::anchor::LEFT | ly::anchor::TOP | NEW_BUTTON_BIT,
             style_raw: new_style(POPOVER_BUTTON_TYPE),
-            text: Some(tr("Popover").to_string()),
             popover: Some(p),
             ..Default::default()
         });
@@ -1443,7 +1544,6 @@ impl Designer {
             ..Default::default()
         });
         for i in 0..3 {
-            let label = format!("{} {}", tr("Button"), i + 1);
             self.add_child(
                 bar,
                 LayoutObject {
@@ -1455,8 +1555,6 @@ impl Designer {
                     },
                     options: ly::anchor::LEFT | ly::anchor::TOP | NEW_BUTTON_BIT,
                     style_raw: new_style(SEGMENT_TYPE),
-                    label: Some(fmp12::save::text_literal_tokens(&label)),
-                    text: Some(label),
                     ..Default::default()
                 },
             );
@@ -1470,26 +1568,40 @@ impl Designer {
 
     /// Web Viewer Setup, opened by the tool or a double-click.
     pub(super) fn open_web_setup(&mut self, rect: Bounds, edit: Option<u64>, doc: &Doc) {
-        let url = edit
-            .and_then(|id| self.object(id))
+        let o = edit.and_then(|id| self.object(id));
+        let url = o
             .and_then(|o| o.url.as_ref())
             .map(|t| calc_text(doc, t))
             .unwrap_or_else(|| "\"https://\"".into());
-        self.extra.web = Some((rect, edit, url));
+        self.extra.web = Some(WebEdit {
+            rect,
+            edit,
+            was: url.clone(),
+            url,
+            flags: o.and_then(|o| o.external).map_or(WEB_FLAGS, |e| e.1),
+            calc: None,
+        });
     }
 
     /// Web Viewer Setup for a new web viewer.
     pub(crate) fn new_web_setup(&mut self, rect: Bounds) {
-        self.extra.web = Some((rect, None, "\"https://\"".into()));
+        self.extra.web = Some(WebEdit {
+            rect,
+            edit: None,
+            url: "\"https://\"".into(),
+            was: String::new(),
+            flags: WEB_FLAGS,
+            calc: None,
+        });
     }
 
-    fn insert_web_viewer(&mut self, rect: Bounds, url: Vec<u8>) {
+    fn insert_web_viewer(&mut self, rect: Bounds, url: Vec<u8>, flags: u64) {
         self.checkpoint();
         let id = self.add(LayoutObject {
             kind: kind::EXTERNAL,
             bounds: rect,
             style_raw: new_style(WEB_TYPE),
-            external: Some((ly::WEB_VIEWER, WEB_FLAGS)),
+            external: Some((ly::WEB_VIEWER, flags)),
             url: Some(url),
             ..Default::default()
         });
@@ -1678,10 +1790,31 @@ impl Designer {
         }
     }
 
-    /// Button bar › Add segment (a label, no action yet).
+    /// The segments `segs` by their label, or « Bouton n » without one.
+    pub(super) fn segment_names(&self, doc: &Doc, segs: &[u64]) -> Vec<(u64, String)> {
+        let to = (self.layout.table_occurrence & 0xFFF) as u32;
+        let table = doc.db.table_of(to).map_or(0, |t| t.id);
+        segs.iter()
+            .filter_map(|id| self.object(*id))
+            .enumerate()
+            .map(|(i, s)| {
+                let n = match &s.label {
+                    Some(l) => doc.db.eval_tokens(l, table, to, None).to_text(),
+                    None => s.text.clone().unwrap_or_default(),
+                };
+                let n = if n.is_empty() {
+                    format!("{} {}", tr("Button"), i + 1)
+                } else {
+                    n
+                };
+                (s.id, n)
+            })
+            .collect()
+    }
+
+    /// Button bar › Add segment (no label nor action yet).
     pub(super) fn add_segment(&mut self, bar: u64) {
         self.checkpoint();
-        let label = format!("{} {}", tr("Button"), self.segments(bar).len() + 1);
         self.add_child(
             bar,
             LayoutObject {
@@ -1694,8 +1827,6 @@ impl Designer {
                 },
                 options: ly::anchor::LEFT | ly::anchor::TOP | NEW_BUTTON_BIT,
                 style_raw: new_style(SEGMENT_TYPE),
-                label: Some(fmp12::save::text_literal_tokens(&label)),
-                text: Some(label),
                 ..Default::default()
             },
         );
@@ -1750,17 +1881,7 @@ impl Designer {
             }
             kind::BUTTON_BAR => {
                 let segs = self.segments(o.id);
-                let to = (self.layout.table_occurrence & 0xFFF) as u32;
-                let table = doc.db.table_of(to).map(|t| t.id).unwrap_or(0);
-                let name = |s: &LayoutObject| match &s.label {
-                    Some(t) => doc.db.eval_tokens(t, table, to, None).to_text(),
-                    None => s.text.clone().unwrap_or_default(),
-                };
-                let names: Vec<(u64, String)> = segs
-                    .iter()
-                    .filter_map(|id| self.object(*id))
-                    .map(|s| (s.id, name(s)))
-                    .collect();
+                let names = self.segment_names(doc, &segs);
                 ui.label(tr("Active segment"));
                 let mut sel = o.selected;
                 let shown = |v: Option<u64>| {
@@ -1833,7 +1954,7 @@ impl Designer {
         let ok = |r: Result<(), ch::ChartError>| r.is_ok();
         let fr = crate::i18n::french();
         let l = |f: &'static str, en: &'static str| if fr { f } else { en };
-        let shut = wpf::dialog(
+        let shut = wpf::sizable_dialog(
             ctx,
             "chart_setup",
             tr("Chart Setup"),
@@ -1841,7 +1962,12 @@ impl Designer {
             |ui| {
                 let o = wpf::origin(ui);
                 let p = ui.painter().clone();
-                let preview = at(o, [1.0, 31.0, 729.0, 562.0]);
+                // What the window has over its smallest size goes to the
+                // preview; the inspector and the bottom row follow.
+                let more = (ui.max_rect().size() - egui::vec2(1022.0, 645.0)).max(Vec2::ZERO);
+                let (right, low) = (o + more * Vec2::X, o + more * Vec2::Y);
+                let corner = o + more;
+                let preview = at(o, [1.0, 31.0, 729.0 + more.x, 562.0 + more.y]);
                 p.rect_filled(preview, 0.0, rgb(0xF9F9F9));
                 wpf::w32_region(ui, preview, l("aperçu du graphique", "chart preview"));
                 // The placeholders, in Georgia 15 px (read at run time).
@@ -1849,32 +1975,32 @@ impl Designer {
                 let ink = rgb(0x3C5A78);
                 for (r, s, vertical) in [
                     (
-                        [6.0, 32.0, 719.0, 21.0],
+                        [6.0, 32.0, 719.0 + more.x, 21.0],
                         l("Titre du graphique", "Chart Title"),
                         false,
                     ),
                     (
-                        [174.0, 57.0, 402.0, 33.0],
+                        [174.0, 57.0, 402.0 + more.x, 33.0],
                         l("Légende du graphique", "Chart Legend"),
                         false,
                     ),
                     (
-                        [76.0, 54.0, 20.0, 473.0],
+                        [76.0, 54.0, 20.0, 473.0 + more.y],
                         l("Y - Etiquettes", "Y - Labels"),
                         true,
                     ),
                     (
-                        [47.0, 252.0, 20.0, 100.0],
+                        [47.0, 252.0 + (more.y / 2.0).round(), 20.0, 100.0],
                         l("Y - Titre", "Y - Title"),
                         true,
                     ),
                     (
-                        [97.0, 528.0, 579.0, 20.0],
+                        [97.0, 528.0 + more.y, 579.0 + more.x, 20.0],
                         l("X - Etiquettes", "X - Labels"),
                         false,
                     ),
                     (
-                        [325.0, 557.0, 100.0, 20.0],
+                        [325.0 + (more.x / 2.0).round(), 557.0 + more.y, 100.0, 20.0],
                         l("X - Titre", "X - Title"),
                         false,
                     ),
@@ -1905,14 +2031,14 @@ impl Designer {
                     }
                 }
                 // The bar under the preview.
-                let bar = at(o, [1.0, 594.0, 729.0, 30.0]);
+                let bar = at(low, [1.0, 594.0, 729.0 + more.x, 30.0]);
                 p.rect_filled(bar, 0.0, rgb(0xDEE4EA));
                 p.hline(bar.x_range(), bar.top() + 0.5, (1.0, rgb(0xA2B1CB)));
                 let named = l("barre sous l'aperçu", "bar under the preview");
-                wpf::w32_region(ui, at(o, [1.0, 595.0, 729.0, 29.0]), named);
+                wpf::w32_region(ui, at(low, [1.0, 595.0, 729.0 + more.x, 29.0]), named);
                 let blue = rgb(0x8997BC);
                 let look = Some((blue, rgb(0x8A98BC), Color32::WHITE));
-                let r = at(o, [12.0, 603.0, 98.0, 15.0]);
+                let r = at(low, [12.0, 603.0, 98.0, 15.0]);
                 if wpf::w32_button(
                     ui,
                     r,
@@ -1924,31 +2050,38 @@ impl Designer {
                 .clicked()
                 {
                     std::mem::swap(&mut e.x_title, &mut e.y_title);
-                    if let Some(s) = e.series.first_mut() {
+                    if e.kind() == Kind::Bubble {
+                        // Each series has its own X data.
+                        for s in &mut e.series {
+                            std::mem::swap(&mut s.x, &mut s.data);
+                        }
+                    } else if let Some(s) = e.series.first_mut() {
                         std::mem::swap(&mut e.x, &mut s.data);
                     }
                 }
-                // ponytail: the preview is not generated, so nothing to pause.
-                let r = at(o, [508.0, 598.0, 23.0, 24.0]);
+                // ponytail: the preview is not generated, so nothing to pause
+                // nor data to choose: both greyed.
+                let r = at(corner, [508.0, 598.0, 23.0, 24.0]);
                 wpf::w32_region(ui, r, "Pause");
                 for dx in [8.0, 13.0] {
-                    p.rect_filled(at(o, [508.0 + dx, 605.0, 2.0, 10.0]), 0.0, blue);
+                    let r = at(corner, [508.0 + dx, 605.0, 2.0, 10.0]);
+                    p.rect_filled(r, 0.0, rgb(0xB9C1D3));
                 }
                 let real = l("Utiliser les données réelles", "Use Real Data");
-                let r = at(o, [534.0, 600.0, 188.0, 21.0]);
+                let r = at(corner, [534.0, 600.0, 188.0, 21.0]);
                 let (fill, line) = (rgb(0xFDFDFD), rgb(0xD2D2D2));
                 wpf::w32_combo(
                     ui,
                     r,
                     "chart_data",
                     real,
-                    true,
+                    false,
                     &[(0u8, real, true)],
                     fill,
                     line,
                 );
                 // The inspector: three sections, one open.
-                let inspector = at(o, [730.0, 31.0, 294.0, 593.0]);
+                let inspector = at(right, [730.0, 31.0, 294.0, 593.0 + more.y]);
                 wpf::w32_region(
                     ui,
                     inspector,
@@ -1960,12 +2093,12 @@ impl Designer {
                     l("Source de données", "Data Source"),
                 ];
                 let ys: [f32; 3] = match e.section {
-                    0 => [31.0, 584.0, 604.0],
-                    1 => [31.0, 51.0, 604.0],
+                    0 => [31.0, 584.0 + more.y, 604.0 + more.y],
+                    1 => [31.0, 51.0, 604.0 + more.y],
                     _ => [31.0, 51.0, 71.0],
                 };
                 for (i, name) in names.into_iter().enumerate() {
-                    let r = at(o, [730.0, ys[i], 294.0, 20.0]);
+                    let r = at(right, [730.0, ys[i], 294.0, 20.0]);
                     p.rect_filled(r, 0.0, rgb(0x909FC0));
                     p.rect_stroke(r, 0.0, (1.0, rgb(0xA4B0CB)), egui::StrokeKind::Inside);
                     let open = usize::from(e.section) == i;
@@ -1998,279 +2131,365 @@ impl Designer {
                         Color32::WHITE,
                     );
                 }
-                let text = |ui: &egui::Ui, r: [f32; 4], s: &str, on: bool| {
-                    let ink = if on { INK } else { rgb(0xA0A0A0) };
-                    wpf::w32_text(ui, at(o, r), s, ink)
-                };
-                let line = |y: f32| {
-                    p.hline(
-                        at(o, [731.0, y, 293.0, 1.0]).x_range(),
-                        o.y + y + 0.5,
-                        (1.0, rgb(0xDADADA)),
-                    )
-                };
                 match e.section {
                     0 => {
-                        let n = e.series.len();
-                        e.sel = e.sel.min(n - 1);
-                        let legend = e.settings().and_then(|s| s.legend()).unwrap_or(false);
-                        text(ui, [739.0, 66.0, 23.0, 13.0], tr("Title"), true);
-                        text(ui, [739.0, 92.0, 24.0, 13.0], "Type", true);
-                        line(123.0);
-                        text(
-                            ui,
-                            [739.0, 137.0, 129.0, 13.0],
-                            l("Axe des X (horizontal)", "X-Axis (horizontal)"),
-                            true,
-                        );
-                        text(ui, [739.0, 157.0, 23.0, 13.0], tr("Title"), true);
-                        text(ui, [739.0, 201.0, 45.0, 15.0], l("Données", "Data"), true);
-                        line(248.0);
-                        text(
-                            ui,
-                            [739.0, 261.0, 98.0, 13.0],
-                            l("Axe des Y (vertical)", "Y-Axis (vertical)"),
-                            true,
-                        );
-                        text(ui, [739.0, 281.0, 24.0, 13.0], tr("Title"), true);
-                        text(ui, [739.0, 326.0, 45.0, 13.0], l("Données", "Data"), true);
-                        text(ui, [755.0, 419.0, 197.0, 13.0], tr("Series name"), legend);
-                        line(468.0);
-                        // The calculations, each with its « … » (Specify Calculation).
-                        for (i, x, y, w, name, on) in [
-                            (
-                                0u8,
-                                766.0,
-                                62.0,
-                                212.0,
-                                l("Titre du graphique", "Chart title"),
-                                true,
-                            ),
-                            (
-                                1,
-                                739.0,
-                                175.0,
-                                239.0,
-                                l("Titre de l’axe X", "X-axis title"),
-                                true,
-                            ),
-                            (
-                                2,
-                                739.0,
-                                219.0,
-                                239.0,
-                                l("Données de l’axe X", "X-axis data"),
-                                true,
-                            ),
-                            (
-                                3,
-                                739.0,
-                                299.0,
-                                239.0,
-                                l("Titre de l’axe Y", "Y-axis title"),
-                                true,
-                            ),
-                            (
-                                4,
-                                739.0,
-                                344.0,
-                                239.0,
-                                l("Données de l’axe Y", "Y-axis data"),
-                                true,
-                            ),
-                            (5, 758.0, 437.0, 219.0, tr("Series name"), legend),
-                        ] {
-                            let r = at(o, [x, y, w, 20.0]);
-                            let sel = e.sel;
-                            if on || !e.text(i).is_empty() {
-                                wpf::w32_box(ui, r, e.text(i), name, on);
-                            } else {
-                                // FileMaker's default name, greyed with the legend off.
-                                let mut shown = format!("\"{} {}\"", l("Série", "Series"), sel + 1);
-                                wpf::w32_box(ui, r, &mut shown, name, false);
-                            }
-                            let r = at(o, [982.0, y, 21.0, 20.0]);
-                            if wpf::w32_button(ui, r, "…", on, false, None).clicked() {
-                                e.calc = Some((i, (e.text(i).clone(), layout_to, String::new())));
-                            }
-                        }
                         let kind = e.kind();
-                        let names: Vec<(Kind, &str)> = CHART_KINDS
-                            .iter()
-                            .map(|(k, n)| (*k, chart_kind_tr(n)))
-                            .collect();
-                        let items: Vec<_> =
-                            names.iter().map(|(k, n)| (*k, *n, *k == kind)).collect();
-                        let cur = names.iter().find(|x| x.0 == kind).map_or("", |x| x.1);
-                        let r = at(o, [766.0, 90.0, 212.0, 21.0]);
-                        let (fill, edge) = (Color32::WHITE, rgb(0x8D8D8D));
-                        if let Some(k) =
-                            wpf::w32_combo(ui, r, "chart_kind", cur, true, &items, fill, edge)
-                            && k != kind
-                            && let Some(s) = e.settings()
-                        {
-                            ok(s.set_kind(k));
-                        }
-                        wpf::w32_region(ui, r, l("liste Type", "Type list"));
-                        // More than one series: which one the boxes show.
-                        if n > 1 {
-                            let labels: Vec<String> = (1..=n)
-                                .map(|i| format!("{} {i}", l("Série", "Series")))
-                                .collect();
-                            let items: Vec<_> = labels
-                                .iter()
-                                .enumerate()
-                                .map(|(i, s)| (i, s.as_str(), i == e.sel))
-                                .collect();
-                            let r = at(o, [860.0, 257.0, 118.0, 20.0]);
-                            if let Some(i) = wpf::w32_combo(
-                                ui,
-                                r,
-                                "chart_series",
-                                &labels[e.sel],
-                                true,
-                                &items,
-                                fill,
-                                edge,
-                            ) {
-                                e.sel = i;
-                            }
-                            // FileMaker keeps at least one series.
-                            if wpf::w32_button(
-                                ui,
-                                at(o, [982.0, 257.0, 21.0, 20.0]),
-                                "−",
-                                true,
-                                false,
-                                None,
-                            )
-                            .clicked()
-                            {
-                                e.series.remove(e.sel);
-                                e.sel = e.sel.saturating_sub(1);
-                            }
-                        }
-                        let r = at(o, [739.0, 370.0, 128.0, 23.0]);
-                        if wpf::w32_button(
-                            ui,
-                            r,
-                            l("Ajouter une série de Y", "Add Y Series"),
-                            true,
-                            false,
-                            None,
-                        )
-                        .clicked()
-                        {
-                            e.series.push(SeriesEdit::default());
-                            e.sel = e.series.len() - 1;
-                        }
-                        let mut on = legend;
-                        let r = at(o, [739.0, 400.0, 113.0, 13.0]);
-                        if wpf::w32_check(ui, r, tr("Show legend"), &mut on, true).clicked()
-                            && let Some(s) = e.settings()
-                        {
-                            ok(s.set_legend(on));
-                        }
-                        let r = at(o, [739.0, 480.0, 11.0, 11.0]);
-                        triangle(&p, r.center(), 'v', INK);
-                        wpf::w32_region(ui, r, l("Options des axes", "Axis Options"));
-                        text(
-                            ui,
-                            [754.0, 478.0, 180.0, 13.0],
-                            l("Options des axes", "Axis Options"),
-                            true,
-                        );
-                        let mut points =
-                            e.settings().and_then(|s| s.data_labels()).unwrap_or(false);
-                        let r = at(o, [739.0, 507.0, 264.0, 16.0]);
-                        if wpf::w32_check(ui, r, tr("Show data points on chart"), &mut points, true)
-                            .clicked()
-                            && let Some(s) = e.settings()
-                        {
-                            ok(s.set_data_labels(points));
-                        }
-                        // The axis tabs: X in front (🔸 the Y tab's options).
-                        let tabs = at(o, [739.0, 532.0, 264.0, 102.0]);
-                        wpf::w32_region(
-                            ui,
-                            tabs,
-                            l("onglets Axe des X / Axe des Y", "X-Axis / Y-Axis tabs"),
-                        );
-                        let page = at(o, [739.0, 552.0, 264.0, 50.0]);
-                        p.rect_stroke(page, 0.0, (1.0, rgb(0xD9D9D9)), egui::StrokeKind::Inside);
-                        for (i, s) in [l("Axe des X", "X-Axis"), l("Axe des Y", "Y-Axis")]
-                            .into_iter()
-                            .enumerate()
-                        {
-                            let t = at(o, [739.0 + 66.0 * i as f32, 532.0, 66.0, 21.0]);
-                            p.rect_filled(
-                                t,
-                                0.0,
-                                if i == 0 {
-                                    Color32::WHITE
+                        let (bubble, pie) = (kind == Kind::Bubble, kind == Kind::Pie);
+                        // *Bulles*' two boxes move what is under them down.
+                        let own = if bubble { 88.0 } else { 0.0 };
+                        let r = at(right, [730.0, 51.0, 294.0, 533.0 + more.y]);
+                        let mut body = ui.new_child(egui::UiBuilder::new().max_rect(r));
+                        egui::ScrollArea::vertical()
+                            .id_salt("chart_body")
+                            .auto_shrink(false)
+                            .show(&mut body, |ui| {
+                                let size = egui::vec2(293.0, 533.0 + own);
+                                let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                                // Capture pixels, scrolled; then the ones moved.
+                                let o = r.min - egui::vec2(730.0, 51.0);
+                                let p = ui.painter().clone();
+                                let text = |ui: &egui::Ui, r: [f32; 4], s: &str, on: bool| {
+                                    let ink = if on { INK } else { rgb(0xA0A0A0) };
+                                    wpf::w32_text(ui, at(o, r), s, ink)
+                                };
+                                let line = |y: f32| {
+                                    p.hline(
+                                        at(o, [731.0, y, 293.0, 1.0]).x_range(),
+                                        o.y + y + 0.5,
+                                        (1.0, rgb(0xDADADA)),
+                                    )
+                                };
+                                let n = e.series.len();
+                                e.sel = e.sel.min(n - 1);
+                                let legend = e.settings().and_then(|s| s.legend()).unwrap_or(false);
+                                text(ui, [739.0, 66.0, 23.0, 13.0], tr("Title"), true);
+                                text(ui, [739.0, 92.0, 24.0, 13.0], "Type", true);
+                                line(123.0);
+                                text(
+                                    ui,
+                                    [739.0, 137.0, 129.0, 13.0],
+                                    if pie {
+                                        l("Etiquettes des catégories", "Category Labels")
+                                    } else {
+                                        l("Axe des X (horizontal)", "X-Axis (horizontal)")
+                                    },
+                                    true,
+                                );
+                                text(ui, [739.0, 157.0, 23.0, 13.0], tr("Title"), true);
+                                text(ui, [739.0, 201.0, 45.0, 15.0], l("Données", "Data"), true);
+                                line(248.0);
+                                text(
+                                    ui,
+                                    [739.0, 261.0, 98.0, 13.0],
+                                    if pie {
+                                        l("Données des secteurs", "Slice Data")
+                                    } else {
+                                        l("Axe des Y (vertical)", "Y-Axis (vertical)")
+                                    },
+                                    true,
+                                );
+                                text(ui, [739.0, 281.0, 24.0, 13.0], tr("Title"), true);
+                                text(ui, [739.0, 326.0, 45.0, 13.0], l("Données", "Data"), true);
+                                if bubble {
+                                    text(ui, [739.0, 370.0, 239.0, 13.0], tr("Radius data"), true);
+                                    text(ui, [739.0, 414.0, 239.0, 13.0], tr("Label data"), true);
+                                }
+                                let r = [755.0, 419.0 + own, 197.0, 13.0];
+                                text(ui, r, tr("Series name"), legend);
+                                line(468.0 + own);
+                                // The calculations, each with its « … » (Specify Calculation).
+                                for (i, x, y, w, name, on) in [
+                                    (
+                                        0u8,
+                                        766.0,
+                                        62.0,
+                                        212.0,
+                                        l("Titre du graphique", "Chart title"),
+                                        true,
+                                    ),
+                                    (
+                                        1,
+                                        739.0,
+                                        175.0,
+                                        239.0,
+                                        l("Titre de l’axe X", "X-axis title"),
+                                        true,
+                                    ),
+                                    // *Bulles*: the series' own X data; the block's
+                                    // is a leftover then (CHT-01 §2.4).
+                                    (
+                                        if bubble { 6 } else { 2 },
+                                        739.0,
+                                        219.0,
+                                        239.0,
+                                        l("Données de l’axe X", "X-axis data"),
+                                        true,
+                                    ),
+                                    (
+                                        3,
+                                        739.0,
+                                        299.0,
+                                        239.0,
+                                        l("Titre de l’axe Y", "Y-axis title"),
+                                        true,
+                                    ),
+                                    (
+                                        4,
+                                        739.0,
+                                        344.0,
+                                        239.0,
+                                        l("Données de l’axe Y", "Y-axis data"),
+                                        true,
+                                    ),
+                                    (5, 758.0, 437.0 + own, 219.0, tr("Series name"), legend),
+                                    (7, 739.0, 388.0, 239.0, tr("Radius data"), true),
+                                    (8, 739.0, 432.0, 239.0, tr("Label data"), true),
+                                ] {
+                                    if i > 6 && !bubble {
+                                        break;
+                                    }
+                                    let r = at(o, [x, y, w, 20.0]);
+                                    wpf::w32_box(ui, r, e.text(i), name, on);
+                                    let r = at(o, [982.0, y, 21.0, 20.0]);
+                                    if wpf::w32_button(ui, r, "…", on, false, None).clicked() {
+                                        e.calc = Some((
+                                            i,
+                                            (e.text(i).clone(), layout_to, String::new()),
+                                        ));
+                                    }
+                                }
+                                let names: Vec<(Kind, &str)> = CHART_KINDS
+                                    .iter()
+                                    .map(|(k, n)| (*k, chart_kind_tr(n)))
+                                    .collect();
+                                let items: Vec<_> =
+                                    names.iter().map(|(k, n)| (*k, *n, *k == kind)).collect();
+                                let cur = names.iter().find(|x| x.0 == kind).map_or("", |x| x.1);
+                                let r = at(o, [766.0, 90.0, 212.0, 21.0]);
+                                let (fill, edge) = (Color32::WHITE, rgb(0x8D8D8D));
+                                if let Some(k) = wpf::w32_combo(
+                                    ui,
+                                    r,
+                                    "chart_kind",
+                                    cur,
+                                    true,
+                                    &items,
+                                    fill,
+                                    edge,
+                                ) && k != kind
+                                    && let Some(s) = e.settings()
+                                {
+                                    ok(s.set_kind(k));
+                                }
+                                wpf::w32_region(ui, r, l("liste Type", "Type list"));
+                                // More than one series: which one the boxes show.
+                                if n > 1 {
+                                    let labels: Vec<String> = (1..=n)
+                                        .map(|i| format!("{} {i}", l("Série", "Series")))
+                                        .collect();
+                                    let items: Vec<_> = labels
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, s)| (i, s.as_str(), i == e.sel))
+                                        .collect();
+                                    let r = at(o, [860.0, 257.0, 118.0, 20.0]);
+                                    if let Some(i) = wpf::w32_combo(
+                                        ui,
+                                        r,
+                                        "chart_series",
+                                        &labels[e.sel],
+                                        true,
+                                        &items,
+                                        fill,
+                                        edge,
+                                    ) {
+                                        e.sel = i;
+                                    }
+                                    // FileMaker keeps at least one series.
+                                    if wpf::w32_button(
+                                        ui,
+                                        at(o, [982.0, 257.0, 21.0, 20.0]),
+                                        "−",
+                                        true,
+                                        false,
+                                        None,
+                                    )
+                                    .clicked()
+                                    {
+                                        e.series.remove(e.sel);
+                                        e.sel = e.sel.saturating_sub(1);
+                                    }
+                                }
+                                let r = at(o, [739.0, 370.0 + own, 128.0, 23.0]);
+                                if wpf::w32_button(
+                                    ui,
+                                    r,
+                                    l("Ajouter une série de Y", "Add Y Series"),
+                                    true,
+                                    false,
+                                    None,
+                                )
+                                .clicked()
+                                {
+                                    // After the one shown (CHT-01 H11).
+                                    e.sel += 1;
+                                    e.series.insert(e.sel, SeriesEdit::new(n + 1));
+                                }
+                                let mut on = legend;
+                                let r = at(o, [739.0, 400.0 + own, 113.0, 13.0]);
+                                if wpf::w32_check(ui, r, tr("Show legend"), &mut on, true).clicked()
+                                    && let Some(s) = e.settings()
+                                {
+                                    ok(s.set_legend(on));
+                                }
+                                let options = if pie {
+                                    "Options"
                                 } else {
-                                    rgb(0xF0F0F0)
-                                },
-                            );
-                            p.rect_stroke(t, 0.0, (1.0, rgb(0xD9D9D9)), egui::StrokeKind::Inside);
-                            p.text(
-                                t.center(),
-                                egui::Align2::CENTER_CENTER,
-                                s,
-                                crate::chrome::font(wpf::W32_PX),
-                                INK,
-                            );
-                        }
-                        let angle = l("Angle d'étiquette :", "Label angle:");
-                        text(ui, [751.0, 567.0, 105.0, 13.0], angle, true);
-                        // Byte 161 (CHT-02 §2.2).
-                        let turn = e.settings().and_then(|s| s.x_label_angle()).unwrap_or(0);
-                        let mut typed = turn.to_string();
-                        let r = at(o, [884.0, 562.0, 33.0, 23.0]);
-                        let name = angle.trim_end_matches([' ', ':']);
-                        let mut new = turn;
-                        if wpf::w32_box(ui, r, &mut typed, name, true).changed() {
-                            new = match typed.trim() {
-                                "" => 0,
-                                t => t.parse::<u8>().map_or(turn, |a| a.min(90)),
-                            };
-                        }
-                        let arrows = at(o, [925.0, 562.0, 17.0, 23.0]);
-                        p.rect_filled(arrows, 0.0, rgb(0xFAFAFA));
-                        triangle(
-                            &p,
-                            egui::pos2(arrows.center().x, arrows.top() + 6.0),
-                            '^',
-                            rgb(0x1A1A1A),
-                        );
-                        triangle(
-                            &p,
-                            egui::pos2(arrows.center().x, arrows.bottom() - 6.0),
-                            'v',
-                            rgb(0x1A1A1A),
-                        );
-                        let step = ui.interact(
-                            arrows,
-                            ui.scope_id().with("chart_angle"),
-                            egui::Sense::click(),
-                        );
-                        if let Some(p) = step.interact_pointer_pos().filter(|_| step.clicked()) {
-                            new = match p.y < arrows.center().y {
-                                true => turn.saturating_add(1).min(90),
-                                false => turn.saturating_sub(1),
-                            };
-                        }
-                        if new != turn
-                            && let Some(s) = e.settings()
-                        {
-                            ok(s.set_x_label_angle(new));
-                        }
+                                    l("Options des axes", "Axis Options")
+                                };
+                                let r = at(o, [739.0, 480.0 + own, 11.0, 11.0]);
+                                triangle(&p, r.center(), if e.folded { '>' } else { 'v' }, INK);
+                                text(ui, [754.0, 478.0 + own, 180.0, 13.0], options, true);
+                                // (Over its texts: they take clicks.)
+                                let fold = ui.interact(
+                                    r.union(at(o, [754.0, 478.0 + own, 180.0, 13.0])),
+                                    ui.scope_id().with("chart_fold"),
+                                    egui::Sense::click(),
+                                );
+                                fold.widget_info(|| {
+                                    egui::WidgetInfo::labeled(egui::Role::Button, true, options)
+                                });
+                                if fold.clicked() {
+                                    e.folded = !e.folded;
+                                }
+                                if e.folded {
+                                    return;
+                                }
+                                if pie {
+                                    let r = at(o, [739.0, 503.0, 264.0, 80.0]);
+                                    let mut at = ui.new_child(egui::UiBuilder::new().max_rect(r));
+                                    at.style_mut().override_font_id =
+                                        Some(crate::chrome::font(wpf::W32_PX));
+                                    at.spacing_mut().item_spacing.y = 2.0;
+                                    at.spacing_mut().interact_size.y = 18.0;
+                                    if let Some(s) = e.settings() {
+                                        pie_options(&mut at, s);
+                                    }
+                                    return;
+                                }
+                                // The rest as it is measured, moved with the boxes.
+                                let o = o + egui::vec2(0.0, own);
+                                let mut points =
+                                    e.settings().and_then(|s| s.data_labels()).unwrap_or(false);
+                                let r = at(o, [739.0, 507.0, 264.0, 16.0]);
+                                if wpf::w32_check(
+                                    ui,
+                                    r,
+                                    tr("Show data points on chart"),
+                                    &mut points,
+                                    true,
+                                )
+                                .clicked()
+                                    && let Some(s) = e.settings()
+                                {
+                                    ok(s.set_data_labels(points));
+                                }
+                                // The axis tabs: X in front (🔸 the Y tab's options).
+                                let tabs = at(o, [739.0, 532.0, 264.0, 102.0]);
+                                wpf::w32_region(
+                                    ui,
+                                    tabs,
+                                    l("onglets Axe des X / Axe des Y", "X-Axis / Y-Axis tabs"),
+                                );
+                                let page = at(o, [739.0, 552.0, 264.0, 50.0]);
+                                p.rect_stroke(
+                                    page,
+                                    0.0,
+                                    (1.0, rgb(0xD9D9D9)),
+                                    egui::StrokeKind::Inside,
+                                );
+                                for (i, s) in [l("Axe des X", "X-Axis"), l("Axe des Y", "Y-Axis")]
+                                    .into_iter()
+                                    .enumerate()
+                                {
+                                    let t = at(o, [739.0 + 66.0 * i as f32, 532.0, 66.0, 21.0]);
+                                    p.rect_filled(
+                                        t,
+                                        0.0,
+                                        if i == 0 {
+                                            Color32::WHITE
+                                        } else {
+                                            rgb(0xF0F0F0)
+                                        },
+                                    );
+                                    p.rect_stroke(
+                                        t,
+                                        0.0,
+                                        (1.0, rgb(0xD9D9D9)),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    p.text(
+                                        t.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        s,
+                                        crate::chrome::font(wpf::W32_PX),
+                                        INK,
+                                    );
+                                }
+                                let angle = l("Angle d'étiquette :", "Label angle:");
+                                text(ui, [751.0, 567.0 + own, 105.0, 13.0], angle, true);
+                                // Byte 161 (CHT-02 §2.2).
+                                let turn =
+                                    e.settings().and_then(|s| s.x_label_angle()).unwrap_or(0);
+                                let mut typed = turn.to_string();
+                                let r = at(o, [884.0, 562.0, 33.0, 23.0]);
+                                let name = angle.trim_end_matches([' ', ':']);
+                                let mut new = turn;
+                                if wpf::w32_box(ui, r, &mut typed, name, true).changed() {
+                                    new = match typed.trim() {
+                                        "" => 0,
+                                        t => t.parse::<u8>().map_or(turn, |a| a.min(90)),
+                                    };
+                                }
+                                let arrows = at(o, [925.0, 562.0, 17.0, 23.0]);
+                                p.rect_filled(arrows, 0.0, rgb(0xFAFAFA));
+                                triangle(
+                                    &p,
+                                    egui::pos2(arrows.center().x, arrows.top() + 6.0),
+                                    '^',
+                                    rgb(0x1A1A1A),
+                                );
+                                triangle(
+                                    &p,
+                                    egui::pos2(arrows.center().x, arrows.bottom() - 6.0),
+                                    'v',
+                                    rgb(0x1A1A1A),
+                                );
+                                let step = ui.interact(
+                                    arrows,
+                                    ui.scope_id().with("chart_angle"),
+                                    egui::Sense::click(),
+                                );
+                                if let Some(p) =
+                                    step.interact_pointer_pos().filter(|_| step.clicked())
+                                {
+                                    new = match p.y < arrows.center().y {
+                                        true => turn.saturating_add(1).min(90),
+                                        false => turn.saturating_sub(1),
+                                    };
+                                }
+                                if new != turn
+                                    && let Some(s) = e.settings()
+                                {
+                                    ok(s.set_x_label_angle(new));
+                                }
+                            });
                     }
                     // Styles and Source de données: BaseCraft's own options.
                     section => {
                         let top = if section == 1 { 75.0 } else { 95.0 };
-                        let bottom = if section == 1 { 600.0 } else { 620.0 };
-                        let r = at(o, [738.0, top, 280.0, bottom - top]);
+                        let bottom = more.y + if section == 1 { 600.0 } else { 620.0 };
+                        let r = at(right, [738.0, top, 280.0, bottom - top]);
                         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
                         child.style_mut().override_font_id = Some(crate::chrome::font(wpf::W32_PX));
                         egui::ScrollArea::vertical()
@@ -2287,38 +2506,15 @@ impl Designer {
                                 egui::Grid::new("chart_source")
                                     .num_columns(2)
                                     .show(ui, |ui| {
-                                        // The shown series' own data
-                                        // (CHT-01 v1.1 §2.4).
-                                        let own = [
-                                            (6, "X-axis data"),
-                                            (7, "Radius data"),
-                                            (8, "Label data"),
-                                        ];
-                                        for (i, n) in own {
-                                            if kind != Kind::Bubble {
-                                                break;
-                                            }
-                                            let name = ui.label(format!(
-                                                "{} ({} {})",
-                                                tr(n),
-                                                l("Série", "Series"),
-                                                e.sel + 1
-                                            ));
-                                            ui.add(
-                                                egui::TextEdit::singleline(e.text(i))
-                                                    .desired_width(110.0),
-                                            )
-                                            .labelled_by(name.id);
-                                            ui.end_row();
-                                        }
                                         chart_source_rows(ui, doc, &mut e, &related);
                                     });
                             });
                     }
                 }
-                // ponytail: no help pages to open yet.
-                let r = at(o, [12.0, 647.0, 98.0, 20.0]);
-                let link = rgb(0x0066CC);
+                wpf::grip(ui);
+                // ponytail: no help pages to open yet: greyed.
+                let r = at(low, [12.0, 647.0, 98.0, 20.0]);
+                let link = wpf::INK_OFF;
                 wpf::w32_text(ui, r, l("En savoir plus...", "Learn More..."), link);
                 let w = p
                     .layout_no_wrap(
@@ -2332,14 +2528,14 @@ impl Designer {
                 if let Some(err) = &e.error {
                     wpf::w32_text(
                         ui,
-                        at(o, [130.0, 647.0, 700.0, 13.0]),
+                        at(low, [130.0, 647.0, 700.0, 13.0]),
                         err,
                         Color32::from_rgb(190, 40, 40),
                     );
                 }
                 if wpf::w32_button(
                     ui,
-                    at(o, [849.0, 642.0, 75.0, 23.0]),
+                    at(corner, [849.0, 642.0, 75.0, 23.0]),
                     l("Fin", "Done"),
                     true,
                     true,
@@ -2351,7 +2547,7 @@ impl Designer {
                 }
                 if wpf::w32_button(
                     ui,
-                    at(o, [931.0, 642.0, 75.0, 23.0]),
+                    at(corner, [931.0, 642.0, 75.0, 23.0]),
                     tr("Cancel"),
                     true,
                     false,
@@ -2445,8 +2641,16 @@ impl Designer {
             return;
         }
         if let Some(o) = self.sel.first().and_then(|id| self.object(*id)).cloned() {
-            let rows = o.conditions.iter().map(|k| CondRow::read(doc, k)).collect();
-            self.extra.cond = Some((o.id, rows, 0));
+            let ty = field_type(doc, Some(&o));
+            let read = |k| CondRow::read(doc, k, ty);
+            self.extra.cond = Some(CondDlg {
+                id: o.id,
+                rows: o.conditions.iter().map(read).collect(),
+                at: 0,
+                reveal: false,
+                error: None,
+                calc: None,
+            });
         }
     }
 
@@ -2832,7 +3036,7 @@ impl Designer {
                 if ui.checkbox(&mut shown, tr("Show title bar")).changed() {
                     self.touch("popover_title");
                     if let Some(x) = self.object_mut(pop) {
-                        super::show_title_bar(x, shown, tr("Popover"));
+                        super::show_title_bar(x, shown);
                     }
                 }
                 if shown {
@@ -2930,7 +3134,7 @@ impl Designer {
                     .filter(|x| ids.contains(&x.id))
                     .filter(|x| x.kind == kind::FIELD && x.format.is_none())
                 {
-                    x.format = Some(Format::new_default());
+                    x.format = Some(super::new_field_format(doc));
                 }
             }
             return;
@@ -2945,7 +3149,7 @@ impl Designer {
                 .iter_mut()
                 .filter(|x| ids.contains(&x.id) && x.kind == kind::FIELD)
             {
-                let own = x.format.get_or_insert_with(Format::new_default);
+                let own = (x.format).get_or_insert_with(|| super::new_field_format(doc));
                 take_changes(own, &before, &f);
             }
         }
@@ -3268,6 +3472,7 @@ impl Designer {
             title,
             Some(note),
             Some(&mut result),
+            &|s| compile(doc, s).map(drop),
         );
         self.extra.layout_calc_result = result;
         if let Some(text) = r
@@ -3413,6 +3618,10 @@ impl Designer {
             return;
         };
         let to = c.1;
+        let was = (ids
+            .first()
+            .and_then(|id| self.object(*id)?.entry_calc.as_ref()))
+        .map_or(String::new(), |t| calc_text(doc, t));
         let mut open = Some(c);
         if let Some(text) = super::controls_ui::calc_dialog(ctx, doc, &mut open) {
             let tokens = if text.trim().is_empty() {
@@ -3421,6 +3630,8 @@ impl Designer {
                 compile(doc, &text).map(Some)
             };
             match tokens {
+                // (Kept as it is: the other fields selected keep theirs.)
+                _ if text == was => {}
                 Ok(t) => self.each_field(&ids, "entry_calc", |x| x.entry_calc = t.clone()),
                 Err(_) => open = Some((text, to, String::new())),
             }
@@ -3434,17 +3645,19 @@ impl Designer {
     /// pour “Nom” », 573 × 443 px; the condition and format controls
     /// apply to the selected condition, greyed without one.
     fn conditions_dialog(&mut self, ctx: &egui::Context, doc: &Doc) {
-        let Some((id, mut rows, mut at)) = self.extra.cond.take() else {
+        let Some(mut d) = self.extra.cond.take() else {
             return;
         };
+        let (id, mut at) = (d.id, d.at);
+        let rows = &mut d.rows;
+        let to = (self.layout.table_occurrence & 0xFFF) as u32;
         let mut done = None;
-        let mut error = None;
         let fr = crate::i18n::french();
         let name = self
             .object(id)
             .and_then(|o| o.field)
             .and_then(|(to, f, _)| {
-                let t = doc.db.table_of(to as u32)?;
+                let t = doc.db.table_of((to & 0xFFF) as u32)?;
                 t.fields
                     .iter()
                     .find(|x| x.id == f as u32)
@@ -3488,75 +3701,103 @@ impl Designer {
                         );
                         wpf::text(&clip, o, x + 2.0, 109.0, t, INK);
                     }
-                    for (i, r) in rows.iter_mut().enumerate() {
-                        let y = 127.0 + 20.0 * i as f32;
-                        let rr = r_at(o, [18.0, y, 536.0, 20.0]);
-                        let resp = wpf::row(&clip, rr, ("cond_row", i));
-                        if i == at {
-                            clip.painter()
-                                .rect_filled(rr, 0.0, crate::chrome::rgb(0xDFF5FF));
-                            clip.painter().rect_stroke(
-                                rr,
-                                0.0,
-                                Stroke::new(1.0, crate::chrome::rgb(0x98DDFB)),
-                                StrokeKind::Inside,
-                            );
-                        }
-                        let text = match r.op {
-                            op::FORMULA => format!("{} {}", tr("Formula is"), r.formula),
-                            _ => {
-                                let name = OPS.iter().find(|x| x.0 == r.op).map_or("", |x| tr(x.1));
-                                format!("{name} {} {}", r.value1, r.value2)
-                                    .trim_end()
-                                    .to_string()
+                    let body = r_at(o, [17.0, 127.0, 538.0, 87.0]);
+                    let mut body = clip.new_child(egui::UiBuilder::new().max_rect(body));
+                    egui::ScrollArea::vertical()
+                        .id_salt("cond_rows")
+                        .auto_shrink(false)
+                        .show(&mut body, |clip| {
+                            clip.spacing_mut().item_spacing = Vec2::ZERO;
+                            for (i, r) in rows.iter_mut().enumerate() {
+                                let (rr, _) = clip.allocate_exact_size(
+                                    egui::vec2(536.0, 20.0),
+                                    egui::Sense::hover(),
+                                );
+                                let rr = rr.translate(egui::vec2(1.0, 0.0));
+                                // Capture pixels with this row at its place unscrolled.
+                                let y = 127.0 + 20.0 * i as f32;
+                                let o = rr.min - egui::vec2(18.0, y);
+                                let resp = wpf::row(clip, rr, ("cond_row", i));
+                                if i == at && std::mem::take(&mut d.reveal) {
+                                    clip.scroll_to_rect(rr, None);
+                                }
+                                if i == at {
+                                    clip.painter().rect_filled(
+                                        rr,
+                                        0.0,
+                                        crate::chrome::rgb(0xDFF5FF),
+                                    );
+                                    clip.painter().rect_stroke(
+                                        rr,
+                                        0.0,
+                                        Stroke::new(1.0, crate::chrome::rgb(0x98DDFB)),
+                                        StrokeKind::Inside,
+                                    );
+                                }
+                                let text = match r.op {
+                                    op::FORMULA => format!("{} {}", tr("Formula is"), r.formula),
+                                    _ => {
+                                        let name = OPS
+                                            .iter()
+                                            .find(|x| x.0 == r.op)
+                                            .map_or("", |x| tr(x.1));
+                                        format!("{name} {} {}", r.value1, r.value2)
+                                            .trim_end()
+                                            .to_string()
+                                    }
+                                };
+                                // LAY-05 v1.2: the row's checkbox turns it off
+                                // without deleting it.
+                                wpf::check_bare(
+                                    clip,
+                                    r_at(o, [22.0, y + 3.0, 13.0, 13.0]),
+                                    tr("Condition on"),
+                                    &mut r.enabled,
+                                    true,
+                                );
+                                // (The texts take the click too.)
+                                let mut picked = resp.clicked();
+                                picked |= wpf::text_in(
+                                    clip,
+                                    r_at(o, [40.0, y + 2.0, 278.0, 15.0]),
+                                    &text,
+                                    &text,
+                                    wpf::ROW_INK,
+                                )
+                                .clicked();
+                                let mut fmt = Vec::new();
+                                for (on, n) in [
+                                    (r.bold, "Bold"),
+                                    (r.italic, "Italic"),
+                                    (r.underline, "Underline"),
+                                    (r.strike, "Strikethrough"),
+                                ] {
+                                    if on {
+                                        fmt.push(tr(n));
+                                    }
+                                }
+                                let fmt = fmt.join(", ");
+                                if !fmt.is_empty() {
+                                    picked |= wpf::text_in(
+                                        clip,
+                                        r_at(o, [322.0, y + 2.0, 230.0, 15.0]),
+                                        &fmt,
+                                        &fmt,
+                                        wpf::ROW_INK,
+                                    )
+                                    .clicked();
+                                }
+                                if picked {
+                                    at = i;
+                                }
                             }
-                        };
-                        // LAY-05 v1.2: the row's checkbox turns it off
-                        // without deleting it.
-                        wpf::check_bare(
-                            &clip,
-                            r_at(o, [22.0, y + 3.0, 13.0, 13.0]),
-                            tr("Condition on"),
-                            &mut r.enabled,
-                            true,
-                        );
-                        wpf::text_in(
-                            &clip,
-                            r_at(o, [40.0, y + 2.0, 278.0, 15.0]),
-                            &text,
-                            &text,
-                            wpf::ROW_INK,
-                        );
-                        let mut fmt = Vec::new();
-                        for (on, n) in [
-                            (r.bold, "Bold"),
-                            (r.italic, "Italic"),
-                            (r.underline, "Underline"),
-                            (r.strike, "Strikethrough"),
-                        ] {
-                            if on {
-                                fmt.push(tr(n));
-                            }
-                        }
-                        let fmt = fmt.join(", ");
-                        if !fmt.is_empty() {
-                            wpf::text_in(
-                                &clip,
-                                r_at(o, [322.0, y + 2.0, 230.0, 15.0]),
-                                &fmt,
-                                &fmt,
-                                wpf::ROW_INK,
-                            );
-                        }
-                        if resp.clicked() {
-                            at = i;
-                        }
-                    }
+                        });
                 }
                 let b = |x: f32, y: f32| r_at(o, [x, y, 75.0, 22.0]);
                 if wpf::button(ui, b(397.0, 226.0), tr("Add"), true, false).clicked() {
                     rows.push(CondRow::new());
                     at = rows.len() - 1;
+                    d.reveal = true;
                 }
                 if wpf::button(ui, b(479.0, 226.0), tr("Delete"), !rows.is_empty(), false).clicked()
                     && !rows.is_empty()
@@ -3605,15 +3846,16 @@ impl Designer {
                     _ => {}
                 }
                 if r.op == op::FORMULA {
-                    // ponytail: no « Définir... » button (Specify Calculation);
-                    // the formula is typed in the box.
                     wpf::text_box(
                         ui,
-                        r_at(o, [142.0, 277.0, 412.0, 22.0]),
+                        r_at(o, [142.0, 277.0, 331.0, 22.0]),
                         &mut r.formula,
                         if fr { "Formule" } else { "Formula" },
                         on,
                     );
+                    if wpf::button(ui, b(479.0, 277.0), tr("Specify..."), on, false).clicked() {
+                        d.calc = Some((r.formula.clone(), to, String::new()));
+                    }
                 } else {
                     // « La valeur est comprise entre »: the operator is the rest.
                     let op_name = |n: &'static str| {
@@ -3738,6 +3980,10 @@ impl Designer {
                     false,
                 );
                 rule(ui.painter(), 16.0, 424.0);
+                if let Some(e) = &d.error {
+                    let r = r_at(o, [16.0, 440.0, 375.0, 15.0]);
+                    wpf::text_in(ui, r, e, e, Color32::RED);
+                }
                 if wpf::button(ui, b(397.0, 437.0), "OK", true, false).clicked() {
                     done = Some(true);
                 }
@@ -3749,29 +3995,37 @@ impl Designer {
         if shut {
             done = Some(false);
         }
+        d.at = at;
+        if let Some(text) = super::controls_ui::calc_dialog(ctx, doc, &mut d.calc)
+            && let Some(r) = d.rows.get_mut(at)
+        {
+            r.formula = text;
+        }
         match done {
             Some(true) => {
                 let ty = field_type(doc, self.object(id));
-                let built: Result<Vec<Condition>, String> =
-                    rows.iter().map(|r| r.build(doc, ty)).collect();
-                match built {
-                    Ok(conds) => {
-                        self.checkpoint();
-                        if let Some(o) = self.object_mut(id) {
-                            o.conditions = conds;
+                let mut conds = Vec::new();
+                for (i, r) in d.rows.iter().enumerate() {
+                    match r.build(doc, ty) {
+                        Ok(k) => conds.push(k),
+                        Err(e) => {
+                            d.error = Some(e);
+                            d.at = i;
+                            d.reveal = true;
+                            self.extra.cond = Some(d);
+                            return;
                         }
                     }
-                    Err(e) => {
-                        error = Some(e);
-                        self.extra.cond = Some((id, rows, at));
+                }
+                if self.object(id).is_some_and(|o| o.conditions != conds) {
+                    self.checkpoint();
+                    if let Some(o) = self.object_mut(id) {
+                        o.conditions = conds;
                     }
                 }
             }
             Some(false) => {}
-            None => self.extra.cond = Some((id, rows, at)),
-        }
-        if let Some(e) = error {
-            ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("cond_error"), e));
+            None => self.extra.cond = Some(d),
         }
     }
 
@@ -3973,19 +4227,20 @@ impl Designer {
     }
 
     fn web_dialog(&mut self, ctx: &egui::Context, doc: &Doc) {
-        let Some((rect, edit, mut url)) = self.extra.web.take() else {
+        let Some(mut d) = self.extra.web.take() else {
             return;
         };
+        let to = (self.layout.table_occurrence & 0xFFF) as u32;
         let mut done = None;
-        let compiled = compile(doc, &url);
+        // The address as it was is kept as stored.
+        let compiled = if d.edit.is_some() && d.url == d.was {
+            Ok(None)
+        } else {
+            compile(doc, &d.url).map(Some)
+        };
         // VIS-79: FileMaker's Win32 dialog, 518 × 544 px in Segoe UI 11 px.
         // BaseCraft offers no site templates (Claris's): the list holds
-        // the custom address only. The options are set in Inspector ›
-        // Data: shown here, greyed.
-        let flags = edit
-            .and_then(|id| self.object(id))
-            .and_then(|o| o.external)
-            .map_or(WEB_FLAGS, |e| e.1);
+        // the custom address only.
         let shut = crate::wpf::dialog(
             ctx,
             "web_setup",
@@ -4017,15 +4272,17 @@ impl Designer {
                 );
                 let addr = tr("Web Address");
                 wpf::text_in(ui, at(o, [12.0, 348.0, 368.0, 13.0]), addr, addr, INK);
-                wpf::text_box(ui, at(o, [12.0, 364.0, 408.0, 52.0]), &mut url, addr, true);
-                // 🔸 Specify Calculation from here: the box takes the text.
-                wpf::button(
+                wpf::text_box(
                     ui,
-                    at(o, [432.0, 364.0, 77.0, 23.0]),
-                    tr("Specify..."),
-                    false,
-                    false,
+                    at(o, [12.0, 364.0, 408.0, 52.0]),
+                    &mut d.url,
+                    addr,
+                    true,
                 );
+                let r = at(o, [432.0, 364.0, 77.0, 23.0]);
+                if wpf::button(ui, r, tr("Specify..."), true, false).clicked() {
+                    d.calc = Some((d.url.clone(), to, String::new()));
+                }
                 if let Err(e) = &compiled {
                     wpf::text_in(
                         ui,
@@ -4038,10 +4295,12 @@ impl Designer {
                 let order = [0, 2, 3, 4, 5, 1];
                 for (row, i) in order.into_iter().enumerate() {
                     let (bit, name) = WEB_OPTIONS[i];
-                    let mut on = (flags & bit != 0) != (bit == ly::web::NO_ENCODE_URL);
+                    let mut on = (d.flags & bit != 0) != (bit == ly::web::NO_ENCODE_URL);
                     let w = [300.0, 225.0, 218.0, 197.0, 197.0, 300.0][row];
                     let r = at(o, [16.0, 424.0 + 18.0 * row as f32, w, 16.0]);
-                    wpf::check_in(ui, r, tr(name), true, &mut on, false);
+                    if wpf::check_in(ui, r, tr(name), true, &mut on, true).changed() {
+                        d.flags ^= bit;
+                    }
                 }
                 if wpf::button(
                     ui,
@@ -4080,18 +4339,28 @@ impl Designer {
         if shut {
             done = Some(false);
         }
+        if let Some(text) = super::controls_ui::calc_dialog(ctx, doc, &mut d.calc) {
+            d.url = text;
+        }
         match (done, compiled) {
-            (Some(true), Ok(tokens)) => match edit {
+            (Some(true), Ok(tokens)) => match d.edit {
                 Some(id) => {
+                    let flags = self.object(id).and_then(|o| o.external).map(|e| e.1);
+                    if tokens.is_none() && flags == Some(d.flags) {
+                        return;
+                    }
                     self.checkpoint();
                     if let Some(o) = self.object_mut(id) {
-                        o.url = Some(tokens);
+                        o.url = tokens.or(o.url.take());
+                        o.external = o.external.map(|e| (e.0, d.flags));
                     }
+                    // (The Inspector's box shows it again.)
+                    self.extra.calcs.remove(&(id, "url"));
                 }
-                None => self.insert_web_viewer(rect, tokens),
+                None => self.insert_web_viewer(d.rect, tokens.unwrap_or_default(), d.flags),
             },
             (Some(_), _) => {}
-            (None, _) => self.extra.web = Some((rect, edit, url)),
+            (None, _) => self.extra.web = Some(d),
         }
     }
 }
@@ -4105,6 +4374,12 @@ fn take_changes(own: &mut Format, was: &Format, now: &Format) {
                 own.fmt.$($at)* = now.fmt.$($at)*.clone();
             }
         };
+    }
+    // A percent's or a currency's symbol does not stay on a decimal number.
+    use NumberStyle::{Currency, Decimal, Percent};
+    let (from, to) = (was.fmt.number.style, now.fmt.number.style);
+    if from != to && to == Decimal && matches!(own.fmt.number.style, Percent | Currency) {
+        own.fmt.number.notation = Notation::None;
     }
     take!(number.style);
     take!(number.decimals);
@@ -4185,22 +4460,34 @@ fn format_editor(ui: &mut egui::Ui, doc: &Doc, f: &mut Format) {
                         ui.label(tr("Thousands"));
                         char_edit(ui, tr("Thousands"), &mut n.thousands_sep);
                     });
-                    if n.style == NumberStyle::Currency {
+                    if n.style != NumberStyle::Percent {
+                        let currency = n.style == NumberStyle::Currency;
+                        let label = tr(if currency {
+                            "Currency symbol"
+                        } else {
+                            "Symbol"
+                        });
                         ui.horizontal(|ui| {
-                            ui.label(tr("Currency symbol"));
+                            ui.label(label);
                             crate::chrome::named(
                                 ui.add(
                                     egui::TextEdit::singleline(&mut n.symbol).desired_width(40.0),
                                 ),
-                                tr("Currency symbol"),
+                                label,
                             );
-                            let mut lead = n.notation == Notation::SignSymbol;
-                            if ui.checkbox(&mut lead, tr("Leading")).changed() {
-                                n.notation = if lead {
-                                    Notation::SignSymbol
-                                } else {
-                                    Notation::After
-                                };
+                            let list = &NOTATIONS[usize::from(currency)..];
+                            let values: Vec<Notation> = list.iter().map(|x| x.0).collect();
+                            // (A currency with none has it after.)
+                            let was = match n.notation {
+                                Notation::None if currency => Notation::After,
+                                v => v,
+                            };
+                            let mut v = was;
+                            pick(ui, ("num_notation", tr("Notation")), &values, &mut v, |i| {
+                                tr(list[i].1).to_string()
+                            });
+                            if v != was {
+                                n.notation = v;
                             }
                         });
                     }
@@ -4214,7 +4501,17 @@ fn format_editor(ui: &mut egui::Ui, doc: &Doc, f: &mut Format) {
                             |i| NEGATIVE_NAMES[i].into(),
                         );
                     });
-                    ui.checkbox(&mut n.negative_color, tr("Negative in red"));
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut n.negative_color, tr("Color of negatives"));
+                        if n.negative_color {
+                            let [r, g, b, a] = n.color;
+                            let mut c = [r, g, b];
+                            let b = ui.color_edit_button_srgb(&mut c);
+                            if crate::chrome::named(b, tr("Color of negatives")).changed() {
+                                n.color = [c[0], c[1], c[2], a];
+                            }
+                        }
+                    });
                     ui.checkbox(&mut n.hide_zero, tr("Hide zero"));
                 }
                 NumberStyle::Boolean => {
@@ -4265,12 +4562,18 @@ fn format_editor(ui: &mut egui::Ui, doc: &Doc, f: &mut Format) {
         );
         let fmt = f.fmt.date;
         let d = &mut f.fmt.date_opts;
+        use DateFormat::{AbbrevMonth, AbbrevWeekday, LongMonth, LongWeekday};
         use DateFormat::{Custom, Short2, Short4};
-        if matches!(fmt, Custom | Short2 | Short4) {
+        let named = matches!(fmt, AbbrevMonth | LongMonth | AbbrevWeekday | LongWeekday);
+        if named || matches!(fmt, Custom | Short2 | Short4) {
+            // (The named ones write the month in letters.)
             for (label, v, salt) in [
                 ("Day", &mut d.day_lead, "ds"),
                 ("Month", &mut d.month_lead, "ms"),
-            ] {
+            ]
+            .into_iter()
+            .take(if named { 1 } else { 2 })
+            {
                 ui.horizontal(|ui| {
                     ui.label(tr(label));
                     pick(ui, (salt, tr(label)), &LEADS, v, leads);
@@ -4313,17 +4616,25 @@ fn format_editor(ui: &mut egui::Ui, doc: &Doc, f: &mut Format) {
     });
     ui.collapsing(tr("Time"), |ui| {
         let t = &mut f.fmt.time;
-        let mut custom = t.style != TimeStyle::AsEntered;
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut custom, false, tr("As entered"));
-            ui.radio_value(&mut custom, true, tr("Custom"));
+        use TimeStyle::{AsEntered, SystemLong, SystemShort};
+        let whole = [AsEntered, SystemShort, SystemLong];
+        let now = Some(t.style).filter(|s| whole.contains(s));
+        let mut to = now;
+        ui.horizontal_wrapped(|ui| {
+            for (v, n) in [
+                (Some(AsEntered), "As entered"),
+                (Some(SystemShort), "System short time"),
+                (Some(SystemLong), "System long time"),
+                (None, "Custom"),
+            ] {
+                ui.radio_value(&mut to, v, tr(n));
+            }
         });
-        if !custom {
-            t.style = TimeStyle::AsEntered;
-            return;
+        if to != now {
+            t.style = to.unwrap_or(TimeStyle::Hms);
         }
-        if t.style == TimeStyle::AsEntered {
-            t.style = TimeStyle::Hms;
+        if to.is_some() {
+            return;
         }
         let bits = TIME_PARTS
             .iter()
@@ -4766,7 +5077,7 @@ pub(crate) mod tests {
         ds.object_mut(bar)?.selected = Some(seg);
         // Web viewer: an address computed from the name.
         let url = compile(&d, "\"https://example.com/?q=\" & Assets::Name").ok()?;
-        ds.insert_web_viewer(b(y + 450.0, 20.0, y + 590.0, 520.0), url);
+        ds.insert_web_viewer(b(y + 450.0, 20.0, y + 590.0, 520.0), url, WEB_FLAGS);
         // Tab order: name, price, date, the description, the timestamp.
         ds.layout.tab_order = vec![name, price, date, desc, stamp];
         ds.layout.width = ds.layout.width.max(760.0);
@@ -5098,7 +5409,7 @@ pub(crate) mod tests {
         let page = "data:text/html,<body style=background:lightblue><h3>Web page</h3>\
                     <button id=b onclick=FileMaker.PerformScript('Mark','from-the-page')>Run Mark</button></body>";
         let url = compile(&d, &format!("\"{page}\"")).unwrap();
-        ds.insert_web_viewer(b(60.0, 20.0, 260.0, 420.0), url);
+        ds.insert_web_viewer(b(60.0, 20.0, 260.0, 420.0), url, WEB_FLAGS);
         let web = last(&ds);
         let o = ds.object_mut(web).unwrap();
         o.name = "web".into();
@@ -5262,7 +5573,7 @@ pub(crate) mod tests {
                 .extra
                 .cond
                 .as_ref()
-                .is_some_and(|c| c.1.len() == 2))
+                .is_some_and(|c| c.rows.len() == 2))
         );
         crate::ui_tests::shot(&mut h, "l7_12_conditions");
         h.get_by_label(tr("Cancel")).click();
@@ -5574,6 +5885,6 @@ pub(crate) mod tests {
         let (chart, tool) = (chart_kind_tr("Line"), tr("Line"));
         crate::i18n::set_french(None);
         assert!(missing.is_empty(), "{missing:?}");
-        assert_eq!((chart, tool), ("Courbe", "Trait"));
+        assert_eq!((chart, tool), ("Courbes", "Trait"));
     }
 }

@@ -1464,6 +1464,9 @@ impl Designer {
             calc_on,
         ) {
             let to = (self.layout.table_occurrence & 0xFFF) as u32;
+            let cur = (obj.entry_calc.as_ref().filter(|_| calc_on))
+                .map(|c| super::objects::calc_text(doc, c))
+                .unwrap_or_default();
             self.extra.entry_calc = Some((ids.to_vec(), (cur, to, String::new())));
         }
         let bit_check = |s: &mut Self, ui: &egui::Ui, r: [f32; 4], label: &str, bit: u64| {

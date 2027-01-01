@@ -60,6 +60,14 @@ All notable changes to BaseCraft are listed here. The format follows
 - Add-ons: uninstalling no longer leaves pieces behind. If your own layouts, scripts or fields use the add-on, BaseCraft says which and changes nothing. You can keep its tables and records.
 - Add-ons: the window shows each add-on's description, author, tables, layouts and scripts, and scrolls.
 - Save a Copy as Add-on Package shows a message when a file is missing, and accepts files that use a hosted data source.
+- Conditional Formatting, Tab Control Setup, Web Viewer Setup, Button Setup and Chart Setup no longer change an object when you press OK without editing anything.
+- Dialogs of Layout mode: a formula that is not valid is no longer lost. BaseCraft says what is wrong and keeps your text. In the French interface, these formulas use the French function names.
+- Conditional Formatting: long lists scroll, and "Specify…" opens the calculation window.
+- Button Setup: the script and its parameter are shown again when you edit a button, Cancel keeps the action, scripts can be filtered by folder, and a field can be made a button.
+- Tab Control Setup: tab widths, positions and the front tab are kept when you rename, move or delete a tab.
+- Web Viewer Setup: the options can be changed in the dialog.
+- Number, date and time formats: scientific notation, the symbol's position, the colour of negative numbers, and the system's time format.
+- Chart Setup: pie and bubble charts show their own settings, a new series is added after the current one, and the window can be resized. A new chart is 400 × 200 points.
 - Functions: a variable that is given an error holds `?` and the error, instead of keeping its old value. If and Case take the text `?` as true.
 - TextEncode and TextDecode have all the characters of Shift_JIS, Big5, EUC-KR and GB18030.
 - JSONValueExists and JSONValueCount find decimals and large whole numbers.

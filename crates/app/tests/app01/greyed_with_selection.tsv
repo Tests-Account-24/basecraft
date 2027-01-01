@@ -65,7 +65,7 @@ portal	Format > Text Color > Other Color...	state: a portal shows no text of its
 *	Format > Slide Control Setup	state: the selection is not a slide control
 *	Format > Web Viewer Setup...	state: the selection is not a web viewer
 *	Format > Chart Setup...	state: the selection is not a chart
-field,portal	Format > Button Setup	state: the selection is not a button
+portal	Format > Button Setup	state: the selection is not a button
 *	Format > Popover Button Setup	state: the selection is not a popover button
 *	Format > Show Popover	state: the selection is not a popover button (APP-09 v1.1 §2.5)
 *	Format > Button Bar Setup	state: the selection is not a button bar

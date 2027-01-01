@@ -774,6 +774,22 @@ pub fn stored_value(text: &str, ty: DataType, loc: &'static LocaleElements) -> S
     }
 }
 
+/// [`stored_value`] undone: a date's stored month/day/year in the form of
+/// `loc`, as it is typed there; any other text as it is.
+pub fn shown_value(text: &str, ty: DataType, loc: &'static LocaleElements) -> String {
+    let mut n = text.split('/').map(|p| p.trim().parse::<i64>().ok());
+    match (ty, n.next(), n.next(), n.next(), n.next()) {
+        (DataType::Date, Some(Some(m)), Some(Some(d)), Some(Some(y)), None) => {
+            let serial = cal15::cal::serial(y, m, d);
+            if cal15::cal::ymd(serial) != (y, m, d) {
+                return text.to_string();
+            }
+            cal15::text::format_date(serial, None, loc)
+        }
+        _ => text.to_string(),
+    }
+}
+
 /// LAY-05: a « La formule est » condition (`Self` is the object's content).
 pub fn formula_condition(
     src: &str,

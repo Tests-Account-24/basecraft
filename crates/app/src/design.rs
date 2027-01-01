@@ -32,6 +32,8 @@ mod accessibility;
 pub(crate) mod controls_ui;
 #[cfg(test)]
 mod copy_tests;
+#[cfg(test)]
+mod dialog_tests;
 mod dynamic;
 pub(crate) mod field_labels;
 #[cfg(test)]
@@ -74,18 +76,40 @@ const LOCAL_613: [u8; 17] = [
     0x00,
 ];
 
+/// The script folders of `scripts` in their order, each with the scripts in
+/// it and in its own folders (SCR-01 §2.2: a folder runs to its end mark).
+pub(crate) fn script_folders(scripts: &[fmp12::scripts::Script]) -> Vec<(String, BTreeSet<u32>)> {
+    let (mut all, mut open) = (Vec::new(), Vec::new());
+    for s in scripts {
+        if s.is_folder() {
+            open.push(all.len());
+            all.push((s.name.clone(), BTreeSet::new()));
+        } else if s.options & 2 != 0 && s.name != "-" {
+            open.pop();
+        } else {
+            for &i in &open {
+                all[i].1.insert(s.id);
+            }
+        }
+    }
+    all
+}
+
 /// A popover's "Show title bar" (its flag; the title calculation stays).
 fn title_bar_shown(p: &LayoutObject) -> bool {
     p.flags & fmp12::layouts::popover::NO_TITLE_BAR == 0
 }
 
+/// A new popover's title, the same in every language (APP-09 §2.5).
+const POPOVER_TITLE: &str = "Popover";
+
 /// Sets a popover's "Show title bar"; a shown bar with no title gets
-/// `title`.
-fn show_title_bar(p: &mut LayoutObject, shown: bool, title: &str) {
+/// [`POPOVER_TITLE`].
+fn show_title_bar(p: &mut LayoutObject, shown: bool) {
     if shown {
         p.flags &= !fmp12::layouts::popover::NO_TITLE_BAR;
         if p.label.is_none() {
-            p.label = Some(fmp12::save::text_literal_tokens(title));
+            p.label = Some(fmp12::save::text_literal_tokens(POPOVER_TITLE));
         }
     } else {
         p.flags |= fmp12::layouts::popover::NO_TITLE_BAR;
@@ -2671,7 +2695,6 @@ impl Designer {
             Tool::SlideControl => (290.0, 170.0),
             Tool::ButtonBar => (300.0, 44.0),
             Tool::WebViewer => (300.0, 150.0),
-            Tool::Chart => (360.0, 240.0),
             _ => (100.0, 60.0),
         };
         let click = r.width() < 3.0 && r.height() < 3.0;
@@ -2761,7 +2784,13 @@ impl Designer {
             Tool::SlideControl => self.insert_slide_control(rect),
             Tool::ButtonBar => self.insert_button_bar(rect),
             Tool::WebViewer => self.new_web_setup(rect),
-            Tool::Chart => self.new_chart_setup(rect),
+            // CHT-02: this size at the point pressed, whatever is drawn.
+            Tool::Chart => self.new_chart_setup(Bounds {
+                right: f64::from(start.x.round()) + fmstore::charts::DEFAULT_WIDTH,
+                bottom: f64::from(start.y.round()) + fmstore::charts::DEFAULT_HEIGHT,
+                left: f64::from(start.x.round()),
+                top: f64::from(start.y.round()),
+            }),
             Tool::Select => {}
         }
     }
@@ -5535,7 +5564,15 @@ impl Designer {
 
     /// Specify Field, Portal Setup, Tab Control Setup, Part Setup, Button
     /// Setup, New Layout, Delete Layout and Layout Setup dialogs.
-    pub fn dialogs(&mut self, ctx: &egui::Context, doc: &Doc, scripts: &[(u32, String)]) {
+    /// `folders`: [`script_folders`].
+    pub fn dialogs(
+        &mut self,
+        ctx: &egui::Context,
+        doc: &Doc,
+        scripts: &[(u32, String)],
+        folders: Vec<(String, BTreeSet<u32>)>,
+    ) {
+        self.extra.folders = folders;
         if self.extra.scripts.as_slice() != scripts {
             self.extra.scripts = scripts.to_vec();
         }

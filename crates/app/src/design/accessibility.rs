@@ -114,7 +114,7 @@ fn message(fr: &str) -> &'static str {
 /// formula as it is, text refused for an unknown name as a text constant
 /// (a bare field name is one: the box has no table context); `Err`: the
 /// alert's message.
-fn typed_calc(doc: &Doc, text: &str) -> Result<Option<Vec<u8>>, &'static str> {
+pub(super) fn typed_calc(doc: &Doc, text: &str) -> Result<Option<Vec<u8>>, &'static str> {
     if text.trim().is_empty() {
         return Ok(None);
     }
@@ -345,9 +345,16 @@ impl Designer {
             let mut open = Some(c);
             let note = t("A11y calculation note");
             let title = t("Specify Calculation");
-            if let Some(text) =
-                super::controls_ui::calc_dialog_titled(ctx, doc, &mut open, title, Some(note), None)
-            {
+            // (Its own alert refuses a formula.)
+            if let Some(text) = super::controls_ui::calc_dialog_titled(
+                ctx,
+                doc,
+                &mut open,
+                title,
+                Some(note),
+                None,
+                &|_| Ok(()),
+            ) {
                 let src = fr_names::english(&text);
                 match super::objects::names(doc).compile_typed(&src) {
                     _ if text.trim().is_empty() => self.set_accessibility(key, None),
@@ -367,5 +374,10 @@ impl Designer {
                 self.extra.a11y.alert = None;
             }
         }
+    }
+
+    /// The same alert, for a label refused in a setup panel.
+    pub(super) fn refuse(&mut self, why: &'static str) {
+        self.extra.a11y.alert = Some(why);
     }
 }

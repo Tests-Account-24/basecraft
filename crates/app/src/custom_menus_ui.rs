@@ -1181,7 +1181,13 @@ for a custom menu, or create an empty menu.",
             };
             let mut open = Some(c);
             let done = crate::design::controls_ui::calc_dialog_titled(
-                ctx, d, &mut open, title, None, None,
+                ctx,
+                d,
+                &mut open,
+                title,
+                None,
+                None,
+                &|s| crate::design::controls_ui::formula_ok(d, s),
             );
             e.calc = open.map(|c| (which, c));
             if let (Some(text), Some(s)) = (done, e.calc_text(which)) {

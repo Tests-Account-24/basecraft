@@ -782,7 +782,8 @@ impl App {
         }
         v.extend([
             Sep,
-            cmd!(fmt, Act::ButtonSetup),
+            // (Greyed here on a field, unlike in Format: C08, VIS-16 §4.)
+            on_if(cmd!(fmt, Act::ButtonSetup), !field),
             Sep,
             fr(cmd!(fmt, Act::Conditional), "Mise en forme conditionnelle…"),
         ]);

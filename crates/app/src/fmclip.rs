@@ -1036,6 +1036,10 @@ pub(crate) mod tests {
             assert_eq!(o.parent, Some(pop));
             (o.flags, o.selected) = (1, Some(seg));
         }
+        for o in (ds.layout.objects.iter_mut()).filter(|o| o.parent == Some(bar)) {
+            o.label = Some(fmp12::save::text_literal_tokens("Segment"));
+            o.text = Some("Segment".into());
+        }
         let name = d.db.tables.iter().find(|t| t.name == "Clients");
         let name = name.map_or("Name".into(), |t| t.fields[0].name.clone());
         for (id, kind, top) in [(9001, kind::TEXT, 184.0), (9002, kind::PORTAL, 220.0)] {

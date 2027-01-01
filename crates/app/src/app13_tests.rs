@@ -351,7 +351,7 @@ fn accessibility_inspector() {
         ("Nom & \" x\"", "\"Nom & \\\" x\\\"\""),
         ("1+1", "1+1"),
         ("\"q\" & 1", "\"q\" & 1"),
-        ("Get ( LayoutName )", "Get ( LayoutName )"),
+        ("Get ( LayoutName )", "Obtenir ( NomModèle )"),
     ] {
         typed(&mut h, "Aide", text);
         assert!(!button(&h, "OK"), "{text}: no alert");
@@ -427,7 +427,7 @@ fn accessibility_inspector() {
         .click();
     h.run_steps(3);
     let c = object(&mut h, 100).acc_title;
-    let t1 = "\"T1\" & Get ( LayoutName )";
+    let t1 = "\"T1\" & Obtenir ( NomModèle )";
     assert_eq!(source(&mut h, c).as_deref(), Some(t1));
 
     // I12: several, then nothing.
