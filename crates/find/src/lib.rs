@@ -428,6 +428,8 @@ struct TextCrit {
     terms: Vec<Term>,
     /// `==` without wildcards: the criterion text, quotes removed.
     literal: Option<String>,
+    /// `==` with wildcards: the whole criterion, quotes removed.
+    pattern: Option<Vec<Elem>>,
 }
 
 /// A comparable value: a number, a day serial or microseconds, a key.
@@ -970,13 +972,14 @@ fn parse_text(r: &str, mode: Mode, lang: Language) -> TextCrit {
         .strip_prefix('"')
         .and_then(|r| r.strip_suffix('"'))
         .unwrap_or(r);
-    let literal = (mode == Mode::Field)
-        .then(|| literal(&elems(unquoted)))
-        .flatten();
+    let whole = (mode == Mode::Field).then(|| elems(unquoted));
+    let literal = whole.as_deref().and_then(literal);
+    let pattern = whole.filter(|_| literal.is_none());
     TextCrit {
         mode,
         terms,
         literal,
+        pattern,
     }
 }
 
@@ -988,22 +991,9 @@ fn text_match(tc: &TextCrit, raw: &str, lang: Language) -> bool {
         if let Some(lit) = tc.literal.as_deref() {
             return key(lang, raw) == key(lang, lit);
         }
-        if let [Term::Phrase(Phrase { wild: Some(p), .. }, _)] = &tc.terms[..] {
-            return wild_field(p, raw, lang);
-        }
-        let cw: Vec<&Vec<Elem>> = tc
-            .terms
-            .iter()
-            .flat_map(|t| match t {
-                Term::Word(p) => std::slice::from_ref(p).iter(),
-                Term::Phrase(p, _) => p.words.iter(),
-            })
-            .collect();
-        return cw.len() == words.len()
-            && cw
-                .iter()
-                .zip(words)
-                .all(|(p, w)| word_match(p, w, lang, true));
+        // `*` and `@` stand for signs too: `==ann@site.com` finds that address
+        // (seen in FileMaker 26).
+        return (tc.pattern.as_deref()).is_some_and(|p| wild_field(p, raw, lang));
     }
     let whole_last = tc.mode == Mode::Word;
     tc.terms.iter().all(|t| match t {
