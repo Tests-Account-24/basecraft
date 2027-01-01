@@ -37,7 +37,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - Preferences show the texts that were missing in the Memory and Plug-ins tabs.
 - A date typed without its year, or with two digits, is indexed with the year of the computer's own clock. Before, it could be the wrong year for a few hours around New Year.
 - A text of several lines keeps its lines when it is pasted into a field. Thank you to [@rhaksw](https://github.com/rhaksw) (#149).
-- While a field is edited, its box grows downwards until all its lines show, as in FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#150).
+- While a field is edited, its box grows downwards until all its lines show, as in FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#150, #152).
 - Scripts get FileMaker's codes for Page Up (2) and Page Down (3), and on a Mac the function keys run keystroke triggers. Thank you to [@rhaksw](https://github.com/rhaksw) (#151).
 - Tab, when no field is active, enters the first field (Shift+Tab: the last one). After a click on a check box or radio button, Tab goes to the next field.
 - Alerts grow with their message, and very long messages scroll: the text no longer covers the buttons.
@@ -52,6 +52,7 @@ All notable changes to BaseCraft are listed here. The format follows
 - Pasting in the Script Workspace tells you what could not be pasted.
 - Account steps keep their options when pasted. Passwords are never copied: they must be entered again.
 - Button icons, text alignment and border styles are exchanged with FileMaker.
+- In copied and exported formulas, a field of the formula's own table is written as it was typed, without the table's name in front.
 - Save a Copy as XML gives every step its English name, and includes the shortcuts of custom menus and the base folder of containers.
 - Functions: a variable that is given an error holds `?` and the error, instead of keeping its old value. If and Case take the text `?` as true.
 - TextEncode and TextDecode have all the characters of Shift_JIS, Big5, EUC-KR and GB18030.

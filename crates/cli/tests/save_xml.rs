@@ -139,9 +139,10 @@ fn contacts_template() {
     std::fs::copy(&src, &file).unwrap();
     let xml = save_xml(&file, &dir.join("out.xml"));
     check(&xml, "Contacts.fmp12");
-    // Calculation texts come from the calc formatter (`calc_text`), CR as LF.
+    // Calculation texts come from the calc formatter (`calc_text`), CR as LF,
+    // a field of its own table as it was typed: without `Contacts::`.
     assert!(xml.contains("<![CDATA[Get ( UUID )]]>"));
-    assert!(xml.contains("<![CDATA[Case\t\t( \n\t\tnot IsEmpty ( Contacts::Last Name ) ;"));
+    assert!(xml.contains("<![CDATA[Case\t\t( \n\t\tnot IsEmpty ( Last Name ) ;"));
     // The source is never written.
     assert_eq!(std::fs::read(&file).unwrap(), std::fs::read(&src).unwrap());
 }
