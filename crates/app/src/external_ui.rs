@@ -124,14 +124,24 @@ pub(crate) fn alone(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(f)
 }
 
+/// Locks `f` as FileMaker Pro 26.0.1 locks a file it opens on a Mac: for this
+/// program alone, or along with others when nobody can write the file.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn lock(f: &std::fs::File) -> Result<(), std::fs::TryLockError> {
+    match f.metadata().is_ok_and(|m| m.permissions().readonly()) {
+        true => f.try_lock_shared(),
+        false => f.try_lock(),
+    }
+}
+
 /// Whether another program has the file at `path` open. FileMaker locks the
-/// files it opens, BaseCraft those it has written.
+/// files it opens, and so does BaseCraft (on Windows, those it has written).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn in_use(path: &Path) -> bool {
     #[cfg(unix)]
     {
         let f = std::fs::File::open(path);
-        f.is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+        f.is_ok_and(|f| matches!(lock(&f), Err(std::fs::TryLockError::WouldBlock)))
     }
     #[cfg(not(unix))]
     {
@@ -223,6 +233,8 @@ pub(crate) fn share(main: &mut App, open: &[PathBuf]) {
     }
     // No file shows another one: the usual case.
     if SHOWN.with_borrow(Vec::is_empty) {
+        #[cfg(not(target_arch = "wasm32"))]
+        apps().for_each(|a| a.disk.lock());
         return WROTE.with_borrow_mut(Vec::clear);
     }
     let open: Vec<PathBuf> = open.iter().map(|p| full(p)).collect();
@@ -1142,9 +1154,13 @@ impl App {
         });
         let shown = FURTHER.get() || SHOWN.with_borrow(|s| s.contains(&path));
         let idle = self.idle() && shown;
+        // The other windows write an idle file, each with a lock of its own.
         #[cfg(not(target_arch = "wasm32"))]
         if idle {
             self.disk.close();
+            self.disk.unlock();
+        } else {
+            self.disk.lock();
         }
         IDLE.with_borrow_mut(|i| {
             i.retain(|p| *p != path);

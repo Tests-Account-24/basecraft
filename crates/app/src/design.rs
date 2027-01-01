@@ -9135,7 +9135,7 @@ pub(crate) mod tests {
             bands.map(|b| b.column).max()
         };
         assert_eq!(columns(&l), Some(2));
-        assert_eq!(columns(&crate::views::paper_rows(&l)), Some(0));
+        assert_eq!(columns(&crate::views::paper_rows(&d.db, &l)), Some(0));
         let env = LayoutOp::Wizard {
             name: "Enveloppes".into(),
             to,
