@@ -257,6 +257,55 @@ fn a_file_in_use_is_not_opened() {
     let _ = std::fs::remove_dir_all(p.parent().unwrap());
 }
 
+/// No other program opens a file that is open here, changed or not, as with
+/// FileMaker. One that nobody can write is open to all who read it.
+#[cfg(unix)]
+#[test]
+fn an_open_file_is_locked() {
+    use external_ui::in_use;
+    let (p, mut app) = on_disk("locked");
+    assert!(in_use(&p), "not once it is open");
+    for (in_place, now) in [("false", "S"), ("true", "L")] {
+        prefs::set(prefs::Prefs {
+            extra: [("in_place_saves".to_string(), in_place.to_string())].into(),
+            ..Default::default()
+        });
+        let d = app.doc.as_mut().unwrap();
+        let t = d.db.tables.iter().find(|t| t.name == "Invoices").unwrap();
+        let (t, f) = (t.id, t.field_by_name("Size").unwrap().id);
+        d.db.set_values(t, 0, &[(f, now.into())]);
+        app.dirty = true;
+        app.flush();
+        assert!(!app.dirty && app.error.is_none(), "{in_place}");
+        assert!(in_use(&p), "{in_place}: not once it is saved");
+        app.disk.close();
+        assert!(in_use(&p), "{in_place}: not between two saves");
+        assert_eq!(size_in(&p), now);
+    }
+    prefs::set(prefs::Prefs::default());
+    // This window may open it again, and lets go of it with the file.
+    app.open_path(&p);
+    assert!(app.messages.is_empty() && app.doc.is_some() && in_use(&p));
+    drop(app);
+    assert!(!in_use(&p), "still locked");
+    let mut rights = std::fs::metadata(&p).unwrap().permissions();
+    rights.set_readonly(true);
+    std::fs::set_permissions(&p, rights).unwrap();
+    let apps = [(); 2].map(|()| {
+        let mut app = App::default();
+        app.open_path(&p);
+        app
+    });
+    assert!(
+        apps.iter()
+            .all(|a| a.doc.is_some() && a.messages.is_empty())
+    );
+    let alone = std::fs::File::open(&p).unwrap().try_lock();
+    assert!(alone.is_err(), "not locked at all");
+    drop(apps);
+    let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}
+
 /// A file another program opened later is not saved, in place or whole: that
 /// program would go on writing into a file that is gone. It is once closed.
 #[test]
@@ -268,6 +317,8 @@ fn a_file_in_use_is_not_replaced() {
             extra: [("in_place_saves".to_string(), in_place.to_string())].into(),
             ..Default::default()
         });
+        // (Our own lock keeps it out, where the disk knows locks.)
+        app.disk.unlock();
         let other = external_ui::alone(&p).unwrap();
         let d = app.doc.as_mut().unwrap();
         let t = d.db.tables.iter().find(|t| t.name == "Invoices").unwrap();

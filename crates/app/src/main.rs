@@ -478,7 +478,8 @@ struct Seen {
     /// Its content ([`content_mark`]): a write is refused when another
     /// program changed it since.
     mark: u64,
-    /// The file itself, to find it under a new name ([`path_now`]; Unix).
+    /// The file itself, to lock it ([`OnDisk::lock`]) and to find it under a
+    /// new name ([`path_now`]; Unix).
     file: Option<std::fs::File>,
 }
 
@@ -557,6 +558,7 @@ impl OnDisk {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
                 Err(e) => return Err(e),
             }
+            self.unlock();
             match Session::open_path(path) {
                 Ok(s) => {
                     self.check(path, s.image())?;
@@ -588,10 +590,15 @@ impl OnDisk {
     /// swapped in, as with in-place saves off.
     fn write(&mut self, path: &std::path::Path, bytes: &[u8], whole: bool) -> std::io::Result<()> {
         let path = &self.place(path)?;
-        if prefs::in_place_saves() && !whole && self.commit(path, bytes)? {
-            return Ok(());
+        let mut done = Ok(false);
+        if prefs::in_place_saves() && !whole {
+            done = self.commit(path, bytes);
         }
-        self.replace(path, bytes)
+        if let Ok(false) = done {
+            done = self.replace(path, bytes).map(|()| true);
+        }
+        self.lock();
+        done.map(drop)
     }
 
     /// Where to write the file called `path`: FileMaker goes on writing into
@@ -650,6 +657,7 @@ impl OnDisk {
         }
         // A program that has it open would go on writing into the old file,
         // which is gone then.
+        self.unlock();
         if external_ui::in_use(path) {
             return Err(std::io::ErrorKind::ResourceBusy.into());
         }
@@ -689,6 +697,23 @@ impl OnDisk {
         if let Some((p, s)) = self.held.take() {
             self.saw(&p, s.image());
             let _ = s.close();
+            self.lock();
+        }
+    }
+
+    /// Locks the open file, unless a session does it: no other program opens
+    /// it then. (Not on Windows, where no handle is kept.)
+    fn lock(&self) {
+        let seen = self.seen.as_ref().filter(|_| self.held.is_none());
+        if let Some(f) = seen.and_then(|s| s.file.as_ref()) {
+            let _ = external_ui::lock(f);
+        }
+    }
+
+    /// Lets go of that lock, for a session or another handle to take it.
+    fn unlock(&self) {
+        if let Some(f) = self.seen.as_ref().and_then(|s| s.file.as_ref()) {
+            let _ = f.unlock();
         }
     }
 
@@ -697,11 +722,13 @@ impl OnDisk {
     fn hold(&mut self, path: &std::path::Path) {
         self.close();
         external_ui::let_go(path);
+        self.unlock();
         if let Ok(s) = fmstore::session::Session::open_path(path)
             && self.check(path, s.image()).is_ok()
         {
             self.held = Some((path.to_path_buf(), s));
         }
+        self.lock();
     }
 }
 
@@ -1032,6 +1059,13 @@ impl App {
         // Held by this window itself, which may open its file again.
         self.disk.close();
         external_ui::let_go(p);
+        self.disk.unlock();
+        self.read_in(p);
+        self.disk.lock();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn read_in(&mut self, p: &std::path::Path) {
         if external_ui::in_use(p) {
             self.messages.push(in_use_message(p));
             return;

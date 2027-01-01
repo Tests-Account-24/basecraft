@@ -5713,6 +5713,8 @@ fn file_changed_by_another_program() {
         app.dirty = true;
         app.flush();
     };
+    // (Our own lock keeps it out, where the disk knows locks.)
+    app.disk.unlock();
     let mut other = App::default();
     other.open_path(&p);
     set(&mut other, "theirs");
