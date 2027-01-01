@@ -1299,6 +1299,7 @@ impl App {
         }
         ui.set_clip_rect(below);
         let last_sort = self.current_sort().to_vec();
+        let fixed = self.records_fixed();
         let Some(d) = self.doc.as_mut() else { return };
         let shown = d.shown(t, found, &last_sort);
         // Summary fields among the columns: worked out once.
@@ -1778,8 +1779,8 @@ impl App {
             ui.scope_id().with("new_record_row"),
             egui::Sense::click(),
         );
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tv("New Record")));
-        if r.clicked() {
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !fixed, tv("New Record")));
+        if r.clicked() && !fixed {
             action = Some(Box::new(|a: &mut App| a.new_record()));
         }
         // Total row.

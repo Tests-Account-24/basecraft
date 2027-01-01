@@ -2847,26 +2847,27 @@ impl App {
         // APP-07 §2.2: a portal row selected greys New and Duplicate; a
         // field entered in the row doesn't.
         let row = (self.m8.portal_row).is_some_and(|r| r.2 != 0 && self.m8.entered_row != Some(r));
+        let fixed = self.records_fixed();
         vec![
             it(
                 "Nouvel enregistrement",
                 "New Record",
                 "Ctrl+N",
-                browse && !row && !self.no_access() && !self.file_missing(),
+                browse && !row && !fixed && !self.no_access() && !self.file_missing(),
                 Act::NewRecord,
             ),
             it(
                 "Dupliquer l'enregistrement",
                 "Duplicate Record",
                 "Ctrl+D",
-                any && !row,
+                any && !row && !fixed,
                 Act::DuplicateRecord,
             ),
             it(
                 "Supprimer l'enregistrement…",
                 "Delete Record…",
                 "Ctrl+E",
-                any,
+                any && !fixed,
                 Act::Delete { all: false },
             ),
             Sep,
@@ -2874,7 +2875,7 @@ impl App {
                 "Supprimer tous les enregistrements…",
                 "Delete All Records…",
                 "",
-                any,
+                any && !fixed,
                 Act::Delete { all: true },
             ),
             Sep,
@@ -5709,6 +5710,52 @@ mod available_commands_tests {
                 Node::Sub { items, .. } | Node::Dyn(items) => on(items, out),
                 _ => {}
             }
+        }
+    }
+
+    /// In a file that is read-only on disk, FileMaker greys what makes or
+    /// deletes a record, in the menu and in the toolbar. Here the row that
+    /// makes one at the end of a table does nothing either.
+    #[test]
+    fn a_read_only_file_keeps_its_records() {
+        let mut h = harness_for(shop_app());
+        let rows = |h: &egui_kittest::Harness<'_, App>| {
+            let a = h.state();
+            let d = a.doc.as_ref().unwrap();
+            d.db.table(a.table().unwrap()).unwrap().records.len()
+        };
+        for fixed in [false, true] {
+            h.state_mut().doc.as_mut().unwrap().db.access.read_only = fixed;
+            h.state_mut().set_view(crate::View::Form);
+            h.run_steps(3);
+            let mut acts = Vec::new();
+            on(&h.state().records_menu(), &mut acts);
+            for a in [
+                "NewRecord",
+                "DuplicateRecord",
+                "Delete { all: false }",
+                "Delete { all: true }",
+            ] {
+                assert_eq!(acts.iter().any(|x| x == a), !fixed, "{fixed} {a}");
+            }
+            assert!(acts.iter().any(|x| x == "Sort"), "{fixed}");
+            for b in ["New Record", "Delete Record"] {
+                let b = h.get_by_label(toolbar::tx(b));
+                assert_eq!(b.accesskit_node().is_disabled(), fixed, "{fixed} toolbar");
+            }
+            h.state_mut().set_view(crate::View::Table);
+            h.run_steps(3);
+            let both: Vec<_> = (h.get_all_by_label(toolbar::tx("New Record"))).collect();
+            assert_eq!(both.len(), 2, "the toolbar's button and the table's row");
+            for b in &both {
+                assert_eq!(b.accesskit_node().is_disabled(), fixed, "{fixed} table");
+            }
+            let had = rows(&h);
+            both.iter().for_each(|b| b.click());
+            h.run_steps(3);
+            h.state_mut().commit_record();
+            h.run_steps(2);
+            assert_eq!(rows(&h) > had, !fixed, "{fixed} clicked");
         }
     }
 

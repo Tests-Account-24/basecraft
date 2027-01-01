@@ -1459,8 +1459,6 @@ fn editing_a_source_keeps_unsaved_layout_edits() {
     read_only(true);
     open(&mut j, &main);
     assert_eq!(total(&j), "404");
-    assert!(j.menu(&["Records", "New Record"]));
-    j.run(3);
     let objects = |db: &Database| db.layouts.iter().map(|l| l.objects.len()).sum::<usize>();
     let before = objects(j.db());
     assert!(j.menu(&["View", "Layout Mode"]));
