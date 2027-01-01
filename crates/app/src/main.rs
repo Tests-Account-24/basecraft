@@ -621,6 +621,11 @@ impl OnDisk {
                 Err(e) => return Err(e),
             }
         }
+        // A program that has it open would go on writing into the old file,
+        // which is gone then.
+        if external_ui::in_use(path) {
+            return Err(std::io::ErrorKind::ResourceBusy.into());
+        }
         write_atomic(path, bytes)?;
         self.saw(path, bytes);
         Ok(())
@@ -988,8 +993,17 @@ impl App {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn load_path(&mut self, p: &std::path::Path) {
-        // A commit cut by a crash is undone first.
+        // Held by this window itself, which may open its file again.
+        self.disk.close();
         external_ui::let_go(p);
+        if external_ui::in_use(p) {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            let msg = tr("“{name}” is currently in use and could not be opened.");
+            let msg = msg.replace("{name}", &name);
+            self.messages.push((String::new(), msg));
+            return;
+        }
+        // A commit cut by a crash is undone first.
         fmstore::session::repair_path(p);
         match fmstore::session::read_path(p) {
             Ok(b) => {
@@ -1474,8 +1488,13 @@ impl App {
                 let lasts = [changed_elsewhere(), not_there()]
                     .iter()
                     .any(|l| l.to_string() == e.to_string());
-                self.write_failed |= !as_copy && (lasts || locked());
-                self.error = Some(e.to_string());
+                let locked = !as_copy && locked();
+                self.write_failed |= !as_copy && lasts || locked;
+                self.error = Some(match locked {
+                    true => tr(editing::FILE_NOT_MODIFIABLE).into(),
+                    false if external_ui::held(&e) => external_ui::busy(&d.name).text,
+                    false => e.to_string(),
+                });
                 return false;
             }
             if let Some(dir) = t.parent()
@@ -1492,6 +1511,7 @@ impl App {
                 // New files take their names from the folder it is in now.
                 d.db.container_dir = t.parent().map(Into::into);
                 d.path = Some(t);
+                d.db.access.read_only = false;
                 self.write_failed = false;
                 self.write_missed = None;
             }
@@ -6074,7 +6094,7 @@ fn new_portal_row(
     }
     let mut s = String::new();
     let at = display::edit_rect(c, lk, r, &s);
-    if doc.db.entry_prohibited(table, field) {
+    if doc.db.entry_refused(table, field) {
         editing::refuse_entry(ui, id, c.field_flags);
         display::put_editor(ui, (id, r), at, lk.edit(&mut "").id(id));
         return None;
@@ -6576,9 +6596,8 @@ fn draw_field(
     };
     // « Prohibit modification » (SCH-03 v1.4 §2.8): entered and read only;
     // what would change it raises an alert.
-    let prohibited = c.mode == Mode::Browse
-        && entry == FieldEntry::Editable
-        && doc.db.entry_prohibited(t, field);
+    let prohibited =
+        c.mode == Mode::Browse && entry == FieldEntry::Editable && doc.db.entry_refused(t, field);
     let entry = match entry {
         FieldEntry::Editable if prohibited => FieldEntry::Selectable,
         e => e,

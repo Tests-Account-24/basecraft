@@ -5623,7 +5623,8 @@ fn read_only_file_asks_on_close() {
     app.layout = d.layouts.iter().position(|l| l.name == "Invoices").unwrap();
     let mut h = harness_for(app);
     h.run_steps(3);
-    retype(&mut h, 2, "S");
+    h.state_mut().new_record();
+    h.run_steps(2);
     assert!(h.state_mut().commit_record());
     h.run_steps(2);
     assert!(h.state().write_failed);

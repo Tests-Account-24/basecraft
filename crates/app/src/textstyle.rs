@@ -518,7 +518,7 @@ impl App {
         let names = self.font_names();
         let db = &self.doc.as_ref()?.db;
         let field = engine::split_rep_key(key).0;
-        if !db.can_edit_field(t, rec, field) || db.entry_prohibited(t, field) {
+        if !db.can_edit_field(t, rec, field) || db.entry_refused(t, field) {
             return None;
         }
         let tb = db.table(t)?;

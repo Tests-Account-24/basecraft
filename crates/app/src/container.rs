@@ -375,7 +375,7 @@ pub fn insert(
     (t, rec, field, rep): Target,
     file: impl FnOnce() -> Option<(String, Vec<u8>)>,
 ) -> bool {
-    if db.entry_prohibited(t, field) {
+    if db.entry_refused(t, field) {
         crate::editing::refuse(ctx, None);
         return false;
     }

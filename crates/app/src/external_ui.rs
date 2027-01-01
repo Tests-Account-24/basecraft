@@ -124,10 +124,29 @@ pub(crate) fn alone(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(f)
 }
 
+/// Whether another program has the file at `path` open. FileMaker locks the
+/// files it opens, BaseCraft those it has written.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn in_use(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        let f = std::fs::File::open(path);
+        f.is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    }
+    #[cfg(not(unix))]
+    {
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path);
+        f.is_err_and(|e| held(&e))
+    }
+}
+
 /// Whether `e` of [`alone`] says that another program holds the file:
 /// Windows' sharing violation, Unix's lock.
 #[cfg(not(target_arch = "wasm32"))]
-fn held(e: &std::io::Error) -> bool {
+pub(crate) fn held(e: &std::io::Error) -> bool {
     cfg!(windows) && e.raw_os_error() == Some(32) || e.kind() == std::io::ErrorKind::ResourceBusy
 }
 
@@ -353,6 +372,13 @@ fn refusal(code: u32, name: &str, fr: &str, en: &str) -> Refusal {
         if i18n::french() { fr } else { en }
     );
     Refusal { code, text }
+}
+
+/// The file `name` is not saved: another program has it open ([`held`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn busy(name: &str) -> Refusal {
+    let fr = "est utilisé par un autre programme.";
+    refusal(300, name, fr, "is in use by another program.")
 }
 
 /// The open file, to be written with the others ([`State::save`]).
@@ -817,11 +843,7 @@ impl Source {
         let r =
             alone(&full(&self.path)).and_then(|mut f| std::io::Read::read_to_end(&mut f, &mut now));
         match r {
-            Err(e) if held(&e) => Err(no(
-                300,
-                "est utilisé par un autre programme.",
-                "is in use by another program.",
-            )),
+            Err(e) if held(&e) => Err(busy(&name)),
             Err(e) => Err(self.failed(e)),
             Ok(_) if now != self.file.bytes() => {
                 self.stamp = None;

@@ -2318,7 +2318,7 @@ impl App {
         let target = browse
             && container::active(ctx).is_some_and(|(t, _, f, _)| {
                 let d = self.doc.as_ref();
-                d.is_some_and(|d| !d.db.entry_prohibited(t, f))
+                d.is_some_and(|d| !d.db.entry_refused(t, f))
             });
         let field = self.insert_writable(ctx).is_some();
         // FND-01 §2.9: in Find mode, while a request field is active.
