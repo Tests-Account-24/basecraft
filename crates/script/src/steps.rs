@@ -888,10 +888,13 @@ impl Engine {
             RECOVER_FILE => Err(error::UNAVAILABLE),
             // ADD-01 §2.1: the package goes to the host's add-on folder.
             SAVE_AS_ADDON => match host.file_bytes() {
-                Some(b) => match host.save_addon(&b) {
-                    0 => Ok(Flow::Next),
-                    e => Err(e),
-                },
+                Some(b) => host
+                    .save_addon(&b)
+                    .map(|()| Flow::Next)
+                    .map_err(|(e, alert)| {
+                        self.step_alert = alert;
+                        e
+                    }),
                 None => Err(error::UNAVAILABLE),
             },
             PRINT_SETUP => ui(UiRequest::PrintSetup {

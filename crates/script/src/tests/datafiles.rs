@@ -74,6 +74,9 @@ impl Host for FileHost {
     fn file_bytes(&mut self) -> Option<Vec<u8>> {
         self.file.clone()
     }
+    fn save_addon(&mut self, _: &[u8]) -> Result<(), (u32, Option<String>)> {
+        Err((100, Some("« absent » (Introuvable)".into())))
+    }
     fn ui(&mut self, r: &UiRequest) -> Answer {
         self.ui.push(r.clone());
         match r {
@@ -876,6 +879,17 @@ fn import_stored_folder_of_ansi_texts() {
         .kv
         .insert((vec![128], 130), encode_path_list(&["file:none/"]));
     assert_eq!(run(&mut e, &mut h, imp), 100);
+}
+
+/// ADD-01 D05: the step that makes an add-on shows the alert of a file it
+/// does not find.
+#[test]
+fn add_on_step_shows_its_alert() {
+    let mut h = host("addon");
+    h.file = Some(vec![]);
+    let s = Step::new(crate::steps::sid::SAVE_AS_ADDON);
+    assert_eq!(run(&mut Engine::new(Vec::new()), &mut h, s), 100);
+    assert_eq!(h.h.alerts, ["« absent » (Introuvable)"]);
 }
 
 /// Import Records [No dialog; folder "file:imp/"; pictures by reference,

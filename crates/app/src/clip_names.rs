@@ -316,6 +316,100 @@ impl Renumber for Carry<'_> {
     }
 }
 
+/// What the layouts and scripts of `before` but `own` (« Layout » or
+/// « Script », and the id) name that `after`, the same file with less in
+/// it, has no more: « Layout L: name » lines. So for the file's options.
+pub fn uses(
+    before: &fmp12::File,
+    after: &fmp12::File,
+    own: &dyn Fn(&str, u32) -> bool,
+) -> Result<Vec<String>, fmp12::Error> {
+    // Marks a name of `before` whose item is gone: another item can have it.
+    const GONE: char = '\u{200B}';
+    let layouts = fmp12::layouts::layouts(before)?;
+    let names = |f: &fmp12::File| -> Result<Names, fmp12::Error> {
+        let b = f.bytes();
+        let scripts = fmp12::scripts::scripts(f)?.into_iter();
+        let lists = fmstore::valuelists::read_value_lists(b)?.into_values();
+        let layouts = fmp12::layouts::layouts(f)?.into_iter();
+        Ok(Names {
+            file: (None, String::new()),
+            fields: FileNames::load(f)?,
+            scripts: scripts.map(|s| (s.id, s.name)).collect(),
+            layouts: layouts.map(|l| (l.id, l.name)).collect(),
+            lists: lists.map(|l| (l.id, l.name)).collect(),
+            fonts: BTreeMap::new(),
+            pictures: BTreeMap::new(),
+        })
+    };
+    let (mut from, to) = (names(before)?, names(after)?);
+    for (a, b) in [
+        (&mut from.scripts, &to.scripts),
+        (&mut from.layouts, &to.layouts),
+    ] {
+        for x in a.iter_mut().filter(|x| b.iter().all(|y| y.0 != x.0)) {
+            x.1.push(GONE);
+        }
+    }
+    // What the file had not before either does not count.
+    let lost = |f: &dyn Fn(&Carry)| -> BTreeSet<String> {
+        let run = |to| {
+            let c = Carry {
+                from: &from,
+                to,
+                missing: RefCell::default(),
+            };
+            f(&c);
+            c.missing.into_inner()
+        };
+        &run(&to) - &run(&from)
+    };
+    let triggers = fmp12::triggers::triggers(before)?;
+    let fired = |c: &Carry, ts: &[fmp12::triggers::Trigger]| {
+        for t in ts {
+            c.script(t.script);
+            t.parameter.iter().for_each(|p| drop(c.calc(p)));
+        }
+    };
+    let mut out = vec![];
+    let mut say = |what: &str, names: BTreeSet<String>| {
+        let names = names.iter().map(|n| n.trim_end_matches(GONE));
+        out.extend(names.map(|n| format!("{what}: {n}")));
+    };
+    for l in layouts.iter().filter(|l| !own("Layout", l.id)) {
+        let found = lost(&|c| {
+            // Folders have none.
+            if l.table_occurrence != 0 {
+                c.occurrence((l.table_occurrence & 0xFFF) as u32);
+            }
+            for o in &l.objects {
+                c.object(&mut o.clone());
+            }
+            let on = (triggers.objects.iter()).filter(|t| t.0.0 == l.id);
+            on.map(|t| t.1)
+                .chain(triggers.layouts.get(&l.id))
+                .for_each(|t| fired(c, t));
+        });
+        say(&format!("{} {}", crate::i18n::tr("Layout"), l.name), found);
+    }
+    for s in fmp12::scripts::scripts(before)? {
+        if !own("Script", s.id) {
+            let found = lost(&|c| {
+                for step in &s.steps {
+                    step.renumbered(c);
+                }
+            });
+            say(&format!("Script {}", s.name), found);
+        }
+    }
+    let found = lost(&|c| {
+        fired(c, &triggers.file);
+        triggers.open_layout.map(|l| c.layout(l));
+    });
+    say(crate::i18n::tr("File Options"), found);
+    Ok(out)
+}
+
 /// The fonts `o` names, in its style, its conditions and its text runs.
 fn fonts_of(o: &LayoutObject) -> BTreeSet<u16> {
     let conditions = o

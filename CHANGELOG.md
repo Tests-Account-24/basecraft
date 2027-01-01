@@ -54,6 +54,12 @@ All notable changes to BaseCraft are listed here. The format follows
 - Button icons, text alignment and border styles are exchanged with FileMaker.
 - In copied and exported formulas, a field of the formula's own table is written as it was typed, without the table's name in front.
 - Save a Copy as XML gives every step its English name, and includes the shortcuts of custom menus and the base folder of containers.
+- Add-ons: installing one now brings its calculation fields, field options, script steps with their formulas, lines, rectangles, buttons and portals. What cannot be installed is listed.
+- Add-ons: the scripts an add-on brings are no longer lost at the next save, and they never get full access privileges.
+- Add-ons: the packages you create contain their formulas, and BaseCraft lists what a package cannot hold.
+- Add-ons: uninstalling no longer leaves pieces behind. If your own layouts, scripts or fields use the add-on, BaseCraft says which and changes nothing. You can keep its tables and records.
+- Add-ons: the window shows each add-on's description, author, tables, layouts and scripts, and scrolls.
+- Save a Copy as Add-on Package shows a message when a file is missing, and accepts files that use a hosted data source.
 - Functions: a variable that is given an error holds `?` and the error, instead of keeping its old value. If and Case take the text `?` as true.
 - TextEncode and TextDecode have all the characters of Shift_JIS, Big5, EUC-KR and GB18030.
 - JSONValueExists and JSONValueCount find decimals and large whole numbers.

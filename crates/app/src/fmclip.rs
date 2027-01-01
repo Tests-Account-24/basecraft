@@ -237,7 +237,34 @@ pub fn paste(
     target: Target,
     db: &engine::Database,
 ) -> Result<Pasted, String> {
-    let loc = db.active_locale();
+    let out = with_compiler(bytes, db, false, |bytes, compile, who, storage| {
+        let out = fc::paste(bytes, xml, target, Some(compile), who, storage);
+        out.map(|p| ((), p)).map_err(|e| match e {
+            fc::ClipError::File(m) => m,
+            e => format!("{e:?}"),
+        })
+    });
+    out.map(|(_, p)| p)
+}
+
+/// Runs `make` on the file `bytes` with the app's compiler, then gives the
+/// fields it made their options. `stored`: the formulas are written as the
+/// file stores them (English names, `.`), not as this computer types them.
+pub fn with_compiler<T>(
+    bytes: &mut Vec<u8>,
+    db: &engine::Database,
+    stored: bool,
+    make: impl FnOnce(
+        &mut Vec<u8>,
+        fc::Compiler<'_>,
+        fmstore::tables::Author<'_>,
+        fmstore::update::Layout,
+    ) -> Result<(T, Pasted), String>,
+) -> Result<(T, Pasted), String> {
+    let loc = match stored {
+        true => calc::value::en_us(),
+        false => db.active_locale(),
+    };
     let open = |bytes: &[u8]| -> Option<fmp12::File> {
         let mut file = fmp12::File::from_bytes(bytes.to_vec()).ok()?;
         file.set_external_tables(db.external_schema());
@@ -248,7 +275,11 @@ pub fn paste(
     let cache: RefCell<Option<(u32, PasteNames)>> = RefCell::default();
     // IO-08 §2.2: the French application writes French function names.
     let read = |src: &str, names: &PasteNames| -> Option<String> {
-        let src = &crate::fr_names::english(src);
+        let src = &match stored {
+            // Line breaks are LF in the XML.
+            true => src.replace('\n', "\r"),
+            false => crate::fr_names::english(src),
+        };
         // Custom functions with their parameter counts.
         let all = fmp12::calc::Resolve::custom_functions(names);
         let custom = |n: &str| {
@@ -290,11 +321,7 @@ pub fn paste(
         account: &account,
     };
     let storage = fmstore::update::Layout::default();
-    let mut out =
-        fc::paste(bytes, xml, target, Some(&compile), who, storage).map_err(|e| match e {
-            fc::ClipError::File(m) => m,
-            e => format!("{e:?}"),
-        })?;
+    let (made, mut out) = make(bytes, &compile, who, storage)?;
     if !out.fields.is_empty() {
         let file = open(bytes).ok_or("?")?;
         let names = PasteNames::load(&file, &out.renamed).map_err(|e| e.to_string())?;
@@ -302,7 +329,7 @@ pub fn paste(
         crate::clip_fields::finish(&mut ed, &names, &mut out, &|src| read(src, &names));
         *bytes = ed.finish().map_err(|e| e.to_string())?;
     }
-    Ok(out)
+    Ok((made, out))
 }
 
 /// The message for what a paste left out.

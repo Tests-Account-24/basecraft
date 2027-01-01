@@ -11,9 +11,11 @@
 //!   FileMaker's `%LOCALAPPDATA%\FileMaker\Extensions\AddonModules`;
 //! - [`install`] reads `template.xml`, resolves the string IDs through a
 //!   string table and creates the base tables, occurrences,
-//!   relationships, fields, layouts and scripts with this crate's writers;
-//!   records are never imported (§2.4);
-//! - [`uninstall`] removes what [`install`] added, from its [`Manifest`].
+//!   relationships, fields, scripts and layouts with this crate's writers
+//!   and the readers of a paste ([`crate::clipboard`]); records are never
+//!   imported (§2.4). Its [`Manifest`] has the ids of what it made, which
+//!   the application deletes to uninstall the add-on;
+//! - [`info`] is what the Add-ons window shows of a package.
 //!
 //! Choices, each 🔸 or silent in the spec:
 //! - `Creation_BuildID` is BaseCraft's own ([`build_id`]), never
@@ -21,62 +23,40 @@
 //!   227 / 198 bytes, are not reproduced);
 //! - the string table is the bare sequence of `DynamicTemplateString`
 //!   entries after the BOM (no XML declaration, no root), each StringID
-//!   once, in the order the template meets them; every field reference
-//!   uses the base-table field ID (`com.fmi.tableoccurrence.field.` and
-//!   `com.fmi.basedirectory.` are not produced: no base directory is
-//!   modelled);
+//!   once, in the order the template's names are made; a field reference
+//!   through an occurrence uses `com.fmi.tableoccurrence.field.`;
 //! - `template.xml` nests each table's fields and each script's steps
 //!   (see [`crate::xmlcopy::save_as_addon`]); `records_<lang>.xml` has one
 //!   `Records` per base table;
-//! - step 96's `LinkAvail` is not read (its meaning is unknown); the step
-//!   writes to [`default_dir`] and the root `timestamp` is UTC
-//!   `YYYY-MM-DDTHH:MM:SS`;
-//! - a data source is found when one of its `file:` paths (relative to the
-//!   source file's folder, also tried with `.fmp12`) or absolute
-//!   `filewin:` / `filemac:` paths is a file; a variable path counts as
-//!   found; the alert names the first path's file;
-//! - installing: a conflicting name of a base table, occurrence, layout or
-//!   script gets « 2 », then « 3 »… (case ignored); the occurrence named
-//!   like its base table (else its first one) becomes the table's own
-//!   occurrence; the target's default fields that the template also has
-//!   (same name and type) are kept, with their options, the others
-//!   deleted; the other fields are created plain (type, repetitions,
-//!   comment): auto-enter, validation and storage options are not carried,
-//!   calculation and summary fields are skipped (their formulas are text
-//!   in the template, which this crate does not compile); occurrences keep
-//!   the default frame and colour; layouts get their parts, width and
-//!   their top-level text and field objects (others skipped); steps keep
-//!   code, state, options and their field / script / layout reference,
-//!   calculations are dropped. Everything skipped is listed in
-//!   [`Manifest::skipped`]. A failed install leaves the file unchanged;
-//! - FileMaker's record of an installed add-on is unknown: [`Manifest`] is
-//!   in memory, the items the install changed with their values before and
-//!   after. [`uninstall`] (box checked) puts back each item still as the
-//!   install left it and removes the installed tables' whole subtrees (so
-//!   records entered since go with them); items changed since are left and
-//!   counted. Unchecked, *Renommer extension* and placing an add-on on a
-//!   layout are not implemented.
+//! - step 96's `LinkAvail` is not read (its meaning is unknown); the root
+//!   `timestamp` is UTC `YYYY-MM-DDTHH:MM:SS`;
+//! - a data source is found when one of its local paths is a file; a
+//!   variable path or a host's counts as found; the alert names the first
+//!   path's file;
+//! - what the package has no form for is listed (`lost`);
+//! - installing: see `install`.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 
-use crate::fields::{DataType, NewField, create_field, delete_field, read_fields};
-use crate::layouts::{
-    self, Bounds, NewKind, NewObject, Part, Place, add_object, create_layout, field_record,
-    set_layout_width, set_object_name, set_parts, text_record,
-};
-use crate::occurrences::{DataSource, OccDef, create_occurrence, rename_occurrence};
-use crate::relations::{
-    CREATE_1, CREATE_2, Criterion, DELETE_1, DELETE_2, Op, RelDef, create_relationship,
-};
-use crate::runtime::{COMMAND_INVALID, FILE_MISSING, FileSystem};
-use crate::scripts::{self, FieldRef, ObjRef, ScriptDef, Step, create_script, replace_steps};
-use crate::tables::{self, Author, create_table, key_number};
-use crate::tree::ItemKey;
-use crate::update::Layout;
+use crate::occurrences::DataSource;
+use crate::runtime::{COMMAND_INVALID, FILE_MISSING, FileSystem, source_candidates};
 use crate::xmlcopy::{AddonName, Options, save_as_addon};
-use crate::xmlimport::{Element, Node, parse};
+use crate::xmlimport::{Element, parse};
+
+mod convert;
+mod info;
+mod install;
+mod lost;
+mod steps;
+
+pub use info::{Info, info};
+pub(crate) use install::unique;
+pub use install::{Manifest, install, text_options};
+
+/// A formula's stored source form as text ([`Options::calc_text`]).
+pub type CalcText<'a> = &'a dyn Fn(&[u8]) -> String;
 
 /// The 11 languages of a package (§2.2).
 pub const LANGS: [&str; 11] = [
@@ -133,10 +113,14 @@ pub fn string_id(prefix: &str, text: &str) -> String {
 /// The kind prefix of a name (§2.3).
 pub fn prefix(n: AddonName<'_>) -> String {
     match n {
+        AddonName::Directory(_) => "com.fmi.basedirectory.".into(),
         AddonName::Table(_) => "com.fmi.basetable.".into(),
         AddonName::Field { table, .. } => format!("com.fmi.basetable.field.{table}::"),
         AddonName::FieldComment { table, .. } => format!("com.fmi.basetable.field.{table}::text."),
         AddonName::Occurrence(_) => "com.fmi.tableoccurrence.".into(),
+        AddonName::OccurrenceField { occurrence, .. } => {
+            format!("com.fmi.tableoccurrence.field.{occurrence}:")
+        }
         AddonName::Layout(_) => "com.fmi.layout.".into(),
         AddonName::LayoutObject(_) => "com.fmi.layoutobject.".into(),
         AddonName::LayoutText(_) => "com.fmi.layoutobject.text.".into(),
@@ -147,6 +131,8 @@ pub fn prefix(n: AddonName<'_>) -> String {
 fn readable(n: AddonName<'_>) -> &str {
     match n {
         AddonName::Table(s)
+        | AddonName::Directory(s)
+        | AddonName::OccurrenceField { name: s, .. }
         | AddonName::Occurrence(s)
         | AddonName::Layout(s)
         | AddonName::LayoutObject(s)
@@ -274,8 +260,14 @@ fn json_str(s: &str) -> String {
 }
 
 /// The package files of `file` named `name` (§2.2), without the data
-/// source check ([`create_package`] does it).
-pub fn build_package(file: &[u8], name: &str, timestamp: &str) -> Result<Files, AddonError> {
+/// source check ([`create_package`] does it), and what of the file is not
+/// in them. Without `calc_text` every formula is empty.
+pub fn build_package(
+    file: &[u8],
+    name: &str,
+    timestamp: &str,
+    calc_text: Option<CalcText<'_>>,
+) -> Result<(Files, Vec<String>), AddonError> {
     let mut entries: Vec<StringEntry> = vec![];
     let mut id = |n: AddonName<'_>| {
         let p = prefix(n);
@@ -294,9 +286,18 @@ pub fn build_package(file: &[u8], name: &str, timestamp: &str) -> Result<Files, 
     let file_name = format!("{name}.fmp12");
     let o = Options {
         file_name: &file_name,
+        calc_text,
         ..Options::default()
     };
-    let (template, records, uuid) = save_as_addon(file, &o, timestamp, &mut id).map_err(schema)?;
+    let (template, records, uuid, steps) =
+        save_as_addon(file, &o, timestamp, &mut id).map_err(schema)?;
+    let mut left = lost::left_out(file)?;
+    left.extend(steps.iter().map(|line| {
+        let (script, step) = line.split_once(", ").unwrap_or((line, ""));
+        let entry = entries.iter().find(|e| e.id == script);
+        let script = entry.map_or(script, |e| e.source.as_str());
+        format!("script {script}, {step}")
+    }));
     let mut out = Files::new();
     out.insert(
         "info.json".into(),
@@ -330,38 +331,33 @@ pub fn build_package(file: &[u8], name: &str, timestamp: &str) -> Result<Files, 
     for i in ICONS {
         out.insert(i.into(), vec![]);
     }
-    Ok(out)
+    Ok((out, left))
 }
 
-/// Whether data source `s` of a file in `folder` is found (module notes).
+/// Whether data source `s` of a file in `folder` is found: one that cannot
+/// be looked for here (a variable, a host, no path) is not missing.
 fn source_found(s: &DataSource, folder: &Path, fs: &dyn FileSystem) -> bool {
-    s.paths.iter().any(|p| {
-        if p.is_variable() {
-            return true;
-        }
-        let f = p.folder();
-        let base = if p.scheme == "file" {
-            folder.join(format!("{f}{}", p.name))
-        } else {
-            PathBuf::from(format!("{}{}", f.trim_start_matches('/'), p.name))
-        };
-        let mut with_ext = base.clone().into_os_string();
-        with_ext.push(".fmp12");
-        fs.is_file(&base) || fs.is_file(Path::new(&with_ext))
-    })
+    let local = |scheme: &str| ["file", "filewin", "filemac"].contains(&scheme);
+    let elsewhere = |p: &crate::occurrences::SourcePath| {
+        p.is_variable() || !local(&p.scheme.to_ascii_lowercase())
+    };
+    let (paths, _) = source_candidates(folder, &s.paths, true, &|_| String::new());
+    s.paths.is_empty() || s.paths.iter().any(elsewhere) || paths.iter().any(|p| fs.is_file(p))
 }
 
 /// Step 96 / *Créer une extension*: writes the package of `file` (at
 /// `path`) into `dir`: the folder `<name>/` and `<name>.fmaddon`. A missing
 /// external file leaves the folder empty and fails with
-/// [`AddonError::NotFound`]. Returns the folder.
+/// [`AddonError::NotFound`]. Returns the folder, and what of the file is
+/// not in the package.
 pub fn create_package(
     file: &[u8],
     path: &Path,
     dir: &Path,
     timestamp: &str,
+    calc_text: Option<CalcText<'_>>,
     fs: &mut dyn FileSystem,
-) -> Result<PathBuf, AddonError> {
+) -> Result<(PathBuf, Vec<String>), AddonError> {
     let name = path
         .file_stem()
         .and_then(|n| n.to_str())
@@ -377,7 +373,7 @@ pub fn create_package(
         let shown = s.paths.first().map_or(s.name.as_str(), |p| p.name.as_str());
         return Err(AddonError::NotFound(not_found_alert(shown)));
     }
-    let files = build_package(file, &name, timestamp)?;
+    let (files, left) = build_package(file, &name, timestamp, calc_text)?;
     let mut members: Vec<crate::xar::Member> = vec![(name.clone(), None)];
     for (f, data) in &files {
         let p = folder.join(f);
@@ -390,7 +386,7 @@ pub fn create_package(
     if !fs.write(&archive, &crate::xar::write(&members)) {
         return Err(AddonError::Write(archive));
     }
-    Ok(folder)
+    Ok((folder, left))
 }
 
 /// The files of a `.fmaddon` archive (its single top folder dropped).
@@ -435,681 +431,26 @@ pub fn utc_timestamp(secs: u64) -> String {
 
 /// The step *Enregistrer une copie en tant que module d'extension* (code
 /// 96) for the file at `path`, into `dir` (the runtime gives
-/// [`default_dir`]). 0, [`FILE_MISSING`] when a data source is missing or
-/// there is no folder, else [`COMMAND_INVALID`].
-pub fn run_step(file: &[u8], path: &Path, dir: Option<&Path>, fs: &mut dyn FileSystem) -> u16 {
+/// [`default_dir`]). The error is [`FILE_MISSING`] when a data source is
+/// missing, with its alert (§2.1), or there is no folder, else
+/// [`COMMAND_INVALID`].
+pub fn run_step(
+    file: &[u8],
+    path: &Path,
+    dir: Option<&Path>,
+    calc_text: Option<CalcText<'_>>,
+    fs: &mut dyn FileSystem,
+) -> Result<(), (u16, Option<String>)> {
     let Some(dir) = dir else {
-        return FILE_MISSING;
+        return Err((FILE_MISSING, None));
     };
     let now = fmlocale::unix_now().as_secs();
-    match create_package(file, path, dir, &utc_timestamp(now), fs) {
-        Ok(_) => 0,
-        Err(AddonError::NotFound(_) | AddonError::Write(_)) => FILE_MISSING,
-        Err(_) => COMMAND_INVALID,
+    match create_package(file, path, dir, &utc_timestamp(now), calc_text, fs) {
+        Ok(_) => Ok(()),
+        Err(AddonError::NotFound(alert)) => Err((FILE_MISSING, Some(alert))),
+        Err(AddonError::Write(_)) => Err((FILE_MISSING, None)),
+        Err(_) => Err((COMMAND_INVALID, None)),
     }
-}
-
-// ---------------------------------------------------------------- install
-
-/// An item an install changed: key, value before, value after.
-pub type Change = (ItemKey, Option<Vec<u8>>, Option<Vec<u8>>);
-
-/// What [`install`] added (module notes).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Manifest {
-    /// The package's title.
-    pub title: String,
-    /// (id, name) of what was created.
-    pub tables: Vec<(u32, String)>,
-    pub occurrences: Vec<(u32, String)>,
-    pub layouts: Vec<(u32, String)>,
-    pub scripts: Vec<(u32, String)>,
-    /// What the template had that was not installed.
-    pub skipped: Vec<String>,
-    /// Each item the install changed: key, value before, value after.
-    pub changes: Vec<Change>,
-}
-
-fn kids<'a>(e: &'a Element, name: &'a str) -> impl Iterator<Item = &'a Element> + 'a {
-    e.all(name)
-}
-
-fn kid<'a>(e: &'a Element, name: &'a str) -> Option<&'a Element> {
-    e.all(name).next()
-}
-
-/// The first descendant named `name`.
-fn find<'a>(e: &'a Element, name: &str) -> Option<&'a Element> {
-    e.children.iter().find_map(|c| match c {
-        Node::El(c) if c.name == name => Some(c),
-        Node::El(c) => find(c, name),
-        Node::Text(_) => None,
-    })
-}
-
-/// ADD-01 v1.1 §2.4.1: a text object's `<Text><Options>`, its 7.1 in
-/// decimal (0 when absent). Found by `kind`, not the localised `type`.
-pub fn text_options(o: &Element) -> u64 {
-    kid(o, "Text")
-        .and_then(|t| kid(t, "Options"))
-        .and_then(|e| e.text().trim().parse().ok())
-        .unwrap_or(0)
-}
-
-fn num<T: std::str::FromStr>(e: &Element, attr: &str) -> Option<T> {
-    e.attr(attr)?.trim().parse().ok()
-}
-
-fn id_of(e: Option<&Element>) -> u32 {
-    e.and_then(|e| num(e, "id")).unwrap_or(0)
-}
-
-/// `name`, or `name 2`, `name 3`… not in `taken` (case ignored); taken.
-pub(crate) fn unique(name: &str, taken: &mut Vec<String>) -> String {
-    let free = |n: &str| !taken.iter().any(|t| t.to_lowercase() == n.to_lowercase());
-    let n = (1..)
-        .map(|i| match i {
-            1 => name.to_string(),
-            _ => format!("{name} {i}"),
-        })
-        .find(|n| free(n))
-        .unwrap_or_default();
-    taken.push(n.clone());
-    n
-}
-
-fn data_type(word: &str) -> Option<DataType> {
-    match word {
-        "Binary" => Some(DataType::Container),
-        w => DataType::ALL.into_iter().find(|t| t.word() == w),
-    }
-}
-
-/// `None`: an operator not in IO-07's list.
-fn op(name: &str) -> Option<Op> {
-    Some(match name {
-        "Equal" => Op::Eq,
-        "NotEqual" => Op::Ne,
-        "Less" => Op::Lt,
-        "LessOrEqual" => Op::Le,
-        "Greater" => Op::Gt,
-        "GreaterOrEqual" => Op::Ge,
-        "CartesianProduct" => Op::All,
-        _ => return None,
-    })
-}
-
-/// Template ids → target ids.
-#[derive(Default)]
-struct Map {
-    tables: BTreeMap<u32, u32>,
-    /// Template occurrence → (target occurrence, template table).
-    occs: BTreeMap<u32, (u32, u32)>,
-    /// (template table, template field) → target field.
-    fields: BTreeMap<(u32, u32), u32>,
-    layouts: BTreeMap<u32, u32>,
-    scripts: BTreeMap<u32, u32>,
-}
-
-impl Map {
-    /// A `FieldReference` (with its `TableOccurrenceReference`).
-    fn field(&self, e: &Element) -> Option<FieldRef> {
-        let (occ, table) = *self.occs.get(&id_of(kid(e, "TableOccurrenceReference")))?;
-        let field = *self.fields.get(&(table, id_of(Some(e))))?;
-        Some(FieldRef {
-            occurrence: occ,
-            field,
-        })
-    }
-}
-
-struct Installer<'a> {
-    file: &'a mut Vec<u8>,
-    strings: BTreeMap<String, String>,
-    who: Author<'a>,
-    storage: Layout,
-    map: Map,
-    man: Manifest,
-}
-
-impl Installer<'_> {
-    /// A name attribute, its string ID resolved (`TargetText`).
-    fn name(&self, e: &Element, attr: &str) -> String {
-        let v = e.attr(attr).unwrap_or_default();
-        self.strings
-            .get(v)
-            .cloned()
-            .unwrap_or_else(|| v.to_string())
-    }
-
-    fn tables(&mut self, s: &Element, occs: &[&Element]) -> Result<(), AddonError> {
-        let Some(cat) = kid(s, "BaseTableCatalog") else {
-            return Ok(());
-        };
-        let mut taken: Vec<String> = tables::read_catalog(self.file, &tables::TABLES)
-            .map_err(schema)?
-            .entries
-            .into_values()
-            .map(|e| e.name)
-            .collect();
-        let mut occ_taken: Vec<String> = tables::read_catalog(self.file, &tables::OCCURRENCES)
-            .map_err(schema)?
-            .entries
-            .into_values()
-            .map(|e| e.name)
-            .collect();
-        // Plan every occurrence name before anything is created.
-        let mut planned: Vec<(u32, u32, String, String)> = vec![];
-        for o in occs {
-            let table = id_of(find(o, "BaseTableReference"));
-            let name = self.name(o, "name");
-            // IO-07: its table number is the other file's, not the
-            // number of a table of the package.
-            if o.attr("type") == Some("External") {
-                self.man
-                    .skipped
-                    .push(format!("occurrence {name}: table of another file"));
-                continue;
-            }
-            let new = unique(&name, &mut occ_taken);
-            planned.push((id_of(Some(o)), table, name, new));
-        }
-        for t in kids(cat, "BaseTable") {
-            let tid = id_of(Some(t));
-            let readable = self.name(t, "name");
-            let name = unique(&readable, &mut taken);
-            let c = create_table(self.file, &name, self.who, self.storage).map_err(schema)?;
-            self.map.tables.insert(tid, c.id);
-            self.man.tables.push((c.id, name));
-            self.fields(t, tid, c.id)?;
-            // The table's own occurrence: the one named like it, else its first.
-            let own = planned
-                .iter()
-                .find(|p| p.1 == tid && p.2 == readable)
-                .or_else(|| planned.iter().find(|p| p.1 == tid));
-            if let Some((oid, _, _, new)) = own {
-                rename_occurrence(self.file, c.occurrence, new, self.who, self.storage)
-                    .map_err(schema)?;
-                self.map.occs.insert(*oid, (c.occurrence, tid));
-                self.man.occurrences.push((c.occurrence, new.clone()));
-            }
-        }
-        for (oid, table, _, new) in planned {
-            if self.map.occs.contains_key(&oid) {
-                continue;
-            }
-            let Some(&t) = self.map.tables.get(&table) else {
-                self.man
-                    .skipped
-                    .push(format!("occurrence {new}: no base table"));
-                continue;
-            };
-            let id = create_occurrence(self.file, &new, &OccDef::new(0, t), self.who, self.storage)
-                .map_err(schema)?;
-            self.map.occs.insert(oid, (id, table));
-            self.man.occurrences.push((id, new));
-        }
-        Ok(())
-    }
-
-    fn fields(&mut self, t: &Element, tid: u32, new: u32) -> Result<(), AddonError> {
-        let defaults = read_fields(self.file, new).map_err(schema)?;
-        let mut kept = vec![];
-        let list = find(t, "FieldCatalog").and_then(|c| kid(c, "ObjectList"));
-        for f in list.into_iter().flat_map(|l| kids(l, "Field")) {
-            let name = self.name(f, "name");
-            let ty = data_type(f.attr("datatype").unwrap_or_default());
-            let kind = f.attr("fieldtype").unwrap_or_default();
-            let (Some(ty), "Normal") = (ty, kind) else {
-                self.man.skipped.push(format!("field {name}: {kind}"));
-                continue;
-            };
-            let fid = id_of(Some(f));
-            let default = defaults
-                .fields
-                .values()
-                .find(|d| d.name == name && d.definition.and_then(|d| d.data_type()) == Some(ty));
-            if let Some(d) = default {
-                kept.push(d.id);
-                self.map.fields.insert((tid, fid), d.id);
-                continue;
-            }
-            let comment = self.name(f, "comment");
-            let spec = NewField {
-                repetitions: kid(f, "Storage")
-                    .and_then(|s| num(s, "maxRepetitions"))
-                    .unwrap_or(1),
-                comment: (!comment.is_empty()).then_some(comment),
-                ..NewField::standard(ty)
-            };
-            let (id, _) = create_field(self.file, new, &name, &spec, self.who, self.storage)
-                .map_err(schema)?;
-            self.map.fields.insert((tid, fid), id);
-        }
-        for d in defaults.fields.keys().filter(|d| !kept.contains(d)) {
-            delete_field(self.file, new, *d, self.who, self.storage).map_err(schema)?;
-        }
-        Ok(())
-    }
-
-    /// The two occurrences of relationship `r`, by their names in the
-    /// package.
-    fn sides(&self, r: &Element) -> String {
-        ["LeftTable", "RightTable"]
-            .map(|side| {
-                let o = kid(r, side).and_then(|e| kid(e, "TableOccurrenceReference"));
-                o.map(|o| self.name(o, "name")).unwrap_or_default()
-            })
-            .join(" - ")
-    }
-
-    fn relationships(&mut self, s: &Element) -> Result<(), AddonError> {
-        let Some(cat) = kid(s, "RelationshipCatalog") else {
-            return Ok(());
-        };
-        for r in kids(cat, "Relationship") {
-            let side = |tag: &str| -> Option<(u32, u32, bool, bool)> {
-                let e = kid(r, tag)?;
-                let (occ, table) = *self
-                    .map
-                    .occs
-                    .get(&id_of(kid(e, "TableOccurrenceReference")))?;
-                let on = |a: &str| e.attr(a) == Some("True");
-                Some((occ, table, on("cascadeCreate"), on("cascadeDelete")))
-            };
-            let (Some(l), Some(rt)) = (side("LeftTable"), side("RightTable")) else {
-                self.man.skipped.push(format!(
-                    "relationship {}: unknown occurrence",
-                    self.sides(r)
-                ));
-                continue;
-            };
-            // With fewer criteria it would relate, and delete, more records
-            // than the package's: all of them, or no relationship.
-            let preds = kid(r, "JoinPredicateList");
-            let criteria: Option<Vec<Criterion>> = preds
-                .into_iter()
-                .flat_map(|l| kids(l, "JoinPredicate"))
-                .map(|p| {
-                    let f = |tag: &str, table: u32| {
-                        let fr = kid(p, tag).and_then(|e| kid(e, "FieldReference"));
-                        self.map.fields.get(&(table, id_of(fr))).copied()
-                    };
-                    Some(Criterion {
-                        op: op(p.attr("type").unwrap_or_default())?,
-                        field1: f("LeftField", l.1)?,
-                        field2: f("RightField", rt.1)?,
-                    })
-                })
-                .collect();
-            let Some(criteria) = criteria.filter(|c| !c.is_empty()) else {
-                self.man.skipped.push(format!(
-                    "relationship {}: a criterion that cannot be installed",
-                    self.sides(r)
-                ));
-                continue;
-            };
-            let mut def = RelDef::new(l.0, rt.0, criteria);
-            for (on, bit) in [
-                (l.2, CREATE_1),
-                (l.3, DELETE_1),
-                (rt.2, CREATE_2),
-                (rt.3, DELETE_2),
-            ] {
-                if on {
-                    def.flags |= bit;
-                }
-            }
-            create_relationship(self.file, &def, self.who, self.storage).map_err(schema)?;
-        }
-        Ok(())
-    }
-
-    fn layouts(&mut self, s: &Element) -> Result<(), AddonError> {
-        let Some(cat) = kid(s, "LayoutCatalog") else {
-            return Ok(());
-        };
-        let mut taken: Vec<String> = layouts::read_layouts(self.file)
-            .map_err(schema)?
-            .into_values()
-            .map(|l| l.name)
-            .collect();
-        for l in kids(cat, "Layout") {
-            let name = unique(&self.name(l, "name"), &mut taken);
-            let Some(&(occ, _)) = self
-                .map
-                .occs
-                .get(&id_of(kid(l, "TableOccurrenceReference")))
-            else {
-                self.man
-                    .skipped
-                    .push(format!("layout {name}: unknown occurrence"));
-                continue;
-            };
-            let hidden = kid(l, "Options").and_then(|o| o.attr("hidden")) == Some("True");
-            let id = create_layout(
-                self.file,
-                &name,
-                occ,
-                NewKind::Form,
-                !hidden,
-                None,
-                self.who,
-                self.storage,
-            )
-            .map_err(schema)?;
-            self.map.layouts.insert(id_of(Some(l)), id);
-            self.man.layouts.push((id, name.clone()));
-            if let Some(w) = num::<f64>(l, "width") {
-                set_layout_width(self.file, id, w, self.who, self.storage).map_err(schema)?;
-            }
-            let parts: Vec<&Element> = kid(l, "PartsList")
-                .into_iter()
-                .flat_map(|p| kids(p, "Part"))
-                .collect();
-            let defs: Vec<Part> = parts
-                .iter()
-                .filter_map(|p| {
-                    let d = kid(p, "Definition")?;
-                    Some(
-                        Part::new(num(d, "kind")?, num(d, "absolute")?, num(d, "size")?)
-                            .with_options(num(d, "Options").unwrap_or(0)),
-                    )
-                })
-                .collect();
-            if !defs.is_empty() {
-                set_parts(self.file, id, &defs, self.who, self.storage).map_err(schema)?;
-            }
-            for (n, p) in (1u32..).zip(&parts) {
-                let objs = kid(p, "ObjectList");
-                for o in objs.into_iter().flat_map(|l| kids(l, "LayoutObject")) {
-                    self.object(id, occ, n, o, &name)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn object(
-        &mut self,
-        layout: u32,
-        occ: u32,
-        part: u32,
-        o: &Element,
-        lname: &str,
-    ) -> Result<(), AddonError> {
-        let zero = Bounds {
-            top: 0.0,
-            left: 0.0,
-            bottom: 0.0,
-            right: 0.0,
-        };
-        let b = kid(o, "Bounds").map_or(zero, |b| Bounds {
-            top: num(b, "top").unwrap_or(0.0),
-            left: num(b, "left").unwrap_or(0.0),
-            bottom: num(b, "bottom").unwrap_or(0.0),
-            right: num(b, "right").unwrap_or(0.0),
-        });
-        let kind: u64 = num(o, "kind").unwrap_or(0);
-        let obj: NewObject = match kind {
-            layouts::OBJ_TEXT => {
-                let text = find(o, "StyledText")
-                    .and_then(|s| kid(s, "Data"))
-                    .map(Element::text)
-                    .unwrap_or_default();
-                let text = self.strings.get(&text).cloned().unwrap_or(text);
-                let mut record = text_record(b);
-                // ADD-01 v1.3 §2.4.1 (T03–T05, T07): `<Text><Options>` is 7.1,
-                // kept as read; with bit 08 the text is converted as pasted
-                // with `flags="8"`, by name in the target as it is now (after
-                // `tables`: a free name binds to the installed occurrence)
-                // (`<<field>>`: the layout's own occurrence); a name that
-                // does not resolve stays literal.
-                let flags = text_options(o);
-                layouts::set_text_flags(&mut record, flags);
-                NewObject {
-                    text: Some(crate::merge::pasted(self.file, Some(occ), flags, &text)),
-                    ..record.into()
-                }
-            }
-            layouts::OBJ_FIELD => {
-                let fe = kid(o, "Field");
-                let Some(f) = fe
-                    .and_then(|f| kid(f, "FieldReference"))
-                    .and_then(|f| self.map.field(f))
-                else {
-                    self.man
-                        .skipped
-                        .push(format!("layout {lname}: field object, unknown field"));
-                    return Ok(());
-                };
-                let display = fe
-                    .and_then(|f| kid(f, "Display"))
-                    .and_then(|d| num(d, "Style"))
-                    .unwrap_or(0);
-                field_record(b, f, display, None).into()
-            }
-            k => {
-                let t = o.attr("type").unwrap_or_default();
-                self.man
-                    .skipped
-                    .push(format!("layout {lname}: object {t} ({k})"));
-                return Ok(());
-            }
-        };
-        let id = add_object(
-            self.file,
-            layout,
-            obj,
-            Place::Part(part),
-            self.who,
-            self.storage,
-        )
-        .map_err(schema)?;
-        let name = self.name(o, "name");
-        if !name.is_empty() {
-            set_object_name(self.file, layout, id, Some(&name), self.who, self.storage)
-                .map_err(schema)?;
-        }
-        Ok(())
-    }
-
-    fn scripts(&mut self, s: &Element) -> Result<(), AddonError> {
-        let Some(cat) = kid(s, "ScriptCatalog") else {
-            return Ok(());
-        };
-        let mut taken: Vec<String> = scripts::read_scripts(self.file)
-            .map_err(schema)?
-            .into_values()
-            .map(|s| s.name)
-            .collect();
-        let list: Vec<&Element> = kids(cat, "Script").collect();
-        // Created empty first, so steps can name any of them.
-        for sc in &list {
-            let name = unique(&self.name(sc, "name"), &mut taken);
-            let o = kid(sc, "Options");
-            let def = ScriptDef {
-                name: name.clone(),
-                in_menu: o.and_then(|o| o.attr("hidden")) != Some("True"),
-                full_access: o.and_then(|o| o.attr("runwithfullaccess")) == Some("True"),
-                steps: vec![],
-            };
-            let id =
-                create_script(self.file, &def, None, self.who, self.storage).map_err(schema)?;
-            self.map.scripts.insert(id_of(Some(sc)), id);
-            self.man.scripts.push((id, name));
-        }
-        for sc in &list {
-            let id = self.map.scripts[&id_of(Some(sc))];
-            let steps: Vec<Step> = kid(sc, "ObjectList")
-                .into_iter()
-                .flat_map(|l| kids(l, "Step"))
-                .map(|st| self.step(st))
-                .collect();
-            if !steps.is_empty() {
-                replace_steps(self.file, id, &steps, self.who, self.storage).map_err(schema)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn step(&mut self, st: &Element) -> Step {
-        let code: u16 = num(st, "id").unwrap_or(0);
-        // Bytes 24 to 27.
-        let options: u32 =
-            (kid(st, "Options").and_then(|o| o.text().trim().parse().ok())).unwrap_or(0);
-        let mut s = Step {
-            code,
-            enabled: st.attr("enable") != Some("False"),
-            param2: (options >> 16) as u16,
-            flags: options as u16,
-            ..Step::default()
-        };
-        // Formulas are not installed.
-        let mut formula = false;
-        let params = kid(st, "ParameterValues");
-        for p in params.into_iter().flat_map(|l| kids(l, "Parameter")) {
-            match p.attr("type").unwrap_or_default() {
-                "FieldReference" | "Target" if kid(p, "FieldReference").is_some() => {
-                    let f = kid(p, "FieldReference");
-                    s.reference = f.and_then(|f| self.map.field(f)).map(ObjRef::Field);
-                    let rep = f.and_then(|f| find(find(f, "repetition")?, "Text"));
-                    let number = rep.map_or(Some(1), |t| t.text().trim().parse().ok());
-                    formula |= number.is_none();
-                    s.repetition = number.unwrap_or(1);
-                    if f.is_some() && s.reference.is_none() {
-                        let n = st.attr("name").unwrap_or_default();
-                        self.man.skipped.push(format!("step {n}: unknown field"));
-                    }
-                }
-                "ScriptReference" | "List" if find(p, "ScriptReference").is_some() => {
-                    let t = id_of(find(p, "ScriptReference"));
-                    s.reference = self.map.scripts.get(&t).map(|&i| ObjRef::Object(i));
-                    formula |= find(p, "Calculation").is_some();
-                }
-                "List" | "Records" | "Portal" if code != crate::scripts::LOOP => {
-                    s.param = kid(p, "List").and_then(|l| num(l, "value")).unwrap_or(0);
-                    formula |= find(p, "Calculation").is_some();
-                }
-                kind @ ("Comment" | "Text") => {
-                    let text = kid(p, kind).and_then(|t| t.attr("value"));
-                    s.parts.entry(0).or_default().name = text.map(str::to_string);
-                }
-                "LayoutReferenceContainer" => {
-                    let c = kid(p, "LayoutReferenceContainer");
-                    s.param = c.and_then(|c| num(c, "value")).unwrap_or(0);
-                    let t = id_of(c.and_then(|c| kid(c, "LayoutReference")));
-                    s.reference = self.map.layouts.get(&t).map(|&i| ObjRef::Object(i));
-                    formula |= find(p, "Calculation").is_some();
-                }
-                _ => {
-                    let variable = p.attr("type") == Some("Variable");
-                    formula |= variable || find(p, "Calculation").is_some();
-                }
-            }
-        }
-        // The flag alone: a formula the package does not have.
-        if formula || s.flags & crate::scripts::HAS_CALC != 0 {
-            let n = st.attr("name").unwrap_or_default();
-            self.man.skipped.push(format!("step {n}: calculation"));
-        }
-        s
-    }
-}
-
-/// Installs the package `files` into `file` (§2.5): the string table
-/// `<lang>.xml` (else `en.xml`) resolves the names. Records are not
-/// imported. On failure `file` is unchanged.
-pub fn install(
-    file: &mut Vec<u8>,
-    files: &Files,
-    lang: &str,
-    who: Author<'_>,
-    storage: Layout,
-) -> Result<Manifest, AddonError> {
-    let template = files
-        .get("template.xml")
-        .and_then(|t| xml_text(t))
-        .ok_or(AddonError::Package("template.xml"))?;
-    let root = parse(&template).map_err(|_| AddonError::Package("template.xml"))?;
-    let structure = kid(&root, "Structure")
-        .and_then(|s| kid(s, "AddAction"))
-        .ok_or(AddonError::Package("template.xml"))?;
-    let strings = files
-        .get(&format!("{lang}.xml"))
-        .or_else(|| files.get("en.xml"))
-        .map(|b| read_strings(b))
-        .transpose()?
-        .unwrap_or_default()
-        .into_iter()
-        .map(|e| (e.id, e.target))
-        .collect();
-    let title = root
-        .attr("File")
-        .unwrap_or_default()
-        .trim_end_matches(".fmp12")
-        .to_string();
-    let original = file.clone();
-    let before = tables::items(file).map_err(schema)?;
-    let mut ins = Installer {
-        file,
-        strings,
-        who,
-        storage,
-        map: Map::default(),
-        man: Manifest {
-            title,
-            ..Manifest::default()
-        },
-    };
-    let occs: Vec<&Element> = kid(structure, "TableOccurrenceCatalog")
-        .into_iter()
-        .flat_map(|c| kids(c, "TableOccurrence"))
-        .collect();
-    let done = ins
-        .tables(structure, &occs)
-        .and_then(|()| ins.relationships(structure))
-        .and_then(|()| ins.layouts(structure))
-        .and_then(|()| ins.scripts(structure));
-    let mut man = ins.man;
-    if let Err(e) = done {
-        *file = original;
-        return Err(e);
-    }
-    let after = tables::items(file).map_err(schema)?;
-    for k in before.keys().chain(after.keys()) {
-        let (b, a) = (before.get(k), after.get(k));
-        if b != a && !man.changes.iter().any(|c| &c.0 == k) {
-            man.changes.push((k.clone(), b.cloned(), a.cloned()));
-        }
-    }
-    Ok(man)
-}
-
-/// *Désinstaller extension* with « Supprimer définitivement… » checked
-/// (§2.6): removes what `m`'s install added. Returns how many items were
-/// left because they changed after the install.
-pub fn uninstall(file: &mut Vec<u8>, m: &Manifest, storage: Layout) -> Result<usize, AddonError> {
-    let now = tables::items(file).map_err(schema)?;
-    let mut next = now.clone();
-    let mut left = 0;
-    for (k, before, after) in &m.changes {
-        if next.get(k) != after.as_ref() {
-            left += 1;
-            continue;
-        }
-        match before {
-            Some(v) => next.insert(k.clone(), v.clone()),
-            None => next.remove(k),
-        };
-    }
-    for (t, _) in &m.tables {
-        if let Some(k) = key_number(*t) {
-            tables::remove_under(&mut next, &[k]);
-        }
-    }
-    tables::commit(file, &now, &next, storage).map_err(schema)?;
-    Ok(left)
 }
 
 #[cfg(test)]

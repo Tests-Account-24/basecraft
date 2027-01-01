@@ -1186,13 +1186,32 @@ pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
     // one whose script BaseCraft had renamed: issue 2.) Then it is
     // recomputed by BaseCraft's own [`catalog_digest`].
     if changed {
-        entries.retain(|e| {
-            !(ipath(e).as_deref() == Some(&[17, 1]) && entry_kv(e).is_some_and(|(k, _)| k == 8))
-        });
-        if let Some(d) = catalog_digest(&entries) {
-            entries.push(kv_entry(&[17, 1], 8, d.to_vec()));
-        }
+        sign(&mut entries);
     }
+    write::sort(&mut entries);
+    write::build(&file.bytes()[..crate::SECTOR], &entries)
+}
+
+/// Puts key 8 in `entries`, whose list of scripts changed.
+fn sign(entries: &mut Vec<Entry>) {
+    entries.retain(|e| {
+        !(ipath(e).as_deref() == Some(&[17, 1]) && entry_kv(e).is_some_and(|(k, _)| k == 8))
+    });
+    if let Some(d) = catalog_digest(entries) {
+        entries.push(kv_entry(&[17, 1], 8, d.to_vec()));
+    }
+}
+
+/// `file` with `[17].[1]` key 8 as its list of scripts gives it
+/// ([`catalog_digest`]): what `fmstore` adds scripts to leaves the old one,
+/// and FileMaker refuses the file.
+pub fn resign(file: &File) -> Result<Vec<u8>, Error> {
+    let mut entries = write::entries_to_rewrite(file)?;
+    // The digest with one is not known; the list cannot have changed.
+    if entries.iter().any(full_access) {
+        return Ok(file.bytes().to_vec());
+    }
+    sign(&mut entries);
     write::sort(&mut entries);
     write::build(&file.bytes()[..crate::SECTOR], &entries)
 }

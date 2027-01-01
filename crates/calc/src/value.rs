@@ -223,6 +223,9 @@ thread_local! {
     static CURRENT: Cell<Option<Locale>> = const { Cell::new(None) };
 }
 
+/// The locale stored formulas are written in.
+pub use fmlocale::en_us;
+
 /// The file locale of the running calculation (en-US outside one).
 pub fn current_locale() -> Locale {
     CURRENT.with(Cell::get).unwrap_or_else(fmlocale::en_us)

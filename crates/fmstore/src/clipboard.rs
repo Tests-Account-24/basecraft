@@ -1364,7 +1364,7 @@ fn num<T: std::str::FromStr>(e: &Element, attr: &str) -> Option<T> {
 }
 
 /// An `Object`'s `Bounds`.
-fn bounds(o: &Element) -> Bounds {
+pub(crate) fn bounds(o: &Element) -> Bounds {
     let b = kid(o, "Bounds");
     // (NaN is not equal to itself: the layout would never be saved.)
     let side = |n| {
@@ -1411,24 +1411,43 @@ fn data_type(word: &str) -> Option<DataType> {
 }
 
 /// A pasted layout object: XML `key`, new id, `LabelKey`.
-type PastedObject = (Option<u64>, u32, Option<u64>);
+pub(crate) type PastedObject = (Option<u64>, u32, Option<u64>);
 
-struct Paster<'a> {
-    file: &'a mut Vec<u8>,
+/// Also what an add-on's install goes through ([`crate::addons`]).
+pub(crate) struct Paster<'a> {
+    pub(crate) file: &'a mut Vec<u8>,
     compile: Option<Compiler<'a>>,
-    who: Author<'a>,
-    storage: Storage,
-    out: Pasted,
+    pub(crate) who: Author<'a>,
+    pub(crate) storage: Storage,
+    pub(crate) out: Pasted,
     /// Scripts created by this paste: XML name → id.
     scripts: BTreeMap<String, u32>,
     /// How deep [`Paster::objects`] is.
     nested: u8,
     /// [`Now::version`].
-    version: u32,
+    pub(crate) version: u32,
 }
 
-impl Paster<'_> {
-    fn compile(&mut self, text: &str, site: CalcSite<'_>, what: &str) -> Option<Calc> {
+impl<'a> Paster<'a> {
+    pub(crate) fn new(
+        file: &'a mut Vec<u8>,
+        compile: Option<Compiler<'a>>,
+        who: Author<'a>,
+        storage: Storage,
+    ) -> Self {
+        Self {
+            file,
+            compile,
+            who,
+            storage,
+            out: Pasted::default(),
+            scripts: BTreeMap::new(),
+            nested: 0,
+            version: 0,
+        }
+    }
+
+    pub(crate) fn compile(&mut self, text: &str, site: CalcSite<'_>, what: &str) -> Option<Calc> {
         let Some(c) = self.compile else {
             self.out
                 .skipped
@@ -1675,7 +1694,7 @@ impl Paster<'_> {
     }
 
     /// A field into `table` (its occurrence `occ`).
-    fn field(&mut self, e: &Element, table: u32, occ: u32) -> Result<(), ClipError> {
+    pub(crate) fn field(&mut self, e: &Element, table: u32, occ: u32) -> Result<(), ClipError> {
         let given = e.attr("name").unwrap_or_default();
         let what = format!("field {given}");
         let Some(ty) = data_type(e.attr("dataType").unwrap_or_default()) else {
@@ -2508,7 +2527,7 @@ impl Paster<'_> {
     /// Pastes `o` and what it holds at `place` (`segment`: a button bar's),
     /// adding to `pasted` its XML `key`, its new id and its non-zero
     /// `LabelKey` ([`PastedObject`]). Its new id, unless skipped.
-    fn object(
+    pub(crate) fn object(
         &mut self,
         layout: u32,
         o: &Element,
@@ -2669,6 +2688,34 @@ impl Paster<'_> {
                 .set(5, layouts::Value::Bytes(style.encode().encode()));
             obj.text = label_text(o);
         }
+        let id = self.add(layout, o, place, kind, obj, pasted)?;
+        if let Some(p) = popover {
+            layouts::set_popover_button(self.file, layout, (id, p), self.who, self.storage)
+                .map_err(file_err)?;
+        }
+        // v1.4 §2.8–2.9: the objects of a popover and a bar's segments.
+        let holder = match kind {
+            layouts::OBJ_POPOVER => kid(o, "PopoverObj"),
+            layouts::OBJ_BUTTON_BAR => kid(o, "ButtonBarObj"),
+            _ => None,
+        };
+        if let Some(h) = holder {
+            self.objects(layout, h, Place::Container(id), pasted)?;
+        }
+        Ok(Some(id))
+    }
+
+    /// Adds `obj`, made from `o`, with what every kind of object has: its
+    /// accessibility texts, flags, rotation, style and name.
+    pub(crate) fn add(
+        &mut self,
+        layout: u32,
+        o: &Element,
+        place: Place,
+        kind: u64,
+        mut obj: NewObject,
+        pasted: &mut Vec<PastedObject>,
+    ) -> Result<u32, ClipError> {
         // APP-13 v1.3 §2.6: the accessibility title and help.
         let mut acc = |name: &str| {
             let t = kid(o, name).and_then(|e| kid(e, "Calculation"))?.text();
@@ -2714,10 +2761,6 @@ impl Paster<'_> {
         }
         let id =
             add_object(self.file, layout, obj, place, self.who, self.storage).map_err(file_err)?;
-        if let Some(p) = popover {
-            layouts::set_popover_button(self.file, layout, (id, p), self.who, self.storage)
-                .map_err(file_err)?;
-        }
         let given = o.attr("name").unwrap_or_default();
         if !given.is_empty() {
             let mut taken: Vec<String> = layouts::read_objects(self.file, layout)
@@ -2733,16 +2776,23 @@ impl Paster<'_> {
         }
         self.out.created.push(("Object".into(), id, given.into()));
         pasted.push((num(o, "key"), id, label));
-        // v1.4 §2.8–2.9: the objects of a popover and a bar's segments.
-        let holder = match kind {
-            layouts::OBJ_POPOVER => kid(o, "PopoverObj"),
-            layouts::OBJ_BUTTON_BAR => kid(o, "ButtonBarObj"),
-            _ => None,
-        };
-        if let Some(h) = holder {
-            self.objects(layout, h, Place::Container(id), pasted)?;
+        Ok(id)
+    }
+
+    /// LAY-06 v1.7 (V23): a `LabelKey` naming an object pasted with it
+    /// becomes that object's new id; any other is dropped.
+    pub(crate) fn labels(&mut self, layout: u32, pasted: &[PastedObject]) -> Result<(), ClipError> {
+        for (_, field, label) in pasted {
+            let new = pasted
+                .iter()
+                .find(|(key, ..)| key.is_some() && *key == *label)
+                .map(|(_, id, _)| *id);
+            if let Some(new) = new.filter(|_| label.is_some()) {
+                layouts::set_label_key(self.file, layout, *field, new, self.who, self.storage)
+                    .map_err(file_err)?;
+            }
         }
-        Ok(Some(id))
+        Ok(())
     }
 
     /// LAY-04 v1.7 §2.12: the runs of a pasted text: its `Style`s (`runs`,
@@ -2890,6 +2940,21 @@ impl Paster<'_> {
             let v = fo.and_then(|e| num::<u64>(e, attr)).unwrap_or(default);
             f.set(n, layouts::Value::Int(v));
         }
+        // IO-07: the repetitions shown, and the first of them.
+        let fe = kid(o, "Field");
+        let shown = fe
+            .and_then(|f| kid(f, "Display"))
+            .and_then(|d| num::<u16>(d, "show"));
+        if let Some(n) = shown.filter(|n| (1..=32_000).contains(n)) {
+            f.set(3, layouts::Value::Int(n.into()));
+        }
+        let first = fe
+            .and_then(|f| kid(f, "FieldReference"))
+            .and_then(|r| num::<u16>(r, "repetition"));
+        if let (Some(n), Some(mut r)) = (first.filter(|n| *n > 0), f.block(2)) {
+            r.set(3, layouts::Value::Int(n.into()));
+            f.set(2, layouts::Value::Bytes(r.encode()));
+        }
         let style = layouts::field_style(f.int(5).unwrap_or(0), flags);
         obj.record.set(8, layouts::Value::Bytes(f.encode()));
         if style == layouts::STYLE_FIELD_SCROLL
@@ -2934,18 +2999,7 @@ impl Paster<'_> {
             };
             let mut pasted = vec![];
             self.objects(layout, l, Place::Auto, &mut pasted)?;
-            // LAY-06 v1.7 (V23): a `LabelKey` naming an object pasted with
-            // it becomes that object's new id; any other is dropped.
-            for (_, field, label) in &pasted {
-                let new = pasted
-                    .iter()
-                    .find(|(key, ..)| key.is_some() && *key == *label)
-                    .map(|(_, id, _)| *id);
-                if let Some(new) = new.filter(|_| label.is_some()) {
-                    layouts::set_label_key(self.file, layout, *field, new, self.who, self.storage)
-                        .map_err(file_err)?;
-                }
-            }
+            self.labels(layout, &pasted)?;
         }
         Ok(())
     }
@@ -2966,16 +3020,7 @@ pub fn paste(
         return Err(ClipError::Root(root.name));
     }
     let original = file.clone();
-    let mut p = Paster {
-        file,
-        compile,
-        who,
-        storage,
-        out: Pasted::default(),
-        scripts: BTreeMap::new(),
-        nested: 0,
-        version: 0,
-    };
+    let mut p = Paster::new(file, compile, who, storage);
     let done = p.run(&root, target);
     let out = p.out;
     match done {

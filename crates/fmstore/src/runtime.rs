@@ -2091,8 +2091,10 @@ impl Runtime {
                 &self.file,
                 &self.path,
                 crate::addons::default_dir().as_deref(),
+                None,
                 self.fs.as_mut(),
-            ),
+            )
+            .map_or_else(|e| e.0, |()| 0),
             scripts::SAVE_A_COPY_AS_XML => {
                 let lines = step.parts.get(&0).and_then(|p| p.paths.clone());
                 let (paths, code) = self.candidates(lines.as_deref().unwrap_or(&[]), false);

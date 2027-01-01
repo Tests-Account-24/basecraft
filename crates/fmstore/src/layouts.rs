@@ -4176,7 +4176,7 @@ const NEW_FIELD_FORMAT: &str = "000c0100000020ac00000000000000000000202f002cdd00
 
 /// v1.9–v1.11 §2.10: an object's `05/<id>/0D` when new: `00 0C` for a
 /// text, [`NEW_FIELD_FORMAT`] for a field, nothing for the other kinds.
-fn new_format(kind: u64) -> Option<Vec<u8>> {
+pub(crate) fn new_format(kind: u64) -> Option<Vec<u8>> {
     match kind {
         OBJ_TEXT => Some(vec![0x00, 0x0C]),
         OBJ_FIELD => (0..NEW_FIELD_FORMAT.len())

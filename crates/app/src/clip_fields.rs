@@ -344,11 +344,12 @@ fn finish_one(
     let context = names.names.occurrences.iter().find(|o| o.base_table == t);
     let context = context.map(|o| o.id);
     // With the names the file has: what the editor compiles.
-    let to_text = |src: &str| -> Option<String> {
-        let ctx = context.unwrap_or(0);
+    let text_in = |ctx: Option<u32>, src: &str| -> Option<String> {
+        let ctx = ctx.unwrap_or(0);
         let c = fmp12::calc::compile(&read(src)?, ctx, names).ok()?;
         fmp12::calc::decompile(&c.tokens, ctx, &names.names).ok()
     };
+    let to_text = |src: &str| text_in(context, src);
     let summary = kid(b, "Summary");
     let mut s = match summary {
         Some(m) => {
@@ -390,11 +391,13 @@ fn finish_one(
         formula,
         stored,
         skip_empty,
-        ..
+        context: own,
     } = &mut s.field_type
     {
         let src = calc_of(Some(e)).unwrap_or_default();
-        match to_text(&src) {
+        // Its own occurrence when it was given one: another would change what
+        // the formula means.
+        match text_in(own.or(context), &src) {
             Some(x) => *formula = x,
             None => kept = Some(src),
         }

@@ -25,6 +25,9 @@ use fmstore::runtime::navsteps;
 use fmstore::session::{content_mark, same_file, write_atomic};
 
 mod accessibility;
+mod addons_remove;
+#[cfg(test)]
+mod addons_tests;
 mod addons_ui;
 #[cfg(test)]
 mod app13_tests;
@@ -5389,7 +5392,11 @@ impl script::Host for AppHost<'_> {
         fmp12::save::save_layouts_with_icons(&b, &self.db.layouts, &self.db.pictures).ok()
     }
     /// Step 96 (ADD-01): into BaseCraft's own extensions folder.
-    fn save_addon(&mut self, bytes: &[u8]) -> u32 {
+    fn save_addon(&mut self, bytes: &[u8]) -> Result<(), (u32, Option<String>)> {
+        // ADD-D1 R18: the package has the whole schema and the records.
+        if !self.db.full_access() {
+            return Err((engine::PRIVILEGES, None));
+        }
         let name = match self.window.host.file_name.as_str() {
             "" => "Untitled",
             n => n,
@@ -5398,12 +5405,16 @@ impl script::Host for AppHost<'_> {
         let path = folder.join(format!("{name}.fmp12"));
         let dir = addons_ui::dir();
         let mut fs = fmstore::runtime::RealFs;
-        u32::from(fmstore::addons::run_step(
-            bytes,
-            &path,
-            dir.as_deref(),
-            &mut fs,
-        ))
+        let names = fmp12::File::from_bytes(bytes.to_vec()).and_then(|mut f| {
+            f.set_external_tables(self.db.external_schema());
+            fmp12::calc::FileNames::load(&f)
+        });
+        let Ok(names) = names else {
+            return Err((script::error::UNAVAILABLE, None));
+        };
+        let text = |src: &[u8]| script::xmlcopy::calc_text(src, &names);
+        fmstore::addons::run_step(bytes, &path, dir.as_deref(), Some(&text), &mut fs)
+            .map_err(|(code, alert)| (code.into(), alert))
     }
     fn background_requests(&self) -> bool {
         true

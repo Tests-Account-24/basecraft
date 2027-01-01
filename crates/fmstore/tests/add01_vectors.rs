@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use common::Tally;
 use fmstore::addons::{
     self, AddonError, CATEGORY, DESCRIPTION, Files, ICONS, LANGS, build_id, create_package,
-    install, not_found_alert, read_archive, read_folder, read_strings, string_id, uninstall,
+    install, not_found_alert, read_archive, read_folder, read_strings, string_id,
 };
 use fmstore::fields::{DataType, NewField, create_field, read_fields};
 use fmstore::header::Header;
@@ -279,8 +279,10 @@ fn add01_vectors() {
         &src_path,
         &dir,
         "2026-12-02T12:00:00",
+        None,
         &mut RealFs,
-    ));
+    ))
+    .0;
     let files = read_folder(&folder, &RealFs).unwrap_or_default();
     t.check("D01 folder", folder == dir.join("AddSrc1"), || {
         format!("{folder:?}")
@@ -476,20 +478,15 @@ fn add01_vectors() {
 
     // D03: install.
     let mut tgt = target();
-    let before: Vec<_> = ok(scan_items(&tgt));
-    let schema_before = (
-        names(&tgt, &TABLES),
-        names(&tgt, &OCCURRENCES),
-        ok(read_layouts(&tgt)).len(),
-        ok(read_scripts(&tgt)).len(),
-    );
     let man = ok(install(
         &mut tgt,
         &from_archive,
         "fr",
+        None,
         WHO,
         Layout::default(),
-    ));
+    ))
+    .0;
     let tables = names(&tgt, &TABLES);
     let occs = names(&tgt, &OCCURRENCES);
     t.check(
@@ -601,28 +598,10 @@ fn add01_vectors() {
     );
     t.check(
         "D03 skipped listed",
-        man.skipped.iter().any(|s| s.contains("calculation")),
+        man.skipped
+            .iter()
+            .any(|s| s == "script ADD1: 2: Set Field: turned off"),
         || format!("{:?}", man.skipped),
-    );
-
-    // D04: uninstall.
-    let left = ok(uninstall(&mut tgt, &man, Layout::default()));
-    let after: Vec<_> = ok(scan_items(&tgt));
-    let schema_after = (
-        names(&tgt, &TABLES),
-        names(&tgt, &OCCURRENCES),
-        ok(read_layouts(&tgt)).len(),
-        ok(read_scripts(&tgt)).len(),
-    );
-    t.check(
-        "D04 uninstall restores the schema",
-        left == 0 && schema_after == schema_before && after == before,
-        || format!("left {left}, {schema_after:?} vs {schema_before:?}"),
-    );
-    t.check(
-        "D04 package kept",
-        folder.join("template.xml").is_file() && dir.join("AddSrc1.fmaddon").is_file(),
-        String::new,
     );
 
     // A second install into a target holding fnd 2: « 3 ».
@@ -631,6 +610,7 @@ fn add01_vectors() {
         &mut tgt2,
         &from_archive,
         "fr",
+        None,
         WHO,
         Layout::default(),
     ));
@@ -638,9 +618,11 @@ fn add01_vectors() {
         &mut tgt2,
         &from_archive,
         "fr",
+        None,
         WHO,
         Layout::default(),
-    ));
+    ))
+    .0;
     t.check(
         "🔸 further conflicts get « 3 »",
         man3.tables.first().map(|x| x.1.as_str()) == Some("fnd 3")
@@ -659,7 +641,14 @@ fn add01_vectors() {
         lay,
     ));
     let dir5 = temp_dir("missing");
-    let r = create_package(&broken, &dir5.join("Broken.fmp12"), &dir5, "", &mut RealFs);
+    let r = create_package(
+        &broken,
+        &dir5.join("Broken.fmp12"),
+        &dir5,
+        "",
+        None,
+        &mut RealFs,
+    );
     let empty = std::fs::read_dir(dir5.join("Broken")).map_or(0, Iterator::count) == 0;
     t.check(
         "D05 Introuvable, empty folder",
@@ -670,8 +659,34 @@ fn add01_vectors() {
     );
     // The same source with the file present.
     ok(std::fs::write(dir5.join("absent.fmp12"), b""));
-    let r = create_package(&broken, &dir5.join("Broken.fmp12"), &dir5, "", &mut RealFs);
+    let r = create_package(
+        &broken,
+        &dir5.join("Broken.fmp12"),
+        &dir5,
+        "",
+        None,
+        &mut RealFs,
+    );
     t.check("D05 found once present", r.is_ok(), || format!("{r:?}"));
+
+    // A host's file cannot be looked for here: it is not missing.
+    let mut hosted = src.clone();
+    let host = SourcePath {
+        scheme: "fmnet".into(),
+        dir: "/192.0.2.7/".into(),
+        ..SourcePath::file("Clients")
+    };
+    ok(add_source(&mut hosted, "host", &[host], WHO, lay));
+    let mut fs = MemFs::default();
+    let (x, m) = (Path::new("/x/H.fmp12"), Path::new("/m"));
+    let r = addons::run_step(&hosted, x, Some(m), None, &mut fs);
+    t.check("a hosted source is not missing", r.is_ok(), || {
+        format!("{r:?}")
+    });
+    // Step 96 gives the alert of D05 with its error.
+    let r = addons::run_step(&broken, x, Some(m), None, &mut fs);
+    let alert = Some(not_found_alert("absent"));
+    t.check("step 96 alert", r == Err((100, alert)), || format!("{r:?}"));
 
     // Step 96 (in memory).
     let mut fs = MemFs::default();
@@ -679,11 +694,12 @@ fn add01_vectors() {
         &src,
         Path::new("/x/AddSrc1.fmp12"),
         Some(Path::new("/m")),
+        None,
         &mut fs,
     );
     t.check(
         "step 96",
-        code == 0
+        code.is_ok()
             && fs.files.contains_key(Path::new("/m/AddSrc1.fmaddon"))
             && fs
                 .files
@@ -691,10 +707,12 @@ fn add01_vectors() {
                 .filter(|p| p.starts_with("/m/AddSrc1"))
                 .count()
                 == 38,
-        || format!("{code}, {} files", fs.files.len()),
+        || format!("{code:?}, {} files", fs.files.len()),
     );
-    let code = addons::run_step(&src, Path::new("/x/AddSrc1.fmp12"), None, &mut fs);
-    t.check("step 96 without a folder", code != 0, || code.to_string());
+    let code = addons::run_step(&src, Path::new("/x/AddSrc1.fmp12"), None, None, &mut fs);
+    t.check("step 96 without a folder", code.is_err(), || {
+        format!("{code:?}")
+    });
 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&dir5);
@@ -744,7 +762,7 @@ fn t01_t02_text_options() {
         };
         ok(add_object(&mut src, l, o, Place::Auto, WHO, lay));
     }
-    let files = ok(build_package(&src, "AddSrc1", "2026-12-12T12:00:00"));
+    let files = ok(build_package(&src, "AddSrc1", "2026-12-12T12:00:00", None)).0;
     let template = text(&files, "template.xml");
     assert!(!template.contains("TextObj"), "no TextObj in template.xml");
     let strings: BTreeMap<String, String> = ok(read_strings(&files["fr.xml"]))
@@ -772,7 +790,7 @@ fn t01_t02_text_options() {
 
     let installed = |files: &Files| {
         let mut tgt = target();
-        ok(install(&mut tgt, files, "fr", WHO, Layout::default()));
+        ok(install(&mut tgt, files, "fr", None, WHO, Layout::default()));
         let l = ok(read_layouts(&tgt))
             .values()
             .find(|l| l.name == "fnd 2")
@@ -855,7 +873,7 @@ fn placeholder_package() -> Files {
         };
         ok(add_object(&mut src, l, o, Place::Auto, WHO, lay));
     }
-    let files = ok(build_package(&src, "AddSrc1", "2026-12-12T12:00:00"));
+    let files = ok(build_package(&src, "AddSrc1", "2026-12-12T12:00:00", None)).0;
     assert!(
         text(&files, "fr.xml").contains("p={{NuméroPage}}"),
         "name form in the string table"
@@ -910,7 +928,7 @@ fn t03_t06_install_converts_placeholders() {
         lay,
     ));
     let before = ok(read_layouts(&tgt));
-    let m = ok(install(&mut tgt, &files, "fr", WHO, lay));
+    let m = ok(install(&mut tgt, &files, "fr", None, WHO, lay)).0;
     // T06.
     let after = ok(read_layouts(&tgt));
     let mut names: Vec<&str> = after.values().map(|l| l.name.as_str()).collect();
@@ -991,7 +1009,7 @@ fn t07_install_into_target_without_the_names() {
         WHO,
         lay,
     ));
-    let m = ok(install(&mut tgt, &files, "fr", WHO, lay));
+    let m = ok(install(&mut tgt, &files, "fr", None, WHO, lay)).0;
     let mut tabs = names(&tgt, &TABLES);
     tabs.sort();
     assert_eq!(tabs, ["N1", "fnd"], "T07 tables");
@@ -1061,14 +1079,14 @@ fn t07_install_into_target_without_the_names() {
 fn what_cannot_be_installed_whole_is_left_out_and_listed() {
     let lay = Layout::default();
     let src = source();
-    let files = ok(fmstore::addons::build_package(&src, "AddSrc1", ""));
+    let files = ok(fmstore::addons::build_package(&src, "AddSrc1", "", None)).0;
     let whole = text(&files, "template.xml");
     let relationships = |edited: String| {
         assert_ne!(edited, whole);
         let mut files = files.clone();
         files.insert("template.xml".into(), edited.into_bytes());
         let mut tgt = target();
-        let m = ok(install(&mut tgt, &files, "en", WHO, lay));
+        let m = ok(install(&mut tgt, &files, "en", None, WHO, lay)).0;
         let made = ok(fmstore::relations::read_relationships(&tgt)).rels.len();
         (made, m)
     };

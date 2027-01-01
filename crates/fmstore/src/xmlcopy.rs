@@ -644,6 +644,10 @@ struct Ctx<'a> {
     clipboard: bool,
     /// The steps written without all they hold, as `script, line: step`.
     incomplete: std::cell::RefCell<Vec<String>>,
+    /// An add-on's names of base directories and of fields through an
+    /// occurrence ([`AddonName`]); empty elsewhere.
+    directory_ids: BTreeMap<u32, String>,
+    occ_fields: BTreeMap<(u32, u32), String>,
     /// The clipboard `Object`s written, each once: a damaged file's popover
     /// holding its own button would go on for ever.
     written: std::cell::RefCell<std::collections::BTreeSet<u32>>,
@@ -699,7 +703,8 @@ impl Ctx<'_> {
             .filter(|d| d.source == 0)
             .and_then(|d| self.fields.get(&d.table)?.fields.get(&id))
             .map_or_else(Named::default, |f| {
-                (f.name.clone(), uuid_text(f.uid.as_deref()))
+                let name = self.occ_fields.get(&(occ, id)).unwrap_or(&f.name);
+                (name.clone(), uuid_text(f.uid.as_deref()))
             })
     }
 
@@ -792,6 +797,7 @@ impl Ctx<'_> {
             at!["generate" => tf(false), "temporary" => tf(false), "membercount" => all.len()],
             |x| {
                 for (id, name) in &all {
+                    let name = self.directory_ids.get(id).unwrap_or(name);
                     let a = at!["name" => name, "id" => id, "relativeTo" => ""];
                     x.empty("BaseDirectory", a);
                 }
@@ -3066,7 +3072,7 @@ enum Param<'s> {
 const SHOW_HIDE: &[&str] = &["Show", "Hide", "Toggle"];
 
 /// R23: the steps without any parameter.
-const NO_PARAMETERS: [u16; 51] = [
+pub(crate) const NO_PARAMETERS: [u16; 51] = [
     4, 5, 7, 8, 19, 20, 21, 23, 24, 25, 27, 32, 38, 44, 50, 59, 70, 73, 78, 79, 82, 88, 90, 93, 98,
     101, 102, 105, 106, 107, 108, 109, 112, 113, 114, 118, 129, 133, 140, 149, 151, 156, 165, 169,
     172, 176, 183, 184, 206, 237, 247,
@@ -3588,6 +3594,8 @@ pub fn save_as_xml_listing(
         fonts: crate::themes::read_fonts(file)?,
         clipboard: false,
         incomplete: Default::default(),
+        directory_ids: Default::default(),
+        occ_fields: Default::default(),
         written: Default::default(),
         opened: Default::default(),
         m,
@@ -3640,7 +3648,14 @@ pub enum AddonName<'a> {
         table: &'a str,
         text: &'a str,
     },
+    /// A base directory's folder.
+    Directory(&'a str),
     Occurrence(&'a str),
+    /// A field where it is named through occurrence `occurrence`.
+    OccurrenceField {
+        occurrence: &'a str,
+        name: &'a str,
+    },
     Layout(&'a str),
     /// A layout object's name.
     LayoutObject(&'a str),
@@ -3710,6 +3725,8 @@ fn addon_ctx<'a>(
         fonts: crate::themes::read_fonts(file)?,
         clipboard: false,
         incomplete: Default::default(),
+        directory_ids: Default::default(),
+        occ_fields: Default::default(),
         written: Default::default(),
         opened: Default::default(),
         m,
@@ -3724,6 +3741,22 @@ fn addon_ctx<'a>(
             if ob.kind == layouts::OBJ_TEXT && ob.text.is_some() {
                 ob.text = Some(t);
             }
+        }
+    }
+    for (n, name) in crate::containers::base_folders_of(&ctx.m) {
+        ctx.directory_ids.insert(n, id(AddonName::Directory(&name)));
+    }
+    for (&o, e) in &ctx.occs.entries {
+        let def = e.link.as_deref().and_then(OccDef::parse);
+        let fields = def
+            .filter(|d| d.source == 0)
+            .and_then(|d| ctx.fields.get(&d.table));
+        for f in fields.into_iter().flat_map(|c| c.fields.values()) {
+            let name = AddonName::OccurrenceField {
+                occurrence: &e.name,
+                name: &f.name,
+            };
+            ctx.occ_fields.insert((o, f.id), id(name));
         }
     }
     for (t, fc) in &mut ctx.fields {
@@ -3931,13 +3964,14 @@ impl Ctx<'_> {
 /// ADD-01 §2.4: an add-on's `template.xml` and `records_<lang>.xml` (the
 /// same for every language) for `file`, every user-visible name replaced by
 /// `id`'s string ID. `timestamp` is the root's `timestamp`. Returns
-/// (template, records, the file's UUID).
+/// (template, records, the file's UUID) and the steps whose options are not
+/// all in it, as [`save_as_xml_listing`] (the script by its string ID).
 pub fn save_as_addon(
     file: &[u8],
     o: &Options<'_>,
     timestamp: &str,
     id: &mut dyn FnMut(AddonName<'_>) -> String,
-) -> Result<(String, String, String), ScriptError> {
+) -> Result<(String, String, String, Vec<String>), ScriptError> {
     let ctx = addon_ctx(file, o, id)?;
     let uuid = tables::get(&ctx.m, vec![vec![0x17], vec![0x04], vec![0x01], vec![0x10]])
         .map(|v| uuid_text(Some(v)))
@@ -3957,7 +3991,7 @@ pub fn save_as_addon(
     let mut res = Ok(());
     r.el("FMAdd_on", &root, |x| res = ctx.addon_records(x, file));
     res?;
-    Ok((t.s, r.s, uuid))
+    Ok((t.s, r.s, uuid, ctx.incomplete.take()))
 }
 
 /// The step *Save a Copy as XML* (code 3) to `dest` (🔸 its window and
@@ -4011,6 +4045,8 @@ pub fn layout_objects(
     let mut ctx = addon_ctx(file, o, &mut |n| {
         match n {
             AddonName::Table(s)
+            | AddonName::Directory(s)
+            | AddonName::OccurrenceField { name: s, .. }
             | AddonName::Occurrence(s)
             | AddonName::Layout(s)
             | AddonName::LayoutObject(s)
