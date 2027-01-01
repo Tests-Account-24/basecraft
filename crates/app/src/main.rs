@@ -3916,13 +3916,22 @@ impl App {
         let mut queue: std::collections::VecDeque<(usize, Option<PortalRow>)> =
             order.iter().map(|&i| (i, None)).collect();
         // The field being edited, when its box grows with its lines: drawn
-        // last, over the objects below it.
+        // last, over the objects below it, but under an open popover that
+        // it isn't in.
         let tall = lines::height(ui.ctx());
-        let (mut last, mut late) = (None, false);
+        let pop = self.objs.popover.is_some();
+        let pops = |x: &(usize, Option<PortalRow>)| {
+            pop && objects::popover_of(&layout, &layout.objects[x.0]).is_some()
+        };
+        let mut last = None;
         self.objs.grown = None;
-        while let Some((i, prow)) =
-            (queue.pop_front()).or_else(|| last.take().inspect(|_| late = true))
-        {
+        loop {
+            let under = last.as_ref().is_some_and(|x| !pops(x)) && queue.front().is_some_and(pops);
+            let next = if under { None } else { queue.pop_front() };
+            let late = next.is_none();
+            let Some((i, prow)) = next.or_else(|| last.take()) else {
+                break;
+            };
             let (o, lk) = (&layout.objects[i], &looks[i]);
             let anc = ancestors(o);
             // Hidden behind another tab, or drawn by its portal.
@@ -4068,7 +4077,9 @@ impl App {
                     }
                     let own = r;
                     r.max.y += more;
-                    self.objs.grown = late.then_some(r.with_min_y(own.bottom()));
+                    if late {
+                        self.objs.grown = Some(r.with_min_y(own.bottom()));
+                    }
                     let below = most - more;
                     grow = Some(lines::Grow { more, below });
                 }
