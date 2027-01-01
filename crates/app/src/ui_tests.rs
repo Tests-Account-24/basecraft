@@ -5600,6 +5600,88 @@ fn file_changed_by_another_program() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The open file is renamed, moved or deleted, before or after its first
+/// save here: no new file takes its place, and what stands there since is
+/// left alone. The edit waits, and Save asks for a name.
+#[test]
+fn file_renamed_or_deleted_while_open() {
+    let set = |app: &mut App, v: &str| {
+        let d = app.doc.as_mut().unwrap();
+        let t = &d.db.tables[0];
+        let (tid, f) = (t.id, t.field_by_name("Name").unwrap().id);
+        d.db.set_values(tid, 0, &[(f, v.into())]);
+        app.dirty = true;
+        app.flush();
+    };
+    let name = |p: &std::path::Path| {
+        let bytes = std::fs::read(p).unwrap();
+        assert!(fmstore::recover::check(&bytes).ok());
+        let db = engine::Database::load(&fmp12::File::from_bytes(bytes).unwrap()).unwrap();
+        let t = &db.tables[0];
+        t.records[0].values[&t.field_by_name("Name").unwrap().id].clone()
+    };
+    for (case, saved) in [
+        ("renamed", false),
+        ("deleted", false),
+        ("another", false),
+        ("renamed", true),
+        ("moved", true),
+        ("deleted", true),
+        ("another", true),
+        ("copy", true),
+    ] {
+        // Windows refuses to rename or delete a file held for writing.
+        if saved && !cfg!(unix) {
+            continue;
+        }
+        let (dir, p, _) = shop_on_disk(&format!("gone_{case}_{saved}"));
+        let mut app = App::default();
+        app.open_path(&p);
+        if saved {
+            set(&mut app, "first");
+            assert!(!app.dirty, "{case}: {:?}", app.error);
+        }
+        let first = name(&p);
+        let mut away = dir.join("Renamed.fmp12");
+        if case == "moved" {
+            std::fs::create_dir(dir.join("Elsewhere")).unwrap();
+            away = dir.join("Elsewhere").join("Shop.fmp12");
+        }
+        match case {
+            "deleted" => std::fs::remove_file(&p).unwrap(),
+            _ => std::fs::rename(&p, &away).unwrap(),
+        }
+        match case {
+            "another" => {
+                std::fs::write(&p, fmp12::schema_edit::new_file("Other").unwrap()).unwrap();
+            }
+            "copy" => drop(std::fs::copy(&away, &p).unwrap()),
+            _ => {}
+        }
+        let there = std::fs::read(&p).ok();
+        for v in ["second", "third"] {
+            set(&mut app, v);
+            assert!(app.dirty && app.write_failed, "{case}, {saved}");
+            assert!(app.error.is_some(), "{case}, {saved}: no message");
+        }
+        let now = std::fs::read(&p).ok();
+        assert!(now == there, "{case}, {saved}: written at the old place");
+        if away.exists() {
+            assert_eq!(name(&away), first, "{case}, {saved}");
+        }
+        let mine = dir.join("Mine.fmp12");
+        launch::SAVE_AS.with(|s| *s.borrow_mut() = Some(mine.clone()));
+        app.save(&egui::Context::default());
+        assert!(!app.dirty, "{case}, {saved}: {:?}", app.error);
+        set(&mut app, "fourth");
+        assert!(!app.dirty, "{case}, {saved}: {:?}", app.error);
+        assert_eq!(name(&mine), "fourth");
+        assert!(std::fs::read(&p).ok() == there, "{case}, {saved}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// A copy (a clone has no records) or a new database never replaces a file
 /// that a window has open.
 #[test]

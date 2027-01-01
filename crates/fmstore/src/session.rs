@@ -119,6 +119,21 @@ impl FileIo {
         #[cfg(not(unix))]
         path.exists()
     }
+
+    /// Whether this open file was renamed or moved away from `path`: it
+    /// still has a name, but not this one (Windows refuses that).
+    pub fn has_left(&self, path: &Path) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            !self.is_at(path) && self.file.metadata().is_ok_and(|m| m.nlink() > 0)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            false
+        }
+    }
 }
 
 /// The journal of the file at `path`: next to the file a link names.
