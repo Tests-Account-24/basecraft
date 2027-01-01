@@ -342,6 +342,7 @@ pub(crate) fn drop_keys(ui: &egui::Ui, edit: egui::Id) -> Vec<egui::Event> {
 /// field flags `flags`): its list below, then the items `more` (LAY-15
 /// §2.2). With « Include arrow to show and hide list » the arrow opens and
 /// closes it, `drawn` or not; without, entering the field or a click in it.
+/// The arrow is in `own`: `field`, before its box grew with its lines.
 /// `list` is read only while it is open. The field keeps the keyboard and its
 /// text: `keys` ([`drop_keys`]) are the list's. What was picked, the list
 /// closed; the caller leaves the field ([`leave`]).
@@ -352,7 +353,7 @@ pub(crate) fn drop_keys(ui: &egui::Ui, edit: egui::Id) -> Vec<egui::Event> {
 pub(crate) fn drop_list(
     ui: &mut egui::Ui,
     r: &egui::Response,
-    (edit, field, flags, drawn): (egui::Id, Rect, u64, bool),
+    (edit, [field, own], flags, drawn): (egui::Id, [Rect; 2], u64, bool),
     (list, s): (&crate::memo::Items, &str),
     (keys, lang): (&[egui::Event], Language),
     more: &[Ask],
@@ -371,7 +372,7 @@ pub(crate) fn drop_list(
     let select = || crate::select_all_text(&ctx, edit, s.chars().count());
     let (pressed, released) = ctx.input(|i| (i.pointer.any_pressed(), i.pointer.any_released()));
     let was = get("drop_in") == Some(true);
-    let icon = (flags & ff::ARROW != 0).then(|| arrow_icon(ui.painter(), field, drawn));
+    let icon = (flags & ff::ARROW != 0).then(|| arrow_icon(ui.painter(), own, drawn));
     let on_icon = icon.is_some_and(|b| ctx.pointer_latest_pos().is_some_and(|p| b.contains(p)));
     // A press in the list or on the arrow leaves the field no more than its
     // keys do.

@@ -28,6 +28,9 @@ pub struct State {
     pub(crate) popover_box: Option<Rect>,
     /// How far the contents of a shrunk popover are scrolled.
     popover_scroll: f32,
+    /// What the box of the field being edited covers below its place, as
+    /// last drawn.
+    pub(crate) grown: Option<Rect>,
     /// A web viewer address waiting for "open in the browser?".
     pub open_url: Option<String>,
     /// Field object holding the keyboard focus.

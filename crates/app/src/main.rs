@@ -3695,8 +3695,10 @@ impl App {
                         in_body && x >= layout.width && (b.left..b.right).contains(&x)
                     }))
                 && free.contains(p)
-                // Not through the open popover, over other rows.
+                // Not through the open popover, over other rows, nor the box
+                // of the field being edited.
                 && !(self.objs.popover.and(self.objs.popover_box)).is_some_and(|r| r.contains(p))
+                && !self.objs.grown.is_some_and(|r| r.contains(p))
             {
                 let y = (p.y - origin.y) as f64;
                 clicked_row = body_y.iter().position(|t| y >= *t && y < t + bh);
@@ -3768,6 +3770,7 @@ impl App {
                 sort: sort_keys,
                 over: SumOver::Record,
                 cell: false,
+                grow: None,
             }
         };
         let by_id: BTreeMap<u64, usize> = layout
@@ -3911,7 +3914,14 @@ impl App {
         });
         let mut queue: std::collections::VecDeque<(usize, Option<PortalRow>)> =
             order.iter().map(|&i| (i, None)).collect();
-        while let Some((i, prow)) = queue.pop_front() {
+        // The field being edited, when its box grows with its lines: drawn
+        // last, over the objects below it.
+        let tall = lines::height(ui.ctx());
+        let (mut last, mut late) = (None, false);
+        self.objs.grown = None;
+        while let Some((i, prow)) =
+            (queue.pop_front()).or_else(|| last.take().inspect(|_| late = true))
+        {
             let (o, lk) = (&layout.objects[i], &looks[i]);
             let anc = ancestors(o);
             // Hidden behind another tab, or drawn by its portal.
@@ -4011,9 +4021,19 @@ impl App {
                 cut.max.x += (ab.right - was.right) as f32;
                 cut.max.y += (ab.bottom - was.bottom) as f32;
             }
+            if late {
+                cut.max.y = cut.max.y.max(window.bottom());
+            }
             let clip = match prow {
                 Some(w) => (over.is_none() || inner).then_some(w.clip),
                 None => over.is_none().then_some(cut),
+            };
+            // How far down the box of a field being edited may go: to the
+            // end of its portal, or to the window's or the layout's.
+            let end = match clip {
+                Some(c) if prow.is_none() => c.bottom().max(window.bottom()),
+                Some(c) => c.bottom(),
+                None => ui.clip_rect().bottom(),
             };
             let painter = clip.map_or_else(|| painter.clone(), |c| painter.with_clip_rect(c));
             // §2.7 (B26): a popover button beyond the layout's width, as
@@ -4029,9 +4049,28 @@ impl App {
                     origin + Vec2::new(ab.left as f32 + dx, (ab.top + dy) as f32),
                     origin + Vec2::new(ab.right as f32 + dx, (ab.bottom + dy) as f32),
                 );
-                let r = placed.unwrap_or(r);
+                let mut r = placed.unwrap_or(r);
                 // The layout's record (a portal row's record is `rec`).
                 let lrec = prow.map_or(rec, |w| w.outer);
+                let mut grow = None;
+                if browse && lines::grows(o) {
+                    let at = (ct, cto, prow.map_or(rec, |w| w.rec));
+                    let rep = o.field.map_or(1, |f| (f.2 as u32).max(1));
+                    let row = row_key(lrec, layout_to, at);
+                    let id = field_id(ui.scope_id(), o.id, row, rep);
+                    let high = tall.filter(|x| x.0 == id).map_or(0.0, |x| x.1);
+                    let most = (end - r.bottom()).max(0.0);
+                    let more = (high - r.height()).clamp(0.0, most);
+                    if (more > 0.0) != late {
+                        last = last.or((more > 0.0).then_some((i, prow)));
+                        continue;
+                    }
+                    let own = r;
+                    r.max.y += more;
+                    self.objs.grown = late.then_some(r.with_min_y(own.bottom()));
+                    let below = most - more;
+                    grow = Some(lines::Grow { more, below });
+                }
                 // (In Find mode no record is behind the request.)
                 let outer = lrec.filter(|_| browse);
                 doc.db.windows.drawn.set((layout_to, outer), (cto, rec));
@@ -4601,7 +4640,10 @@ impl App {
                             ui,
                             &painter,
                             doc,
-                            &row_ctx(lrec),
+                            &DrawCtx {
+                                grow: grow.filter(|_| turned.is_none()),
+                                ..row_ctx(lrec)
+                            },
                             o,
                             lk,
                             r,
@@ -5460,6 +5502,8 @@ struct DrawCtx<'a> {
     over: SumOver,
     /// A cell of Table view.
     cell: bool,
+    /// The field's box grows with its lines while it is edited.
+    grow: Option<lines::Grow>,
 }
 
 /// The records a summary field shows the value of, by the part it is in
@@ -5934,7 +5978,8 @@ fn new_portal_row(
         if auto && e.changed() {
             completed = controls::completion(ui, id, &items, &s, String::clone);
         }
-        let field = (id, display::text_box(lk, c.kind, r), c.field_flags, true);
+        let field = [display::text_box(lk, c.kind, r); 2];
+        let field = (id, field, c.field_flags, true);
         let keys = (&keys[..], file_language(doc));
         match controls::drop_list(ui, &e, field, (&items, ""), keys, &more) {
             Some(controls::Pick::Ask(a)) => ask(ui.ctx(), id, a, ""),
@@ -6016,7 +6061,7 @@ fn drop_items(
 fn after_drop_down(
     ui: &mut egui::Ui,
     r: &egui::Response,
-    at: (egui::Id, Rect, u64, bool),
+    at: (egui::Id, [Rect; 2], u64, bool),
     (list, auto): (&memo::Items, bool),
     keys: (&[egui::Event], calc::collate::Language),
     more: &[controls::Ask],
@@ -6581,7 +6626,7 @@ fn draw_field(
                         s.clone_from(&done.0);
                         controls::completed(ui.ctx(), id, typed, done);
                     }
-                    let at = (id, inner, o.field_flags, true);
+                    let at = (id, [inner; 2], o.field_flags, true);
                     let keys = (&keys[..], file_language(doc));
                     match controls::drop_list(ui, &e, at, (list, s.as_str()), keys, more) {
                         Some(controls::Pick::Ask(a)) => ask(ui.ctx(), id, a, s),
@@ -7025,7 +7070,7 @@ fn draw_field(
                                 // where they are drawn while it is edited.
                                 let (line, breaks) = display::edit_place(o, lk, r, s);
                                 let one_line =
-                                    concealed || c.cell || o.display != 0 || c.mode != Mode::Browse;
+                                    concealed || c.cell || o.display > 1 || c.mode != Mode::Browse;
                                 let several = !one_line
                                     && match styled.as_ref().and_then(|st| st.fit(s)) {
                                         Some(st) => lines::several(ui.ctx(), lk, r, &st),
@@ -7071,8 +7116,22 @@ fn draw_field(
                                     ed = ed.layouter(&mut spell);
                                 }
                                 let before = menus::context::before_editor(ui, edit_id);
-                                let resp = display::put_editor(ui, (edit_id, inner), at, ed);
+                                let higher = c.grow.is_some_and(|g| g.more > 0.0);
+                                let hit = if higher { r } else { inner };
+                                let resp = display::put_editor(ui, (edit_id, hit), at, ed);
                                 menus::context::after_editor(ui, &resp, before);
+                                // A press at the edge of a box that has grown
+                                // is not one on what it covers: the field
+                                // stays entered.
+                                if higher
+                                    && focused
+                                    && ui.input(|i| i.pointer.any_pressed())
+                                    && let Some(p) = resp.interact_pointer_pos()
+                                    && !at.contains(p)
+                                {
+                                    resp.request_focus();
+                                    ui.data_mut(|d| d.insert_temp(edit_id.with("click_at"), p));
+                                }
                                 // New Record: the first field takes the focus.
                                 if (entry != FieldEntry::Selectable || prohibited)
                                     && c.current
@@ -7106,9 +7165,16 @@ fn draw_field(
                                     };
                                     set_cursor(ui.ctx(), edit_id, i);
                                 }
-                                if let Some(lay) = lines_lay.as_mut().filter(|_| focused) {
-                                    let g = lay(ui, &*s, 0.0);
-                                    lines::follow(ui, edit_id, at, scrolled, &g);
+                                let g = (lines_lay.as_mut().filter(|_| focused))
+                                    .map(|lay| lay(ui, &*s, 0.0));
+                                let below = c.grow.map_or(0.0, |g| g.below);
+                                if let Some(g) = &g {
+                                    let at = at.with_max_y(at.bottom() + below);
+                                    lines::follow(ui, edit_id, at, scrolled, g);
+                                }
+                                if focused && c.grow.is_some() {
+                                    let around = r.height() - inner.height();
+                                    lines::needs(ui.ctx(), edit_id, g.as_deref(), around);
                                 }
                                 resp
                             }
@@ -7126,10 +7192,12 @@ fn draw_field(
                             _ => v.clone(),
                         };
                         if let Some(list) = &dropped {
+                            let higher = c.grow.map_or(0.0, |g| g.more);
+                            let own = inner.with_max_y(inner.bottom() - higher);
                             let (other, picked) = after_drop_down(
                                 ui,
                                 &r,
-                                (edit_id, inner, o.field_flags, true),
+                                (edit_id, [inner, own], o.field_flags, true),
                                 (list, auto),
                                 (&keys[..], lang),
                                 &more,

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use eframe::egui::emath::GuiRounding as _;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{self, Color32, Galley, Pos2, Rect, Stroke, TextFormat, Vec2};
-use fmp12::layouts::LayoutObject;
+use fmp12::layouts::{LayoutObject, field_flags};
 
 use crate::look::Look;
 
@@ -34,6 +34,54 @@ pub struct Part {
 
 /// The field being edited: its object, how it looks and where it is.
 pub type Field<'a> = (&'a LayoutObject, &'a Look, Rect);
+
+/// How the box of a field goes beyond its place while it is edited.
+#[derive(Clone, Copy)]
+pub struct Grow {
+    /// How much higher it is.
+    pub more: f32,
+    /// How much further down it may go.
+    pub below: f32,
+}
+
+/// Whether the box of field object `o` grows downwards while it is edited,
+/// until all its lines show. FileMaker Pro 26.0.1 on a Mac does so for an
+/// edit box and a drop-down list, wherever their text stands, and not for a
+/// field with a scroll bar.
+// ponytail: a repeating field's box too (the repetition being edited only).
+pub fn grows(o: &LayoutObject) -> bool {
+    let bar = o.display == 0 && o.field_flags & field_flags::FO_SCROLL_BAR != 0;
+    let shown = fmstore::layouts::shown_repetitions(o.repetitions).0;
+    o.kind == 1 && o.display <= 1 && !bar && shown == 1
+}
+
+fn height_key() -> egui::Id {
+    egui::Id::NULL.with("bc_field_height")
+}
+
+/// The editor that has the focus, and how high its field's box has to be
+/// for all its lines ([`needs`]).
+pub fn height(ctx: &egui::Context) -> Option<(egui::Id, f32)> {
+    ctx.data(|d| d.get_temp::<(egui::Id, f32)>(height_key()))
+        .filter(|x| ctx.memory(|m| m.has_focus(x.0)))
+}
+
+/// The box of the field edited by `id` has to be high enough for the lines
+/// `g` (`None`: a single one) and `around`, what is above and below them: it
+/// is drawn so from the next frame on.
+pub fn needs(ctx: &egui::Context, id: egui::Id, g: Option<&Galley>, around: f32) {
+    let high = g.map_or(0.0, |g| {
+        let top = g.rows.first().map_or(0.0, |r| r.min_y());
+        let end = g.rows.last().map_or(0.0, |r| r.max_y());
+        // (To whole points, not one more for a rounding.)
+        (end - top + around - 0.01).ceil()
+    });
+    let now = Some((id, high));
+    if ctx.data(|d| d.get_temp(height_key())) != now {
+        ctx.data_mut(|d| d.insert_temp(height_key(), (id, high)));
+        ctx.request_repaint();
+    }
+}
 
 /// Whether the styled value `st` takes several lines in `r`.
 pub fn several(ctx: &egui::Context, lk: &Look, r: Rect, st: &engine::Styled) -> bool {
@@ -277,7 +325,10 @@ pub fn follow(ui: &egui::Ui, id: egui::Id, at: Rect, scrolled: f32, g: &Galley) 
     } else {
         scrolled
     };
-    let to = to.max(0.0).round_to_pixels(ui.pixels_per_point());
+    // No further than the last line.
+    let end = g.rows.last().map_or(0.0, |r| r.max_y() + scrolled);
+    let to = to.min(end - at.height()).max(0.0);
+    let to = to.round_to_pixels(ui.pixels_per_point());
     if to != scrolled {
         ui.data_mut(|d| d.insert_temp(id.with("lines_scrolled"), to));
         // egui has asked to show the line where it was, out of the box: the
