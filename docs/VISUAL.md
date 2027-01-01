@@ -234,8 +234,8 @@ noted per widget for the comparator. What each window shows of its own:
 - VIS-101: the *Imprimante* part shows no printer: its values stay blank,
   *Propriétés...* and *Réseau...* greyed. Never a real printer name.
 - VIS-102, VIS-102m: Manage External Data Sources is FileMaker's two
-  dialogs: the list (*Créer...*, *Modifier...*, *Supprimer*; each change is
-  written at once, so *Annuler* closes as OK does) and the source editor
+  dialogs: the list (*Créer...*, *Modifier...*, *Supprimer*; changes are
+  written on OK, and *Annuler* undoes them all) and the source editor
   over it (Name, Type, the FileMaker path list or the ODBC panel; its OK
   creates or edits). The ODBC DSN list (VIS-103) is masked in the capture.
 - VIS-104m: the test file holds the analyst's list « vl » (b, c, a) in
