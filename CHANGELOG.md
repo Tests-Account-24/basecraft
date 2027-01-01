@@ -142,6 +142,9 @@ All notable changes to BaseCraft are listed here. The format follows
 - ExecuteSQL reports syntax errors at their clause, uses the application's language for DAYNAME and MONTHNAME, and refuses LENGTH of a number field.
 - `Get ( HighContrastState )` reads the Windows setting, and network addresses are read again after a few seconds.
 - FieldDisplayNames is empty when a field has none, Lookup refuses the formula's own table occurrence, and Substitute puts `?` in the text for an argument in error.
+- A printed Table View looks as in FileMaker: each cell has its field's font, style and colors, and long texts go onto more lines. Thank you to [@rhaksw](https://github.com/rhaksw) (#171).
+- A printed Table View shows numbers, dates and times in their fields' formats. Thank you to [@rhaksw](https://github.com/rhaksw) (#174).
+- On Mac and Linux, a file is locked as soon as it is opened, so FileMaker can't open it at the same time. Thank you to [@rhaksw](https://github.com/rhaksw) (#172).
 - Manage Database: a table can have a comment. A click on the Name or Type heading sorts the fields, and a second click reverses the order. The Options column names the storage first, then required and unique values.
 - Manage Database: a relationship of a table with itself adds a second occurrence, as in FileMaker, in the same colour. Coloured tables in the graph have FileMaker's shade.
 - Manage External Data Sources asks before Cancel drops your changes.
