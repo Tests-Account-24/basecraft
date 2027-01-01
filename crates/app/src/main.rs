@@ -7022,7 +7022,8 @@ fn draw_field(
                     return text(painter, s, lk);
                 }
             }
-            match objects::formatted(doc, o, &value, doc.db.stored_rep(t, rec, field, rep)) {
+            let stored = doc.db.stored_rep(t, rec, field, rep);
+            match objects::fitted(doc, (o, lk, r), &value, stored) {
                 Some((s, color)) => {
                     let mut l2 = lk.clone();
                     l2.color = color.unwrap_or(lk.color);
@@ -7053,7 +7054,8 @@ fn draw_field(
                 None
             } else {
                 let stored = doc.db.stored_rep(t, rec, field, rep);
-                objects::formatted(doc, o, &doc.db.value_rep(t, rec, field, rep), stored)
+                let value = doc.db.value_rep(t, rec, field, rep);
+                objects::fitted(doc, (o, lk, r), &value, stored)
             };
             if focus_wanted(ui.ctx(), c, o) {
                 ui.memory_mut(|m| m.request_focus(edit_id));

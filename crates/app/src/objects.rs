@@ -248,6 +248,31 @@ pub fn formatted(
     Some((s, c.map(|c| Color32::from_rgb(c[0], c[1], c[2]))))
 }
 
+/// What field `o` in `r` shows of its value: [`formatted`], and "?" for a
+/// number with a line wider than the text box, as on paper (FileMaker Pro
+/// 26.0.1). None: the value as it is typed.
+pub fn fitted(
+    doc: &Doc,
+    (o, lk, r): (&LayoutObject, &Look, egui::Rect),
+    v: &calc::Value,
+    stored: Option<&str>,
+) -> Option<(String, Option<Color32>)> {
+    let shown = formatted(doc, o, v, stored);
+    let listed = o.display == 2 && o.value_list.is_some();
+    if listed || doc.db.shown_type(o.field) != fmp12::schema::DataType::Number {
+        return shown;
+    }
+    let wide = |s: &str| {
+        let mut lines = s.split(['\r', '\n']);
+        lines.any(|line| crate::display::edit_place(o, lk, r, line).1)
+    };
+    match shown {
+        Some((s, color)) if wide(&s) => Some(("?".into(), color)),
+        None if wide(&doc.db.plain_text(v)) => Some(("?".into(), None)),
+        shown => shown,
+    }
+}
+
 /// The value an object is tested against by its conditional formats.
 pub fn object_value(
     doc: &Doc,
