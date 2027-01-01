@@ -231,6 +231,7 @@ fn made_column(d: &Doc, layout: &Layout, field: (u32, u32)) -> Column {
         width: default_width(d, layout, field).into(),
         hidden: false,
         added: front(d, layout, field).is_none(),
+        style_raw: Vec::new(),
     }
 }
 
@@ -538,8 +539,16 @@ impl PaperLook {
         rules
     }
 
-    /// What a cell takes of its field's `style` in a row `high`.
-    fn cell(&self, theme: Option<&Theme>, style: &ObjectStyle, high: f64) -> Vec<Rule> {
+    /// What a cell takes of its field's `style` in a row `high`. Where its
+    /// text stands there, the column `kept` in the file says: older versions
+    /// of FileMaker put it in the middle, wherever it is in the field.
+    fn cell(
+        &self,
+        theme: Option<&Theme>,
+        style: &ObjectStyle,
+        kept: Option<&ObjectStyle>,
+        high: f64,
+    ) -> Vec<Rule> {
         let own = [prop::UNDERLINE, prop::COLOR, prop::BACKGROUND_COLOR];
         let (more, above, beside) = match (self.roomy, self.system) {
             (true, _) => (&[][..], 3.0, 6.0),
@@ -547,12 +556,17 @@ impl PaperLook {
             _ => (&own[..], 0.0, 0.0),
         };
         let look = look::resolve(theme, style);
-        let down = if self.roomy { 0 } else { look.valign };
+        let down = match kept {
+            Some(kept) => look::resolve(theme, kept).valign,
+            None if self.roomy => 0,
+            None => look.valign,
+        };
         let mut rules = self.type_of(theme, style, more);
         // (Less above in a low row: its letters stay whole.)
         let line = crate::display::line_height(&printed(theme, &rules));
         let above = f64::min(above, (high - 1.0 - line).max(0.0));
-        rules.extend(room([above, beside, 0.0, beside]));
+        let below = if down == 0 { 0.0 } else { above };
+        rules.extend(room([above, beside, below, beside]));
         let across = Value::Enum(1 + i64::from(look.align));
         rules.push((theme::SELF, prop::TEXT_ALIGN, across));
         rules.push((theme::SELF, prop::VERTICAL_ALIGN, Value::Enum(down.into())));
@@ -910,10 +924,16 @@ impl App {
         let theme = theme::of_layout(&d.db.themes, layout);
         let [head, high] = [0, 1].map(|p| paper.parts[p].height);
         for ((to, f, title), width) in own.chain(related.into_iter().zip(widths)) {
+            let parse = |raw: &Vec<u8>| ObjectStyle::parse(raw);
+            let kept = layout.table.columns.iter().find(|c| c.field == (to, f));
+            let kept = kept.map(|c| &c.style_raw).filter(|s| !s.is_empty());
+            let kept = kept.map(parse);
             let like = column_object(layout, Some(f)).and_then(|i| layout.objects.get(i));
-            let style = like
-                .map(|o| ObjectStyle::parse(&o.style_raw))
-                .unwrap_or_default();
+            // (A field that isn't on the form looks as its column does.)
+            let apart = like.and_then(|o| o.field).is_none_or(|x| x.1 as u32 != f);
+            let style = kept.clone().filter(|_| apart);
+            let style = style.or_else(|| like.map(|o| parse(&o.style_raw)));
+            let style = style.unwrap_or_default();
             let (left, right) = (paper.width, paper.width + f64::from(width));
             let first = paper.width == 0.0;
             paper.width = right;
@@ -971,7 +991,8 @@ impl App {
                     .or_else(|| Some(fmp12::formats::Format::new_default())),
                 ..Default::default()
             };
-            cell(1, as_printed.cell(theme.as_deref(), &style, high), value);
+            let rules = as_printed.cell(theme.as_deref(), &style, kept.as_ref(), high);
+            cell(1, rules, value);
         }
         // Painted from the last to the first: read from left to right.
         paper.objects.reverse();

@@ -770,7 +770,7 @@ pub struct Table {
 }
 
 /// A column of a [`Table`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Column {
     /// Its occurrence and field.
     pub field: (u32, u32),
@@ -779,6 +779,17 @@ pub struct Column {
     pub hidden: bool,
     /// Added there: its field is not on the form.
     pub added: bool,
+    /// Its look there, as [`LayoutObject::style_raw`]: only read. Empty for
+    /// a column the file doesn't have yet.
+    pub style_raw: Vec<u8>,
+}
+
+impl PartialEq for Column {
+    /// What the file is to keep of it.
+    fn eq(&self, other: &Self) -> bool {
+        let kept = |c: &Self| (c.field, c.width, c.hidden, c.added);
+        kept(self) == kept(other)
+    }
 }
 
 /// LAY-14 §2.5: a guide, `at` points from the layout's top-left corner;
@@ -1679,6 +1690,7 @@ fn table_of(t: &fmstore::layouts::TableView) -> Table {
             width: size(b.right - b.left).filter(|_| f.field != 0)?,
             hidden: o.flags & fmstore::layouts::HIDDEN_COLUMN != 0,
             added: o.flags & fmstore::layouts::ADDED_COLUMN != 0,
+            style_raw: object_style(o, o.record.bytes(5).unwrap_or_default()),
         };
         Some((b.left, column))
     };

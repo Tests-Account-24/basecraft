@@ -837,6 +837,76 @@ fn a_printed_table_looks_like_its_fields() {
     assert!(above(&mut app, Some((20.0, 17.0))) < 2.0);
 }
 
+/// In a table that the file keeps, a printed cell's text stands where its
+/// column says, wherever the field on the form has it. A field that is only in
+/// the table has its column's look.
+#[test]
+fn a_printed_cell_stands_where_its_column_says() {
+    use crate::look;
+    use fmp12::layouts::Layout;
+    use fmp12::layouts::setup::{SYSTEM_APPEARANCE, USUAL};
+    use fmp12::theme::with_local_prop;
+    use fmp12::theme::{Length, NORMAL, ObjectStyle, SELF, Unit, Value, prop};
+    let style = |down, value| {
+        let size = Value::Length(Length {
+            value,
+            unit: Unit::Pt,
+        });
+        let down = Value::Enum(down);
+        let raw = with_local_prop(&[], SELF, NORMAL, prop::FONT_SIZE, Some(&size));
+        with_local_prop(&raw, SELF, NORMAL, prop::VERTICAL_ALIGN, Some(&down))
+    };
+    // The file makes each column like its field: in the middle, at the bottom.
+    let (bytes, i, l) = on_a_form(|i| vec![i.name, i.amount]);
+    let mut app = App::default();
+    app.open("Big".into(), bytes);
+    let d = app.doc.as_mut().unwrap();
+    let form = d.db.layouts.iter_mut().find(|x| x.id == l).unwrap();
+    let styles = [style(1, 12.0), style(2, 20.0)];
+    for (o, style) in form.objects.iter_mut().zip(styles) {
+        o.style_raw = style;
+    }
+    crate::design::write_layouts(d).unwrap();
+    let column = |field| fmstore::layouts::TableColumn {
+        field: fmstore::scripts::FieldRef {
+            occurrence: 0x104000 | i.big.1,
+            field,
+        },
+        width: 100.0,
+        hidden: false,
+    };
+    let columns = [i.name, i.amount].map(column);
+    let bytes = with_columns(&d.db.save(&d.file).unwrap(), l, &columns);
+    let mut app = App::default();
+    app.open("Big".into(), bytes);
+    let d = app.doc.as_ref().unwrap();
+    let mut form = d.layouts.iter().find(|x| x.id == l).unwrap().clone();
+    let cells = |form: &Layout| {
+        let paper = app.table_on_paper(i.big.0, form);
+        let theme = fmp12::theme::of_layout(&d.db.themes, form);
+        let look = |o: &LayoutObject| {
+            let l = look::resolve(theme.as_deref(), &ObjectStyle::parse(&o.style_raw));
+            (l.valign, l.font_size, l.padding[0], l.padding[2])
+        };
+        let cells = paper.objects.iter().filter(|o| o.text.is_none());
+        cells.rev().map(look).collect::<Vec<_>>()
+    };
+    // Then the fields get their texts at the top.
+    for o in &mut form.objects {
+        o.style_raw = style(0, 12.0);
+    }
+    form.options = USUAL & !SYSTEM_APPEARANCE;
+    form.table.heights = Some((20.0, 60.0));
+    assert_eq!(cells(&form), [(1, 12.0, 0.0, 0.0), (2, 12.0, 0.0, 0.0)]);
+    form.options = USUAL;
+    let room = if cfg!(target_os = "macos") { 3.0 } else { 0.0 };
+    assert_eq!(cells(&form), [(1, 12.0, room, room), (2, 12.0, room, room)]);
+    form.options = USUAL & !SYSTEM_APPEARANCE;
+    form.objects.truncate(1);
+    form.table.columns[1].added = true;
+    assert_eq!(cells(&form), [(1, 12.0, 0.0, 0.0), (2, 20.0, 0.0, 0.0)]);
+}
+
 /// A title too long for its column ends in an ellipsis on paper.
 #[test]
 fn a_long_title_is_shortened_on_paper() {
