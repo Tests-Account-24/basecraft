@@ -774,11 +774,6 @@ pub trait Host {
     fn read_only(&mut self) -> bool {
         false
     }
-    /// Perform Find found `found` records with `requests` on occurrence
-    /// `to`: FND-08 records it in the recent finds (the host's file).
-    fn find_performed(&mut self, to: u32, requests: &[Request], found: usize) {
-        let _ = (to, requests, found);
-    }
     fn freeze(&mut self) {}
     fn beep(&mut self) {}
     /// An error while Set Error Capture is off: FileMaker shows it and lets
@@ -1999,6 +1994,15 @@ pub(crate) fn may_insert(host: &mut dyn Host, f: FieldRef) -> Result<(), u32> {
     may_enter(host, f)
 }
 
+/// 6 when the records of `table` are in this file, read-only on disk
+/// (SCH-05 §2.12, X68); a global field is set all the same.
+pub(crate) fn not_fixed(db: &Database, table: u32) -> Result<(), u32> {
+    match db.in_read_only_file(table) {
+        true => Err(engine::READ_ONLY),
+        false => Ok(()),
+    }
+}
+
 /// Whether `f` is a container field.
 pub(crate) fn is_container(host: &mut dyn Host, f: FieldRef) -> bool {
     let t = host.db().table_of(f.to);
@@ -2946,6 +2950,7 @@ impl Engine {
                 return Err(fmstore::transactions::RECORD_LOCKED.into());
             }
         }
+        not_fixed(host.db(), table)?;
         host.db().access.denied = None;
         let gone = self.remove_records(host, table, records, cascade);
         let me = host.window().id;
@@ -4084,6 +4089,7 @@ impl Engine {
                     return Err(error::FIELD_MISSING);
                 }
                 let table = db.table_of(f.to).ok_or(error::FIELD_MISSING)?.id;
+                not_fixed(db, table)?;
                 // 🔸 A calculation or summary field: as Set Field (SCR-05).
                 let field = db.table(table).and_then(|t| t.field(f.field)).cloned();
                 let kind = field.as_ref().map(|x| x.kind);
@@ -4260,6 +4266,7 @@ impl Engine {
                 if db.table_of(f.to).map(|t| t.id) != Some(table) {
                     return Err(error::FIELD_MISSING);
                 }
+                not_fixed(db, table)?;
                 // SCR-13 v1.6: the menu command's question.
                 let records = found.len();
                 let field = db.table(table).and_then(|t| t.field(f.field));
@@ -4713,9 +4720,6 @@ impl Engine {
                     return Err(error::NO_CRITERIA);
                 }
                 let found = engine::find_from(host.db(), to, &reqs);
-                if let Ok(f) = &found {
-                    host.find_performed(to, &reqs, f.len());
-                }
                 self.found(host, found, reqs)?;
             }
             (_, id::SHOW_ALL) => {
@@ -5254,6 +5258,9 @@ impl Engine {
         if let Some(code) = db.edit_denied(tid, r, &[key]) {
             return Err(code);
         }
+        if !db.table(tid).is_some_and(|t| t.is_global(key)) {
+            not_fixed(db, tid)?;
+        }
         // Containers join the table's store (Base64Decode, Insert File…).
         let text = db.store_value(tid, f.field, v);
         if db.foreign(tid).is_some() {
@@ -5308,6 +5315,7 @@ impl Engine {
         if !db.can(engine::Action::Create, table, None) {
             return Err(engine::RECORD_DENIED);
         }
+        not_fixed(db, table)?;
         let auto = self.auto_enter();
         let r = db.new_related_record(to, rec, f.to, auto);
         let r = r.ok_or(error::RECORD_MISSING)?;

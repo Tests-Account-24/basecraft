@@ -549,7 +549,12 @@ pub fn close_popover_on_click(ui: &egui::Ui, st: &mut State) {
                 .flatten()
                 .any(|r| r.contains(pos))
     });
-    if button.is_none() || outside {
+    // Escape closes it at once (APP-09 §2.10.1, B51).
+    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape))
+        && ui.is_enabled()
+        && ui.ctx().memory(|m| m.top_modal_layer()).is_none()
+        && !ui.ctx().data(|d| d.get_temp(behind_id()).unwrap_or(false));
+    if button.is_none() || outside || escape {
         st.popover = None;
     }
     st.popover_at = button.map(|b| b.at);

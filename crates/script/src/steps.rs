@@ -1362,6 +1362,7 @@ impl Engine {
         if !host.db().can(engine::Action::Delete, table, Some(r)) {
             return Err(engine::RECORD_DENIED);
         }
+        crate::not_fixed(host.db(), table)?;
         self.lock(host, table, r).map_err(u32::from)?;
         if !self.is_open(table, r) {
             let me = host.window().id;
@@ -1401,6 +1402,7 @@ impl Engine {
         if !db.can(engine::Action::Create, table, None) {
             return Err(engine::RECORD_DENIED);
         }
+        crate::not_fixed(db, table)?;
         let copy = db.duplicate_record(table, r);
         let copy = copy.ok_or(error::RECORD_MISSING)?;
         self.open.push((table, copy, None));

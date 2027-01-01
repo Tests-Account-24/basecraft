@@ -1248,10 +1248,9 @@ fn a_scripts_find_keeps_its_own_table() {
     let app = h.state_mut();
     let d = app.doc.as_ref().unwrap();
     assert_eq!(d.layouts[app.layout].name, "Invoices");
+    // FND-08 §2.6: a script's finds are not among the recent ones.
     let f = fmstore::savedfinds::read_finds(d.file.bytes()).unwrap();
-    let (at, text) = &f.finds[&f.recent[0]].requests[0].criteria[0];
-    assert_eq!((at.occurrence & 0xFFF, at.field), (to, name));
-    assert_eq!(text, "Ada");
+    assert!(f.recent.is_empty());
     assert_eq!(app.win.last_find_to, to);
     // Saved from the Invoices layout, it is still a find on Clients.
     app.ask_save_find();

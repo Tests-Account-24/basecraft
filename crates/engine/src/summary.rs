@@ -1279,7 +1279,7 @@ pub(crate) mod tests {
         summary_field(&mut db, SummaryOp::Total, AMOUNT);
         // Ada has a cat, Cy a fish, both of Rome as Ed, who has none.
         let (found, sort, parts) = sorted(&db, PETS, 2);
-        assert_eq!(found, [3, 1, 4, 0, 2]);
+        assert_eq!(found, [0, 2, 3, 1, 4]);
         assert_eq!(parts, [0..1, 1..2, 2..3, 3..4, 4..5]);
         let set = (&found[..], &sort[..]);
         assert_eq!(total_by(&db, set, "City", 0), "10");
@@ -1311,9 +1311,9 @@ pub(crate) mod tests {
             db.set_values(T, r, &[(crate::tests::NOTE, boss.into())]);
         }
         let (found, sort, parts) = sorted(&db, BOSS, crate::tests::NAME);
-        assert_eq!(found, [1, 4, 3, 2, 0]);
+        assert_eq!(found, [3, 2, 0, 1, 4]);
         assert_eq!(parts, [0..1, 1..2, 2..3, 3..4, 4..5]);
-        assert_eq!(groups(&db, T, &found, &sort[..1]), [0..2, 2..4, 4..5]);
+        assert_eq!(groups(&db, T, &found, &sort[..1]), [0..2, 2..3, 3..5]);
         let set = (&found[..], &sort[..]);
         assert_eq!(total_by(&db, set, "Name", 0), "");
         assert!(sort[0].is(BOSS, crate::tests::NAME) && !sort[0].is(T, crate::tests::NAME));

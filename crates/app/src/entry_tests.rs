@@ -3489,6 +3489,56 @@ fn anchored_popover_stays_in_one_piece() {
     assert!((0.0..40.0).contains(&gap), "{gap}: beside its button");
 }
 
+/// APP-09 §2.10.1: in an open popover Tab goes round its own fields, and
+/// Escape closes it.
+#[test]
+fn tab_goes_round_an_open_popover() {
+    let mut app = no_portal(bills(1, 0, 1));
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    for (n, o) in l.objects.iter_mut().enumerate() {
+        if matches!(o.id, 101 | 102) {
+            o.parent = Some(121);
+            let top = 30.0 * n as f64;
+            (o.bounds.top, o.bounds.left) = (top, 5.0);
+            (o.bounds.bottom, o.bounds.right) = (top + 20.0, 95.0);
+        }
+    }
+    let o = |id, kind, top, height| LayoutObject {
+        id,
+        kind,
+        bounds: Bounds {
+            top,
+            left: 10.0,
+            bottom: top + height,
+            right: 110.0,
+        },
+        ..Default::default()
+    };
+    l.objects.push(LayoutObject {
+        popover: Some(121),
+        text: Some("More".into()),
+        ..o(120, K::POPOVER_BUTTON, 60.0, 22.0)
+    });
+    l.objects.push(LayoutObject {
+        popover: Some(120),
+        popover_side: 1,
+        ..o(121, K::POPOVER, 90.0, 150.0)
+    });
+    let mut h = run(app);
+    let at = h.get_by_label("More").rect().center();
+    press(&mut h, at);
+    h.run_steps(3);
+    let now = |h: &Harness<'_, App>| (h.state().objs.popover, h.state().objs.focus);
+    assert_eq!(now(&h), (Some(121), None));
+    for id in [101, 102, 101, 102] {
+        key(&mut h, Key::Tab);
+        assert_eq!(now(&h), (Some(121), Some(id)));
+    }
+    key(&mut h, Key::Escape);
+    assert_eq!(now(&h).0, None);
+}
+
 /// Bills with `Ville` (101) and Lines::Item (111) as drop-down lists on
 /// `Colours` (Red, Blue, Black) and `Id` (102) on `Bills`, the bills' Id
 /// shown by their Nom; `Ville` a member of `Colours`, with field flags

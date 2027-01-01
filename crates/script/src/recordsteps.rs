@@ -67,7 +67,7 @@ impl Records for Recs<'_> {
             _ => db.can(a, table, rec),
         };
         if may {
-            Ok(())
+            crate::not_fixed(db, table).map_err(|c| c as u16)
         } else {
             Err(engine::RECORD_DENIED as u16)
         }

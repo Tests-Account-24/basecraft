@@ -1894,24 +1894,27 @@ impl App {
             ),
             tv("Row margin"),
         );
-        // The new-record row: dark, « + » in the margin.
-        let (row, _) = ui.allocate_exact_size(egui::vec2(row_w, high), egui::Sense::click());
-        ui.painter().rect_filled(row, 0.0, rgb(0xABABAB));
-        ui.painter().text(
-            egui::pos2(row.left() + MARGIN / 2.0, row.center().y),
-            egui::Align2::CENTER_CENTER,
-            "+",
-            chrome::font(14.0),
-            rgb(0x808080),
-        );
-        let r = ui.interact(
-            row,
-            ui.scope_id().with("new_record_row"),
-            egui::Sense::click(),
-        );
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !fixed, tv("New Record")));
-        if r.clicked() && !fixed {
-            action = Some(Box::new(|a: &mut App| a.new_record()));
+        // The new-record row: dark, « + » in the margin; none in a file read-only
+        // on disk (SCH-05 §2.12, X69).
+        if !fixed {
+            let (row, _) = ui.allocate_exact_size(egui::vec2(row_w, high), egui::Sense::click());
+            ui.painter().rect_filled(row, 0.0, rgb(0xABABAB));
+            ui.painter().text(
+                egui::pos2(row.left() + MARGIN / 2.0, row.center().y),
+                egui::Align2::CENTER_CENTER,
+                "+",
+                chrome::font(14.0),
+                rgb(0x808080),
+            );
+            let r = ui.interact(
+                row,
+                ui.scope_id().with("new_record_row"),
+                egui::Sense::click(),
+            );
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tv("New Record")));
+            if r.clicked() {
+                action = Some(Box::new(|a: &mut App| a.new_record()));
+            }
         }
         // Total row.
         let totals: Vec<(usize, u32)> = cols

@@ -1445,6 +1445,7 @@ impl App {
         // APP-15 §2.5: import, export and Save/Send Records As in every
         // mode but Find.
         let out = doc && self.mode() != Mode::Find;
+        let into = out && !self.records_fixed();
         let full = self.doc.as_ref().is_some_and(|d| d.db.full_access());
         let path = self.doc.as_ref().is_some_and(|d| d.path.is_some());
         let mut hosts = vec![
@@ -1613,21 +1614,27 @@ impl App {
                 "Importer des enregistrements",
                 "Import Records",
                 vec![
-                    it("Fichier…", "File…", "", out, Act::ImportFile),
-                    it("Dossier…", "Folder…", "", out && desktop, Act::ImportFolder),
+                    it("Fichier…", "File…", "", into, Act::ImportFile),
+                    it(
+                        "Dossier…",
+                        "Folder…",
+                        "",
+                        into && desktop,
+                        Act::ImportFolder,
+                    ),
                     Sep,
                     it(
                         "Source de données XML…",
                         "XML Data Source…",
                         "",
-                        out && desktop,
+                        into && desktop,
                         Act::ImportXml,
                     ),
                     it(
                         "Source de données ODBC…",
                         "ODBC Data Source…",
                         "",
-                        out && engine::odbc::AVAILABLE,
+                        into && engine::odbc::AVAILABLE,
                         Act::ImportOdbc,
                     ),
                 ],
@@ -2963,7 +2970,7 @@ impl App {
                 "Remplacer…",
                 "Replace Field Contents…",
                 "Ctrl+=",
-                browse && self.menu_state.field.is_some_and(|f| f.record.is_some()),
+                browse && !fixed && self.menu_state.field.is_some_and(|f| f.record.is_some()),
                 Act::Replace,
             ),
             it(
@@ -5714,8 +5721,8 @@ mod available_commands_tests {
     }
 
     /// In a file that is read-only on disk, FileMaker greys what makes or
-    /// deletes a record, in the menu and in the toolbar. Here the row that
-    /// makes one at the end of a table does nothing either.
+    /// deletes a record, in the menu and in the toolbar. The row that makes
+    /// one at the end of a table is not there.
     #[test]
     fn a_read_only_file_keeps_its_records() {
         let mut h = harness_for(shop_app());
@@ -5739,6 +5746,13 @@ mod available_commands_tests {
                 assert_eq!(acts.iter().any(|x| x == a), !fixed, "{fixed} {a}");
             }
             assert!(acts.iter().any(|x| x == "Sort"), "{fixed}");
+            // SCH-05 §2.12: no import nor Script Workspace, exports stay.
+            on(&h.state().file_menu(), &mut acts);
+            on(&h.state().scripts_menu(), &mut acts);
+            for a in ["ImportFile", "Workspace"] {
+                assert_eq!(acts.iter().any(|x| x == a), !fixed, "{fixed} {a}");
+            }
+            assert!(acts.iter().any(|x| x == "Export"), "{fixed}");
             for b in ["New Record", "Delete Record"] {
                 let b = h.get_by_label(toolbar::tx(b));
                 assert_eq!(b.accesskit_node().is_disabled(), fixed, "{fixed} toolbar");
@@ -5746,7 +5760,12 @@ mod available_commands_tests {
             h.state_mut().set_view(crate::View::Table);
             h.run_steps(3);
             let both: Vec<_> = (h.get_all_by_label(toolbar::tx("New Record"))).collect();
-            assert_eq!(both.len(), 2, "the toolbar's button and the table's row");
+            let rows_there = if fixed { 1 } else { 2 };
+            assert_eq!(
+                both.len(),
+                rows_there,
+                "the toolbar's button and the table's row"
+            );
             for b in &both {
                 assert_eq!(b.accesskit_node().is_disabled(), fixed, "{fixed} table");
             }

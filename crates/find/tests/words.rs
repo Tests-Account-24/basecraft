@@ -281,6 +281,8 @@ fn ellipsis_and_english_days() {
         ("w", "\"Fin…\"", &[3]),
         ("w", "Fin\\…", &[3]),
         ("d", "Tuesday", &[2]),
+        ("d", "tue", &[2]),
+        ("d", "Mo", &[]),
         ("d", "mardi", &[2]),
     ] {
         let r = Request {
@@ -289,5 +291,71 @@ fn ellipsis_and_english_days() {
         };
         let got = find(&t, &[r], Scope::New, 1).unwrap_or_default();
         assert_eq!(got, want, "{f}: {c}");
+    }
+}
+
+/// FND-04 §2.13 and FND-01 §2.11: the order and groups of values with signs,
+/// spaces and returns, and criteria made of signs.
+#[test]
+fn signs_sort_and_find() {
+    use fmfind::sort::{Order, SortKey, SortSpec, group_key, sort};
+    let values = [
+        "bird",
+        "cat",
+        "dog",
+        "(cat)",
+        "\"cat\"",
+        "- cat",
+        "$cat",
+        "?",
+        "-",
+        "...",
+        "",
+        "mouse trap",
+        "mousetrap",
+        "mouse\rtrap",
+    ];
+    let mut t = MemTable::new(fmlocale::fr_fr());
+    let fields = [
+        ("f", Language::French),
+        ("p", Language::Default),
+        ("u", Language::Unicode),
+    ];
+    for (f, l) in fields {
+        t.add_field(f, FieldType::Text, l);
+    }
+    t.add_field("d", FieldType::Date, Language::French);
+    for (i, v) in values.iter().enumerate() {
+        t.add_record(i as u64 + 1, &[("f", v), ("p", v), ("u", v)]);
+    }
+    let all: Vec<_> = (1..=values.len() as u64).collect();
+    let same = [8, 9, 10, 11, 1, 2, 6, 7, 5, 4, 3, 14, 12, 13];
+    let unicode = [11, 5, 7, 4, 9, 6, 10, 8, 1, 2, 3, 14, 12, 13];
+    for (f, want, groups) in [("f", same, 9), ("p", same, 9), ("u", unicode, 14)] {
+        let spec = SortSpec::new(vec![SortKey::new(f, Order::Ascending)]);
+        let got = sort(&t, &(), &all, &spec).unwrap();
+        assert_eq!(got, want, "{f}");
+        let keys: Vec<_> = (got.iter())
+            .map(|r| group_key(&t, f, values[*r as usize - 1]))
+            .collect();
+        assert_eq!(keys.chunk_by(|a, b| a == b).count(), groups, "{f}");
+    }
+    t.add_record(15, &[("f", "ann@site.com"), ("d", "06/03/2020")]);
+    t.add_record(16, &[("f", "\r"), ("d", "01/01/2019")]);
+    for (f, c, want) in [
+        ("f", "==ann@site.com", Some(1)),
+        ("f", "\"?\"", Some(1)),
+        ("f", "\"-\"", Some(2)),
+        ("f", "=", Some(2)),
+        ("f", "*", Some(14)),
+        ("f", "mouse ?", None),
+        ("f", "?mouse", None),
+    ] {
+        let r = Request {
+            omit: false,
+            criteria: vec![(f.into(), c.into())],
+        };
+        let got = find(&t, &[r], Scope::New, 1);
+        assert_eq!(got.as_ref().ok().map(Vec::len), want, "{c} {got:?}");
     }
 }

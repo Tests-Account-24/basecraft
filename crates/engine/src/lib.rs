@@ -931,7 +931,7 @@ pub use external::{ExternalFiles, Further, NO_CRITERION, Origin, Reached, TABLES
 
 pub use access::{
     ADMIN_ACCOUNT, Action, DENIED_MESSAGE, FIELD_DENIED, NO_ACCESS_TEXT, NO_ACCOUNT, PRIVILEGES,
-    RECORD_DENIED,
+    READ_ONLY, RECORD_DENIED,
 };
 
 /// Who is logged in (`None`: a database built in memory, no restrictions)

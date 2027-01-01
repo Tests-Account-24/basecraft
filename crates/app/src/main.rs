@@ -2029,7 +2029,6 @@ impl App {
             own_disk: &mut self.disk,
             window,
             disk,
-            finds: Vec::new(),
             triggers: (!triggers_off).then_some(&d.triggers),
             page_setup: d.page_setup,
             other_windows,
@@ -2052,7 +2051,6 @@ impl App {
         self.edits.undo = std::mem::take(&mut engine.edits);
         self.steps_ui.disk = host.disk;
         self.external = host.external;
-        let finds = host.finds;
         let window = host.window;
         let (raised, closed) = (host.raised, host.closed);
         let refused = host.refused;
@@ -2127,12 +2125,6 @@ impl App {
         self.typing_after_script(typed);
         self.settle_parked();
         self.settle_lines();
-        // FND-08: the script's Perform Finds join the recent finds (🔸
-        // §5; fmstore's runtime records them too), each on the occurrence
-        // it was made on.
-        for (to, reqs, n) in finds {
-            self.remember_find(None, to, &reqs, n);
-        }
         // Only changes of data or accounts need saving; a sort or a find
         // does not.
         if self.doc.as_ref().is_some_and(|d| {
@@ -2697,7 +2689,6 @@ impl App {
             own_disk: &mut self.disk,
             window,
             disk: Default::default(),
-            finds: Vec::new(),
             triggers: None,
             page_setup: d.page_setup,
             other_windows,
@@ -4038,7 +4029,7 @@ impl App {
                 use fmstore::layouts::FieldEntry;
                 print::objects::hidden(&doc.db, o, oc)
                     || behind(o, tabs)
-                    || objects::popover_of(&layout, o).is_some_and(|p| open != Some(p))
+                    || objects::popover_of(&layout, o) != open
                     || o.button.is_some()
                     || FieldEntry::of(o.field_flags, false) == FieldEntry::ViewOnly
                     || !tab_stop(doc, o, ancestors(o), (t, layout_to, record), &found)
@@ -4056,7 +4047,7 @@ impl App {
                 // take no focus asked for in Find mode.
                 let set = matches!(o.display, 3 | 4) && o.value_list.is_some();
                 set || behind(o, tabs)
-                    || objects::popover_of(&layout, o).is_some_and(|p| open != Some(p))
+                    || objects::popover_of(&layout, o) != open
                     || FieldEntry::of(o.field_flags, true) == FieldEntry::ViewOnly
                     || objects::hidden_in_find(&doc.db, &layout, o, oc)
             });
@@ -5418,9 +5409,6 @@ struct AppHost<'a> {
     window: script::Window,
     /// Data file steps: the file's folder and the writes the user agreed to.
     disk: script::files::Disk,
-    /// Perform Find steps that found records, for the recent finds
-    /// (FND-08): occurrence, requests and found count.
-    finds: Vec<(u32, Vec<engine::Request>, usize)>,
     /// The file's script triggers, fired by steps (`None` in a triggered
     /// script).
     triggers: Option<&'a fmp12::triggers::Triggers>,
@@ -5630,9 +5618,6 @@ impl script::Host for AppHost<'_> {
     }
     fn background_requests(&self) -> bool {
         true
-    }
-    fn find_performed(&mut self, to: u32, requests: &[engine::Request], found: usize) {
-        self.finds.push((to, requests.to_vec(), found));
     }
     fn trigger(
         &mut self,

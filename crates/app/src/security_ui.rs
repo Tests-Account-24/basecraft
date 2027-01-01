@@ -971,6 +971,10 @@ impl App {
     /// Whether the account may modify every script, new ones too (id 0:
     /// the set's choice for all scripts): the workspace saves them all.
     pub(crate) fn may_edit_scripts(&self) -> bool {
+        // (Nor in a file that is read-only on disk: SCH-05 §2.12, X65.)
+        if (self.doc.as_ref()).is_some_and(|d| d.db.access.read_only) {
+            return false;
+        }
         let modifiable =
             |id| (self.doc.as_ref()).is_none_or(|d| d.db.script_access(id) == security::MODIFIABLE);
         self.engine

@@ -1590,8 +1590,10 @@ impl Env {
     }
 
     /// A day name (FND-02 §2.3): the locale's or the application's, French
-    /// or English, in any case. 1 = Sunday.
-    /// ponytail: abbreviations are 🔸.
+    /// or English, in any case; an English one also in three letters (§2.6).
+    /// 1 = Sunday.
+    // ponytail: FileMaker refuses a French one in a step's stored request
+    // (D41) and takes it typed (D43); here both are taken.
     fn weekday(&self, s: &str) -> Option<i64> {
         let s = s.to_lowercase();
         let i = self
@@ -1601,6 +1603,7 @@ impl Env {
             .map(String::as_str)
             .chain(cal15::DAYS_FR)
             .chain(cal15::DAYS_EN)
+            .chain(cal15::DAYS_EN.map(|n| &n[..3]))
             .position(|n| n.to_lowercase() == s)?;
         Some(i as i64 % 7 + 1)
     }

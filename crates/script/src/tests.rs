@@ -2195,6 +2195,34 @@ fn another_files_records_are_read_only() {
     assert_eq!(last(&mut h, set_field(NAME, "\"x\"")), 212);
 }
 
+/// SCH-05 §2.12, X68: in a file read-only on disk the record steps and Set
+/// Field give 6; a global field is set.
+#[test]
+fn steps_in_a_read_only_file() {
+    let mut h = TestHost::new(PEOPLE);
+    h.db.access.read_only = true;
+    let before = format!("{:?}", h.db.tables[0].records);
+    let mut e = Engine::new(vec![]);
+    let mut last = |h: &mut TestHost, s: Step| e.run_step(h, &s).last_error;
+    for s in [
+        set_field(NAME, "\"x\""),
+        plain(id::NEW_RECORD),
+        plain(id::DUPLICATE_RECORD),
+        delete_step(),
+        raw_step(id::REPLACE_FIELD_CONTENTS, T, NAME, &[c("2")], 0),
+        raw_step(id::RELOOKUP, T, NAME, &[], 0),
+    ] {
+        let id = s.id;
+        assert_eq!(last(&mut h, s), 6, "{id}");
+    }
+    assert_eq!(format!("{:?}", h.db.tables[0].records), before);
+    let f = h.db.tables[0].fields.iter_mut().find(|f| f.id == NAME);
+    let d = &mut f.unwrap().def;
+    let global = d.store_options().with_global(true);
+    d.options.splice(2.., global.bytes().iter().copied());
+    assert_eq!(last(&mut h, set_field(NAME, "\"x\"")), 0);
+}
+
 /// A layout on another file's table that can be written.
 fn writable() -> (TestHost, Engine) {
     let mut h = TestHost::new(PEOPLE);

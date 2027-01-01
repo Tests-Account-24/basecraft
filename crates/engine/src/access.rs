@@ -550,9 +550,11 @@ impl Database {
 
     /// [`Self::entry_prohibited`], or the file is read-only on disk:
     /// FileMaker opens it, and refuses the first character typed.
-    // 🔸 For a global field too: not checked.
+    /// A global field is no part of a record: it takes what is typed
+    /// (SCH-05 §2.12).
     pub fn entry_refused(&self, table: u32, field: u32) -> bool {
-        self.entry_prohibited(table, field) || self.in_read_only_file(table)
+        let global = || self.table(table).is_some_and(|t| t.is_global(field));
+        self.entry_prohibited(table, field) || self.in_read_only_file(table) && !global()
     }
 
     /// Whether the records of `table` are in this file, and it is read-only

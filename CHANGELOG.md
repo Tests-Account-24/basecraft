@@ -145,6 +145,13 @@ All notable changes to BaseCraft are listed here. The format follows
 - A printed Table View looks as in FileMaker: each cell has its field's font, style and colors, and long texts go onto more lines. Thank you to [@rhaksw](https://github.com/rhaksw) (#171).
 - A printed Table View shows numbers, dates and times in their fields' formats. Thank you to [@rhaksw](https://github.com/rhaksw) (#174).
 - On Mac and Linux, a file is locked as soon as it is opened, so FileMaker can't open it at the same time. Thank you to [@rhaksw](https://github.com/rhaksw) (#172).
+- A number too wide for its field prints as `?`, not as its first digits. Thank you to [@rhaksw](https://github.com/rhaksw) (#175).
+- Sorting by a related field: records with no related record come last in ascending order and first in descending order, as in FileMaker.
+- Sorting a text of several lines: a return comes before a space, and `a return b` is no longer the same group as `ab`.
+- In an open popover, Tab goes round the popover's own fields, and Escape closes the popover.
+- A file that is read-only on disk: global fields can be typed in, imports, Replace and the Script Workspace are greyed, Table View has no row to add a record, and script steps that change records give error 6.
+- Finds made by scripts are no longer added to Recent Finds.
+- A date find takes English day names in three letters (`mon`).
 - Manage Database: a table can have a comment. A click on the Name or Type heading sorts the fields, and a second click reverses the order. The Options column names the storage first, then required and unique values.
 - Manage Database: a relationship of a table with itself adds a second occurrence, as in FileMaker, in the same colour. Coloured tables in the graph have FileMaker's shade.
 - Manage External Data Sources asks before Cancel drops your changes.

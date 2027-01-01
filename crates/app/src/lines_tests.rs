@@ -532,8 +532,8 @@ fn a_button_beside_a_grown_box_works_at_once() {
     assert_eq!(pressed.as_deref(), Some("1"));
 }
 
-/// Tab leads from a field of an open popover to one of the layout's, whose
-/// box grows then: the popover stays over that box, and keeps its clicks.
+/// The cursor goes from a field of an open popover to one of the layout's
+/// (a script's Go to Field: Tab stays in the popover), whose box grows then: the popover stays over that box, and keeps its clicks.
 #[test]
 fn a_growing_box_stays_under_an_open_popover() {
     use fmp12::layouts::{Bounds, anchor};
@@ -581,7 +581,9 @@ fn a_growing_box_stays_under_an_open_popover() {
     h.run_steps(3);
     let edited = |h: &Harness<'_, App>| crate::edited_object(&h.ctx).map(|o| o.0);
     assert_eq!(edited(&h), Some(123));
-    key(&mut h, Key::Tab);
+    h.ctx
+        .data_mut(|d| d.insert_temp(crate::objects::focus_id(), 100u64));
+    h.run_steps(4);
     assert_eq!((edited(&h), h.state().objs.popover), (Some(100), Some(121)));
     assert!(whole(&h).contains(inside), "{:?} {inside}", whole(&h));
     let drawn = |s: &str| {

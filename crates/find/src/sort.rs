@@ -87,7 +87,7 @@ pub trait SortContext {
     }
     /// `occurrence::field` for `record`: the field of the **first related
     /// record**, in the relationship's order (SCH-04 §2.4). `None` without
-    /// related records, which sorts as empty (🔸 §2.5).
+    /// related records, which sorts after every value (§2.10).
     fn related_value(&self, _record: RecordId, _occurrence: &str, _field: &str) -> Option<String> {
         None
     }
@@ -125,12 +125,17 @@ enum Val {
     /// Not a value of the field type (`abc` in a number field): after
     /// every value, all alike.
     Invalid,
+    /// No related record: after everything else (§2.10, S100, S101).
+    Missing,
 }
 
 impl Val {
-    /// Empty first, values, then invalid values.
+    /// Empty first, values, then invalid values, then missing records.
     fn cmp(&self, o: &Val) -> Ordering {
         match (self, o) {
+            (Val::Missing, Val::Missing) => Ordering::Equal,
+            (Val::Missing, _) => Ordering::Greater,
+            (_, Val::Missing) => Ordering::Less,
             (Val::Empty, Val::Empty) => Ordering::Equal,
             (Val::Empty, _) => Ordering::Less,
             (_, Val::Empty) => Ordering::Greater,
@@ -153,12 +158,14 @@ impl Val {
     }
 }
 
+const LINE_BREAKS: [char; 4] = ['\r', '\n', '\u{2028}', '\u{2029}'];
+
 /// What a text sorts by. In the weighted languages it begins with the first
 /// word of its first line (§2.2: `@home`, `(home)` and `"home"` sort as
 /// `home`), in *Unicode* only spaces are passed over. A first line without
 /// any word is empty, whatever follows it.
 fn from_first_word(lang: Language, raw: &str) -> &str {
-    let line_break = |c| matches!(c, '\r' | '\n' | '\u{2028}' | '\u{2029}');
+    let line_break = |c| LINE_BREAKS.contains(&c);
     let passed = |c: char| match words::class(c) {
         _ if line_break(c) => false,
         _ if !lang.weighted() => matches!(c, ' ' | '\u{3000}'),
@@ -176,12 +183,19 @@ fn from_first_word(lang: Language, raw: &str) -> &str {
 /// (space < `-` < `@` < `#` < letters). A character the tables do not cover
 /// falls back to *Unicode*.
 fn text_val(lang: Language, s: &str) -> Val {
-    let k = fmcollate::sort_key(lang, s)
-        .or_else(|_| fmcollate::sort_key(Language::Unicode, s))
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    let k = k.get(1..).unwrap_or_default().to_vec();
+    let key = |s: &str| {
+        let k = fmcollate::sort_key(lang, s)
+            .or_else(|_| fmcollate::sort_key(Language::Unicode, s))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        k.get(1..).unwrap_or_default().to_vec()
+    };
+    // A line break sorts before a space (§2.13, S118): the tables give it no
+    // weight, and the code units of *Unicode* leave it out.
+    let line_break = [0, if lang.weighted() { 0 } else { 13 }];
+    let lines: Vec<_> = s.split(LINE_BREAKS).map(key).collect();
+    let k = lines.join(&line_break[..]);
     Val::Value(Scalar::Key(k), fmcollate::sort_accents(lang, s))
 }
 
@@ -347,8 +361,11 @@ pub fn sort<T: Table + ?Sized>(
             .iter()
             .map(|&id| {
                 let raw = match related {
-                    Some((o, f)) => ctx.related_value(id, o, f).unwrap_or_default(),
-                    None => table.value(id, &k.field),
+                    Some((o, f)) => ctx.related_value(id, o, f),
+                    None => Some(table.value(id, &k.field)),
+                };
+                let Some(raw) = raw else {
+                    return (usize::MAX, Val::Missing);
                 };
                 let rank = items.place(&env, ty, lang, &raw);
                 (rank, value_of(&env, ty, lang, &raw))

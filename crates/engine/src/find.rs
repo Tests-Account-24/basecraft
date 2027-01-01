@@ -679,7 +679,7 @@ mod tests {
     #[test]
     fn sorts_by_related_fields() {
         // FND-04 §2.5: the first related pet (Ada: Cat, Cy: Fish); people
-        // without pets sort as empty.
+        // without pets sort after every value (§2.10).
         let db = sample();
         let pet = related_key(PETS, 2);
         let mut all: Vec<usize> = (0..5).collect();
@@ -690,7 +690,7 @@ mod tests {
             &[(pet, fmfind::sort::Order::Ascending)],
             false,
         );
-        assert_eq!(all, [1, 3, 4, 0, 2]);
+        assert_eq!(all, [0, 2, 1, 3, 4]);
         sort_from(
             &db,
             T,
@@ -698,7 +698,7 @@ mod tests {
             &[(pet, fmfind::sort::Order::Descending)],
             false,
         );
-        assert_eq!(all, [2, 0, 1, 3, 4]);
+        assert_eq!(all, [1, 3, 4, 2, 0]);
         // §2.2: without a pet, last in ascending order too.
         let up = fmfind::sort::Order::Ascending;
         sort_from(&db, T, &mut all, &[(pet, up)], true);

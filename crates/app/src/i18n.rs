@@ -403,7 +403,7 @@ pub fn tr(key: &'static str) -> &'static str {
             "Impossible d'effectuer cette opération car cette rubrique n'est pas modifiable."
         }
         "This action cannot be performed because this file is not modifiable." => {
-            "Impossible d'effectuer cette action car ce fichier n'est pas modifiable."
+            "Impossible d'effectuer cette opération car ce fichier n'est pas modifiable."
         }
         "“{name}” is currently in use and could not be opened." => {
             "“{name}” est en cours d'utilisation et n'a pas pu être ouvert."

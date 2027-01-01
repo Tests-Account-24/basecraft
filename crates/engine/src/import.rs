@@ -573,6 +573,8 @@ fn import_rows(
     let no_access = |&f: &u32| access(f) == fmp12::security::NO_ACCESS;
     let denied = if match_ids.iter().any(no_access) {
         Some(crate::FIELD_DENIED)
+    } else if db.in_read_only_file(table) {
+        Some(crate::READ_ONLY)
     } else {
         (adds && !db.can(crate::Action::Create, table, None)).then_some(crate::RECORD_DENIED)
     };
