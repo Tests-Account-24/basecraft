@@ -80,10 +80,9 @@ fn runs_decode() {
     let pieces = styled_pieces(&text, &runs);
     let texts: Vec<&str> = pieces.iter().map(|p| p.0).collect();
     assert_eq!(texts, ["C ", &text[2..text.len() - 3], "end"]);
-    // A run starting inside a merge field starts the whole field.
+    // A merge field keeps the style it begins with up to its end.
     let cut = styled_pieces(&text, &[(0, red), (6, bold)]);
-    assert_eq!(cut[0].0, "C ");
-    assert!(cut[1].0.starts_with("<<"));
+    assert_eq!(cut, [(&text[..text.len() - 4], red), (" end", bold)]);
 }
 
 /// LAY-04 v1.7 §2.12 (T44): a run's face bits count where its mask says,
