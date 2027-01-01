@@ -659,6 +659,16 @@ impl Ctx<'_> {
         })
     }
 
+    /// How the value of field object `o` breaks into lines: a number doesn't.
+    /// (🔸 What a pop-up menu's list shows for a number does.)
+    fn wrap(&self, o: &LayoutObject) -> Wrap {
+        let listed = o.display == 2 && o.value_list.is_some();
+        match self.shows_a(DataType::Number, o) && !listed {
+            true => Wrap::Number,
+            false => Wrap::Field,
+        }
+    }
+
     /// LAY-02 §2.3: the repetitions object `o` shows, from 8.2.3's, as many
     /// as 8.3 says and its field has: each as an object showing that one
     /// alone. Empty: `o` shows one.
@@ -1269,6 +1279,10 @@ enum Wrap {
     /// the line between letters (as on screen, LAY-08 §2.6); the lines past
     /// the text box are written, and hidden by its clip.
     Field,
+    /// A field's number: on one line, or "?" where the text box is too narrow
+    /// for it (FileMaker Pro 26.0.1). Cut or broken, it would look like
+    /// another number.
+    Number,
 }
 
 impl Out {
@@ -1511,10 +1525,22 @@ impl Out {
             (w - pl - pr).max(0.0),
             (h - pt - pb).max(0.0),
         );
-        let lines = if wrap == Wrap::No {
-            lines
-        } else {
-            self.wrapped(lines, cw, wrap == Wrap::Field)
+        let lines = match wrap {
+            Wrap::No => lines,
+            Wrap::Object => self.wrapped(lines, cw, false),
+            Wrap::Field => self.wrapped(lines, cw, true),
+            Wrap::Number => {
+                let (typed, first) = (lines.len(), lines.first().cloned());
+                let lines = self.wrapped(lines, cw, true);
+                match first {
+                    Some((mut runs, align, size)) if lines.len() > typed => {
+                        runs.truncate(1);
+                        runs.iter_mut().for_each(|r| r.text = "?".into());
+                        vec![(runs, align, size)]
+                    }
+                    _ => lines,
+                }
+            }
         };
         // The lines FileMaker makes, where its rule is known.
         let known: Vec<Option<fp::Line>> = (lines.iter())
@@ -2814,13 +2840,7 @@ fn draw(
     group: &[usize],
     kind: u64,
 ) {
-    // 🔸 A number in a table's cell stays on one line, cut at its edge:
-    // broken, it would look like a shorter one. (FileMaker Pro 26.0.1 on a
-    // Mac rounds it: 1.2346E+19.)
-    let wrap = match ctx.print.table.is_some() && ctx.shows_a(DataType::Number, o) {
-        true => Wrap::No,
-        false => Wrap::Field,
-    };
+    let wrap = ctx.wrap(o);
     // The box around all the repetitions, in the look the first one gives.
     let reps = ctx.repetitions(o);
     let o = reps.first().unwrap_or(o);
