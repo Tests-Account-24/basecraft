@@ -52,7 +52,7 @@ pub fn unix_now() -> std::time::Duration {
 }
 
 fn now_utc_micros() -> i128 {
-    let since = unix_now();
+    let since = fmlocale::unix_now();
     let epoch = (day_number(1970, 1, 1) - 1) as i128 * 86_400_000_000;
     epoch + since.as_micros() as i128
 }

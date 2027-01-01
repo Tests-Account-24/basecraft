@@ -141,6 +141,8 @@ pub struct Look {
     pub family: Option<String>,
     /// The file's font catalog, for the fonts of styled-text runs.
     pub fonts: std::sync::Arc<std::collections::BTreeMap<u32, String>>,
+    /// The faces they name.
+    pub font_faces: std::sync::Arc<std::collections::BTreeMap<u32, String>>,
     /// 0 left, 1 centre, 2 right.
     pub align: u8,
     /// Its lines should fill the width. 🔸 They are drawn from the left.
@@ -154,12 +156,16 @@ pub struct Look {
     /// `-fm-icon-color` of the `.icon` element (buttons' icons); `None`:
     /// the text colour.
     pub icon_color: Option<Color>,
+    /// Where a checkbox's or radio button's box and text stand ([`item`]).
+    pub item: Option<(f32, f32)>,
     /// LAY-14 §2.2: corner radii, properties 32–35: top-right,
     /// bottom-right, bottom-left, top-left (the app's `look.rs` rule).
     pub radii: [f32; 4],
     /// The border keeps its place but is not drawn, and only a condition's
     /// fill is: a field where "Delineate fields on current row only" is on.
     pub unboxed: bool,
+    /// Navigation dot size of a slide control (`.dot` width).
+    pub dot: f32,
 }
 
 impl Default for Look {
@@ -178,14 +184,17 @@ impl Default for Look {
             pitch: None,
             family: None,
             fonts: Default::default(),
+            font_faces: Default::default(),
             align: 0,
             justify: false,
             valign: 1,
             padding: PADDING,
             least: 0.0,
             icon_color: None,
+            item: None,
             radii: [0.0; 4],
             unboxed: false,
+            dot: 9.0,
         }
     }
 }
@@ -249,6 +258,11 @@ pub fn portal_row(theme: Option<&Theme>, style: &ObjectStyle, n: usize) -> Optio
     Some(resolve_box(theme?, style, e))
 }
 
+/// Whether `theme` or the style itself says something of `element`.
+pub fn given(theme: Option<&Theme>, style: &ObjectStyle, element: u32) -> bool {
+    theme.is_some_and(|t| !t.resolve(style, element, NORMAL).is_empty())
+}
+
 /// [`resolve`] with `element` as the box; another than `.self` has no
 /// `.inner_border` nor `.text` of its own.
 fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
@@ -263,12 +277,16 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
             .resolve(style, fmp12::theme::ICON, NORMAL)
             .color(prop::ICON_COLOR)
             .map(color),
-        padding: default_padding(style.object_type),
         least: least_inset(style.object_type),
         ..Look::default()
     };
+    let dot = th.resolve(style, fmp12::theme::DOT, NORMAL);
+    if let Some(d) = dot.length(prop::WIDTH) {
+        l.dot = d.pt(12.0, 0.0) as f32;
+    }
     let font_size = p.length(prop::FONT_SIZE).map_or(12.0, |x| x.pt(12.0, 12.0));
     l.font_size = font_size as f32;
+    l.item = item(th, style, font_size);
     l.background = p
         .color(prop::BACKGROUND_COLOR)
         .map(color)
@@ -285,10 +303,8 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
         };
         l.borders[i as usize] = side(&p);
         l.inner_borders[i as usize] = side(&inner);
-        if let Some(x) = inner.length(prop::PADDING + i) {
-            l.padding[i as usize] = x.pt(font_size, 0.0) as f32;
-        }
     }
+    l.padding = text_room(style.object_type, &inner, &text, font_size);
     l.fx = Effects::of(&p, &inner, font_size);
     // A corner without its own takes the first's.
     let corner = |i| match p.get(&(prop::BORDER_RADIUS + i)) {
@@ -317,8 +333,9 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
     l.fx.highlight = highlight(&p, &text).unwrap_or(YELLOW);
     l.spacing = line_spacing(&p, &text, font_size, fmstore::pdf::LEADING);
     l.pitch = line_pitch(&p, &text);
-    l.family = text_family(&th.fonts, &p, &text);
+    l.family = text_family(th, &p, &text);
     l.fonts = th.fonts.clone();
+    l.font_faces = th.faces.clone();
     l.align = match p.enum_value(prop::TEXT_ALIGN) {
         Some(2) => 1,
         Some(3) => 2,
@@ -333,36 +350,94 @@ fn resolve_box(th: &Theme, style: &ObjectStyle, element: u32) -> Look {
 
 /// The vertical alignment of an object whose style and theme give none:
 /// at the top for an edit box (LAY-08 §2.3, §2.6; PRN-02 F31, F35: fields
-/// of 40 and 60 points in two themes) and a text object (LAY-09 v1.9 §2.5,
-/// P14). 🔸 The other kinds were not measured: centred.
+/// of 40 and 60 points in two themes), a drop-down list, a pop-up menu and a
+/// drop-down calendar (FileMaker Pro 26.0.1 on a Mac) and a text object
+/// (LAY-09 v1.9 §2.5, P14). 🔸 The other kinds were not measured: centred.
 pub fn default_valign(object_type: u32) -> u8 {
     match object_type {
-        61 | 70 => 0,
+        61..=63 | 66 | 70 => 0,
         _ => 1,
     }
 }
 
-/// The padding (top, right, bottom, left) of an object whose style and theme
-/// give none, on screen and on paper: what the Inspector shows for a field
-/// (LAY-08 §2.6). 🔸 Buttons and the like were not measured on paper.
+/// The padding (top, right, bottom, left) that BaseCraft gives by itself, in
+/// a layout without a theme, as FileMaker's own themes do in a field of 12 pt
+/// text (its Inspector; LAY-08 §2.6).
 pub const PADDING: [f32; 4] = [3.0, 6.0, 2.0, 6.0];
 
-/// The padding of an object whose style and theme give none: [`PADDING`],
-/// but 0 for a text object, as FileMaker's Inspector shows.
+/// The padding of an object on a layout without a theme: [`PADDING`], but 0
+/// for a text object, and room for the icon of a list, a menu or a calendar.
 pub fn default_padding(object_type: u32) -> [f32; 4] {
     match object_type {
         70 => [0.0; 4],
+        62 | 63 | 66 => [PADDING[0], 17.0, PADDING[2], PADDING[3]],
         _ => PADDING,
     }
 }
 
+/// Where a theme's `.icon` and `.text` put a checkbox or radio button: how far
+/// in its box stands, and how far from the box's left edge its text starts.
+/// `None`: the theme doesn't say, or the style is another object's.
+pub fn item(th: &Theme, style: &ObjectStyle, font_size: f64) -> Option<(f32, f32)> {
+    if !matches!(style.object_type, 64 | 65) {
+        return None;
+    }
+    let [icon, text] = [fmp12::theme::ICON, TEXT].map(|e| th.resolve(style, e, NORMAL));
+    let pt = |p: &Props, id| p.length(id).map(|l| l.pt(font_size, 0.0) as f32);
+    let left = pt(&icon, prop::LEFT).unwrap_or(0.0);
+    let margin = pt(&text, prop::MARGIN + 3).unwrap_or(0.0);
+    Some((left, pt(&text, prop::LEFT)? + margin - left))
+}
+
+/// How far a field's text stands from each side when the theme's `.text` has
+/// a place of its own, as in all of FileMaker's own themes: that place and
+/// its margins, each top, right, bottom, left, in points.
+fn placed(object_type: u32, text: &Props, font_size: f64) -> Option<([f64; 4], [f64; 4])> {
+    const ABSOLUTE: i64 = 3;
+    let own = matches!(object_type, 61..=63 | 66 | 68)
+        && text.enum_value(prop::POSITION) == Some(ABSOLUTE);
+    let four = |first: u32| {
+        [0, 1, 2, 3].map(|i| text.length(first + i).map_or(0.0, |x| x.pt(font_size, 0.0)))
+    };
+    own.then(|| (four(prop::TOP), four(prop::MARGIN)))
+}
+
+/// Where `style`'s text has a place of its own: that place and its margins
+/// ([`text_room`] adds them up), each top, right, bottom, left, in points.
+pub fn text_margins(th: &Theme, style: &ObjectStyle) -> Option<([f64; 4], [f64; 4])> {
+    let size = th.resolve(style, SELF, NORMAL).length(prop::FONT_SIZE);
+    let size = size.map_or(12.0, |x| x.pt(12.0, 12.0));
+    placed(style.object_type, &th.resolve(style, TEXT, NORMAL), size)
+}
+
+/// The room a theme leaves for an object's text inside its border: top,
+/// right, bottom, left. A field's text at a place of its own keeps that place
+/// and its margins, and a padding around it moves nothing; else the padding
+/// and the margins add up, and a theme that says neither leaves none
+/// (FileMaker Pro 26.0.1 on a Mac, in five of its own themes; 🔸 a padding
+/// and margins together).
+pub fn text_room(object_type: u32, inner: &Props, text: &Props, font_size: f64) -> [f32; 4] {
+    if let Some((place, margins)) = placed(object_type, text, font_size) {
+        return [0, 1, 2, 3].map(|i| (place[i] + margins[i]) as f32);
+    }
+    let pt = |p: &Props, id| p.length(id).map(|x| x.pt(font_size, 0.0) as f32);
+    let margins = matches!(object_type, 61..=63 | 66 | 68);
+    [0, 1, 2, 3].map(|i| {
+        let padding = pt(inner, prop::PADDING + i).unwrap_or_else(|| match object_type {
+            60..=69 | 78..=80 => 0.0,
+            _ => default_padding(object_type)[i as usize],
+        });
+        let margin = margins.then(|| pt(text, prop::MARGIN + i)).flatten();
+        padding + margin.unwrap_or(0.0)
+    })
+}
+
 /// What stays free inside an object's edge when no border is wider: 1 point
-/// in a text object and in an edit box (FileMaker Pro 26.0.1, on screen and
-/// on paper). 🔸 A drop-down list and a drop-down calendar, which show
-/// their value as an edit box does, were not measured.
+/// in a text object, an edit box, a list, a menu and a calendar (FileMaker
+/// Pro 26.0.1 on a Mac, on screen and on paper).
 pub fn least_inset(object_type: u32) -> f32 {
     match object_type {
-        61 | 62 | 66 | 68 | 70 => 1.0,
+        61..=63 | 66 | 68 | 70 => 1.0,
         _ => 0.0,
     }
 }
@@ -511,28 +586,34 @@ fn title_case(s: &str) -> String {
 }
 
 /// The family list a text is drawn in: the one its own properties (`text`,
-/// `p`) name, else the file's first font, as FileMaker Pro 26 does on a Mac.
-/// 🔸 `None`, the default font, where that one is not installed.
-pub fn text_family(
-    fonts: &std::collections::BTreeMap<u32, String>,
-    p: &Props,
-    text: &Props,
-) -> Option<String> {
+/// `p`) name, else the file's first font, as FileMaker Pro 26 does on a Mac,
+/// and Helvetica where that one is not installed.
+/// 🔸 `None`, the default font, for the latter on the other systems.
+pub fn text_family(th: &Theme, p: &Props, text: &Props) -> Option<String> {
     let named = [text, p]
         .iter()
         .find_map(|x| x.enum_value(prop::FONT_FAMILY));
     match named {
-        Some(i) => family(fonts, i + 128),
-        None => family(fonts, 128).filter(|f| crate::fonts::installed(f)),
+        Some(i) => family(&th.fonts, &th.faces, i + 128),
+        None => family(&th.fonts, &th.faces, 128)
+            .filter(|f| cfg!(target_os = "macos") || crate::fonts::installed(f)),
     }
 }
 
-/// The family list of font catalog id `id`.
-pub fn family(fonts: &std::collections::BTreeMap<u32, String>, id: i64) -> Option<String> {
-    fonts
-        .get(&u32::try_from(id).ok()?)
-        .filter(|f| !f.is_empty())
-        .cloned()
+/// The family list of font catalog id `id`, after the face it names where
+/// that one is installed and not the family's regular one (FileMaker Pro 26
+/// on a Mac; 🔸 the other systems).
+pub fn family(
+    fonts: &std::collections::BTreeMap<u32, String>,
+    faces: &std::collections::BTreeMap<u32, String>,
+    id: i64,
+) -> Option<String> {
+    let id = u32::try_from(id).ok()?;
+    let list = fonts.get(&id).filter(|f| !f.is_empty())?;
+    Some(match faces.get(&id) {
+        Some(f) if crate::fonts::other_face(list, f) => format!("{f},{list}"),
+        _ => list.clone(),
+    })
 }
 
 /// An RGB colour (bytes) as a paint colour.
@@ -548,6 +629,87 @@ pub fn rgb(c: [u8; 3]) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A checkbox and its text stand where the theme puts them, whichever way
+    /// it says it.
+    #[test]
+    fn a_checkbox_stands_where_the_theme_has_it() {
+        use fmp12::theme::{ICON, Length, Unit};
+        let len = |value, unit| Value::Length(Length { value, unit });
+        let place = |object_type: u32, [left, margin, icon]: [Value; 3]| {
+            let mut style = ObjectStyle {
+                object_type,
+                ..Default::default()
+            };
+            let text = [(prop::LEFT, left), (prop::MARGIN + 3, margin)];
+            style.local.insert((TEXT, NORMAL), text.into());
+            style
+                .local
+                .insert((ICON, NORMAL), [(prop::LEFT, icon)].into());
+            resolve(Some(&Theme::default()), &style).item
+        };
+        // The box at the edge, its text an em and 3 points further.
+        let (em, pt) = (len(1.0, Unit::Em), len(3.0, Unit::Pt));
+        let first = [em, pt, len(0.0, Unit::Pt)];
+        assert_eq!(place(64, first.clone()), Some((0.0, 15.0)));
+        // Both 6 points in, the text a margin further.
+        let six = || len(6.0, Unit::Pt);
+        let second = [six(), len(1.5, Unit::Em), six()];
+        assert_eq!(place(65, second), Some((6.0, 18.0)));
+        // Not a drop-down list's text, nor without a word of the theme.
+        assert_eq!(place(62, first), None);
+        let style = ObjectStyle {
+            object_type: 64,
+            ..Default::default()
+        };
+        assert_eq!(resolve(Some(&Theme::default()), &style).item, None);
+    }
+
+    /// A field's text stands where the theme's `.text` has it, as in
+    /// FileMaker's own themes, or where a padding has it; a theme that says
+    /// neither leaves no room (FileMaker Pro 26.0.1 on a Mac).
+    #[test]
+    fn a_fields_text_stands_where_the_theme_has_it() {
+        use fmp12::theme::{Length, Unit};
+        type Rule = (u32, u32, Value);
+        let room = |object_type, rules: &[Rule]| {
+            let mut style = ObjectStyle {
+                object_type,
+                ..Default::default()
+            };
+            for (element, id, value) in rules {
+                let own = style.local.entry((*element, NORMAL)).or_default();
+                own.insert(*id, value.clone());
+            }
+            resolve(Some(&Theme::default()), &style).padding
+        };
+        let len = |value, unit| Value::Length(Length { value, unit });
+        let mut rules: Vec<Rule> = (0..4)
+            .map(|i| {
+                let margin = 0.25 * f64::from(i + 1);
+                (TEXT, prop::MARGIN + i, len(margin, Unit::Em))
+            })
+            .collect();
+        assert_eq!(room(61, &rules), [3.0, 6.0, 9.0, 12.0]);
+        rules.push((INNER_BORDER, prop::PADDING, len(5.0, Unit::Pt)));
+        assert_eq!(room(61, &rules), [8.0, 6.0, 9.0, 12.0]);
+        // A text at a place of its own, here left of an icon: the padding
+        // moves nothing.
+        rules.push((TEXT, prop::POSITION, Value::Enum(3)));
+        rules.push((TEXT, prop::TOP + 1, len(20.0, Unit::Pt)));
+        assert_eq!(room(62, &rules), [3.0, 26.0, 9.0, 12.0]);
+        // Margins grow with the text.
+        rules.push((SELF, prop::FONT_SIZE, len(24.0, Unit::Pt)));
+        assert_eq!(room(66, &rules), [6.0, 32.0, 18.0, 24.0]);
+        for object_type in [61, 62, 63, 64, 65, 66, 67, 68, 79, 80] {
+            assert_eq!(room(object_type, &[]), [0.0; 4]);
+        }
+        let style = ObjectStyle {
+            object_type: 61,
+            ..Default::default()
+        };
+        assert_eq!(resolve(None, &style).padding, PADDING);
+    }
 
     /// font-family 64 = catalog id − 128, font-style 67 = 2 italic.
     #[test]
@@ -569,12 +731,85 @@ mod tests {
         let l = resolve(Some(&theme), &style);
         assert_eq!(l.family.as_deref(), Some("arial,sans-serif"));
         assert!(l.italic);
-        assert_eq!(family(&l.fonts, 128).as_deref(), Some("Helvetica Neue"));
-        assert_eq!(family(&l.fonts, -1), None);
+        let of = |id| family(&l.fonts, &l.font_faces, id);
+        assert_eq!(of(128).as_deref(), Some("Helvetica Neue"));
+        assert_eq!(of(-1), None);
+    }
+
+    /// The face FileMaker Pro 26.0.1 on a Mac shows for a font's entry
+    /// (family / face) and the text's own bold or italic, seen on 48 texts.
+    /// One this computer does not have is left out.
+    #[test]
+    fn a_fonts_entry_names_its_face() {
+        const SEEN: &str = "\
+Helvetica Neue / HelveticaNeue = HelveticaNeue
+Helvetica Neue / HelveticaNeue, bold = HelveticaNeue-Bold
+Helvetica Neue / HelveticaNeue-Bold = HelveticaNeue-Bold
+Helvetica Neue / HelveticaNeue-Bold, bold = HelveticaNeue-Bold
+Helvetica Neue / HelveticaNeue-Bold, italic = HelveticaNeue-Italic
+Helvetica Neue / HelveticaNeue-Light = HelveticaNeue-Light
+Helvetica Neue / HelveticaNeue-Light, bold = HelveticaNeue-Bold
+Helvetica Neue / HelveticaNeue-Light, italic = HelveticaNeue-Italic
+Helvetica Neue / HelveticaNeue-LightItalic = HelveticaNeue-LightItalic
+Helvetica Neue / HelveticaNeue-LightItalic, bold = HelveticaNeue-Bold
+Helvetica Neue / HelveticaNeue-LightItalic, italic = HelveticaNeue-LightItalic
+Helvetica Neue / HelveticaNeue-Medium = HelveticaNeue-Medium
+Helvetica Neue / HelveticaNeue-MediumItalic, italic = HelveticaNeue-MediumItalic
+Helvetica Neue / HelveticaNeue-CondensedBold, bold = HelveticaNeue-CondensedBold
+Helvetica Neue / HelveticaNeue-CondensedBlack = HelveticaNeue-CondensedBlack
+Helvetica Neue Light / HelveticaNeue-Light = HelveticaNeue-Light
+HelveticaNeue / HelveticaNeue-Bold = HelveticaNeue-Bold
+HelveticaNeue-Light / HelveticaNeue-Light, bold = HelveticaNeue-Bold
+HelveticaNeue-Light / HelveticaNeue-Light, italic = HelveticaNeue-Italic
+HelveticaNeue-Medium / HelveticaNeue-Medium, bold = HelveticaNeue-Bold
+HelveticaNeue-Medium / HelveticaNeue-Medium, italic = HelveticaNeue-Italic
+HelveticaNeue-Bold / HelveticaNeue-Bold = HelveticaNeue-Bold
+HelveticaNeue-Bold / HelveticaNeue-Bold, bold = HelveticaNeue-Bold
+HelveticaNeue-Bold / HelveticaNeue-Bold, italic = HelveticaNeue-Italic
+HelveticaNeue-Italic / HelveticaNeue-Italic = HelveticaNeue-Italic
+HelveticaNeue-Italic / HelveticaNeue-Italic, bold = HelveticaNeue-Bold
+HelveticaNeue-Italic / HelveticaNeue-Italic, italic = HelveticaNeue-Italic
+HelveticaNeue-CondensedBold / HelveticaNeue-CondensedBold = HelveticaNeue-CondensedBold
+HelveticaNeue-CondensedBold / HelveticaNeue-CondensedBold, italic = HelveticaNeue-Italic
+HelveticaNeue-Bold / Georgia = Georgia
+Georgia / HelveticaNeue-Bold = HelveticaNeue-Bold
+Georgia / NoSuchFont-Bold = Georgia
+Georgia / Georgia-BoldItalic, bold = Georgia-BoldItalic
+Georgia / Georgia-BoldItalic, italic = Georgia-BoldItalic
+Georgia-Bold / Georgia-Bold, bold = Georgia-Bold
+Georgia-BoldItalic / Georgia-BoldItalic = Georgia-BoldItalic
+georgia-bold / georgia-bold = Georgia-Bold
+NoSuchFont / Georgia-Bold = Georgia-Bold
+NoSuchFont / Georgia-Bold, italic = Georgia-Italic
+Avenir Next / AvenirNext-Regular, bold = AvenirNext-Bold
+Avenir Next / AvenirNext-DemiBold = AvenirNext-DemiBold
+Avenir Next / AvenirNext-DemiBold, bold = AvenirNext-DemiBold
+Avenir Next / AvenirNext-Heavy, bold = AvenirNext-Heavy
+Avenir Next / AvenirNext-UltraLight, bold = AvenirNext-Bold
+AvenirNext-DemiBold / AvenirNext-DemiBold, bold = AvenirNext-DemiBold
+ArialMT / ArialMT, bold = Arial-BoldMT
+Courier New / CourierNewPS-BoldMT = CourierNewPS-BoldMT
+HiraKakuProN-W3 / HiraKakuProN-W3 = HiraKakuProN-W3";
+        let name = |f: &crate::fonts::Face| crate::fonts::postscript_name(f);
+        for row in SEEN.lines() {
+            let (entry, want) = row.split_once(" = ").unwrap();
+            let there = crate::fonts::find(want, false, false);
+            if there.and_then(|f| name(&f)).as_deref() != Some(want) {
+                continue;
+            }
+            let (entry, style) = entry.split_once(", ").unwrap_or((entry, ""));
+            let (font, face) = entry.split_once(" / ").unwrap();
+            let of = |s: &str| [(128, s.to_string())].into();
+            let list = family(&of(font), &of(face), 128).unwrap();
+            let f = crate::fonts::find(&list, style == "bold", style == "italic").unwrap();
+            assert_eq!(name(&f).as_deref(), Some(want), "{row}");
+            assert!(!f.fake_bold && !f.fake_italic, "{row}");
+        }
     }
 
     /// An object that names no font takes the file's first, if this computer
-    /// has it.
+    /// has it. Else, on a Mac, the screen and the PDF alike take Helvetica, as
+    /// FileMaker Pro 26 does.
     #[test]
     fn no_font_named_takes_the_files_first() {
         let first = |name: &str| {
@@ -585,7 +820,13 @@ mod tests {
             };
             resolve(Some(&theme), &ObjectStyle::default()).family
         };
-        assert_eq!(first("No Such Font"), None);
+        let none = first("No Such Font");
+        if cfg!(target_os = "macos") {
+            let f = crate::fonts::find(&none.unwrap(), false, false).unwrap();
+            assert_eq!(f.family, "Helvetica");
+        } else {
+            assert_eq!(none, None);
+        }
         // Any font there is.
         if let Some(f) = crate::fonts::find("sans-serif", false, false) {
             assert_eq!(first(&f.family), Some(f.family));

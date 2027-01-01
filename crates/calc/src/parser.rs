@@ -11,6 +11,8 @@ use crate::error::{ParseError, code};
 use crate::functions;
 use crate::value::Locale;
 use cal01::Expr;
+/// The formula lexer, for the interface's own reading of a formula.
+pub use cal01::lex;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -381,26 +383,62 @@ fn message(c: u32) -> &'static str {
 
 /// A formula typed in locale `loc` (LOC-01 §2.4.1, the active locale)
 /// rewritten with `.` as the decimal of its number literals, the syntax
-/// stored formulas are written and compiled in. Text that does not lex
-/// comes back as it is, for the compiler to report.
+/// stored formulas are written and compiled in. An unfinished literal
+/// (`5,`) becomes an unfinished one (`5.`), for the compiler to refuse.
 // ponytail: an en-US literal such as `1.9`, a missing field in fr-FR
-// (CAL-15 §2.2.3), is left as it is and so stays a number.
+// (CAL-15 §2.2.3), is left as it is and so stays a number: `typed` refuses
+// it, for the callers whose stored formulas are shown with `localize`.
 pub fn delocalize(src: &str, loc: Locale) -> String {
+    decimals(src, loc.decimal_sep, '.')
+}
+
+/// A stored formula (en-US syntax) as it is shown for typing in locale
+/// `loc`: the reverse of [`delocalize`] (CAL-42a §2.1: `0,1` shows `,1`).
+pub fn localize(src: &str, loc: Locale) -> String {
+    decimals(src, '.', loc.decimal_sep)
+}
+
+/// `src`, read with the decimal separator `from`, with `to` in its number
+/// literals.
+fn decimals(src: &str, from: char, to: char) -> String {
     use cal01::lex::Tok;
-    let dec = loc.decimal_sep;
-    let toks = cal01::lex::lex(src, dec);
-    if dec == '.' || toks.iter().any(|t| matches!(t.tok, Tok::Err(_))) {
+    if from == to {
         return src.to_string();
     }
     let mut out = String::with_capacity(src.len());
     let mut at = 0;
-    for t in toks.iter().filter(|t| matches!(t.tok, Tok::Num(_))) {
-        out.push_str(&src[at..t.span.start]);
-        out.push_str(&src[t.span.clone()].replace(dec, "."));
-        at = t.span.end;
+    for t in cal01::lex::lex(src, from) {
+        if matches!(t.tok, Tok::Num(_) | Tok::Err(code::CANNOT_EVALUATE_NUMBER)) {
+            out.push_str(&src[at..t.span.start]);
+            out.push_str(&src[t.span.clone()].replace(from, &to.to_string()));
+            at = t.span.end;
+        }
     }
     out.push_str(&src[at..]);
     out
+}
+
+/// [`delocalize`] for a formula typed in locale `loc`, or the error
+/// FileMaker refuses there what en-US would accept (LOC-01 §2.4.1): in
+/// fr-FR, `1.5` is an unknown name and `,` separates no parameters. The
+/// compiler finds any other error.
+pub fn typed(src: &str, loc: Locale) -> Result<String, cal01::SyntaxError> {
+    use lex::{Tok, lex};
+    // A name that en-US reads as a number: `.5`, and the end of `1.5`.
+    let number = |w: &str| {
+        w.strip_prefix('.')
+            .is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    let wrong = lex(src, loc.decimal_sep).into_iter().find_map(|t| {
+        // (Where `.` is the decimal, no name starts so.)
+        let code = match &t.tok {
+            Tok::Word(_) | Tok::Glued(_) if number(&src[t.span.clone()]) => code::FIELD_MISSING,
+            Tok::Comma if loc.list_sep != ',' => code::OPERATOR_EXPECTED,
+            _ => return None,
+        };
+        Some(cal01::SyntaxError { code, span: t.span })
+    });
+    wrong.map_or_else(|| Ok(delocalize(src, loc)), Err)
 }
 
 #[cfg(test)]
@@ -502,5 +540,38 @@ mod tests {
         );
         assert_eq!(super::delocalize("1,5", fmlocale::en_us()), "1,5");
         assert_eq!(super::delocalize("\"open", fr), "\"open");
+        // One unfinished literal leaves the others numbers, and is refused
+        // where it is (CAL-01 §2.5): not `Max ( 1 ; 5 ; 1 ; 2 )`.
+        let s = super::delocalize("Max ( 1,5 ; 1, 2 )", fr);
+        assert_eq!(s, "Max ( 1.5 ; 1. 2 )");
+        let e = parse(&s).unwrap_err();
+        assert_eq!((e.code, e.pos), (code::CANNOT_EVALUATE_NUMBER, 12));
+        // Shown again as typed.
+        let s = "Round ( ,5 ; 1,0E+20 ) & \"1.5\" & T::a.5";
+        assert_eq!(super::localize(&super::delocalize(s, fr), fr), s);
+    }
+
+    /// LOC-01 §2.4.1, CAL-01 §3.6: what fr-FR refuses at entry, and where.
+    #[test]
+    fn typed() {
+        let fr = fmlocale::fr_fr();
+        let t = |s: &str| super::typed(s, fr).map_err(|e| (e.code, e.span.start));
+        assert_eq!(t("1,5 + cf ( ,5 )").unwrap(), "1.5 + cf ( .5 )");
+        for s in [
+            "Date ( 1 ; 2 ; 2019 )",
+            "1er & T::${a.5} & ${.5} & a.5 & ${x.y}::.5",
+            "\"1.5, 2\" & 1 // 1.5, 2",
+        ] {
+            assert_eq!(t(s).unwrap(), s);
+        }
+        assert_eq!(t("0.5"), Err((code::FIELD_MISSING, 1)));
+        assert_eq!(t(".5"), Err((code::FIELD_MISSING, 0)));
+        assert_eq!(t("1.2.3"), Err((code::FIELD_MISSING, 1)));
+        assert_eq!(
+            t("Date ( 1 , 2 , 2019 )"),
+            Err((code::OPERATOR_EXPECTED, 9))
+        );
+        let s = "Max ( 1.5 , 2 )";
+        assert_eq!(super::typed(s, fmlocale::en_us()).unwrap(), s);
     }
 }

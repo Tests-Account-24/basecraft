@@ -1013,9 +1013,9 @@ fn entry_kvl(e: &Entry) -> Option<(Vec<u8>, Vec<u8>)> {
 /// `[17].[1].[3]`, a name index entry `[17].[1].[1]` (the key of
 /// `fmstore::tables::collation_key`) and a script node `[17].[5].[S]` modelled on
 /// what FileMaker writes for a new script; scripts missing from the list
-/// are deleted. When scripts are added or deleted, `[17].[1]` key 8 is
-/// recomputed ([`catalog_digest`]); otherwise it is kept. In a file where a
-/// script has the full-access flag they cannot be: refused.
+/// are deleted. When scripts are added, deleted or renamed, `[17].[1]` key 8
+/// is recomputed ([`catalog_digest`]); otherwise it is kept. In a file where
+/// a script has the full-access flag they cannot be: refused.
 pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
     let old = crate::scripts::scripts(file)?;
     // Nothing to write: the file as it is (a rewrite costs seconds on a
@@ -1024,7 +1024,11 @@ pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
         return Ok(file.bytes().to_vec());
     }
     let mut entries = write::entries_to_rewrite(file)?;
-    let set = |s: &[Script]| s.iter().map(|s| s.id).collect::<BTreeSet<u32>>();
+    // Their ids and names, in any order.
+    let set = |s: &[Script]| {
+        let one = |s: &Script| (s.id, s.name.clone());
+        s.iter().map(one).collect::<BTreeSet<(u32, String)>>()
+    };
     let changed = set(scripts) != set(&old);
     // Not supported beside a script with full access.
     if changed && entries.iter().any(full_access) {
@@ -1176,10 +1180,11 @@ pub fn save_scripts(file: &File, scripts: &[Script]) -> Result<Vec<u8>, Error> {
         }
     }
     entries.extend(add);
-    // SCR-01 v1.2 §2.6: key 8 covers the set of scripts and their
-    // full-access flags, not names, steps or order: kept unless scripts
-    // were added or deleted. Then it is recomputed by BaseCraft's own
-    // [`catalog_digest`] (🔸 the spec has no formula).
+    // SCR-01 v1.2 §2.6: key 8 does not cover steps or order: kept unless
+    // scripts were added, deleted or renamed. (The spec leaves names out as
+    // well, but every file FileMaker wrote has their digest, and it refused
+    // one whose script BaseCraft had renamed: issue 2.) Then it is
+    // recomputed by BaseCraft's own [`catalog_digest`].
     if changed {
         entries.retain(|e| {
             !(ipath(e).as_deref() == Some(&[17, 1]) && entry_kv(e).is_some_and(|(k, _)| k == 8))

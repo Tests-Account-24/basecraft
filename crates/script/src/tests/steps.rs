@@ -711,7 +711,16 @@ fn typed_formula_active_locale() {
         names.compile_typed(src)
     };
     calc::functions::set_use_system_formats(true);
-    let c = typed(&h, "Round ( 1,25 ; 1 ) + ,5").unwrap();
+    let src = "Round ( 1,25 ; 1 ) + ,5";
+    let c = typed(&h, src).unwrap();
+    // Shown as it was typed; what en-US alone reads is refused.
+    let names = text::Names {
+        db: &h.db,
+        scripts: &[],
+    };
+    assert_eq!(names.calc(&c), src);
+    assert_eq!(typed(&h, "1 + 0.5").unwrap_err().at, 5);
+    assert_eq!(typed(&h, "Max ( 1 , 2 )").unwrap_err().at, 8);
     let (_, o) = go(
         &mut h,
         vec![step(id::EXIT_SCRIPT, StepParams::ExitScript(Some(c)))],

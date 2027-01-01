@@ -4,7 +4,8 @@
 //! replaces the OS user name kept in object metadata (key 31873), and
 //! replaces FileMaker's theme with BaseCraft's own plain theme (white
 //! layout and body, light grey header, footer and navigation parts, edit
-//! boxes with a thin grey border, black 12 pt text; FORMAT.md §12).
+//! boxes with a thin grey border, black 12 pt text, and the looks
+//! BaseCraft gives by itself; FORMAT.md §12).
 //! `cargo run -p fmp12 --example mkblank -- <in.fmp12> <out.fmp12>`
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -247,7 +248,7 @@ fn replace_theme(es: &mut Vec<Entry>) {
     es.push(kv(16, fmp12::save::encode_text(id)));
     // Compiled styles: inline up to 1000 bytes, else a long value (§6):
     // `[22]` key 0 = length (u32 BE), keys 1… = 1000-byte chunks.
-    let styles = plain_styles();
+    let styles = fmstore::themes::with_own_looks(&plain_styles());
     if styles.len() <= 1000 {
         es.push(kv(22, styles));
     } else {

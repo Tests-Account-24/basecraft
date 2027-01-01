@@ -2192,6 +2192,42 @@ fn a_macs_line_spacing() {
     }
 }
 
+/// Two texts of one family, the second in a face of its own: the PDF holds
+/// both faces, each by its name.
+#[test]
+fn a_pdf_holds_the_face_a_font_names() {
+    use fmp12::theme::{NORMAL, SELF, Value, prop};
+    let find = |bold| fonts::find("sans-serif", bold, false);
+    let (Some(regular), Some(bold)) = (find(false), find(true).filter(|f| !f.fake_bold)) else {
+        return;
+    };
+    let face = fonts::postscript_name(&bold).unwrap();
+    let theme = fmp12::theme::Theme {
+        fonts: std::sync::Arc::new([128, 129].map(|id| (id, regular.family.clone())).into()),
+        faces: std::sync::Arc::new([(129, face.clone())].into()),
+        ..Default::default()
+    };
+    let mut out = Out::default();
+    out.page(&Paper::letter());
+    for id in [0, 1] {
+        let mut own = fmp12::theme::ObjectStyle::default();
+        let own_props = own.local.entry((SELF, NORMAL)).or_default();
+        own_props.insert(prop::FONT_FAMILY, Value::Enum(id));
+        let lk = look::resolve(Some(&theme), &own);
+        out.text(&lk, (50.0, 99.0, 250.0, 120.0), "Text");
+    }
+    let shapes = out.pages[0].groups.iter().flat_map(|g| &g.shapes);
+    let used: Vec<_> = shapes
+        .filter_map(|s| match s {
+            Shape::Block(b) => Some(&out.fonts[b.runs[0].font]),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(used.len(), 2);
+    assert!(used[0].data != used[1].data);
+    assert_eq!(used[1].name, face);
+}
+
 /// LAY-08 §2.3: a field too low for its lines shows the first of them,
 /// centred or aligned at the bottom too, and draws nothing above its box.
 #[test]
@@ -2310,7 +2346,7 @@ fn lines_printed(
         })
     };
     let mut db = db(&[(text, "", "")]);
-    db.themes = vec![Default::default()];
+    db.themes = vec![roomy()];
     let mut o = match style_type {
         70 => obj(30, 0.0, 10.0, None, Some(text)),
         _ => obj(30, 0.0, 10.0, Some(NAME), None),
@@ -2351,7 +2387,7 @@ fn lines_printed(
 
 /// A field's text stands on paper where it does on the screen: inside the
 /// padding the Inspector shows, 3 points above, 2 below and 6 at each side
-/// where none is given, and inside the border or, without one, 1 point. The
+/// where the theme has them, and inside the border or, without one, 1 point. The
 /// line across the text box's lower edge is cut there. Measured in Browse
 /// mode and in Preview of FileMaker Pro 26.0.1.
 #[test]
@@ -2460,14 +2496,14 @@ const TWELVE: [&str; 12] = [
 fn set_rows(w: f64, h: f64, values: &[&str]) -> Vec<Vec<String>> {
     let tw = |s: &str| f64::from(chart::text_width(s, 16.0, false));
     let widths: Vec<f64> = values.iter().map(|v| tw(v)).collect();
-    let pitch = set_pitch(16.0);
+    let it = SetItem::new(16.0, None, None, [0.0; 4]);
     let mut rows: Vec<Vec<String>> = Vec::new();
-    for (i, x, y) in set_cells(w, h, pitch, &widths) {
-        let r = (y / pitch) as usize;
+    for (i, x, y) in set_cells(w, h, &it, &widths) {
+        let r = (y / it.pitch) as usize;
         if rows.len() <= r {
             rows.resize(r + 1, Vec::new());
         }
-        let start = x + SET_BOX;
+        let start = x + it.text;
         if start >= w {
             rows[r].push("□".into());
         } else if start + widths[i] <= w {
@@ -2539,6 +2575,105 @@ fn lay08_value_set_vectors() {
             s(&["Mars", "Juin", "Septembre", "Décembre"])
         ]
     );
+}
+
+/// How many rows a set holds, seen in FileMaker Pro 26.0.1 on a Mac with
+/// rows 14 points apart: the last one may lack a point.
+#[test]
+fn a_sets_last_row_may_lack_a_point() {
+    let it = SetItem {
+        pitch: 14.0,
+        ..SetItem::new(12.0, None, None, [0.0; 4])
+    };
+    let rows = |h: f64| {
+        let cells = set_cells(66.0, h, &it, &[12.0; 6]);
+        cells.iter().filter(|c| c.1 == 0.0).count()
+    };
+    let two = [(26.0, 1), (27.0, 2), (40.0, 2)];
+    let more = [(42.0, 3), (54.0, 3), (56.0, 4), (68.0, 4), (70.0, 5)];
+    for (h, n) in two.into_iter().chain(more) {
+        assert_eq!(rows(h), n, "{h} points high");
+    }
+}
+
+/// Where a set's items stand in FileMaker Pro 26.0.1 on a Mac, in six sizes:
+/// the boxes are as large as the text, and a column begins 3⅓ times the
+/// text's size after the one before it, plus that one's widest text.
+#[test]
+fn a_sets_columns_grow_with_the_text() {
+    let set = |size: f64, left: f32, border: f32| {
+        let line = fp::Line {
+            ascent: size,
+            ..Default::default()
+        };
+        let place = (left, (size * 4.0 / 3.0) as f32);
+        SetItem::new(size, Some(line), Some(place), [border; 4])
+    };
+    let seen = [(9.0, 30.0), (12.0, 40.0), (14.0, 46.7)];
+    let more = [(16.0, 53.3), (18.0, 60.0), (24.0, 80.0)];
+    for (size, step) in seen.into_iter().chain(more) {
+        let it = set(size, 0.0, 1.0);
+        assert_eq!(it.drawn(size), (0.0, size));
+        let left: Vec<f64> = set_cells(900.0, size, &it, &[50.0, 20.0, 70.0])
+            .iter()
+            .map(|c| c.1)
+            .collect();
+        for (x, y) in left.iter().zip([0.0, 50.0 + step, 70.0 + 2.0 * step]) {
+            assert!((x - y).abs() < 0.1, "{size} pt: {left:?}");
+        }
+    }
+    // The theme moves the set as a whole; without a border a point is free.
+    let first = |left, border| {
+        let c = set_cells(900.0, 28.0, &set(12.0, left, border), &[5.0; 3]);
+        [(c[0].1, c[0].2), (c[1].1, c[1].2), (c[2].1.round(), c[2].2)]
+    };
+    assert_eq!(first(0.0, 1.0), [(0.0, 0.0), (0.0, 12.0), (45.0, 0.0)]);
+    assert_eq!(first(6.0, 1.0), [(6.0, 0.0), (6.0, 12.0), (51.0, 0.0)]);
+    assert_eq!(first(6.0, 0.0), [(7.0, 1.0), (7.0, 13.0), (52.0, 1.0)]);
+    // A column whose box doesn't fit is left out.
+    let columns = |w| set_cells(w, 12.0, &set(12.0, 0.0, 1.0), &[5.0; 3]).len();
+    assert_eq!([columns(102.0), columns(101.0)], [3, 2]);
+}
+
+/// On paper a set's rows are as far apart as the lines of a text in the same
+/// style (FileMaker Pro 26.0.1 on a Mac), so three values fit below each
+/// other where three lines do. Elsewhere LAY-08 v1.2 §2.7 holds.
+#[test]
+fn a_printed_sets_rows_are_lines_apart() {
+    let lk = look::Look {
+        font_size: 12.0,
+        family: Some("arial,sans-serif".into()),
+        padding: [0.0; 4],
+        valign: 0,
+        item: Some((6.0, 16.0)),
+        ..Default::default()
+    };
+    // Each text's left edge, and how far it is below the first one.
+    let places = |out: &Out| -> Vec<(f64, f64)> {
+        let b = blocks(out);
+        let place = |x: &(String, PdfBounds, [f64; 3])| (x.1.left, x.1.top - b[0].1.top);
+        b.iter().map(place).collect()
+    };
+    let mut text = Out::default();
+    text.page(&Paper::letter());
+    text.text(&lk, (0.0, 100.0, 160.0, 80.0), "one\rtwo\rthree");
+    let (apart, start) = if cfg!(target_os = "macos") {
+        (places(&text)[1].1, 23.0)
+    } else {
+        (18.0, 22.0)
+    };
+    let mut set = Out::default();
+    set.page(&Paper::letter());
+    let items = ["one", "two", "three"].map(|v| (v.to_string(), v == "two"));
+    paint_set(
+        &mut set,
+        &lk,
+        (0.0, 100.0, 160.0, 3.0 * apart),
+        false,
+        &items,
+    );
+    let below = |n: f64| (start, n * apart);
+    assert_eq!(places(&set), [below(0.0), below(1.0), below(2.0)]);
 }
 
 /// LAY-08 v1.2 §2.7 in print: a checkbox set prints its value list's
@@ -3214,6 +3349,26 @@ fn grand_summaries_show_the_first_and_last_record() {
     assert_eq!(texts(&[3]), ["Dan", "4", "Dan", "4"]);
 }
 
+/// The label of a button and of a popover button wraps: between words, and
+/// inside a word wider than the button.
+#[test]
+fn button_labels_wrap() {
+    use fmp12::layouts::kind::{BUTTON, POPOVER_BUTTON};
+    for kind in [BUTTON, POPOVER_BUTTON] {
+        let mut db = db(&PEOPLE[..1]);
+        let text = "Show members Donaudampfschifffahrt";
+        let mut o = obj(1, 0.0, 0.0, None, Some(text));
+        o.kind = kind;
+        (o.bounds.right, o.bounds.bottom) = (80.0, 100.0);
+        body_only(&mut db, 120.0, vec![o]);
+        let b = blocks(&print_records(&db, &[0]).0);
+        let lines: Vec<_> = b.iter().map(|b| b.0.trim()).collect();
+        assert_eq!(lines[..2], ["Show", "members"], "kind {kind}");
+        assert!(lines.len() > 3, "kind {kind}: {lines:?}");
+        assert_eq!(lines.concat(), text.replace(' ', ""), "nothing lost");
+    }
+}
+
 /// PRN-02 §2.8.5: a field's value wraps to its text box, a word longer than
 /// the line between letters; the lines past the box are written too, under
 /// the field's clip.
@@ -3678,6 +3833,73 @@ fn what_hides_when_printing_prints_nothing_it_holds() {
     }
 }
 
+/// A tab control's tabs print with their names, the front one white, and a
+/// slide control's dots, the front one dark, unless it has none. A theme that
+/// gives them no look prints neither.
+#[test]
+fn tabs_and_dots_print() {
+    use fmp12::layouts::{kind, slide::NO_DOTS};
+    use fmp12::theme::{DOT, NORMAL, Props, TEXT, Theme, Value, prop};
+    let mut db = db(&PEOPLE[..1]);
+    let holder = |id, kind, top, front| {
+        let mut o = obj(id, top, 20.0, None, None);
+        (o.kind, o.active_child) = (kind, Some(front));
+        (o.bounds.right, o.bounds.bottom) = (220.0, top + 100.0);
+        o
+    };
+    let panel = |id, kind, parent, name: Option<&str>| {
+        let mut o = obj(id, 0.0, 0.0, None, name);
+        (o.kind, o.parent) = (kind, Some(parent));
+        o
+    };
+    let mut objects = vec![
+        holder(1, kind::TAB_CONTROL, 0.0, 3),
+        // (The second has its place in the file, the first has none.)
+        panel(2, kind::TAB_PANEL, 1, Some("Plants")),
+        panel(3, kind::TAB_PANEL, 1, Some("Visits")),
+        holder(4, kind::SLIDE_CONTROL, 120.0, 6),
+    ];
+    objects[2].tab = Some((0, 90));
+    objects.extend([5, 6, 7].map(|id| panel(id, kind::SLIDE_PANEL, 4, None)));
+    body_only(&mut db, 240.0, objects);
+    let printed = |db: &Database| {
+        let out = print_records(db, &[0]).0;
+        let texts: Vec<_> = blocks(&out).into_iter().map(|b| b.0).collect();
+        // The boxes and the dots: left edge, width and fill.
+        let (mut boxes, mut dots) = (vec![], vec![]);
+        for s in out.pages[0].groups.iter().flat_map(|g| &g.shapes) {
+            if let Shape::Path {
+                bounds: b,
+                geometry,
+                fill: Some(f),
+                ..
+            } = s
+            {
+                let one = (b.left, b.right - b.left, f.map(|c| (c * 255.0).round()));
+                if matches!(geometry, Geometry::Ellipse) {
+                    dots.push(one);
+                } else {
+                    boxes.push(one);
+                }
+            }
+        }
+        (texts, boxes, dots)
+    };
+    db.themes = vec![Theme::default()];
+    assert_eq!(printed(&db), (vec![], vec![], vec![]));
+    let look = Props::from([(prop::BORDER_STYLE, Value::Enum(5))]);
+    let looks = [TEXT, DOT].map(|part| ((part, NORMAL), look.clone()));
+    db.themes[0].styles = [((0, String::new()), looks.into())].into();
+    let (texts, tabs, dots) = printed(&db);
+    assert_eq!(texts, ["Visits", "Plants"]);
+    let widths: Vec<_> = tabs.iter().map(|t| (t.0 - tabs[0].0, t.1, t.2)).collect();
+    assert_eq!(widths, [(0.0, 90.0, [255.0; 3]), (90.0, 80.0, [232.0; 3])]);
+    let grays: Vec<_> = dots.iter().map(|d| d.2[0]).collect();
+    assert_eq!(grays, [190.0, 60.0, 190.0]);
+    db.layouts[0].objects[3].flags |= NO_DOTS;
+    assert!(printed(&db).2.is_empty());
+}
+
 /// A JPEG of no size, or of a number of colours a PDF does not have, is not
 /// put in the PDF.
 #[test]
@@ -3860,11 +4082,26 @@ fn slider(id: u64, top: f64, f: Option<u32>, text: Option<&str>) -> LayoutObject
     o
 }
 
-/// [`db`] with a theme that says nothing.
+/// [`db`] with a theme whose edit boxes have some room.
 fn themed(rows: &[(&str, &str, &str)]) -> Database {
     let mut db = db(rows);
-    db.themes = vec![Default::default()];
+    db.themes = vec![roomy()];
     db
+}
+
+/// A theme that leaves an edit box the room that BaseCraft gives by itself,
+/// as the theme of a new file does.
+fn roomy() -> fmp12::theme::Theme {
+    use fmp12::theme::{INNER_BORDER, Length, NORMAL, Theme, Unit, Value, prop};
+    let padding = (0..4).zip(look::PADDING).map(|(i, room)| {
+        let (value, unit) = (f64::from(room), Unit::Pt);
+        (prop::PADDING + i, Value::Length(Length { value, unit }))
+    });
+    let rules = [((INNER_BORDER, NORMAL), padding.collect())].into();
+    Theme {
+        styles: [((61, String::new()), rules)].into(),
+        ..Default::default()
+    }
 }
 
 /// « Sliding up » with « also resize enclosing part » (Inspector): records

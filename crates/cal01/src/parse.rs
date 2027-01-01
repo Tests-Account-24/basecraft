@@ -556,10 +556,17 @@ impl Parser<'_> {
             _ => return self.primary(),
         };
         self.bump();
-        if op == UnOp::Not && self.peek() == &Tok::Eof {
-            return self.err(1203, self.pos);
-        }
+        self.unfinished()?;
         Ok(Expr::Unary(op, Box::new(self.unary()?)))
+    }
+
+    /// The formula ends after a prefix operator or a grouping `(`: 1203
+    /// (§2.5, EC02–EC04), where a missing operand elsewhere is 1204.
+    fn unfinished(&self) -> P<()> {
+        match self.peek() {
+            Tok::Eof => self.err(1203, self.pos),
+            _ => Ok(()),
+        }
     }
 
     fn primary(&mut self) -> P<Expr> {
@@ -573,6 +580,7 @@ impl Parser<'_> {
             }
             Tok::Str(s) => Ok(Expr::Lit(Value::Text(s))),
             Tok::LParen => {
+                self.unfinished()?;
                 let e = self.expr(0)?;
                 self.close(&Tok::RParen)?;
                 Ok(e)
@@ -772,16 +780,14 @@ impl Parser<'_> {
     /// A field reference: `Field`, `Table::Field` (no space around `::`),
     /// either part possibly quoted `${…}`.
     fn field(&self, w: &str, i: usize) -> P<Expr> {
-        let (table, name) = match w.split_once("::") {
-            Some((t, f)) if !t.is_empty() && !t.ends_with(' ') && !f.starts_with(' ') => {
-                (Some(unquote(t)), unquote(f))
-            }
-            _ => (None, unquote(w)),
-        };
-        if let Err(code) = self.ctx.field(table.as_deref(), &name) {
+        let (table, name) = crate::lex::split_name(w);
+        if let Err(code) = self.ctx.field(table, name) {
             return self.err(code, i);
         }
-        Ok(Expr::Field { table, name })
+        Ok(Expr::Field {
+            table: table.map(str::to_string),
+            name: name.to_string(),
+        })
     }
 
     fn call(&mut self, f: &'static str, min: usize, max: usize) -> P<Expr> {
@@ -839,7 +845,14 @@ impl Parser<'_> {
                     self.close(&Tok::RBracket)?;
                 } else {
                     // An empty parameter fails here with 1204 (`Abs(;1)`).
+                    let start = self.pos;
                     args.push(self.expr(0)?);
+                    // What is no trigger field is refused before the count
+                    // of parameters (PC11).
+                    let field = matches!(args.last(), Some(Expr::Field { .. }));
+                    if f == "Evaluate" && args.len() > 1 && !field && !deferred {
+                        return self.err(1204, start);
+                    }
                 }
                 let i = self.pos;
                 if self.is_sep() {
@@ -900,10 +913,6 @@ impl Parser<'_> {
             }
         }
         match f {
-            "Evaluate" => match args[1..].iter().position(|a| !field(a)) {
-                Some(k) => self.err(1204, starts[k + 1]),
-                None => Ok(()),
-            },
             "GetNthRecord" if !field(&args[0]) => self.err(1214, starts[0]),
             // CAL-21 §2.2: a field, or `Evaluate` of one; a text or a
             // variable is refused (🔸 the code is unobserved). v1.1.2:
@@ -925,6 +934,9 @@ impl Parser<'_> {
             _ if single && args.len() == 1 && !field(&args[0]) => self.err(1214, starts[0]),
             "Lookup" | "LookupNext" => match &args[0] {
                 Expr::Field { table: Some(t), .. } if self.ctx.is_related(t) => Ok(()),
+                // 🔸 In a text `Evaluate` reads (English names only), 103
+                // (CAL-D10 on LK06): the marker is for entry alone.
+                Expr::Field { .. } if self.english => self.err(103, starts[0]),
                 Expr::Field { .. } => self.err(crate::UNRELATED_TABLE, starts[0]),
                 _ => self.err(106, starts[0]),
             },
@@ -940,7 +952,11 @@ impl Parser<'_> {
         if !name || call {
             return self.err(1204, i);
         }
-        self.expr(0)
+        let e = self.expr(0)?;
+        if !matches!(e, Expr::Field { .. }) && !self.ctx.deferred_checks() {
+            return self.err(1204, i);
+        }
+        Ok(e)
     }
 
     /// `Lower` / `Higher` as a `LookupNext` keyword.
@@ -981,7 +997,7 @@ impl Parser<'_> {
 
     fn let_(&mut self) -> P<Expr> {
         let mark = self.scope.len();
-        let defs = self.definitions(false)?;
+        let defs = self.definitions()?;
         self.param_sep()?;
         let body = self.expr(0)?;
         let i = self.pos;
@@ -997,11 +1013,11 @@ impl Parser<'_> {
     /// `Let`'s, their names in scope up to the closing `)`.
     fn while_(&mut self) -> P<Expr> {
         let mark = self.scope.len();
-        let init = self.definitions(true)?;
+        let init = self.definitions()?;
         self.param_sep()?;
         let cond = Box::new(self.expr(0)?);
         self.param_sep()?;
-        let logic = self.definitions(true)?;
+        let logic = self.definitions()?;
         self.param_sep()?;
         let result = Box::new(self.expr(0)?);
         let i = self.pos;
@@ -1032,13 +1048,13 @@ impl Parser<'_> {
         }
     }
 
-    /// One definition, or a `[…]` list of them; `[]` when `empty` (`While`,
-    /// CAL-17 §2.4).
-    fn definitions(&mut self, empty: bool) -> P<Vec<(Target, Expr)>> {
+    /// One definition, or a `[…]` list of them, possibly empty (`Let`:
+    /// CAL-01 §2.3, EC16; `While`: CAL-17 §2.4).
+    fn definitions(&mut self) -> P<Vec<(Target, Expr)>> {
         let mut defs = Vec::new();
         if self.peek() == &Tok::LBracket {
             self.bump();
-            if empty && self.peek() == &Tok::RBracket {
+            if self.peek() == &Tok::RBracket {
                 self.bump();
                 return Ok(defs);
             }
@@ -1090,13 +1106,6 @@ impl Parser<'_> {
         }
         Ok((target, value))
     }
-}
-
-fn unquote(s: &str) -> String {
-    s.strip_prefix("${")
-        .and_then(|s| s.strip_suffix('}'))
-        .unwrap_or(s)
-        .to_string()
 }
 
 #[cfg(test)]

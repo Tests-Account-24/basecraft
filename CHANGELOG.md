@@ -6,6 +6,34 @@ All notable changes to BaseCraft are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A tab control prints its tabs with their names, and a slide control its dots. Thank you to [@rhaksw](https://github.com/rhaksw) (#143).
+- Spelling: another user dictionary (`.upr`) can be chosen or created. Word lists of Hunspell (`.dic`, base forms only) can be used.
+
+### Changed
+
+- A field's text stands where the file's theme has it, as in FileMaker. A theme that names no room around the text leaves none: in files made with BaseCraft 0.1.6 or older, the text of fields moves 6 points to the left and 3 up. Files made from now on keep their room. Thank you to [@rhaksw](https://github.com/rhaksw) (#147).
+- Formulas are shown and read with the decimal separator in use. On a French computer, `1,5` is a number and `1.5` is refused, as in FileMaker.
+
+### Fixed
+
+- A new file made with BaseCraft shows its tabs, lines and slide control's dots in FileMaker too, and the text of its fields begins at the same place. Thank you to [@rhaksw](https://github.com/rhaksw) (#136).
+- On a Mac, checkbox and radio button sets have as many rows as in FileMaker, boxes as large as the text, and columns as far apart. Thank you to [@rhaksw](https://github.com/rhaksw) (#137, #144).
+- An open pop-up menu shows both fields of its value list, as the closed one does. Thank you to [@rhaksw](https://github.com/rhaksw) (#139).
+- On a Mac, fonts that a file names by their PostScript name, such as Arial-BoldMT, show and print with their own face. Thank you to [@rhaksw](https://github.com/rhaksw) (#140).
+- On a Mac, 🌐E opens the emoji picker instead of typing an e. Thank you to [@rhaksw](https://github.com/rhaksw) (#146).
+- A long label on a popover button or in a button bar wraps, on screen and on paper. Thank you to [@rhaksw](https://github.com/rhaksw) (#141).
+- A field whose name holds an operator, starts with a digit or is a function's name is written `${name}` in formulas. Before, changing another option of such a calculation field could change what it calculates.
+- In French, a function's name is translated only when it is the whole name: a field named "Contenu message" works, and comments stay as they are.
+- Formulas: `Let ( v = $x[Get ( ... )] ; v )` and empty `[ ]` lists are accepted, and a number with a huge exponent is refused at once. EvaluationError gives FileMaker's code for an unfinished formula.
+- A file whose opening layout or file triggers have an identifier of 128 or more keeps its file options.
+- Spelling: a user dictionary that can't be read is never overwritten, and words that another application added to it are kept.
+- Spelling: Check Record and Check All read every repetition. Corrections keep the text's styles, and are refused with a message in a record that you may not change or that is open in another window.
+- Spelling: more suggestions for longer words, and all of them can be chosen. Without a word list, the menu no longer offers corrections for every word.
+- Preferences show the texts that were missing in the Memory and Plug-ins tabs.
+- A date typed without its year, or with two digits, is indexed with the year of the computer's own clock. Before, it could be the wrong year for a few hours around New Year.
+
 ## [0.1.6] - 2026-12-31
 
 This version is dedicated to [@rhaksw](https://github.com/rhaksw): most of what is new on a Mac and on paper is their work. Thank you.
@@ -28,6 +56,8 @@ This version is dedicated to [@rhaksw](https://github.com/rhaksw): most of what 
 
 ### Fixed
 
+- A file saved by BaseCraft ends as FileMaker's do. Before, FileMaker could store what it added to such a file in the wrong place, and the file could then no longer be read. **Before you change such a file in FileMaker, save it once with this version:** change anything in it here. A file that FileMaker has already changed isn't repaired. Thank you to [@GuenterBorg](https://github.com/GuenterBorg) (#2).
+- FileMaker opens a file again after a script was renamed in BaseCraft. For a file that FileMaker refuses since then, rename any of its scripts once more with this version. Beside a script that runs with full access privileges, renaming is refused, as adding one is. Thank you to [@GuenterBorg](https://github.com/GuenterBorg) (#2).
 - A field with several lines keeps its lines while it is edited: a click goes to its line, and Up and Down move between lines. Thank you to [@rhaksw](https://github.com/rhaksw) (#132).
 - On screen too, pop-up menus, checkbox sets and radio button sets show what their value lists show, and drop-down lists show the value itself. Thank you to [@rhaksw](https://github.com/rhaksw) (#134).
 - A value list that shows only its second field follows its own sort setting. Thank you to [@rhaksw](https://github.com/rhaksw) (#133).

@@ -702,89 +702,89 @@ fn get_param(name: &str, fr: bool) -> Option<&'static str> {
     })
 }
 
+/// The names of `src` in the other language, read with cal01's lexer: a
+/// name is translated whole (`Total Jour` holds no `Jour`), a quoted or
+/// qualified one, a text and a comment never are.
 fn rename_map(src: &str, fr: bool) -> (String, Vec<usize>) {
-    let c: Vec<char> = src.chars().collect();
+    use calc::parser::lex::{Cmp, Tok, lex};
     let mut out = String::with_capacity(src.len());
-    let mut map = Vec::with_capacity(c.len());
-    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
-    let mut i = 0;
-    // Just after `Get (`: its parameter is renamed.
-    let mut get_open = false;
-    // The calls open around `i`: the keyword-taking function of each.
-    let mut calls: Vec<Option<&str>> = Vec::new();
-    let mut opening = None;
-    while i < c.len() {
-        let ch = c[i];
-        let next = c.get(i + 1).copied();
-        // Text literals and comments are copied.
-        let end = match (ch, next) {
-            ('"', _) => {
-                let mut j = i + 1;
-                while j < c.len() && c[j] != '"' {
-                    j += if c[j] == '\\' { 2 } else { 1 };
-                }
-                Some(j + 1)
+    let mut map = Vec::with_capacity(src.len());
+    // `src[a..b]`, which starts at character `n`, copied; the next one's.
+    let copy = |out: &mut String, map: &mut Vec<usize>, s: &str, n: usize| {
+        out.push_str(s);
+        let end = n + s.chars().count();
+        map.extend(n..end);
+        end
+    };
+    let toks = lex(src, '.');
+    let tok = |k: Option<usize>| k.and_then(|k| toks.get(k)).map(|t| &t.tok);
+    // The brackets open at the token: the function (lower case) of a `(`,
+    // `[` for a `[`.
+    let mut open: Vec<String> = Vec::new();
+    // The Let names met: never a function's (🔸 LOC-D2 R17).
+    let mut lets: Vec<String> = Vec::new();
+    let (mut at, mut chars) = (0, 0);
+    for (k, t) in toks.iter().enumerate() {
+        let (prev, next) = (tok(k.checked_sub(1)), tok(Some(k + 1)));
+        let w = match &t.tok {
+            Tok::LParen | Tok::LBracket => {
+                open.push(match (&t.tok, prev) {
+                    (Tok::LBracket, _) => "[".into(),
+                    (_, Some(Tok::Word(w))) => w.to_lowercase(),
+                    _ => String::new(),
+                });
+                continue;
             }
-            ('/', Some('*')) => Some(
-                (i + 2..c.len())
-                    .find(|&j| c[j] == '*' && c.get(j + 1) == Some(&'/'))
-                    .map_or(c.len(), |j| j + 2),
-            ),
-            ('/', Some('/')) => Some((i..c.len()).find(|&j| c[j] == '\n').unwrap_or(c.len())),
-            _ => None,
+            Tok::RParen | Tok::RBracket => {
+                open.pop();
+                continue;
+            }
+            Tok::Word(w) => w,
+            _ => continue,
         };
-        if let Some(end) = end {
-            let end = end.min(c.len());
-            out.extend(&c[i..end]);
-            map.extend(i..end);
-            i = end;
-            continue;
-        }
-        if !(word(ch) || ch == '$') {
-            if !(ch.is_whitespace() || ch == '(') {
-                get_open = false;
-            }
-            match ch {
-                '(' => calls.push(opening.take()),
-                ')' => {
-                    calls.pop();
-                }
-                _ => {}
-            }
-            out.push(ch);
-            map.push(i);
-            i += 1;
-            continue;
-        }
-        let start = i;
-        i += 1;
-        while i < c.len() && (word(c[i]) || c[i] == '$') {
-            i += 1;
-        }
-        let w: String = c[start..i].iter().collect();
-        let mut j = i;
-        while j < c.len() && c[j] == ' ' {
-            j += 1;
-        }
-        let call = c.get(j) == Some(&'(');
-        let field = (start >= 2 && c[start - 1] == ':' && c[start - 2] == ':')
-            || (c.get(i) == Some(&':') && c.get(i + 1) == Some(&':'));
-        let to = if w.starts_with('$') || field || ch.is_ascii_digit() {
-            None
-        } else if get_open {
-            get_param(&w, fr)
-        } else if let (false, Some(Some(f))) = (call, calls.last()) {
-            keyword(f, &w, fr).or_else(|| function(&w, fr, call))
-        } else {
-            function(&w, fr, call)
-        };
-        opening = if call { keyword_call(&w) } else { None };
         let lw = w.to_lowercase();
-        get_open = call && (lw == "get" || lw == "obtenir");
-        let to = to.unwrap_or(&w);
-        out.push_str(to);
-        map.extend(std::iter::repeat_n(start, to.chars().count()));
+        let call = next == Some(&Tok::LParen);
+        let inside = open.last().map_or("", String::as_str);
+        let binds = |f: &str| matches!(f, "let" | "definir" | "while" | "tantque");
+        let list = inside == "[" && open.iter().rev().nth(1).is_some_and(|f| binds(f));
+        let starts = match prev {
+            Some(Tok::LParen) => binds(inside),
+            Some(Tok::LBracket | Tok::Semi) => list,
+            _ => false,
+        };
+        if starts && next == Some(&Tok::Cmp(Cmp::Eq)) {
+            lets.push(lw.clone());
+        }
+        let caller = open.iter().rev().find(|f| *f != "[");
+        let translated = |fr| {
+            caller
+                .filter(|_| !call)
+                .and_then(|f| keyword(keyword_call(f)?, w, fr))
+                .or_else(|| function(w, fr, call))
+        };
+        let to = if matches!(inside, "get" | "obtenir") {
+            get_param(w, fr)
+        } else if !call && lets.contains(&lw) {
+            continue;
+        } else {
+            translated(fr)
+        };
+        let to = match to {
+            Some(to) => to.to_string(),
+            // A field with the French name of a function: quoted, or
+            // [`english`] would make it the function.
+            None if fr && !call && translated(false).is_some_and(|en| en.to_lowercase() != lw) => {
+                format!("${{{w}}}")
+            }
+            None => continue,
+        };
+        chars = copy(&mut out, &mut map, &src[at..t.span.start], chars);
+        out.push_str(&to);
+        map.extend(std::iter::repeat_n(chars, to.chars().count()));
+        chars += w.chars().count();
+        at = t.span.end;
     }
+    copy(&mut out, &mut map, &src[at..], chars);
     (out, map)
 }
 
@@ -816,6 +816,45 @@ mod tests {
         assert_eq!(english(&fr), en);
         let w = "WindowNames & WindowNames ( 1 )";
         assert_eq!(rename(w, true), "NomsFenetres & NomsFenetres ( 1 )");
+        // A name is translated whole, never when quoted or qualified.
+        for s in [
+            "Contenu message & \"x\"",
+            "Mails::Nom Contenu & ${Contenu} & ${Alea-1}",
+            "Total Jour ( 1 )",
+            "/* a /* b */ Si ( x ) */ 1",
+        ] {
+            assert_eq!(english(s), s);
+        }
+        assert_eq!(
+            english("1 // Si (\rSi ( a ; b )"),
+            "1 // Si (\rIf ( a ; b )"
+        );
+        assert_eq!(
+            rename("1 // note\rIf ( a ; b )", true),
+            "1 // note\rSi ( a ; b )"
+        );
+        // A field with a French function's name stays one; a Let name is
+        // no field.
+        let en = "Contenu & Self & If ( Alea = 1 ; T::Alea )";
+        let fr = rename(en, true);
+        assert_eq!(fr, "${Contenu} & Contenu & Si ( ${Alea} = 1 ; T::Alea )");
+        assert_eq!(
+            english(&fr),
+            en.replace("Contenu", "${Contenu}")
+                .replace("( Alea", "( ${Alea}")
+        );
+        let en = "Let ( [ x = 1 ; Contenu = 2 ] ; Contenu )";
+        assert_eq!(rename(en, true), en.replace("Let", "Definir"));
+        assert_eq!(english(&rename(en, true)), en);
+        // A field with the French name of a keyword, where one is read.
+        let en = "TextStyleAdd ( Gras ; Bold ) & Gras";
+        let fr = rename(en, true);
+        assert_eq!(english(&fr), en.replacen("Gras", "${Gras}", 1), "{fr}");
+        // A name with a colon is one name.
+        assert_eq!(rename("Note: Self", true), "Note: Self");
+        let (en, map) = english_map("é & Majuscule ( nope )");
+        assert_eq!(en, "é & Upper ( nope )");
+        assert_eq!(map[en.chars().position(|c| c == 'n').unwrap()], 16);
         let t = templates();
         assert_eq!(t.len(), 368);
         assert_eq!(

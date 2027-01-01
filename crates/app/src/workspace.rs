@@ -489,7 +489,7 @@ impl Workspace {
         }
     }
 
-    /// Refuses to add or delete a script, folder or separator beside a
+    /// Refuses to add, rename or delete a script, folder or separator beside a
     /// script with full access: the file could not be saved.
     fn list_locked(&mut self) -> bool {
         let locked = self.full_access == Some(true);
@@ -1868,9 +1868,11 @@ impl Workspace {
         if let Some((id, name)) = renamed {
             self.rename = None;
             let name = name.trim().to_string();
-            if let Some(s) = self.scripts.iter_mut().find(|s| s.id == id)
-                && !name.is_empty()
-                && s.name != name
+            let other = |s: &Script| s.id == id && s.name != name;
+            if !name.is_empty()
+                && self.scripts.iter().any(other)
+                && !self.list_locked()
+                && let Some(s) = self.scripts.iter_mut().find(|s| s.id == id)
             {
                 s.name = name;
                 self.dirty = true;
@@ -3659,7 +3661,7 @@ impl StepEditor {
             Some(true) => {
                 let src = d.text.clone();
                 if !src.trim().is_empty()
-                    && let Err(e) = names.compile_typed(&src)
+                    && let Err(e) = names.compile_typed(&crate::fr_names::english(&src))
                 {
                     d.error = Some(crate::i18n::calc_error(&e));
                     return false;
@@ -3698,7 +3700,7 @@ pub(crate) fn tw(key: &'static str) -> &'static str {
     match key {
         "Create folders" => "Créer des dossiers",
         FULL_ACCESS_REFUSED => {
-            "Un script de ce fichier s'exécute avec les privilèges d'accès intégral. Aucun script, dossier ou séparateur ne peut y être ajouté ni supprimé, et cette option ne peut pas être modifiée. Rien n'a été écrit."
+            "Un script de ce fichier s'exécute avec les privilèges d'accès intégral. Aucun script, dossier ou séparateur ne peut y être ajouté, renommé ni supprimé, et cette option ne peut pas être modifiée. Rien n'a été écrit."
         }
         "Save All" => "Enregistrer tout",
         "current layout" => "modèle actuel",
@@ -5136,7 +5138,7 @@ pub(crate) fn calc_editor(
                     .unwrap_or_default()
                 {
                     if ui.selectable_label(false, &f.name).double_clicked() {
-                        text.push_str(&format!("{to_name}::{}", f.name));
+                        text.push_str(&fmp12::calc::field_text(Some(&to_name), &f.name));
                     }
                 }
             });
@@ -6173,6 +6175,22 @@ mod kittests {
             h.run_steps(2);
             assert!(h.query_by_label(FULL_ACCESS_REFUSED).is_none());
         }
+        // Renamed: typed in the list, then Enter.
+        h.state_mut().workspace.rename = Some((1, "Other".into()));
+        h.state_mut().workspace.rename_focus = true;
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let ws = &h.state().workspace;
+        assert_eq!((ws.scripts[0].name.as_str(), ws.dirty), ("S", false));
+        assert!(ws.rename.is_none());
+        h.get_by_label(FULL_ACCESS_REFUSED);
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        let file = &h.state().doc.as_ref().unwrap().file;
+        let mut list = fmp12::scripts::scripts(file).unwrap();
+        list[0].name = "Other".into();
+        assert!(fmp12::scripts_save::save_scripts(file, &list).is_err());
         add(&mut h, id::HALT_SCRIPT);
         assert_eq!(steps(&h, "S").len(), 2);
         let back = save_and_read(&mut h, "basecraft_ws_full_access.fmp12");

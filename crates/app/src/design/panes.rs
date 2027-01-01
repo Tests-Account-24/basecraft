@@ -1630,7 +1630,7 @@ impl Designer {
     /// (fill, line, corner radius), Advanced Graphic (effects, padding),
     /// then the text settings.
     fn appearance_fm(&mut self, ui: &mut egui::Ui, doc: &Doc, ids: &[u64]) {
-        use fmp12::theme::{self as th, INNER_BORDER, NORMAL, PropsExt, SELF, prop};
+        use fmp12::theme::{self as th, NORMAL, PropsExt, SELF, prop};
         let (o, w) = (
             ui.max_rect().min - egui::vec2(1.0, 34.0),
             ui.max_rect().width(),
@@ -1859,9 +1859,8 @@ impl Designer {
         ] {
             let v = lk.padding[i as usize] as f64;
             if let Some(v) = spin(ui, o, [x, y], t(name), v) {
-                let pv = super::pt(v.max(0.0));
                 self.set_styles(ids, "padding", |s| {
-                    th::with_local_prop(s, INNER_BORDER, NORMAL, prop::PADDING + i, Some(&pv))
+                    super::with_padding(theme, s, i as usize, v.max(0.0))
                 });
             }
             if i != 2 {

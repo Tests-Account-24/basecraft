@@ -296,7 +296,7 @@ impl SpellCheck {
 pub enum UprError {
     /// The first line is not [`UPR_HEADER`].
     Header,
-    /// Line `n` (from 1, after the header) is not `#word#…` CR LF.
+    /// Line `n` (from 1, after the header) is not `#word#…`.
     Line(usize),
     /// A character outside Windows-1252 (🔸 refused).
     NotCp1252(char),
@@ -380,24 +380,28 @@ pub struct UserDictionary {
 }
 
 impl UserDictionary {
+    /// A `.upr` file; LF line ends, blank lines and a last line without
+    /// its end (a file edited by hand) are accepted. 🔸 So is the header
+    /// ended by a zero byte, which *Créer…* first writes (SPL-D1 R2).
     pub fn parse(b: &[u8]) -> Result<Self, UprError> {
-        let mut rest = b.strip_prefix(UPR_HEADER).ok_or(UprError::Header)?;
+        if b.strip_suffix(b"\0") == Some(UPR_HEADER.trim_ascii_end()) {
+            return Ok(Self::default());
+        }
+        let cut = |l: &'_ [u8]| l.strip_suffix(b"\r").unwrap_or(l).to_vec();
+        let mut lines = b.split(|&c| c == b'\n').map(cut);
+        if lines.next().as_deref() != Some(UPR_HEADER.trim_ascii_end()) {
+            return Err(UprError::Header);
+        }
         let mut entries = BTreeMap::new();
-        let mut n = 0;
-        while !rest.is_empty() {
-            n += 1;
-            let end = rest
-                .windows(2)
-                .position(|w| w == b"\r\n")
-                .ok_or(UprError::Line(n))?;
-            let line = rest[..end].strip_prefix(b"#").ok_or(UprError::Line(n))?;
-            let k = line
-                .iter()
-                .rposition(|&c| c == b'#')
-                .filter(|&k| k > 0)
-                .ok_or(UprError::Line(n))?;
-            entries.insert(line[..k].to_vec(), line[k + 1..].to_vec());
-            rest = &rest[end + 2..];
+        for (i, line) in lines.enumerate().filter(|(_, l)| !l.is_empty()) {
+            let bad = UprError::Line(i + 1);
+            let Some(line) = line.strip_prefix(b"#") else {
+                return Err(bad);
+            };
+            match line.iter().rposition(|&c| c == b'#') {
+                Some(k) if k > 0 => entries.insert(line[..k].to_vec(), line[k + 1..].to_vec()),
+                _ => return Err(bad),
+            };
         }
         Ok(Self { entries })
     }
@@ -486,12 +490,23 @@ impl Dictionary for UserDictionary {
     }
 }
 
+/// `word` with its curly apostrophes straight.
+fn straight(word: &str) -> String {
+    word.replace(['\u{2018}', '\u{2019}'], "'")
+}
+
 /// A main dictionary from a plain word list supplied at run time (one
-/// word per line, UTF-8; `#` lines are comments). BaseCraft ships none.
+/// word per line; `#` lines are comments). BaseCraft ships none. A
+/// Hunspell `.dic` is read as the list of its base forms: what follows a
+/// `/` or a tab is dropped, so are lines with no letter (its count).
 ///
-/// 🔸 Not observed, chosen here: a capitalised word is known when its
-/// lower-case form is; suggestions are the list's words one edit away
-/// (insert, delete, replace, swap), the capital kept, at most 8.
+/// 🔸 `’` counts as `'` (SPL-D1 R12).
+///
+/// 🔸 Chosen here: a capitalised word is known when its lower-case form
+/// is; suggestions are the list's words one edit away (insert, delete,
+/// replace, swap), then, for a word of 4 letters or more, two edits away,
+/// the capital kept, at most 8. FileMaker's lists (LOC-03 §2.3, S15, S18)
+/// hold such words, in an order of their own.
 #[derive(Debug, Clone, Default)]
 pub struct WordList {
     words: HashSet<String>,
@@ -501,11 +516,25 @@ impl WordList {
     pub fn parse(text: &str) -> Self {
         let words = text
             .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(str::to_string)
+            .map(|l| l.split(['/', '\t']).next().unwrap_or(l).trim())
+            .filter(|l| !l.starts_with('#') && l.contains(char::is_alphabetic))
+            .map(straight)
             .collect();
         Self { words }
+    }
+
+    /// A word list file: UTF-8 (with or without its mark), else
+    /// Windows-1252. `None` when it has no word or is not text.
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.contains(&0) {
+            return None;
+        }
+        let b = b.strip_prefix("\u{feff}".as_bytes()).unwrap_or(b);
+        let list = match std::str::from_utf8(b) {
+            Ok(s) => Self::parse(s),
+            Err(_) => Self::parse(&decode_cp1252(b)),
+        };
+        (!list.is_empty()).then_some(list)
     }
 
     pub fn len(&self) -> usize {
@@ -517,47 +546,51 @@ impl WordList {
     }
 }
 
-/// Whether `a` and `b` are at most one edit apart (a swap counts as one).
-fn one_edit(a: &[char], b: &[char]) -> bool {
-    let (p, mut i) = (a.len().min(b.len()), 0);
-    while i < p && a[i] == b[i] {
-        i += 1;
+/// Whether `a` and `b` are at most `n` edits apart (a swap counts as one).
+fn within(a: &[char], b: &[char], n: usize) -> bool {
+    let i = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[i..], &b[i..]);
+    if a.is_empty() || b.is_empty() || n == 0 || a.len().abs_diff(b.len()) > n {
+        return a.len() + b.len() <= n;
     }
-    let (ra, rb) = (&a[i..], &b[i..]);
-    match (ra.len(), rb.len()) {
-        (x, y) if x == y => {
-            x <= 1 || ra[1..] == rb[1..] || (ra[0] == rb[1] && ra[1] == rb[0] && ra[2..] == rb[2..])
-        }
-        (x, y) if x == y + 1 => ra[1..] == *rb,
-        (x, y) if y == x + 1 => rb[1..] == *ra,
-        _ => false,
-    }
+    within(&a[1..], b, n - 1)
+        || within(a, &b[1..], n - 1)
+        || within(&a[1..], &b[1..], n - 1)
+        || (a.get(1) == b.first() && b.get(1) == a.first() && within(&a[2..], &b[2..], n - 1))
 }
 
 impl Dictionary for WordList {
     fn contains(&self, word: &str) -> bool {
-        self.words.contains(word) || self.words.contains(&word.to_lowercase())
+        let word = straight(word);
+        self.words.contains(&word) || self.words.contains(&word.to_lowercase())
     }
 
     fn suggest(&self, word: &str) -> Vec<String> {
-        let w: Vec<char> = word.to_lowercase().chars().collect();
+        let w: Vec<char> = straight(word).to_lowercase().chars().collect();
         let capital = word.chars().next().is_some_and(char::is_uppercase);
-        let mut out: Vec<String> = self
-            .words
-            .iter()
-            .filter(|c| c.chars().count().abs_diff(w.len()) <= 1)
-            .filter(|c| one_edit(&w, &c.to_lowercase().chars().collect::<Vec<_>>()))
-            .map(|c| {
-                let mut ch = c.chars();
-                match (capital, ch.next()) {
-                    (true, Some(f)) => f.to_uppercase().chain(ch).collect(),
-                    _ => c.clone(),
-                }
-            })
-            .filter(|c| c != word)
-            .collect();
-        out.sort();
-        out.dedup();
+        let mut out: Vec<String> = Vec::new();
+        for n in 1..=if w.len() < 4 { 1 } else { 2 } {
+            if out.len() >= 8 {
+                break;
+            }
+            let mut near: Vec<String> = self
+                .words
+                .iter()
+                .filter(|c| c.chars().count().abs_diff(w.len()) <= n)
+                .filter(|c| within(&w, &c.to_lowercase().chars().collect::<Vec<_>>(), n))
+                .map(|c| {
+                    let mut ch = c.chars();
+                    match (capital, ch.next()) {
+                        (true, Some(f)) => f.to_uppercase().chain(ch).collect(),
+                        _ => c.clone(),
+                    }
+                })
+                .filter(|c| c != word && !out.contains(c))
+                .collect();
+            near.sort();
+            near.dedup();
+            out.extend(near);
+        }
         out.truncate(8);
         out
     }
@@ -658,15 +691,55 @@ mod word_list_tests {
         assert_eq!(back.words(), words);
     }
 
+    /// A `.upr` edited by hand keeps its words; a cut line is refused.
+    #[test]
+    fn upr_edited_by_hand() {
+        let parse = |lines: &str| {
+            let head = String::from_utf8_lossy(UPR_HEADER.trim_ascii_end()).into_owned();
+            UserDictionary::parse((head + lines).as_bytes()).map(|d| d.words())
+        };
+        let words = Ok(vec!["ab".to_string(), "cd".to_string()]);
+        assert_eq!(parse("\r\n#ab#0\r\n#cd#0"), words);
+        assert_eq!(parse("\n#ab#0\n\n#cd#0\n"), words);
+        assert_eq!(parse(""), Ok(vec![]));
+        assert_eq!(parse("\0"), Ok(vec![]));
+        assert_eq!(parse("\r\n#ab#0\r\n#cd"), Err(UprError::Line(2)));
+        assert_eq!(parse("x\r\n#ab#0\r\n"), Err(UprError::Header));
+    }
+
+    /// Word list files: Hunspell's entries, Windows-1252, a UTF-8 mark;
+    /// what is not a list.
+    #[test]
+    fn word_list_files() {
+        let has = |b: &[u8], w: &str| WordList::from_bytes(b).is_some_and(|l| l.contains(w));
+        let dic = b"3\r\nmaison/S.\r\nchat\tpo:nom\r\n\xE9t\xE9/S\r\n";
+        for w in ["maison", "chat", "été"] {
+            assert!(has(dic, w), "{w}");
+        }
+        assert!(has("\u{feff}été\n".as_bytes(), "été"));
+        for b in [&b""[..], b"\xFF\xFEa\0b\0", b"12\n"] {
+            assert!(WordList::from_bytes(b).is_none(), "{b:?}");
+        }
+    }
+
     #[test]
     fn word_list() {
         let l = WordList::parse("# test\nhome\nab\nstrate\nstrass\nchat\n");
         assert_eq!(l.len(), 5);
         assert!(l.contains("Chat") && !l.contains("chien"));
+        let a = WordList::parse("aujourd'hui\nl’eau\n");
+        assert!(a.contains("Aujourd’hui") && a.contains("l'eau"));
+        assert_eq!(a.suggest("aujourd’hiu"), ["aujourd'hui"]);
         assert_eq!(l.suggest("@home"), ["home"]);
         assert_eq!(l.suggest("a\"b"), ["ab"]);
         assert_eq!(l.suggest("Strase"), ["Strass", "Strate"]);
         assert_eq!(l.suggest("hcat"), ["chat"]);
+        // §2.3, S15, S18: the spec's words, the nearest first (« stars »,
+        // three edits from « strasse », is out of reach).
+        let s = WordList::parse("strate\nstrass\nstras\nbonjour\nbonjours\ngît\ngens\n");
+        assert_eq!(s.suggest("strasse"), ["strass", "stras", "strate"]);
+        assert_eq!(s.suggest("Bonjjour"), ["Bonjour", "Bonjours"]);
+        assert_eq!(s.suggest("gt"), ["gît"]);
         let r = check("o'neil chat Dupont", &l, None, &HashSet::new());
         let mut c = SpellCheck::new(r);
         assert_eq!(c.replace().map(|q| q.word), Some("o'neil".into()));

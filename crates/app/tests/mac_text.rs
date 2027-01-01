@@ -65,6 +65,19 @@ mod mac {
             "e",
             NSEventModifierFlags::empty()
         )));
+        // As a real press of the globe key and E comes, also with Caps Lock.
+        let globe = NSEventModifierFlags::from_bits_retain(0x80_0100);
+        let caps = globe | NSEventModifierFlags::CapsLock;
+        assert!(text::globe_e(&key("e", globe)) && text::globe_e(&key("E", caps)));
+        for more in [
+            NSEventModifierFlags::Command,
+            NSEventModifierFlags::Control,
+            NSEventModifierFlags::Option,
+            NSEventModifierFlags::Shift,
+        ] {
+            assert!(!text::globe_e(&key("e", globe | more)));
+        }
+        assert!(!text::globe_e(&key("f", globe)) && !text::globe_e(&key("e", held)));
         assert_eq!(
             asked.got,
             [

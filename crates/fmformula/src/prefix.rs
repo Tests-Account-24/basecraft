@@ -403,13 +403,17 @@ impl P<'_> {
         Ok(Node { tok, args })
     }
 
-    /// A binding list: `[ b ; b … ]` or one binding.
+    /// A binding list: `[ b ; b … ]` or one binding. 🔸 An empty `[ ]` is a
+    /// count of 0 (CAL-42b §2.1 shows none).
     fn bindings(
         &mut self,
         mut each: impl FnMut(&mut Self) -> Result<Node, Error>,
     ) -> Result<Vec<Node>, Error> {
         if !self.eat(&Tok::LBracket) {
             return Ok(vec![each(self)?]);
+        }
+        if self.eat(&Tok::RBracket) {
+            return Ok(Vec::new());
         }
         let mut out = vec![each(self)?];
         while self.eat(&Tok::Semi) {

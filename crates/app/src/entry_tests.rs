@@ -3388,6 +3388,35 @@ fn portal_rows_print_their_own_records_values() {
     }
 }
 
+/// A popover button's label wraps.
+#[test]
+fn a_popover_buttons_label_wraps() {
+    let mut app = bills(1, 0, 1);
+    let i = app.layout;
+    let l = &mut app.doc.as_mut().unwrap().layouts[i];
+    let text = "Show all the members";
+    l.objects = vec![LayoutObject {
+        id: 120,
+        kind: K::POPOVER_BUTTON,
+        bounds: Bounds {
+            top: 20.0,
+            left: 10.0,
+            bottom: 90.0,
+            right: 70.0,
+        },
+        text: Some(text.into()),
+        ..Default::default()
+    }];
+    l.tab_order.clear();
+    let h = run(app);
+    let rows = |c: &egui::epaint::ClippedShape| match &c.shape {
+        egui::Shape::Text(t) if t.galley.text() == text => Some(t.galley.rows.len()),
+        _ => None,
+    };
+    let rows = h.output().shapes.iter().find_map(rows).unwrap();
+    assert!(rows > 1, "{rows}");
+}
+
 /// An open popover is drawn in one piece beside its button, also where its
 /// button's anchors take it level with the place the bottom navigation part
 /// has in the layout.
@@ -4083,6 +4112,35 @@ fn fields_show_what_their_lists_show() {
     }
 }
 
+/// A pop-up menu's open list shows what the closed menu shows, both fields of
+/// its list too, on rows wide enough; a pick stores the first field's value.
+#[test]
+fn an_open_pop_up_menu_of_two_fields() {
+    let mut app = drop_downs(0);
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let list = d.db.value_lists.iter_mut().find(|v| v.name == "Bills");
+    match &mut list.unwrap().source {
+        fmp12::valuelists::Source::Field { second_only, .. } => *second_only = false,
+        _ => unreachable!(),
+    }
+    let bills = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let (t, nom) = (bills.id, bills.field_by_name("Nom").unwrap().id);
+    let long = "The second bill, with a name wider than the field";
+    d.db.set_values(t, 1, &[(nom, long.into())]);
+    let l = &mut d.layouts[li];
+    l.objects.retain(|o| o.id == 102);
+    l.objects[0].display = 2;
+    let mut h = run(app);
+    enter(&mut h, 102, 0);
+    let row = |h: &Harness<'_, App>, v: &str| h.get_by_role_and_label(Role::Button, v).rect();
+    let second = format!("2 {long}");
+    let (a, b) = (row(&h, "1 B1"), row(&h, &second));
+    assert!(a.width() == b.width() && a.width() > 200.0, "{a:?}, {b:?}");
+    click_row(&mut h, &second);
+    assert_eq!(values(&h, "Bills", "Id")[0], "2");
+}
+
 /// A list showing only its second field: the field shows the value it holds,
 /// the list the second one's, and a pick stores the first one's.
 #[test]
@@ -4295,6 +4353,38 @@ fn checkboxes_and_radio_buttons_in_table_view() {
         let text = fmstore::pdf::text::text(&pdf.unwrap());
         assert_eq!(text.matches("Un Deux").count(), 2, "{text}");
     }
+}
+
+/// A theme that says where the boxes stand spreads a set's columns on a form
+/// on a Mac, not in a table's cells (FileMaker Pro 26.0.1).
+#[test]
+fn a_sets_columns_in_table_view_keep_their_gap() {
+    use fmp12::theme::{ICON, Length, NORMAL, TEXT, Theme, Unit, Value, prop, with_local_prop};
+    let mut app = liste(3, 0, "Deux");
+    let li = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    d.db.themes = vec![Theme {
+        number: d.layouts[li].theme,
+        ..Default::default()
+    }];
+    let o = d.layouts[li].objects.iter_mut().find(|o| o.id == 101);
+    let o = o.unwrap();
+    o.style_raw = fmp12::theme::with_object_type(&o.style_raw, 64);
+    for (element, value) in [(ICON, 6.0), (TEXT, 22.0)] {
+        let unit = Unit::Pt;
+        let left = Value::Length(Length { value, unit });
+        o.style_raw = with_local_prop(&o.style_raw, element, NORMAL, prop::LEFT, Some(&left));
+    }
+    let gap = |h: &Harness<'_, App>| {
+        let at = |l| h.query_all_by_role_and_label(Role::CheckBox, l).next();
+        at("Deux").unwrap().rect().left() - at("Un").unwrap().rect().right()
+    };
+    let mut h = run(app);
+    let form = if cfg!(target_os = "macos") { 24.0 } else { 8.0 };
+    assert_eq!(gap(&h).round(), form);
+    h.state_mut().set_view(View::Table);
+    h.run_steps(4);
+    assert_eq!(gap(&h).round(), 8.0);
 }
 
 /// A drop-down calendar's month opens under its cell in Table view, from

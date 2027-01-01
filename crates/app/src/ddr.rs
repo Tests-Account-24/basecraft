@@ -365,13 +365,17 @@ impl Model<'_> {
         let o = fmp12::triggers::file_options(&self.bytes);
         o.ok().flatten().unwrap_or_default()
     }
-    /// A calculation in the application's language (§2.1.3).
+    /// A calculation in the application's language (§2.1.3) and the
+    /// active locale's decimal separator.
     fn calc(&self, src: &str, fr: bool) -> String {
-        if fr {
-            crate::fr_names::display(src)
-        } else {
-            src.to_string()
-        }
+        let s = calc::parser::localize(src, self.db.active_locale());
+        if fr { crate::fr_names::display(&s) } else { s }
+    }
+    /// A step's text, its calculations as [`Model::calc`] shows them.
+    fn step(&self, st: &fmp12::scripts::Step, n: &script::text::Names<'_>, fr: bool) -> String {
+        script::text::step_text_with(st, n, fr, &|c| {
+            if fr { crate::fr_names::display(&c) } else { c }
+        })
     }
     fn names(&self) -> script::text::Names<'_> {
         script::text::Names {
@@ -1019,7 +1023,7 @@ fn detail(m: &Model<'_>, o: &Options) -> String {
             .iter()
             .zip(ind)
             .map(|(st, i)| {
-                let line = m.calc(&script::text::step_text_in(st, &names, fr), fr);
+                let line = m.step(st, &names, fr);
                 vec![format!(
                     "{}{}",
                     "&nbsp;&nbsp;&nbsp;&nbsp;".repeat(i),
@@ -1866,7 +1870,7 @@ fn report_xml(stem: &str, m: &Model<'_>, o: &Options, version: &str) -> String {
     // ScriptCatalog: each step as on the clipboard, with its StepText.
     x.open("ScriptCatalog", &[]);
     // As the Script Workspace shows it.
-    let step_text = |st| m.calc(&script::text::step_text_in(st, &sn, fr), fr);
+    let step_text = |st| m.step(st, &sn, fr);
     let stored = fmstore::scripts::read_scripts(&m.bytes).unwrap_or_default();
     for s in m.scripts() {
         x.open(
@@ -2861,7 +2865,7 @@ mod tests {
         let mut app = crate::ui_tests::shop_app();
         let v = "Length ( Invoices::Size )";
         crate::trigger_tests::script(&mut app, 90, "v", v, None);
-        let formula = "Case (\n    Length ( \"a (b)\" ) ;\n\n    1\n)";
+        let formula = "Case (\n    Length ( \"a (b)\" ) ;\n\n    1.5\n)";
         let d = app.doc.as_mut().unwrap();
         let names = script::text::Names {
             db: &d.db,
@@ -2888,8 +2892,10 @@ mod tests {
         write_file_options(&mut b, &opts, Default::default()).unwrap();
         d.file = d.file.replaced(b).unwrap();
         crate::i18n::set_french(Some(true));
+        calc::functions::set_use_system_formats(true);
         let page = text(&report_of(&app, false), "Shop_ddr/Shop.html");
         let r = text(&report_of(&app, true), "Shop_fmp12.xml");
+        calc::functions::set_use_system_formats(false);
         crate::i18n::set_french(None);
         assert!(page.contains("<td>Masquer toutes les barres d'outils</td><td>Oui</td>"));
         assert!(page.contains(&format!(
@@ -2917,7 +2923,7 @@ mod tests {
         assert!(r.contains("<CustomMenuSet id=\"0\" name=\"[Menus par défaut du fichier]\"/>"));
         assert!(r.contains(&format!("<Theme id=\"{theme}\" name=")));
         assert!(r.contains(
-            "<![CDATA[Cas (\n    Longueur ( \"a (b)\" ) ;\n\n    1\n)]]></Calculation><DisplayCalculation><Chunk type=\"FunctionRef\">Cas</Chunk>"
+            "<![CDATA[Cas (\n    Longueur ( \"a (b)\" ) ;\n\n    1,5\n)]]></Calculation><DisplayCalculation><Chunk type=\"FunctionRef\">Cas</Chunk>"
         ));
         let step = r.split_once("<StepText>").unwrap().1;
         assert!(

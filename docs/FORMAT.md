@@ -77,6 +77,14 @@ leaf of the 66 templates ends that way; BaseCraft's packer
 rewrite in five (14 of the 66 templates, and files FileMaker had edited,
 e.g. after a layout's window was resized) got such a sector.
 
+**The end of the file is closed.** The last leaf pops every level it opened
+and ends with one more `40`, which closes the root (66 of 66 templates).
+BaseCraft up to 0.1.5 left these pops out. The file opened, but when
+FileMaker added a branch at the end of the store, it put it below the last
+open node, out of order ([issue 2](https://github.com/ripleyXLR8/basecraft/issues/2)).
+BaseCraft's writers close the end now, and the first save of an older file
+does so too (`update::closed`).
+
 **Every node is declared.** Each path element that is pushed for the first
 time in store order is followed by the marker `80` of that node, before
 anything below it (66 of 66 templates). A node with content below it and no
@@ -1721,6 +1729,13 @@ for the type → named style → local rules; in each, the `:normal` rule
 applies first, then the requested state. For a field (types 61 to 68), the
 theme's default for all fields (type 60) comes before all of these 🔸. The
 Classic theme sets their padding there, to 0.
+
+In FileMaker's own themes the `.text` of an edit box, a list, a menu and a
+calendar (61–63, 66, 68) is `position: absolute`: its place (117–120) and its
+margins (105–108) together say where the text stands, and a padding of
+`.inner_border` moves nothing. The Inspector's *Padding* stores the four
+margins of `.text` in the object's style, in points (seen in an edit box).
+Both in FileMaker Pro 26.0.1 on a Mac.
 
 BaseCraft 0.1.0 to 0.1.4 wrote its own themes in another form (top: field
 2 = `BaseCraft styles 1`, repeated 1 = `{1: type, 2: FM- id, 3: properties,

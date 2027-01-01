@@ -64,7 +64,7 @@ thread_local! {
 /// The app runs.
 pub(crate) fn started(ctx: &egui::Context) {
     KNOWN.with_borrow_mut(|k| k.ctx = Some(ctx.clone()));
-    watch_enter();
+    watch_keys();
     text::watch(ctx);
     // Each photo's pixels go at once: a folder of them comes in one go.
     engine::set_previews(|data| objc2::rc::autoreleasepool(|_| photo(data)));
@@ -105,20 +105,32 @@ pub(crate) fn enter_is_keypads(yes: bool) {
 }
 
 /// Has AppKit show each key pressed in the app here first, for
-/// [`keypad_enter`]; the app then gets it as before.
-fn watch_enter() {
+/// [`keypad_enter`]; the app then gets it as before. A real press of the
+/// globe key and E comes no further than the field, which would write an e:
+/// it opens the emoji picker here.
+fn watch_keys() {
     // `kVK_Return` and `kVK_ANSI_KeypadEnter`.
     const RETURN: u16 = 0x24;
     const KEYPAD: u16 = 0x4C;
     let seen = RcBlock::new(|event: NonNull<NSEvent>| {
         // SAFETY: AppKit lends the block a valid event while it runs.
-        let key = unsafe { event.as_ref() }.keyCode();
+        let pressed = unsafe { event.as_ref() };
+        let key = pressed.keyCode();
         if matches!(key, RETURN | KEYPAD) {
             KNOWN.with_borrow_mut(|k| k.keypad = key == KEYPAD);
         }
+        if text::globe_e(pressed)
+            && let Some(mtm) = MainThreadMarker::new()
+        {
+            if !pressed.isARepeat() {
+                open_picker(mtm);
+            }
+            return std::ptr::null_mut();
+        }
         event.as_ptr()
     });
-    // SAFETY: the block returns the valid event it was given.
+    // SAFETY: the block returns the valid event it was given, or nothing for
+    // one that goes no further.
     unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &seen) };
 }
 
@@ -305,7 +317,7 @@ define_class!(
         fn takes_key(&self, key: &NSEvent) -> bool {
             let picker = text::opens_picker(key);
             if picker {
-                self.open_picker();
+                open_picker(self.mtm());
             }
             picker
         }
@@ -313,7 +325,7 @@ define_class!(
         #[unsafe(method(pick:))]
         fn pick(&self, item: &NSMenuItem) {
             if item.tag() == PICKER {
-                return self.open_picker();
+                return open_picker(self.mtm());
             }
             KNOWN.with_borrow_mut(|k| {
                 let tag = usize::try_from(item.tag()).unwrap_or(usize::MAX);
@@ -329,11 +341,12 @@ define_class!(
     }
 );
 
-impl BarMenu {
-    fn open_picker(&self) {
-        NSApplication::sharedApplication(self.mtm()).orderFrontCharacterPalette(None);
-    }
+/// macOS's own emoji picker.
+fn open_picker(mtm: MainThreadMarker) {
+    NSApplication::sharedApplication(mtm).orderFrontCharacterPalette(None);
+}
 
+impl BarMenu {
     fn new(title: &str, mtm: MainThreadMarker) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(());
         let title = NSString::from_str(title);

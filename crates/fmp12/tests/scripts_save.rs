@@ -334,6 +334,13 @@ fn new_script_key8_as_filemaker() {
         key8(&out).map(|k| hex(&k)).as_deref(),
         Some("786c087fff6b2b8133833d37f78462da")
     );
+    // Renamed to that name, it has the same one (issue 2).
+    let mut other = list.clone();
+    other[0].name = "改名".into();
+    let named = fmp12::File::from_bytes(save_scripts(&out, &other).unwrap()).unwrap();
+    assert_ne!(key8(&named), key8(&out));
+    let again = fmp12::File::from_bytes(save_scripts(&named, &list).unwrap()).unwrap();
+    assert_eq!(key8(&again), key8(&out));
     // Deleting it again leaves no key 8, as in a file without scripts.
     let empty = fmp12::File::from_bytes(save_scripts(&out, &[]).unwrap()).unwrap();
     assert_eq!(key8(&empty), None);
@@ -520,10 +527,11 @@ fn script_ids_from_128_in_the_catalog() {
     assert_eq!((back[129].id, back[129].name.as_str()), (130, "S130"));
 }
 
-/// SCR-01 v1.2 §2.6: renaming a script or editing its steps keeps key 8
-/// as it is (FileMaker does not change it, and opens the file).
+/// SCR-01 v1.2 §2.6: editing a script's steps keeps key 8 as it is
+/// (FileMaker does not change it, and opens the file). Renaming it gives the
+/// digest of the new name (issue 2: FileMaker refused a file with the old).
 #[test]
-fn rename_and_edit_keep_key8() {
+fn key8_follows_the_names_and_not_the_steps() {
     let blank = fmp12::File::from_bytes(include_bytes!("../assets/blank.fmp12").to_vec()).unwrap();
     let list = vec![Script {
         id: 1,
@@ -535,11 +543,15 @@ fn rename_and_edit_keep_key8() {
     let before = key8(&one);
     assert!(before.is_some());
     let mut list = scripts(&one).unwrap();
-    list[0].name = "Renamed".into();
     list[0].steps.push(Step::new(id::HALT_SCRIPT));
     let out = fmp12::File::from_bytes(save_scripts(&one, &list).unwrap()).unwrap();
-    assert_eq!(scripts(&out).unwrap()[0].name, "Renamed");
+    assert_eq!(scripts(&out).unwrap()[0].steps.len(), 2);
     assert_eq!(key8(&out), before);
+    list[0].name = "Renamed".into();
+    let out = fmp12::File::from_bytes(save_scripts(&out, &list).unwrap()).unwrap();
+    assert_eq!(scripts(&out).unwrap()[0].name, "Renamed");
+    let d = fmp12::scripts_save::catalog_digest(&write::entries(&out).unwrap());
+    assert!(key8(&out) == d && d != before);
 }
 
 /// SCR-01 v1.3 §2.6, V1213: reordering scripts or moving one into a
@@ -710,18 +722,19 @@ fn a_full_access_script_keeps_the_list_as_it_is() {
         name: "New".into(),
         ..Default::default()
     });
-    for l in [&more[..], &[]] {
+    let mut renamed = list.clone();
+    renamed[0].name = "Admin 2".into();
+    for l in [&more[..], &renamed, &[]] {
         let e = save_scripts(&f, l).unwrap_err().to_string();
         assert!(e.contains("full access"), "{e}");
     }
     let mut edited = list;
-    edited[0].name = "Admin 2".into();
     edited[0].steps.push(Step::new(id::BEEP));
     let out = fmp12::File::from_bytes(save_scripts(&f, &edited).unwrap()).unwrap();
     assert_eq!(key8(&out), key8(&f));
     let s = fmstore::scripts::read_scripts(out.bytes()).unwrap();
     let s = s.values().next().unwrap();
-    assert!(s.full_access() && s.name == "Admin 2" && s.steps.len() == 1);
+    assert!(s.full_access() && s.name == "Admin" && s.steps.len() == 1);
 }
 
 /// New steps carry the bytes FileMaker gives them, as the constructors of

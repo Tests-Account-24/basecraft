@@ -100,16 +100,15 @@ fn list_events(ui: &egui::Ui, field: bool) -> Vec<egui::Event> {
 /// typing goes to the first value, in alphabetical order, at or after what
 /// is typed, else to the last one. A pop-up menu checks its current value
 /// and (🔸 its keyboard was not observed) goes to the first value starting
-/// with what is typed.
+/// with what is typed. `longest`: the longest text `label` gives.
 pub(crate) fn list_rows(
     ui: &mut egui::Ui,
-    list: &crate::memo::Items,
+    (values, longest): (&[String], &str),
     current: &str,
     typing: Option<(&[egui::Event], Language)>,
     more: &[Ask],
     label: impl Fn(&String) -> String,
 ) -> Option<Pick> {
-    let (values, _, longest) = &**list;
     let n = values.len() + more.len();
     let id = ui.scope_id().with("at_hand");
     let (pass, now) = (ui.ctx().cumulative_pass_nr(), ui.input(|i| i.time));
@@ -143,7 +142,7 @@ pub(crate) fn list_rows(
     let line = ui.text_style_height(&egui::TextStyle::Button) + 2.0 * pad.y;
     let step = line.max(ui.spacing().interact_size.y) + space;
     let one_line = |s: &str| s.replace(['\r', '\n'], " ");
-    let widest = std::iter::once(longest.as_str())
+    let widest = std::iter::once(longest)
         .chain(more.iter().map(|a| item(*a)))
         .map(|s| {
             let p = ui.painter();
@@ -468,7 +467,8 @@ pub(crate) fn drop_list(
                             .max_height(room)
                             .show(ui, |ui| {
                                 let label = |v: &String| list.1.get(v).unwrap_or(v).clone();
-                                list_rows(ui, list, s, Some((keys, lang)), more, label)
+                                let rows = (&list.0[..], &*list.2);
+                                list_rows(ui, rows, s, Some((keys, lang)), more, label)
                             })
                             .inner
                     })
@@ -603,9 +603,9 @@ pub(crate) fn pop_open(ctx: &egui::Context, id: egui::Id) -> bool {
 }
 
 /// LAY-15 §2.7: the pop-up menu `id` in `r` on value `s`, with its arrow
-/// (`arrow`): its button, which shows the value as `texts` has it, and what
-/// was picked in its menu, whose first row lies over the field. `list` is
-/// read only while it is open ([`pop_open`], `open`).
+/// (`arrow`): its button and its menu, which show the values as `texts` has
+/// them, and what was picked in the menu, whose first row lies over the
+/// field. `list` is read only while it is open ([`pop_open`], `open`).
 pub(crate) fn pop_up(
     ui: &mut egui::Ui,
     lk: &Look,
@@ -613,7 +613,7 @@ pub(crate) fn pop_up(
     (list, texts, s): (&crate::memo::Items, &Texts, &str),
     more: &[Ask],
 ) -> (egui::Response, Option<Pick>) {
-    let label = |v: &String| list.1.get(v).unwrap_or(v).clone();
+    let label = |v: &String| shown(texts, v).to_string();
     let shown = shown(texts, s);
     let b = pop_button(id);
     let back = b.with("back");
@@ -671,7 +671,10 @@ pub(crate) fn pop_up(
                         let none = egui::Button::new(t("<no values defined>"));
                         ui.add_enabled(false, none);
                     }
-                    list_rows(ui, list, s, None, more, label)
+                    let all = list.0.iter().map(|v| texts.get(v).unwrap_or(v));
+                    let longest = all.max_by_key(|t| t.chars().count());
+                    let rows = (&list.0[..], longest.map_or("", String::as_str));
+                    list_rows(ui, rows, s, None, more, label)
                 })
                 .inner
         });
@@ -785,6 +788,13 @@ pub(crate) fn others(current: &str, values: &[String]) -> String {
         .join("\n")
 }
 
+/// How the items of a set in `lk` stand.
+fn set_item(lk: &Look) -> print::SetItem {
+    let size = f64::from(lk.font().size);
+    let line = crate::display::line(lk.family.as_deref(), lk.bold, lk.italic, size);
+    print::SetItem::new(size, line, lk.item, lk.insets())
+}
+
 /// LAY-08 v1.2 §2.7: the places of a set's items in `r` (see
 /// [`print::set_cells`]), each item's rect running from its box to the
 /// end of its text; the caller clips them at `r`.
@@ -796,28 +806,32 @@ fn set_places(p: &egui::Painter, lk: &Look, r: Rect, items: &[&str]) -> Vec<(usi
             f64::from(g.size().x)
         })
         .collect();
-    let pitch = print::set_pitch(f64::from(lk.font().size));
-    print::set_cells(f64::from(r.width()), f64::from(r.height()), pitch, &widths)
+    let it = set_item(lk);
+    print::set_cells(f64::from(r.width()), f64::from(r.height()), &it, &widths)
         .into_iter()
         .map(|(i, x, y)| {
             let at = r.min + Vec2::new(x as f32, y as f32);
-            let w = print::SET_BOX + widths[i];
-            (
-                i,
-                Rect::from_min_size(at, Vec2::new(w as f32, pitch as f32)),
-            )
+            let size = Vec2::new((it.text + widths[i]) as f32, it.pitch as f32);
+            (i, Rect::from_min_size(at, size))
         })
         .collect()
 }
 
 /// A child of `ui` clipped to `r` whose checkboxes and radio buttons put
-/// their text [`print::SET_BOX`] after the box's left edge, on one line.
-fn set_ui(ui: &mut egui::Ui, r: Rect) -> egui::Ui {
+/// their text where `it` has it, on one line, and fit into its rows. A box
+/// whose side isn't measured leaves a point above and below it.
+fn set_ui(ui: &mut egui::Ui, r: Rect, it: &print::SetItem) -> egui::Ui {
     let mut c = ui.new_child(egui::UiBuilder::new().max_rect(r));
     c.set_clip_rect(r.intersect(ui.clip_rect()));
     c.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     let s = c.spacing_mut();
-    s.icon_spacing = print::SET_BOX as f32 - s.icon_width;
+    let inner = s.icon_width_inner / s.icon_width;
+    let pitch = it.pitch as f32;
+    let own = s.icon_width.min(pitch - 2.0);
+    s.icon_width = it.side.map_or(own, |side| side as f32);
+    s.icon_width_inner = s.icon_width * inner;
+    s.interact_size.y = s.interact_size.y.min(pitch);
+    s.icon_spacing = it.text as f32 - s.icon_width;
     c
 }
 
@@ -844,7 +858,7 @@ pub(crate) fn value_set(
         items.push(item(Ask::Other));
     }
     let places = set_places(ui.painter(), lk, r, &items);
-    let mut c = set_ui(ui, r);
+    let mut c = set_ui(ui, r, &set_item(lk));
     let mut picked = None;
     for (i, cell) in places {
         let text = RichText::new(items[i]).font(lk.font()).color(lk.color);
@@ -890,12 +904,14 @@ pub(crate) fn paint_set(
 ) {
     let items: Vec<&str> = values.iter().map(|v| shown(texts, v)).collect();
     let p = painter.with_clip_rect(r.intersect(painter.clip_rect()));
-    let side = (lk.font().size * 0.75).round();
+    let it = set_item(lk);
+    let (inset, side) = it.drawn(f64::from(lk.font().size));
+    let (inset, side) = (inset as f32, side as f32);
     let ink = egui::Stroke::new(1.0, lk.color);
     for (i, cell) in set_places(&p, lk, r, &items) {
         let on = current.split('\r').any(|x| x == values[i]);
         let b = Rect::from_min_size(
-            cell.min + Vec2::new(2.0, ((cell.height() - side) / 2.0).round()),
+            cell.min + Vec2::new(inset, ((cell.height() - side) / 2.0).round()),
             Vec2::splat(side),
         );
         if display == 3 {
@@ -919,7 +935,7 @@ pub(crate) fn paint_set(
         }
         let g = p.layout_no_wrap(items[i].to_string(), lk.font(), lk.color);
         let at = egui::pos2(
-            cell.min.x + print::SET_BOX as f32,
+            cell.min.x + it.text as f32,
             cell.center().y - g.size().y / 2.0,
         );
         p.galley(at, g, lk.color);
@@ -1088,9 +1104,57 @@ mod tests {
         assert_eq!(super::with_other(4, "Red", &vl, "z\rw"), "z");
     }
 
+    /// The boxes of a set and their texts stand in the middle of their rows,
+    /// however low the rows are.
+    #[test]
+    fn a_sets_boxes_stand_in_their_rows() {
+        use eframe::egui::{self, Rect, Shape, pos2, vec2};
+        for item in [None, Some((6.0, 16.0))] {
+            let lk = crate::look::Look {
+                font_size: 12.0,
+                item,
+                ..Default::default()
+            };
+            let it = super::set_item(&lk);
+            let pitch = it.pitch as f32;
+            let r = Rect::from_min_size(pos2(10.0, 10.0), vec2(120.0, 3.0 * pitch));
+            let values = ["Un", "Deux", "Trois"].map(String::from);
+            let mut frame = egui::Context::default().run_ui(Default::default(), |ui| {
+                let items = (&values[..], &Default::default());
+                super::value_set(ui, &lk, r, 3, items, "", None);
+            });
+            frame.textures_delta.clear();
+            let (mut boxes, mut texts) = (vec![], vec![]);
+            for s in &frame.shapes {
+                match &s.shape {
+                    // (Not the frame around a box and its text.)
+                    Shape::Rect(b) if b.rect.width() == b.rect.height() => boxes.push(b.rect),
+                    Shape::Text(t) => texts.push(t.galley.rect.translate(t.pos.to_vec2())),
+                    _ => {}
+                }
+            }
+            assert_eq!((boxes.len(), texts.len()), (3, 3));
+            if item.is_some() && cfg!(target_os = "macos") {
+                // Where the theme has them, as large as the text, however low
+                // the rows are.
+                assert_eq!(boxes[0].height(), 12.0);
+                assert_eq!((boxes[0].left(), texts[0].left()), (17.0, 33.0));
+            } else {
+                assert!(boxes[0].height() < pitch, "{boxes:?}");
+            }
+            for (i, (b, t)) in boxes.iter().zip(&texts).enumerate() {
+                let middle = r.top() + it.at.1 as f32 + (i as f32 + 0.5) * pitch;
+                for y in [b.center().y, t.center().y] {
+                    assert!((y - middle).abs() <= 1.0, "row {i}: {y}, not {middle}");
+                }
+            }
+        }
+    }
+
     /// LAY-08 v1.2 §2.7 as Browse, Layout and Preview place a set's items:
-    /// 24 pt rows at 16 pt (at least one), down the columns first, each
-    /// column as wide as its widest item; a column past the edge left out.
+    /// rows as far apart as the text's lines, or 24 pt at 16 pt (at least
+    /// one), down the columns first, each column as wide as its widest item;
+    /// a column past the edge left out.
     #[test]
     fn set_places_follow_lay08() {
         use eframe::egui::{self, Rect, pos2, vec2};
@@ -1100,10 +1164,18 @@ mod tests {
             ..Default::default()
         };
         let five = ["Un", "Deux", "Trois", "Quatre", "Cinq"];
+        let it = super::set_item(&lk);
+        let pitch = it.pitch as f32;
+        if cfg!(target_os = "macos") {
+            assert_eq!(f64::from(pitch), crate::display::line_height(&lk));
+        } else {
+            assert_eq!(pitch, 24.0);
+        }
+        let (two, low, all) = (2.5 * pitch, pitch - 3.0, 5.0 * pitch);
         let mut out = Vec::new();
         let mut frame = ctx.run_ui(Default::default(), |ui| {
             let p = ui.painter();
-            for (w, h) in [(253.0, 60.0), (253.0, 21.0), (100.0, 120.0), (30.0, 21.0)] {
+            for (w, h) in [(253.0, two), (253.0, low), (100.0, all), (30.0, low)] {
                 let r = Rect::from_min_size(pos2(10.0, 10.0), vec2(w, h));
                 out.push(super::set_places(p, &lk, r, &five));
             }
@@ -1114,20 +1186,21 @@ mod tests {
                 .map(|(i, r)| (*i, r.left() - 10.0, r.top() - 10.0))
                 .collect()
         };
-        // 253 × 60: two rows, `Un Trois Cinq` / `Deux Quatre`.
+        // 253 × 2½ rows: two, `Un Trois Cinq` / `Deux Quatre`.
         let k04 = at(&out[0]);
         assert_eq!(
             k04.iter().map(|x| (x.0, x.2)).collect::<Vec<_>>(),
-            [(0, 0.0), (1, 24.0), (2, 0.0), (3, 24.0), (4, 0.0)]
+            [(0, 0.0), (1, pitch), (2, 0.0), (3, pitch), (4, 0.0)]
         );
         // The second column starts after the wider of `Un`, `Deux`.
-        assert_eq!(k04[2].1, out[0][1].1.width() + print::SET_GAP as f32);
-        // 253 × 21: one row (21 < 24 still gives one).
+        let second = out[0][1].1.width() + it.gap as f32;
+        assert!((k04[2].1 - second).abs() < 0.01, "{k04:?}");
+        // 253 × less than a row: still one.
         assert!(at(&out[1]).iter().all(|x| x.2 == 0.0));
-        // 100 × 120: one column of five.
+        // 100 × five rows: one column of five.
         assert!(at(&out[2]).iter().all(|x| x.1 == 0.0));
         assert_eq!(out[2].len(), 5);
-        // 30 × 21: the second column starts past the edge, left out.
+        // 30 wide: the second column starts past the edge, left out.
         assert_eq!(at(&out[3]).iter().map(|x| x.0).collect::<Vec<_>>(), [0]);
     }
 }

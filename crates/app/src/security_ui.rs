@@ -1194,7 +1194,11 @@ impl App {
                 .iter()
                 .find(|o| o.base_table == *table)
                 .map_or(0, |o| o.id);
-            let l = security::limit(src, to, names).map_err(|e| format!("{src}: {e}"))?;
+            // Typed in the UI's language and the active locale.
+            let l = script::text::typed(&crate::fr_names::english(src), &d.db)
+                .map_err(|e| e.to_string())
+                .and_then(|s| security::limit(&s, to, names).map_err(|e| e.to_string()))
+                .map_err(|e| format!("{src}: {e}"))?;
             if let Some(ta) = new
                 .sets
                 .iter_mut()
@@ -1974,7 +1978,9 @@ fn custom_records_ui(ctx: &egui::Context, m: &mut Manage, d: &crate::Doc) {
                     let x = c.rows[i].limits[action].as_ref()?;
                     let names = fmp12::calc::FileNames::load(&d.file).ok()?;
                     let to = fmp12::calc::context(&x.context).unwrap_or(0);
-                    fmp12::calc::decompile(&x.tokens, to, &names).ok()
+                    let s = fmp12::calc::decompile(&x.tokens, to, &names).ok()?;
+                    let s = calc::parser::localize(&s, d.db.active_locale());
+                    Some(crate::fr_names::display(&s))
                 })
                 .unwrap_or_default();
             let to =
@@ -2508,7 +2514,7 @@ mod tests {
             .calc
             .as_mut()
             .unwrap()
-            .1 = "1".into();
+            .1 = "Si ( 1 ; 1 )".into();
         h.get_all_by_label("OK").last().unwrap().click();
         h.run_steps(3);
         shot(&mut h, "sec02_custom_records");
@@ -2525,7 +2531,10 @@ mod tests {
         );
         assert_eq!(ta.access.fields, FIELDS_LIMITED);
         assert_eq!(ta.fields, BTreeMap::from([(fid, security::VIEW_ONLY)]));
-        assert_eq!(m.limits.get(&(id, tid, 2)).map(String::as_str), Some("1"));
+        assert_eq!(
+            m.limits.get(&(id, tid, 2)).map(String::as_str),
+            Some("Si ( 1 ; 1 )")
+        );
         assert_eq!(
             records_label(s),
             records_text(fmstore::privileges::RecordAccess::Custom)

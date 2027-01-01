@@ -65,9 +65,14 @@ pub struct Look {
     pub family: Option<String>,
     /// The file's font catalog, for the fonts of styled-text runs.
     pub fonts: std::sync::Arc<std::collections::BTreeMap<u32, String>>,
+    /// The faces they name.
+    pub font_faces: std::sync::Arc<std::collections::BTreeMap<u32, String>>,
     /// `-fm-icon-color` of the `.icon` element (buttons' icons); `None`:
     /// the text colour.
     pub icon_color: Option<Color32>,
+    /// Where a checkbox's or radio button's box and text stand
+    /// ([`print::look::item`]).
+    pub item: Option<(f32, f32)>,
     /// Navigation dot size of a slide control (`.dot` width, points).
     pub dot: f32,
     /// LAY-04 v1.2 §2.6: the text colour of the placeholder state (18),
@@ -98,7 +103,9 @@ impl Default for Look {
             pitch: None,
             family: None,
             fonts: Default::default(),
+            font_faces: Default::default(),
             icon_color: None,
+            item: None,
             dot: 9.0,
             placeholder: None,
         }
@@ -190,6 +197,7 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
     }
     let font_size = p.length(prop::FONT_SIZE).map_or(12.0, |x| x.pt(12.0, 12.0));
     l.font_size = font_size as f32;
+    l.item = print::look::item(th, style, font_size);
     l.background = p
         .color(prop::BACKGROUND_COLOR)
         .map(color)
@@ -208,9 +216,6 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
         };
         l.borders[i as usize] = side(&p);
         l.inner_borders[i as usize] = side(&inner);
-        if let Some(x) = inner.length(prop::PADDING + i) {
-            l.padding[i as usize] = x.pt(font_size, 0.0) as f32;
-        }
     }
     // Corner radii are (horizontal, vertical) pairs.
     // A corner without its own takes the first's (as before LAY-14).
@@ -223,6 +228,7 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
     // Text colour may live on the `.text` element or on `.self`; the
     // object's own (local) colour wins over the theme's.
     let text = part(TEXT);
+    l.padding = print::look::text_room(style.object_type, &inner, &text, font_size);
     l.fx = print::look::Effects::of(&p, &inner, font_size);
     let local = |e| {
         let get = |s| style.local.get(&(e, s)).and_then(|p| p.color(prop::COLOR));
@@ -251,8 +257,9 @@ fn resolve_box(theme: Option<&Theme>, style: &ObjectStyle, element: u32, state: 
     l.fx.highlight = print::look::highlight(&p, &text).unwrap_or(print::look::YELLOW);
     l.spacing = print::look::line_spacing(&p, &text, font_size, LEADING);
     l.pitch = print::look::line_pitch(&p, &text);
-    l.family = print::look::text_family(&th.fonts, &p, &text);
+    l.family = print::look::text_family(th, &p, &text);
     l.fonts = th.fonts.clone();
+    l.font_faces = th.faces.clone();
     l.valign = p
         .enum_value(prop::VERTICAL_ALIGN)
         .map_or(print::look::default_valign(style.object_type), |v| {
@@ -384,6 +391,11 @@ impl Look {
     /// Paints text aligned inside the content area.
     pub fn paint_text(&self, painter: &egui::Painter, r: Rect, text: &str) {
         self.paint_text_in(painter, r, r, text, false);
+    }
+
+    /// The label of a button, broken between words to the content width.
+    pub fn paint_label(&self, painter: &egui::Painter, r: Rect, text: &str) {
+        self.paint_text_in(painter, r, r, text, true);
     }
 
     /// A field's name in Layout mode, clipped to `clip`, its text box, as
@@ -691,7 +703,7 @@ impl Look {
             let on = |bit: u16| f & bit != 0;
             let family = st
                 .font
-                .and_then(|id| print::look::family(&self.fonts, id as i64))
+                .and_then(|id| print::look::family(&self.fonts, &self.font_faces, id as i64))
                 .or_else(|| self.family.clone());
             let size = st.size.map_or(self.font_size, f32::from).max(4.0);
             let faces = (on(face::BOLD), on(face::ITALIC));

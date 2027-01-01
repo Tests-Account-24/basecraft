@@ -4175,57 +4175,38 @@ impl App {
                     11 => {
                         lk.paint_box(&painter, r);
                         let active = front(o, &self.tabs);
-                        let mut x = r.left();
-                        let mut panels: Vec<_> = layout
-                            .objects
-                            .iter()
-                            .filter(|p| p.parent == Some(o.id))
-                            .collect();
-                        // In the order and at the place of their tabs (offset,
-                        // width); a panel without them after the others.
-                        panels.sort_by_key(|p| (p.tab.is_none(), p.tab.map(|t| t.0), p.id));
-                        for p in panels {
-                            let label = p.text.clone().unwrap_or_default();
-                            let w = (label.chars().count() as f32 * 8.0 + 32.0).max(60.0);
-                            let (tx, w) = match p.tab {
-                                Some((off, tw)) if tw > 0 => (r.left() + off as f32, tw as f32),
-                                _ => (x, w),
-                            };
-                            let tab =
-                                Rect::from_min_size(egui::pos2(tx, r.top()), Vec2::new(w, 30.0));
-                            let on = active == Some(p.id);
-                            painter.rect_filled(
-                                tab,
-                                0.0,
-                                if on {
-                                    Color32::WHITE
-                                } else {
-                                    Color32::from_gray(232)
-                                },
+                        for (p, left, w) in print::objects::tabs(&layout, o) {
+                            let label = p.text.as_deref().unwrap_or_default();
+                            let tab = Rect::from_min_size(
+                                egui::pos2(r.left() + left as f32, r.top()),
+                                Vec2::new(w as f32, print::objects::TAB_HEIGHT as f32),
                             );
+                            let on = active == Some(p.id);
+                            let grays = print::objects::tab_grays(on);
+                            let [fill, edge, ink] = grays.map(Color32::from_gray);
+                            painter.rect_filled(tab, 0.0, fill);
                             painter.rect_stroke(
                                 tab,
                                 0.0,
-                                Stroke::new(1.0, Color32::from_gray(200)),
+                                Stroke::new(1.0, edge),
                                 StrokeKind::Inside,
                             );
                             painter.text(
                                 tab.center(),
                                 egui::Align2::CENTER_CENTER,
-                                &label,
+                                label,
                                 lk.font(),
-                                Color32::from_gray(if on { 20 } else { 110 }),
+                                ink,
                             );
                             let id = ui.scope_id().with(("tab", o.id, p.id));
                             let hit = ui.interact(tab, id, egui::Sense::click());
                             // Named (screen readers, UI tests), as FileMaker's tabs.
                             hit.widget_info(|| {
-                                egui::WidgetInfo::selected(egui::Role::Tab, true, on, &label)
+                                egui::WidgetInfo::selected(egui::Role::Tab, true, on, label)
                             });
                             if hit.clicked() {
                                 clicked_tab = Some((o.id, p.id));
                             }
-                            x = tab.right();
                         }
                     }
                     // Portal (LAY-08 §2.6): its box and row bands from the
