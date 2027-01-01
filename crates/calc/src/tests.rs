@@ -835,6 +835,9 @@ fn registry_coverage() {
     let own = std::path::PathBuf::from(path().trim_start_matches('/'));
     let own = if cfg!(windows) {
         own
+    } else if cfg!(target_os = "macos") {
+        // It begins with the volume's name.
+        std::path::Path::new("/Volumes").join(own)
     } else {
         std::path::Path::new("/").join(own)
     };
