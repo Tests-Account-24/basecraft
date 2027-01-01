@@ -339,3 +339,73 @@ fn add_move_resize_delete_on_templates() {
     }
     assert!(failed.is_empty(), "{failed:?}");
 }
+
+/// A layout from before FileMaker Pro 12: its objects' styles name no type.
+/// They are read with the one of their kind, and the file keeps its bytes.
+#[test]
+fn objects_without_a_type_are_read_with_their_kinds() {
+    use fmstore::layouts::{FO_SCROLL_BAR, OBJ_BUTTON, OBJ_LINE, OBJ_PORTAL, OBJ_RECTANGLE};
+    let (_, bytes) = FIXTURES[0];
+    let file = fmp12::File::from_bytes(bytes.to_vec()).unwrap();
+    let mut ls = fmp12::layouts::layouts(&file).unwrap();
+    let i = pick(&ls).unwrap();
+    let (layout, to) = (ls[i].id, ls[i].table_occurrence);
+    edit(&mut ls[i]);
+    let field = ls[i].objects.iter().find_map(|o| o.field);
+    let first = ls[i].objects.iter().map(|o| o.id).max().unwrap() + 1;
+    // Kind, control style, scroll bar: the type.
+    let kinds = [
+        (OBJ_FIELD, 0, 0, 61),
+        (OBJ_FIELD, 0, FO_SCROLL_BAR, 68),
+        (OBJ_FIELD, 1, 0, 61),
+        (OBJ_FIELD, 2, 0, 63),
+        (OBJ_FIELD, 3, 0, 64),
+        (OBJ_FIELD, 4, 0, 65),
+        (OBJ_TEXT, 0, 0, 70),
+        (OBJ_LINE, 0, 0, 50),
+        (OBJ_RECTANGLE, 0, 0, 51),
+        (OBJ_PORTAL, 0, 0, 83),
+        (OBJ_BUTTON, 0, 0, 80),
+    ];
+    for (n, (kind, display, field_flags, ty)) in kinds.iter().enumerate() {
+        ls[i].objects.push(LayoutObject {
+            id: first + n as u64,
+            kind: *kind,
+            bounds: at(10.0 * n as f64, 300.0, 9.0, 50.0),
+            display: *display,
+            field_flags: *field_flags,
+            field: field.filter(|_| *kind == OBJ_FIELD),
+            portal: (*kind == OBJ_PORTAL).then_some((to, 1, 1)),
+            style_raw: fmp12::theme::with_object_type(&[], *ty),
+            ..Default::default()
+        });
+    }
+    let mut old = fmp12::save::save_layouts(&file, &ls).unwrap();
+    for o in read_objects(&old.clone(), layout).unwrap().objects {
+        if u64::from(o.id) >= first {
+            let mut style = fmstore::themes::object_style(&o).unwrap();
+            style.class = None;
+            let (who, how) = (fmp12::save::AUTHOR, Default::default());
+            fmstore::themes::set_object_style(&mut old, layout, o.id, &style, who, how).unwrap();
+        }
+    }
+    let stored = |bytes: &[u8]| {
+        let mut all = read_objects(bytes, layout).unwrap().objects;
+        all.retain(|o| u64::from(o.id) >= first);
+        assert_eq!(all.len(), kinds.len());
+        all.iter().filter_map(|o| o.style).count()
+    };
+    assert_eq!(stored(&old), 0);
+
+    let file = fmp12::File::from_bytes(old).unwrap();
+    let mut ls = fmp12::layouts::layouts(&file).unwrap();
+    let new = |o: &&mut LayoutObject| o.id >= first;
+    for o in ls[i].objects.iter_mut().filter(new) {
+        let ty = fmp12::theme::ObjectStyle::parse(&o.style_raw).object_type;
+        assert_eq!(ty, kinds[(o.id - first) as usize].3, "{}", o.id - first);
+        // Moved, it keeps the style it has in the file.
+        o.bounds.left += 1.0;
+    }
+    let out = fmp12::save::save_layouts(&file, &ls).unwrap();
+    assert_eq!(stored(&out), 0);
+}
