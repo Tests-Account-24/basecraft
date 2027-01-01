@@ -173,7 +173,6 @@ impl App {
                 .flat_map(|t| &t.fields)
                 .any(|f| f.def.external_storage().is_some());
         self.containers = Some(Dialog {
-            selected: !folder.is_empty(),
             folder: (!folder.is_empty()).then_some(folder),
             external,
             thumbnails: fmp12::triggers::file_options(b)
@@ -307,16 +306,13 @@ fn storage_tab(ui: &mut egui::Ui, o: egui::Pos2, dl: &mut Dialog) {
                 .rect_filled(r, 0.0, crate::chrome::rgb(0xCCE8FF));
         }
         let text = shown(f);
-        if wpf::row(ui, r, "containers_folder").clicked() {
+        let row = wpf::row(ui, r, "containers_folder");
+        // (Its text, over the row, takes the clicks there.)
+        let r = r.shrink2(egui::vec2(4.0, 0.0));
+        let name = wpf::text_in(ui, r, &text, &text, wpf::ROW_INK);
+        if row.clicked() || name.clicked() {
             dl.selected = true;
         }
-        wpf::text_in(
-            ui,
-            r.shrink2(egui::vec2(4.0, 0.0)),
-            &text,
-            &text,
-            wpf::ROW_INK,
-        );
     }
     let sel = dl.selected && dl.folder.is_some();
     // ponytail: one base folder (entry 0); « Créer… » is greyed once it exists.
@@ -521,6 +517,12 @@ mod tests {
         assert!(!file(&h).1.generate, "B21");
         // Supprimer, OK: no base folder.
         h.state_mut().open_containers();
+        h.run_steps(2);
+        // v1.8 §2.8: no folder is selected at first.
+        for b in [l("Modifier…", "Edit…"), l("Supprimer", "Delete")] {
+            assert!(h.get_by_label(b).accesskit_node().is_disabled(), "{b}");
+        }
+        h.get_by_label(&shown("fnd/")).click();
         h.run_steps(2);
         h.get_by_label(l("Supprimer", "Delete")).click();
         h.run_steps(2);

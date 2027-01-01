@@ -467,7 +467,9 @@ pub(crate) fn sort_body(
         .map(|(id, n)| (*id, n.as_str(), custom == Some(*id)))
         .collect();
     let r = at(o, [349.0, 308.0, 198.0, 21.0]);
-    if let Some(v) = wpf::combo(ui, r, "sort_vl", cur, active && custom.is_some(), &items) {
+    let on = active && custom.is_some();
+    // Greyed, it is white (VIS-43 §4).
+    if let Some(v) = wpf::combo_look(ui, r, "sort_vl", cur, on, &items, !on) {
         st.kind = SortOrder::Custom(v);
     }
     if st.kind != before

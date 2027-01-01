@@ -697,10 +697,10 @@ impl App {
                 ),
                 None => e.clone(),
             };
-            let h = 41.0 + wpf::wrapped_height(ctx, e, 330.0).max(32.0);
-            let ok = ("OK", [331.0, h + 16.0, 75.0, 22.0]);
+            // (It grows with the message.)
+            let ok = ("OK", [331.0, 89.0, 75.0, 22.0]);
             let msg = (e.as_str(), [66.0, 41.0]);
-            if wpf::alert(ctx, "cm_error", [420.0, h + 52.0], msg, None, &[ok]).is_some() {
+            if wpf::alert(ctx, "cm_error", [420.0, 125.0], msg, None, &[ok]).is_some() {
                 dlg.error = None;
             }
         }

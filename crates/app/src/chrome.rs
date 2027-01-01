@@ -272,6 +272,7 @@ pub fn popup(
     let ink = look.ink;
     let r = egui::ComboBox::from_id_salt(id)
         .width(rect.width())
+        .truncate()
         .height(400.0)
         .icon(move |ui, r, _, _| arrow(ui.painter(), r.center(), 7.0, ink))
         .selected_text(
@@ -404,8 +405,9 @@ pub fn field_bar(p: &egui::Painter, r: Rect) {
 }
 
 /// A portal's scroll column as FileMaker draws it on Windows (VIS-01 §6):
-/// 30 pt inside the border at the right, ˄ and ˅ in light grey. Returns
-/// where the rows end. Nothing without the scroll bar option.
+/// 30 pt inside the border at the right, ˄ and ˅ in light grey over the
+/// portal's own background (VIS-32 §4). Returns where the rows end.
+/// Nothing without the scroll bar option.
 pub fn portal_bar(
     p: &egui::Painter,
     o: &fmp12::layouts::LayoutObject,
@@ -421,7 +423,6 @@ pub fn portal_bar(
         (r.right() - border - 30.0)..=(r.right() - border),
         (r.top() + border)..=(r.bottom() - border),
     );
-    p.rect_filled(col, 0.0, Color32::WHITE);
     let s = Stroke::new(1.0, rgb(0xC0C0C0));
     let c = col.center_top() + egui::vec2(0.0, 15.0);
     p.line_segment([c + egui::vec2(-5.0, 2.5), c + egui::vec2(0.0, -2.5)], s);
@@ -430,4 +431,52 @@ pub fn portal_bar(
     p.line_segment([c + egui::vec2(-5.0, -2.5), c + egui::vec2(0.0, 2.5)], s);
     p.line_segment([c + egui::vec2(0.0, 2.5), c + egui::vec2(5.0, -2.5)], s);
     col.left()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use crate::ui_tests::{harness_for, shop_app};
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    /// VIS-01 §4: the layout pop-up keeps its 142 px whatever the name.
+    #[test]
+    fn a_long_layout_name_is_cut_to_its_box() {
+        let mut app = shop_app();
+        let i = app.layout;
+        app.doc.as_mut().unwrap().layouts[i].name =
+            "Factures clients - saisie rapide 2026, tous les magasins".into();
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        let name = crate::tr("Layout:").trim_end_matches(|c: char| !c.is_alphabetic());
+        let w = h
+            .get_all_by_role(egui::accesskit::Role::ComboBox)
+            .find(|n| n.accesskit_node().label().as_deref() == Some(name))
+            .unwrap()
+            .rect()
+            .width();
+        assert!((w - 142.0).abs() <= 1.0, "{w}");
+    }
+
+    /// VIS-32 §4: a portal's scroll column shows what is behind it.
+    #[test]
+    fn the_portal_bar_has_no_fill() {
+        let h = egui_kittest::Harness::new_ui(|ui| {
+            let o = fmp12::layouts::LayoutObject {
+                portal_flags: fmp12::layouts::portal_flags::SCROLL_BAR,
+                ..Default::default()
+            };
+            let r = Rect::from_min_size(ui.max_rect().min, egui::vec2(200.0, 100.0));
+            assert_eq!(portal_bar(ui.painter(), &o, r, 1.0), r.right() - 31.0);
+        });
+        let shapes = &h.output().shapes;
+        let col = |s: &egui::Shape| matches!(s, egui::Shape::Rect(r) if r.rect.width() == 30.0);
+        assert!(!shapes.iter().any(|s| col(&s.shape)));
+        let lines = shapes
+            .iter()
+            .filter(|s| matches!(s.shape, egui::Shape::LineSegment { .. }));
+        assert_eq!(lines.count(), 4, "its arrows");
+    }
 }

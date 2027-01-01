@@ -896,11 +896,16 @@ fn editor(ctx: &egui::Context, db: &engine::Database, dlg: &mut Dialog) {
             e.other = None;
         }
         let r = at(o, [38.0, 210.0, 246.0, 115.0]);
-        wpf::text_box(ui, r, &mut e.values, t("Custom Values"), e.custom);
-        // Its scroll bar, greyed while the values fit.
+        let values = wpf::text_box(ui, r, &mut e.values, t("Custom Values"), e.custom);
+        // Its scroll bar, greyed while the values fit: the box has its own
+        // when they do not.
+        let fit = values.rect.height() <= r.height() + 0.5;
         let bar = at(o, [266.0, 211.0, 17.0, 113.0]);
-        ui.painter().rect_filled(bar, 0.0, wpf::BG);
-        for (y, d) in [(bar.top() + 8.0, -1.0), (bar.bottom() - 8.0, 1.0)] {
+        if fit {
+            ui.painter().rect_filled(bar, 0.0, wpf::BG);
+        }
+        let arrows = [(bar.top() + 8.0, -1.0), (bar.bottom() - 8.0, 1.0)];
+        for (y, d) in arrows.into_iter().filter(|_| fit) {
             let c = egui::pos2(bar.center().x, y);
             let s = egui::Stroke::new(1.0, chrome::rgb(0xBFBFBF));
             ui.painter().line_segment(
@@ -1346,6 +1351,61 @@ mod tests {
         let ev = |s: &str| db.eval_source(s, db.tables[0].id, 0, None).to_text();
         assert_eq!(ev("ValueListNames ( \"\" )"), "L1\rL2");
         assert_eq!(ev("ValueListItems ( \"\" ; \"L1\" )"), "b\ra\r-\ra\r c ");
+        i18n::set_french(None);
+    }
+
+    /// VIS-14 §4: the values' box keeps its 115 px and scrolls: the last of
+    /// 30 values is brought into it and typed after, its bar not hidden.
+    #[test]
+    fn many_custom_values_scroll_in_their_box() {
+        let mut h = empty();
+        click(&mut h, "Créer...");
+        let bar = |h: &Harness<'_, App>| {
+            let n = h.query_all_by_role(egui::accesskit::Role::ScrollBar);
+            n.map(|n| n.rect())
+                .find(|r| r.width() > 10.0 && r.height() < 116.0)
+        };
+        assert!(bar(&h).is_none(), "one value fits");
+        let values: Vec<_> = (1..=30).map(|i| format!("value {i}")).collect();
+        with_edit(&mut h, |e| e.values = values.join("\n"));
+        h.run_steps(3);
+        // The text's box, and what it is cut to.
+        let text = |h: &Harness<'_, App>| {
+            let shapes = &h.output().shapes;
+            let found = shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text().contains("value 30") => {
+                    Some((t.galley.rect.translate(t.pos.to_vec2()), c.clip_rect))
+                }
+                _ => None,
+            });
+            found.unwrap()
+        };
+        let (all, cut) = text(&h);
+        assert!(
+            all.height() > 300.0 && cut.height() <= 115.0,
+            "{all:?} {cut:?}"
+        );
+        // Nothing is painted over the real bar: no second pair of arrows.
+        let r = bar(&h).expect("its scroll bar");
+        let shapes = &h.output().shapes;
+        let over = shapes.iter().any(|s| match &s.shape {
+            egui::Shape::LineSegment { points, .. } => r.contains(points[0]),
+            _ => false,
+        });
+        assert!(!over, "{r:?}");
+        h.get_by_label(t("Custom Values")).focus();
+        h.run_steps(2);
+        for key in [egui::Key::Home, egui::Key::End] {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, key);
+            h.run_steps(2);
+        }
+        h.run_steps(20);
+        let (all, cut) = text(&h);
+        assert!(all.bottom() <= cut.bottom(), "{all:?} {cut:?}");
+        h.event(egui::Event::Text("!".into()));
+        h.run_steps(2);
+        let e = dialog(&h).unwrap().edit.unwrap();
+        assert!(e.values.ends_with("value 30!"));
         i18n::set_french(None);
     }
 

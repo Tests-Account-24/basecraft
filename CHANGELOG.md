@@ -36,6 +36,14 @@ All notable changes to BaseCraft are listed here. The format follows
 - Spelling: more suggestions for longer words, and all of them can be chosen. Without a word list, the menu no longer offers corrections for every word.
 - Preferences show the texts that were missing in the Memory and Plug-ins tabs.
 - A date typed without its year, or with two digits, is indexed with the year of the computer's own clock. Before, it could be the wrong year for a few hours around New Year.
+- A text of several lines keeps its lines when it is pasted into a field. Thank you to [@rhaksw](https://github.com/rhaksw) (#149).
+- Tab, when no field is active, enters the first field (Shift+Tab: the last one). After a click on a check box or radio button, Tab goes to the next field.
+- Alerts grow with their message, and very long messages scroll: the text no longer covers the buttons.
+- Long texts in dialog boxes, such as the custom values of a value list, scroll.
+- A long layout name no longer runs over the buttons beside the layout pop-up menu.
+- Enter presses Done in Chart Setup.
+- Manage Containers opens with no folder selected, so Delete cannot remove one by mistake.
+- Greyed lists and text boxes look like FileMaker's, and a portal's scroll column shows the colour behind it.
 - Functions: a variable that is given an error holds `?` and the error, instead of keeping its old value. If and Case take the text `?` as true.
 - TextEncode and TextDecode have all the characters of Shift_JIS, Big5, EUC-KR and GB18030.
 - JSONValueExists and JSONValueCount find decimals and large whole numbers.

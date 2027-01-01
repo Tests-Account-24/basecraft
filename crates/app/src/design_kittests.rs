@@ -190,6 +190,47 @@ fn painted(h: &Harness<'_, App>) -> Vec<(String, f32)> {
     out
 }
 
+/// VIS-48 §5: Done is Chart Setup's default button: Enter presses it, also
+/// from a text box, whose text is kept.
+#[test]
+fn enter_closes_chart_setup() {
+    let mut h = charts_layout();
+    let id = designer(&h)
+        .layout
+        .objects
+        .iter()
+        .find(|o| o.chart.is_some());
+    let id = id.unwrap().id;
+    let fr = crate::i18n::french();
+    let done = if fr { "Fin" } else { "Done" };
+    chart_setup(&mut h, id);
+    assert!(h.query_by_label(done).is_some());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label(done).is_none());
+    chart_setup(&mut h, id);
+    let title = if fr {
+        "Titre du graphique"
+    } else {
+        "Chart title"
+    };
+    let at = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .find(|n| n.accesskit_node().label().as_deref() == Some(title))
+        .unwrap()
+        .rect()
+        .center();
+    type_at(&mut h, at, "\"Zebra\"");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label(done).is_none());
+    let doc = h.state().doc.as_ref().unwrap();
+    let c = chart_of(&h, id);
+    let title = c.calcs.iter().find(|k| k.0 == fmstore::charts::TITLE);
+    let text = design::objects::calc_text(doc, &title.unwrap().1.source);
+    assert!(text.contains("Zebra"), "{text}");
+}
+
 /// Chart Setup opened and closed with Done changes nothing: the block and
 /// the calculations keep their bytes, for FileMaker's 14 charts and for a
 /// *Bulles* chart with its own X, radius and labels (CHT-01 v1.1 H10), and

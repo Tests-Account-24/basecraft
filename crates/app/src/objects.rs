@@ -32,6 +32,8 @@ pub struct State {
     pub open_url: Option<String>,
     /// Field object holding the keyboard focus.
     pub focus: Option<u64>,
+    /// The widget last seen with the keyboard, and [`Self::focus`] then.
+    held: Option<(egui::Id, Option<u64>)>,
     /// The field Tab just left, until its events are done.
     pub(crate) left: Option<crate::leaving::Tabbed>,
 }
@@ -74,14 +76,23 @@ pub fn focus_row_id() -> egui::Id {
     egui::Id::NULL.with("basecraft_tab_focus_row")
 }
 
+/// A window behind is being drawn ([`take_focus`]).
+fn behind_id() -> egui::Id {
+    egui::Id::NULL.with("basecraft_drawn_behind")
+}
+
 /// The focus asked for ([`focus_id`], [`focus_row_id`]), taken away while
 /// a window behind is drawn, and [`give_focus`]n back.
 pub fn take_focus(ctx: &egui::Context) -> (Option<u64>, Option<usize>) {
-    ctx.data_mut(|d| (d.remove_temp(focus_id()), d.remove_temp(focus_row_id())))
+    ctx.data_mut(|d| {
+        d.insert_temp(behind_id(), true);
+        (d.remove_temp(focus_id()), d.remove_temp(focus_row_id()))
+    })
 }
 
 pub fn give_focus(ctx: &egui::Context, (o, row): (Option<u64>, Option<usize>)) {
     ctx.data_mut(|d| {
+        d.remove::<bool>(behind_id());
         if let Some(o) = o {
             d.insert_temp(focus_id(), o);
         }
@@ -741,8 +752,28 @@ pub fn segment_highlight(painter: &egui::Painter, l: &Layout, o: &LayoutObject, 
     }
 }
 
+/// No field, nor any other control, had the keyboard when the frame began,
+/// and the layout may take it: no dialog or menu is open, and its window is
+/// the front one. A field entered without the keyboard (a check box set, a
+/// pop-up menu) is still the active one.
+fn no_active_field(ui: &egui::Ui, st: &State) -> bool {
+    let ctx = ui.ctx();
+    // (A widget drawn before the layout may have taken Tab already.)
+    let had = |id| ctx.memory(|m| m.had_focus_last_frame(id));
+    let now = ctx.memory(|m| m.focused());
+    let held = st.held.map(|h| h.0);
+    st.focus
+        .is_none_or(|f| st.held.is_some_and(|h| h.1 == Some(f)))
+        && ![now, held].into_iter().flatten().any(had)
+        && ui.is_enabled()
+        && ctx.memory(|m| m.top_modal_layer()).is_none()
+        && !egui::Popup::is_any_open(ctx)
+        && !ctx.data(|d| d.get_temp(behind_id()).unwrap_or(false))
+}
+
 /// Tab / Shift+Tab: the next (previous) field of the tab order after the
-/// focused one, to focus this frame, skipping a field `hidden` (its hide
+/// focused one, or the first (last) with no active field (LAY-06 §2.2,
+/// A04), to focus this frame, skipping a field `hidden` (its hide
 /// calculation true, LAY-06 §2.2) or that cannot be entered, as
 /// `fmstore::runtime::Runtime::user_tab` does.
 /// LAY-02 v1.13 §2.11: only with the focused field's *Tabulation*; its
@@ -784,13 +815,23 @@ pub fn tab_navigation(
         let ctx = ui.ctx();
         crate::toolbar::last_focus(ctx).is_some_and(|f| ctx.memory(|m| m.has_focus(f.id)))
     };
-    let Some(cur) = st.focus.filter(|&c| {
-        leave.is_some()
-            || tab && flags(c) & ff::FO_NEXT_TAB != 0
-            || ret && flags(c) & go_on != 0 && editing() && !crate::controls::drop_shown(ui.ctx())
-    }) else {
+    let plain = ui.input(|i| !(i.modifiers.command || i.modifiers.ctrl || i.modifiers.alt));
+    let fresh = tab && leave.is_none() && plain && no_active_field(ui, st);
+    if let Some(id) = ui.memory(|m| m.focused()) {
+        st.held = Some((id, st.focus));
+    }
+    let cur = st.focus.filter(|&c| {
+        !fresh
+            && (leave.is_some()
+                || tab && flags(c) & ff::FO_NEXT_TAB != 0
+                || ret
+                    && flags(c) & go_on != 0
+                    && editing()
+                    && !crate::controls::drop_shown(ui.ctx()))
+    });
+    if cur.is_none() && !fresh {
         return out();
-    };
+    }
     // The editors drawn after this would take Return as their own.
     if ret {
         ui.ctx()
@@ -801,7 +842,7 @@ pub fn tab_navigation(
         .iter()
         .copied()
         .filter(|&id| {
-            id == cur || by_id(l, id).is_some_and(|o| o.kind == kind::FIELD && !hidden(o))
+            Some(id) == cur || by_id(l, id).is_some_and(|o| o.kind == kind::FIELD && !hidden(o))
         })
         .collect();
     // A repeating field is there once per repetition shown.
@@ -809,16 +850,19 @@ pub fn tab_navigation(
     // each, to be observed first.
     let mut seen = std::collections::BTreeSet::new();
     order.retain(|id| seen.insert(*id));
-    let Some(i) = order.iter().position(|x| *x == cur) else {
+    let n = order.len();
+    let next = match cur {
+        None if back => order.last().copied(),
+        None => order.first().copied(),
+        Some(cur) => order.iter().position(|x| *x == cur).map(|i| {
+            let by = if back { n - 1 } else { 1 };
+            order[(i + by) % n]
+        }),
+    };
+    let Some(next) = next else {
         return out();
     };
-    let n = order.len();
-    let next = if back {
-        order[(i + n - 1) % n]
-    } else {
-        order[(i + 1) % n]
-    };
-    if leave.is_some() && next == cur {
+    if leave.is_some() && Some(next) == cur {
         return out();
     }
     // The next field of the same portal: in the same row.
@@ -830,8 +874,10 @@ pub fn tab_navigation(
         Some(o.id)
     };
     crate::container::leave(ui.ctx());
-    let row = crate::focused_row(ui.ctx())
-        .filter(|_| portal(cur).is_some() && portal(cur) == portal(next));
+    let row = crate::focused_row(ui.ctx()).filter(|_| {
+        cur.and_then(portal)
+            .is_some_and(|p| portal(next) == Some(p))
+    });
     ui.ctx().data_mut(|d| {
         d.insert_temp(focus_id(), next);
         match row {
@@ -841,15 +887,119 @@ pub fn tab_navigation(
     });
     // The tab order's, not egui's widget order: its own move to the
     // next widget (pending for the focused editor, drawn after) dropped.
-    ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    ui.memory_mut(|m| {
+        m.move_focus(egui::FocusDirection::None);
+        // The widget drawn before the layout that took this Tab.
+        if let Some(id) = m.focused().filter(|_| fresh) {
+            m.surrender_focus(id);
+        }
+    });
     st.focus = Some(next);
-    st.left = tab.then_some((cur, next, row));
+    st.left = cur.filter(|_| tab).map(|cur| (cur, next, row));
     true
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
     use super::*;
+    use crate::ui_tests::{click_input, harness_for, shop_app};
+    use egui_kittest::Harness;
+
+    /// Presses Tab (Shift+Tab: `back`); the layout object then edited.
+    fn tab(h: &mut Harness<'_, crate::App>, back: bool) -> Option<u64> {
+        let shift = egui::Modifiers {
+            shift: back,
+            ..Default::default()
+        };
+        h.key_press_modifiers(shift, egui::Key::Tab);
+        h.run_steps(3);
+        let f = crate::toolbar::last_focus(&h.ctx)?;
+        let inside = h.ctx.memory(|m| m.has_focus(f.id));
+        h.state().objs.focus.filter(|_| inside)
+    }
+
+    /// Clicks the empty layout area under the fields.
+    fn click_background(h: &mut Harness<'_, crate::App>) {
+        let pos = egui::pos2(700.0, 600.0);
+        h.hover_at(pos);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.run_steps(3);
+        assert!(h.ctx.memory(|m| m.focused()).is_none(), "left");
+    }
+
+    /// LAY-06 §2.2, A04: Tab with no active field enters the first field of
+    /// the order, in a window just opened and once a field was left.
+    #[test]
+    fn a04_tab_with_no_active_field() {
+        let mut h = harness_for(shop_app());
+        h.run_steps(3);
+        for want in [100, 101, 102, 100] {
+            assert_eq!(tab(&mut h, false), Some(want));
+        }
+        click_input(&mut h, 1);
+        assert_eq!(h.state().objs.focus, Some(101));
+        click_background(&mut h);
+        assert_eq!(tab(&mut h, false), Some(100));
+        // The same with a change to commit.
+        click_input(&mut h, 1);
+        h.event(egui::Event::Text("x".into()));
+        h.run_steps(2);
+        click_background(&mut h);
+        assert_eq!(tab(&mut h, false), Some(100));
+        click_background(&mut h);
+        assert_eq!(tab(&mut h, true), Some(102), "Shift+Tab: the last");
+    }
+
+    /// The same after a check box set, which is active without the keyboard.
+    #[test]
+    fn tab_after_a_check_box_set_was_left() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = shop_app();
+        let i = app.layout;
+        let doc = app.doc.as_mut().unwrap();
+        let sizes = doc.db.value_lists[0].id;
+        let o = doc.layouts[i].objects.iter_mut().find(|o| o.id == 101);
+        let o = o.unwrap();
+        (o.display, o.value_list) = (3, Some(sizes));
+        let mut h = harness_for(app);
+        h.run_steps(3);
+        let set = |h: &mut Harness<'_, crate::App>| {
+            h.get_by_label("S").click();
+            h.run_steps(3);
+            assert_eq!(h.state().objs.focus, Some(101));
+        };
+        set(&mut h);
+        assert_eq!(tab(&mut h, false), Some(102), "still active: the next");
+        set(&mut h);
+        click_background(&mut h);
+        assert_eq!(tab(&mut h, false), Some(100));
+    }
+
+    /// Tab in a box of the status toolbar stays the toolbar's.
+    #[test]
+    fn tab_in_the_toolbar_does_not_enter_a_field() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = harness_for(shop_app());
+        h.run_steps(3);
+        h.get_all_by_role(egui::accesskit::Role::TextInput)
+            .find(|n| !crate::ui_tests::below_toolbar(n))
+            .unwrap()
+            .focus();
+        h.run_steps(2);
+        assert!(h.ctx.memory(|m| m.focused()).is_some());
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        assert_eq!(h.state().objs.focus, None);
+    }
 
     /// APP-09 v1.3 §2.7, vectors B16–B23: button, side, size, the content
     /// area's limits (top, bottom), the popover's top–bottom and left–right.

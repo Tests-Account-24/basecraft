@@ -608,10 +608,21 @@ fn in_front(ui: &Ui) -> bool {
         }
 }
 
-/// A button's fill and border; its response and caption colour.
-/// Enter presses the default one of the front dialog, unless a control has
-/// the keyboard (a multi-line box, or a button Enter presses itself; a
+/// Enter presses the front dialog's default button `resp`, unless a control
+/// has the keyboard (a multi-line box, or a button Enter presses itself; a
 /// one-line box gives it up on Enter).
+fn enter_presses(ui: &Ui, resp: &mut Response) {
+    if ui.is_enabled()
+        && in_front(ui)
+        && ui.memory(|m| m.focused().is_none())
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
+    {
+        resp.flags |= egui::response::Flags::FAKE_PRIMARY_CLICKED;
+    }
+}
+
+/// A button's fill and border; its response and caption colour. Enter
+/// presses the default one ([`enter_presses`]).
 fn button_face(ui: &Ui, r: Rect, label: &str, enabled: bool, default: bool) -> (Response, Color32) {
     let sense = if enabled {
         Sense::click()
@@ -622,14 +633,8 @@ fn button_face(ui: &Ui, r: Rect, label: &str, enabled: bool, default: bool) -> (
         .scope_id()
         .with(("wpf_button", label, r.min.x as i32, r.min.y as i32));
     let mut resp = ui.interact(r, id, sense);
-    if default
-        && enabled
-        && ui.is_enabled()
-        && in_front(ui)
-        && ui.memory(|m| m.focused().is_none())
-        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter))
-    {
-        resp.flags |= egui::response::Flags::FAKE_PRIMARY_CLICKED;
+    if default && enabled {
+        enter_presses(ui, &mut resp);
     }
     resp.widget_info(|| egui::WidgetInfo::labeled(Role::Button, enabled, label));
     note_face(ui.ctx(), resp.id);
@@ -646,38 +651,61 @@ fn button_face(ui: &Ui, r: Rect, label: &str, enabled: bool, default: bool) -> (
     (resp, ink)
 }
 
-/// A text box over `r` named `label` (its caption beside it).
+/// A text box over `r` named `label` (its caption beside it). One of
+/// several lines scrolls in `r`: the response is then as high as its text.
 pub fn text_box(ui: &mut Ui, r: Rect, s: &mut String, label: &str, enabled: bool) -> Response {
     let id = ui.scope_id().with(("wpf_box", label));
     let focused = ui.memory(|m| m.has_focus(id));
     let border = match (enabled, focused) {
-        (false, _) => rgb(0xD0D1D4),
+        (false, _) => rgb(0xCACBCE),
         (true, true) => rgb(0x569DE5),
         (true, false) => rgb(0xABADB3),
     };
+    // (Greyed: VIS-26, VIS-46, VIS-51.)
+    let (paper, ink) = match enabled {
+        true => (Color32::WHITE, INK),
+        false => (rgb(0xF9F9F9), INK_OFF),
+    };
     let multiline = r.height() > 30.0;
-    let edit = if multiline {
-        egui::TextEdit::multiline(s).desired_rows(1)
+    // (The width of several lines is what the scroll bar leaves.)
+    let (edit, fill, line, min) = if multiline {
+        let edit = egui::TextEdit::multiline(s).desired_rows(1);
+        let none = Color32::TRANSPARENT;
+        (edit, none, none, vec2(0.0, r.height()))
     } else {
-        egui::TextEdit::singleline(s)
+        let edit = egui::TextEdit::singleline(s);
+        (edit, paper, border, r.size())
     };
     let edit = edit
         .id(id)
         .font(face(ui.ctx()))
-        .text_color(INK)
+        .text_color(ink)
         .frame(
             egui::Frame::NONE
-                .fill(Color32::WHITE)
-                .stroke(Stroke::new(1.0, border))
+                .fill(fill)
+                .stroke(Stroke::new(1.0, line))
                 .inner_margin(egui::Margin::symmetric(3, 2)),
         )
         .desired_width(r.width())
-        .min_size(r.size());
+        .min_size(min);
     let resp = ui
-        .add_enabled_ui(enabled, |ui| {
+        .scope(|ui| {
+            if !enabled {
+                // The measured colours: egui does not fade them.
+                ui.visuals_mut().disabled_alpha = 1.0;
+                ui.disable();
+            }
             ui.visuals_mut().selection.bg_fill = rgb(0x99C9EF);
             ui.visuals_mut().selection.stroke.color = INK;
-            ui.put(r, edit)
+            if !multiline {
+                return ui.put(r, edit);
+            }
+            ui.painter().rect_filled(r, 0.0, paper);
+            let resp = scrolled(ui, r, label, |ui| ui.add(edit));
+            let line = Stroke::new(1.0, border);
+            let p = ui.painter();
+            p.rect_stroke(r, 0.0, line, egui::StrokeKind::Inside);
+            resp
         })
         .inner;
     // [`select_all`]: focused once it is drawn, its text selected again
@@ -699,6 +727,32 @@ pub fn text_box(ui: &mut Ui, r: Rect, s: &mut String, label: &str, enabled: bool
         .accesskit_node_builder(resp.id, |n| n.set_label(name));
     note_face(ui.ctx(), resp.id);
     resp
+}
+
+/// What `add` draws, scrolled up and down in `r`, with Windows' 17 px
+/// scroll bar when it is higher.
+fn scrolled<R>(ui: &mut Ui, r: Rect, salt: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let place = egui::UiBuilder::new()
+        .id_salt(("wpf_scroll", salt))
+        .max_rect(r)
+        .layout(egui::Layout::top_down(egui::Align::Min));
+    ui.scope_builder(place, |ui| {
+        ui.spacing_mut().scroll = egui::style::ScrollStyle {
+            bar_width: 17.0,
+            bar_inner_margin: 0.0,
+            ..egui::style::ScrollStyle::solid()
+        };
+        let v = ui.visuals_mut();
+        v.extreme_bg_color = BG;
+        v.widgets.inactive.bg_fill = rgb(0xCDCDCD);
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .max_height(r.height())
+            .min_scrolled_height(0.0)
+            .show(ui, add)
+            .inner
+    })
+    .inner
 }
 
 /// Focuses [`text_box`] `label` (in the same `ui`) with its text `s`
@@ -831,15 +885,17 @@ pub fn combo_menu(
     white: bool,
     menu: impl FnOnce(&mut Ui),
 ) {
-    let line = match (white, enabled) {
-        (false, _) => TAB_LINE,
-        (true, true) => rgb(0xABADB3),
-        (true, false) => rgb(0xBFBFBF),
+    // (Greyed: VIS-43 §4, VIS-47 §5.)
+    let (line, ink) = match (white, enabled) {
+        (false, true) => (TAB_LINE, INK),
+        (false, false) => (rgb(0xD9D9D9), rgb(0x6D6D6D)),
+        (true, true) => (rgb(0xABADB3), INK),
+        (true, false) => (rgb(0xBFBFBF), rgb(0xADADAD)),
     };
-    if white {
-        ui.painter().rect_filled(r, 0.0, Color32::WHITE);
-    } else {
-        gradient(ui.painter(), r, rgb(0xEFEFEF), rgb(0xE6E6E6));
+    match (white, enabled) {
+        (true, _) => drop(ui.painter().rect_filled(r, 0.0, Color32::WHITE)),
+        (false, true) => gradient(ui.painter(), r, rgb(0xEFEFEF), rgb(0xE6E6E6)),
+        (false, false) => drop(ui.painter().rect_filled(r, 0.0, rgb(0xF0F0F0))),
     }
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -847,6 +903,8 @@ pub fn combo_menu(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     if !enabled {
+        // The greyed colours are the measured ones: egui does not fade them.
+        child.visuals_mut().disabled_alpha = 1.0;
         child.disable();
     }
     {
@@ -872,16 +930,17 @@ pub fn combo_menu(
             };
             v.weak_bg_fill = v.bg_fill;
             v.bg_stroke = Stroke::new(1.0, if i == 1 { rgb(0x7EB4EA) } else { line });
-            v.fg_stroke.color = INK;
+            v.fg_stroke.color = ink;
             v.corner_radius = egui::CornerRadius::ZERO;
             v.expansion = 0.0;
         }
     }
+    let mark = if enabled { rgb(0x606060) } else { ink };
     egui::ComboBox::from_id_salt(id)
         .width(r.width())
         .truncate()
         .height(400.0)
-        .icon(|ui, r, _, _| chevron(ui.painter(), r.center(), rgb(0x606060)))
+        .icon(move |ui, r, _, _| chevron(ui.painter(), r.center(), mark))
         .selected_text(current)
         .show_ui(&mut child, menu);
 }
@@ -1291,7 +1350,8 @@ pub fn w32_region(ui: &Ui, r: Rect, label: &str) {
 }
 
 /// A Win32 push button: #FDFDFD with a light border, the default one's
-/// blue; `fill`, `line` and `ink` replace them when given.
+/// blue, pressed by Enter ([`enter_presses`]); `fill`, `line` and `ink`
+/// replace them when given.
 pub fn w32_button(
     ui: &Ui,
     r: Rect,
@@ -1308,7 +1368,10 @@ pub fn w32_button(
     let id = ui
         .scope_id()
         .with(("w32_button", label, r.min.x as i32, r.min.y as i32));
-    let resp = ui.interact(r, id, sense);
+    let mut resp = ui.interact(r, id, sense);
+    if default && enabled {
+        enter_presses(ui, &mut resp);
+    }
     resp.widget_info(|| egui::WidgetInfo::labeled(Role::Button, enabled, label));
     note_face(ui.ctx(), resp.id);
     w32_note(ui, id);
@@ -1513,8 +1576,10 @@ pub const ALERT_TITLE: &str = "FileMaker Pro";
 /// the default the first on the window's right half. The button clicked: its index, `usize::MAX`
 /// for the close box or Escape.
 ///
-/// ponytail: the window keeps `size` whatever the text; a longer message
-/// runs past the buttons. Grow it from the text's height if one does.
+/// `size` is the measured one: a message that would reach the check box or
+/// the buttons moves them down and the window grows by as much, up to
+/// [`ALERT_GROWS`] and the screen's height; past it the message scrolls. (🔸 FileMaker's own size
+/// for a longer message is not measured.)
 pub fn alert(
     ctx: &egui::Context,
     key: &'static str,
@@ -1568,6 +1633,10 @@ pub fn centred_alert(
     )
 }
 
+/// How much higher an alert may get for its message: its buttons stay on
+/// the screen.
+const ALERT_GROWS: f32 = 400.0;
+
 fn alert_with(
     ctx: &egui::Context,
     key: &'static str,
@@ -1577,33 +1646,69 @@ fn alert_with(
     mut check: Option<(&str, [f32; 4], &mut bool)>,
     buttons: &[(&str, [f32; 4])],
 ) -> Option<usize> {
-    let client = [size[0] - 2.0 * CLIENT.x, size[1] - CLIENT.y - CLIENT.x];
     // (A validation's may be the file's own: FileMaker's is in the
     // interface's language already.)
     let msg = &match key {
         "validation" => msg.to_string(),
         _ => crate::i18n::shown(msg),
     };
+    let shown = breaks(ctx, msg, size[0] - 81.0);
+    // What the message's box may take, 8 px over what is below it.
+    let below = buttons.iter().map(|b| b.1[1]);
+    let below = below.chain(check.iter().map(|c| c.1[1]));
+    let room = below.fold(f32::INFINITY, f32::min) - 8.0 - from[1];
+    let high = layout_in(ctx, &shown, INK, None, Some(15.0))
+        .size()
+        .y
+        .round();
+    // (Less the taskbar of the screen, whose size is known.)
+    let screen = match ctx.embed_viewports() {
+        true => ctx.content_rect().height(),
+        false => ctx
+            .input(|i| i.viewport().monitor_size)
+            .map_or(f32::INFINITY, |s| s.y - 60.0),
+    };
+    let most = (screen - size[1]).clamp(0.0, ALERT_GROWS);
+    let down = (high - room).clamp(0.0, most);
+    let room = room + down;
+    let client = [
+        size[0] - 2.0 * CLIENT.x,
+        size[1] + down - CLIENT.y - CLIENT.x,
+    ];
+    let lower = |[x, y, w, h]: [f32; 4]| [x, y + down, w, h];
     let mut hit = None;
     let default = buttons.iter().position(|(_, r)| r[0] > size[0] / 2.0);
     let flags = [false, true, true, centred];
     let shut = dialog_with(ctx, key, ALERT_TITLE, client, flags, |ui| {
         let o = origin(ui);
         warning(ui.painter(), at(o, [icon[0], icon[1], 32.0, 32.0]));
-        let shown = breaks(ui.ctx(), msg, size[0] - 81.0);
         let g = layout(ui, &shown, INK, None, Some(15.0));
         // WPF's text block: 2 px wider than the text (VIS-55 to VIS-59).
         let mut box_size = g.size().round() + vec2(2.0, 0.0);
         box_size.x = width.unwrap_or(box_size.x);
         let r = Rect::from_min_size(o + vec2(from[0], from[1]), box_size);
-        let resp = ui.interact(r, ui.scope_id().with(("wpf_alert", msg)), Sense::hover());
-        resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, msg));
-        ui.painter().galley(r.min - vec2(0.0, 1.0), g, INK);
+        let id = ui.scope_id().with(("wpf_alert", msg));
+        let message = |ui: &Ui, r: Rect| {
+            let resp = ui.interact(r, id, Sense::hover());
+            resp.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, msg));
+            ui.painter().galley(r.min - vec2(0.0, 1.0), g, INK);
+        };
+        if high > room {
+            let view = r.with_max_y(r.min.y + room);
+            // (The scroll bar at the right of the lines.)
+            let view = view.with_max_x((r.max.x + 17.0).min(o.x + size[0] - 3.0));
+            scrolled(ui, view, key, |ui| {
+                let r = ui.allocate_space(box_size).1;
+                message(ui, r);
+            });
+        } else {
+            message(ui, r);
+        }
         if let Some((label, r, on)) = check.as_mut() {
-            check_in(ui, at(o, *r), label, true, on, true);
+            check_in(ui, at(o, lower(*r)), label, true, on, true);
         }
         for (i, (label, r)) in buttons.iter().enumerate() {
-            if button(ui, at(o, *r), label, true, Some(i) == default).clicked() {
+            if button(ui, at(o, lower(*r)), label, true, Some(i) == default).clicked() {
                 hit = Some(i);
             }
         }
@@ -1664,9 +1769,124 @@ fn warning(p: &egui::Painter, r: Rect) {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
     use super::*;
+    use crate::ui_tests::{harness_for, shop_app};
     use egui::os::OperatingSystem;
     use egui::{Event, RawInput, ViewportCommand, ViewportId};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    /// The text painted that contains `s`: its box and what it is cut to.
+    fn painted<S>(h: &Harness<'_, S>, s: &str) -> (Rect, Rect) {
+        let shapes = &h.output().shapes;
+        let found = shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t) if t.galley.text().contains(s) => {
+                Some((t.galley.rect.translate(t.pos.to_vec2()), c.clip_rect))
+            }
+            _ => None,
+        });
+        found.unwrap()
+    }
+
+    /// VIS-57: the validation alert's message is above its buttons whatever
+    /// its length, and the buttons stay in the window.
+    #[test]
+    fn a_long_validation_message_is_above_the_buttons() {
+        let mut h = harness_for(shop_app());
+        h.run_steps(2);
+        let lines = |n: usize| {
+            let l: Vec<_> = (0..n).map(|i| format!("Line {i} of it")).collect();
+            l.join("\n")
+        };
+        let mut show = |n: usize| {
+            h.state_mut().alert = Some((lines(n), false));
+            h.run_steps(3);
+            let (text, cut) = painted(&h, "Line 0 of it");
+            let ok = h.get_by_label("OK").rect();
+            (text.intersect(cut), text, ok)
+        };
+        // The measured place: message at y 42, buttons at 115.
+        let (_, text, ok) = show(2);
+        assert_eq!((ok.top() - text.top()).round(), 115.0 - 41.0);
+        for n in [6, 12, 200] {
+            let (seen, text, ok) = show(n);
+            assert!(seen.bottom() <= ok.top(), "{n}: {seen:?} {ok:?}");
+            assert!(ok.bottom() < 900.0, "{n}: {ok:?}");
+            assert_eq!(seen.height() >= text.height() - 1.0, n < 200, "{n}");
+        }
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        assert!(h.state().alert.is_none());
+        // In a small window the buttons stay in it, and Enter answers.
+        h.set_size(vec2(600.0, 300.0));
+        h.state_mut().alert = Some((lines(200), false));
+        h.run_steps(4);
+        let ok = h.get_by_label("OK").rect();
+        assert!(ok.top() > 0.0 && ok.bottom() <= 300.0, "{ok:?}");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert!(h.state().alert.is_none());
+    }
+
+    /// VIS-47 §5, VIS-43 §4: the greyed drop-downs' own colours.
+    #[test]
+    fn greyed_drop_downs_have_the_measured_colours() {
+        for (white, fill, line, ink) in [
+            (false, 0xF0F0F0, 0xD9D9D9, 0x6D6D6D),
+            (true, 0xFFFFFF, 0xBFBFBF, 0xADADAD),
+        ] {
+            let quiet = Harness::builder().with_accessibility_check(false);
+            let mut h = quiet.build_ui(|ui| {
+                let r = at(Pos2::ZERO, [10.0, 10.0, 150.0, 21.0]);
+                let items = [((), "One", true)];
+                let _ = combo_look(ui, r, "c", "One", false, &items, white);
+            });
+            h.run_steps(2);
+            let shapes = &h.output().shapes;
+            let rects = || {
+                shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) => Some(r),
+                    _ => None,
+                })
+            };
+            assert!(rects().any(|r| r.fill == rgb(fill)), "{white}");
+            assert!(rects().any(|r| r.stroke.color == rgb(line)), "{white}");
+            let text = shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) => {
+                    let c = t.galley.job.sections[0].format.color;
+                    let c = if c == Color32::PLACEHOLDER {
+                        t.fallback_color
+                    } else {
+                        c
+                    };
+                    Some((t.override_text_color.unwrap_or(c), t.opacity_factor))
+                }
+                _ => None,
+            });
+            assert_eq!(text, Some((rgb(ink), 1.0)), "{white}");
+        }
+    }
+
+    /// VIS-26, VIS-46, VIS-51: a greyed text box's own colours.
+    #[test]
+    fn a_greyed_text_box_has_the_measured_colours() {
+        for high in [20.0, 60.0] {
+            let mut h = Harness::new_ui(|ui| {
+                let r = at(Pos2::ZERO, [10.0, 10.0, 150.0, high]);
+                text_box(ui, r, &mut "1".to_owned(), "n", false);
+            });
+            h.run_steps(2);
+            let rects = h.output().shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Rect(r) => Some((r.fill, r.stroke.color)),
+                _ => None,
+            });
+            let (fills, lines): (Vec<_>, Vec<_>) = rects.unzip();
+            assert!(fills.contains(&rgb(0xF9F9F9)), "{high} {fills:?}");
+            assert!(lines.contains(&rgb(0xCACBCE)), "{high} {lines:?}");
+        }
+    }
 
     /// A click on the window behind a dialog: a Mac puts that window in
     /// front, and the dialog comes back before it.

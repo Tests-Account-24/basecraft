@@ -4675,6 +4675,10 @@ impl App {
         if self.leaving.background.take_if(|w| *w == me).is_some() {
             self.obj_events.push((0, event::RECORD_COMMIT));
         }
+        if background_click {
+            // No field is active any more: Tab enters the first one.
+            self.objs.focus = None;
+        }
         if background_click && (self.editing.is_some() || !self.m8.drafts.is_empty()) {
             if let Some(id) = ui.memory(|m| m.focused()) {
                 ui.memory_mut(|m| m.surrender_focus(id));
@@ -6892,6 +6896,12 @@ fn draw_field(
                                 .inner
                             {
                                 picked = Some(v);
+                                // Tab goes on from it.
+                                // ponytail: not in a portal, whose row Tab
+                                // would take from the field before.
+                                if c.row().0.is_none() {
+                                    ui.data_mut(|d| d.insert_temp(pop_up_in_id(), o.id));
+                                }
                             }
                         } else if entry == FieldEntry::Selectable && !prohibited {
                             // LAY-02 v1.17 §2.11.2: a selectable-only pop-up
