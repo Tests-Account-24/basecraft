@@ -311,12 +311,13 @@ fn field_size(
     } else {
         b.right - b.left
     };
+    let wrap = ctx.wrap(o);
     let size = |out: &mut Out, words: &Words| {
         let (lk, r) = (&words.look, (0.0, 0.0, width, 0.0));
         if words.text.is_empty() {
             return shrunk((0.0, 0.0), lk, Lines::NONE);
         }
-        let lines = out.lines_of(|out| paint_words(out, r, words, Wrap::Field));
+        let lines = out.lines_of(|out| paint_words(out, r, words, wrap));
         let size = if quarter {
             (
                 lines.height + edges(lk, 0, 2),

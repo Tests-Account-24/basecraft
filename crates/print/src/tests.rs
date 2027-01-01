@@ -5102,3 +5102,26 @@ fn damaged_columns_print() {
         }
     }
 }
+
+/// A number too long for its field prints as "?", not as its first digits
+/// (FileMaker Pro 26.0.1). A text breaks into lines.
+#[test]
+fn a_number_too_long_for_its_field() {
+    let mut db = db(&[("12345678", "Oslo", "12345678")]);
+    let wide = |id, f, width| {
+        let mut o = obj(id, 30.0 * id as f64, 10.0, Some(f), None);
+        o.bounds.right = o.bounds.left + width;
+        o
+    };
+    let objects = vec![
+        wide(1, AMOUNT, 200.0),
+        wide(2, AMOUNT, 40.0),
+        wide(3, NAME, 40.0),
+    ];
+    body_only(&mut db, 200.0, objects);
+    let (out, _) = print_records(&db, &[0]);
+    let texts: Vec<String> = blocks(&out).into_iter().map(|b| b.0).collect();
+    let times = |s: &str| texts.iter().filter(|t| *t == s).count();
+    let seen = ["12345678", "?", "1234", "5678"].map(times);
+    assert_eq!(seen, [1; 4], "{texts:?}");
+}
