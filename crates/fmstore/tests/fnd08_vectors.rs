@@ -409,3 +409,29 @@ fn fnd08_vectors() {
 
     t.report("FND-08");
 }
+
+/// The manager's changes go into the file as it is now: a find saved or
+/// performed meanwhile stays, and nothing changed writes nothing.
+#[test]
+fn the_managers_changes_keep_the_others() {
+    let mut f = file();
+    let a = ok(save_find(&mut f, &one("a"), 1, "A", lay()));
+    let b = ok(save_find(&mut f, &one("b"), 1, "B", lay()));
+    let was = ok(sf::node(&f));
+    let mut now = was.clone();
+    let before = f.clone();
+    assert!(sf::update_in(&mut now, a, &one("a"), "A"));
+    assert_eq!(now, was, "the same name and requests");
+    ok(sf::write_changes(&mut f, &was, &now, lay()));
+    assert_eq!(f, before);
+    assert!(sf::update_in(&mut now, a, &one("z"), "A2"));
+    assert!(sf::delete_in(&mut now, b));
+    ok(save_find(&mut f, &one("c"), 1, "C", lay()));
+    ok(sf::write_changes(&mut f, &was, &now, lay()));
+    let finds = ok(read_finds(&f));
+    let saved = finds.saved().map(|s| {
+        let text = s.requests[0].criteria[0].1.as_str();
+        (s.name.as_deref().unwrap_or_default(), text)
+    });
+    assert_eq!(saved.collect::<Vec<_>>(), [("A2", "z"), ("C", "c")]);
+}

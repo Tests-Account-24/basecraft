@@ -101,6 +101,15 @@ All notable changes to BaseCraft are listed here. The format follows
 - "Edit…" in a drop-down list keeps the empty lines of the value list.
 - A file used through a data source can no longer be changed or renamed by another program while it is in use. On a Mac and on Linux, this stops only programs that check for such a lock.
 - A file used through a data source and left open by a crash is checked before use. A damaged one is not opened, and a message says so.
+- A saved find is no longer lost when you close the file without changing anything else.
+- Edit Saved Finds: Cancel undoes everything done in the window, and long lists scroll.
+- A find made by a script is saved for the table it searched.
+- Finds understand the "…" sign that the operators menu inserts, and English day names.
+- Snapshot links work for files on a network share and keep the sort options. A file that is not on the disk no longer gives a broken link.
+- Table View: a field from a second occurrence of the same table shows the related record, and can no longer be edited as if it belonged to the current one. Column totals are exact.
+- Sort dialog: related summary fields are greyed, and related sort fields always show their name.
+- Go to Record: typing a letter no longer empties the number.
+- Send Mail: "Collect addresses…" can be checked before a field is chosen.
 - A file renamed, moved or deleted while it is open: BaseCraft says so and asks for a name at the next save, instead of writing a new file at the old place. Thank you to [@rhaksw](https://github.com/rhaksw) (#154).
 - Functions: a variable that is given an error holds `?` and the error, instead of keeping its old value. If and Case take the text `?` as true.
 - TextEncode and TextDecode have all the characters of Shift_JIS, Big5, EUC-KR and GB18030.

@@ -9,7 +9,8 @@
 #![cfg_attr(target_arch = "wasm32", allow(dead_code, unused_imports))]
 
 use eframe::egui;
-use script::snapshot::{Snapshot, SortField};
+use fmp12::scripts::SortOrder;
+use script::snapshot::{self, Snapshot, SortField};
 
 use crate::textstyle::Fmt;
 use crate::toolbar::Focus;
@@ -760,7 +761,8 @@ impl App {
         self.format_any(ctx, c);
     }
 
-    /// The snapshot of the window (§2.3.2), `None` without a file.
+    /// The snapshot of the window (§2.3.2), `None` without a file, or with a
+    /// path that cannot be written ([`snapshot::local`]).
     pub(crate) fn snapshot(&mut self, addresses: &[String]) -> Option<Snapshot> {
         let (o, t) = (self.occ()?, self.table()?);
         let found = self.found(o).clone();
@@ -772,22 +774,28 @@ impl App {
         let mut paths = Vec::new();
         if let Some(p) = d.path.as_ref() {
             let abs = std::path::absolute(p).unwrap_or_else(|_| p.clone());
-            let s = abs.to_string_lossy().replace('\\', "/");
-            paths.push(if cfg!(windows) {
-                format!("filewin:/{}", s.trim_start_matches('/'))
-            } else {
-                format!("filemac:{s}")
-            });
+            paths.push(snapshot::local(&calc::functions::fm_path(&abs))?);
             let name = p
                 .file_name()
                 .map_or(String::new(), |n| n.to_string_lossy().into_owned());
             paths.extend(addresses.iter().map(|a| format!("fmnet:/{a}/{name}")));
         }
         let to = (l.table_occurrence & 0xFFF) as u32;
-        let sort = self
-            .current_sort()
+        // The user's own sort tells its options; a script's keeps the usual
+        // ones.
+        let sorted = self.current_sort();
+        let kept = self.kept_sorts.get(&o).filter(|k| k.is(sorted));
+        let list = |i: usize| match kept?.keys[i].1 {
+            SortOrder::Custom(v) | SortOrder::CustomReversed(v) => {
+                let list = d.db.value_lists.iter().find(|x| x.id == v)?;
+                Some((v, list.name.clone()))
+            }
+            _ => None,
+        };
+        let sort = sorted
             .iter()
-            .filter_map(|(f, o)| {
+            .enumerate()
+            .filter_map(|(i, (f, o))| {
                 let occ = if f >> 16 == 0 { to } else { f >> 16 };
                 let field = f & 0xFFFF;
                 let name = d.db.table_of(occ)?.field(field)?.name.clone();
@@ -798,6 +806,7 @@ impl App {
                     id: field,
                     name,
                     descending: *o == engine::Order::Descending,
+                    list: list(i),
                 })
             })
             .collect();
@@ -815,6 +824,8 @@ impl App {
             selected: found.get(pos).map_or(0, |r| id(*r)),
             toolbar: self.win.toolbar,
             sort,
+            blank_last: kept.is_some_and(|k| k.blank_last),
+            keep: kept.is_none_or(|k| k.keep),
         })
     }
 
@@ -831,7 +842,20 @@ impl App {
             return;
         }
         let addresses = self.addresses();
-        let Some(s) = self.snapshot(&addresses) else {
+        let s = self.snapshot(&addresses);
+        let Some(s) = s.filter(|s| !s.paths.is_empty()) else {
+            let why = if self.hosted() {
+                l(
+                    "Un lien snapshot vers un fichier hébergé ne pourrait pas être rouvert. Aucun lien n'a été créé.",
+                    "A snapshot link to a hosted file could not be opened again. No link was made.",
+                )
+            } else {
+                l(
+                    "Un lien snapshot indique où se trouve le fichier sur le disque. Enregistrez d'abord le fichier, puis créez le lien.",
+                    "A snapshot link tells where the file is on the disk. Save the file first, then make the link.",
+                )
+            };
+            self.messages.push((String::new(), why.into()));
             return;
         };
         let name = self.doc.as_ref().map_or(String::new(), |d| d.name.clone());
@@ -935,19 +959,35 @@ impl App {
         self.current.insert(o, pos);
         self.sorted.insert(o, !s.sort.is_empty());
         self.stale_sorts.remove(&o);
-        let keys = s
+        let lists = self.doc.iter().flat_map(|d| &d.db.value_lists);
+        let lists: Vec<u32> = lists.map(|v| v.id).collect();
+        // False once a key is not the stored one.
+        let mut whole = true;
+        let keys: Vec<_> = s
             .sort
             .iter()
             .map(|f| {
-                let o = if f.descending {
-                    engine::Order::Descending
-                } else {
-                    engine::Order::Ascending
+                // ponytail: a field of another occurrence is taken for the
+                // layout's, so this order is not kept.
+                whole &= f.table_id & 0xFFF == u64::from(o.0);
+                let order = match f.list {
+                    Some((v, _)) if lists.contains(&v) => SortOrder::Custom(v),
+                    _ if f.descending => SortOrder::Descending,
+                    _ => SortOrder::Ascending,
                 };
-                (f.id, o)
+                whole &= f.list.is_none() || matches!(order, SortOrder::Custom(_));
+                (f.id, order)
             })
             .collect();
-        self.last_sort.insert(o, keys);
+        self.last_sort.insert(o, crate::browse::orders(&keys));
+        if !keys.is_empty() {
+            let kept = crate::browse::Kept {
+                keys,
+                blank_last: s.blank_last,
+                keep: s.keep && whole,
+            };
+            self.kept_sorts.insert(o, kept);
+        }
         self.set_view(match s.view.as_str() {
             "list" => View::List,
             "table" => View::Table,
@@ -1347,7 +1387,7 @@ impl App {
                 });
                 if i < 3 {
                     let r = at(o, [96.0, y + 28.0, 352.0, 16.0]);
-                    wpf::check_in(ui, r, collect, true, &mut p.collect, p.field.is_some());
+                    wpf::check_in(ui, r, collect, true, &mut p.collect, true);
                 }
             }
             // Attachments: a `mailto:` URL carries none.
@@ -1538,6 +1578,47 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The sort's own options go with the link, and come back; without a
+    /// file on the disk no link is made, and the user is told.
+    #[test]
+    fn a_snapshot_keeps_the_sorts_options() {
+        let mut app = crate::ui_tests::shop_app();
+        app.save_snapshot();
+        assert_eq!(app.messages.len(), 1);
+        let dir = std::env::temp_dir().join(format!("bc_fmpsl_sort_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        app.doc.as_mut().unwrap().path = Some(dir.join("shop.fmp12"));
+        let t = app.table().unwrap();
+        let d = app.doc.as_ref().unwrap();
+        let (size, list) = (d.db.table(t).unwrap(), d.db.value_lists[0].id);
+        let size = size.field_by_name("Size").unwrap().id;
+        let o = app.occ().unwrap();
+        for (order, blank_last, keep) in [
+            (SortOrder::Custom(list), true, false),
+            (SortOrder::Descending, false, true),
+        ] {
+            let keys = vec![(size, order)];
+            app.last_sort.insert(o, crate::browse::orders(&keys));
+            app.sorted.insert(o, true);
+            let kept = crate::browse::Kept {
+                keys: keys.clone(),
+                blank_last,
+                keep,
+            };
+            app.kept_sorts.insert(o, kept);
+            let text = app.snapshot(&[]).unwrap().write();
+            let named = "<Sort type=\"Custom\">";
+            assert_eq!(text.contains(named), order == SortOrder::Custom(list));
+            let link = dir.join("S.fmpsl");
+            std::fs::write(&link, &text).unwrap();
+            app.kept_sorts.remove(&o);
+            app.open_snapshot(&link);
+            let k = &app.kept_sorts[&o];
+            assert_eq!((&k.keys, k.blank_last, k.keep), (&keys, blank_last, keep));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The About box and the ruler, drawn.
     #[test]
     fn about_and_ruler_drawn() {
@@ -1599,6 +1680,21 @@ mod tests {
         let m = h.state().app15.mail.as_ref().unwrap();
         assert_eq!(m.parts[4].text.chars().count(), 6000);
         assert_eq!(h.state().steps_ui.opened.as_deref(), Some("mailto:a@b.c"));
+    }
+
+    /// « Collect addresses… » is taken before a field is specified too.
+    #[test]
+    fn mail_collect_without_a_field() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = crate::ui_tests::harness_for(crate::ui_tests::shop_app());
+        h.state_mut().app15.mail = Some(Mail::default());
+        h.run_steps(3);
+        let boxes = h.get_all_by_role(egui::accesskit::Role::CheckBox);
+        let first = boxes.min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+        first.unwrap().click();
+        h.run_steps(2);
+        let m = h.state().app15.mail.as_ref().unwrap();
+        assert!(m.parts.iter().any(|p| p.collect));
     }
 
     #[test]

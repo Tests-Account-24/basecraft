@@ -7,6 +7,8 @@
 //! and table views, `SelectedRow`, and `SortList` (the window keeps the
 //! sort fields, not their order or the occurrence ids the element names).
 
+use std::path::PathBuf;
+
 use crate::{View, Window};
 
 /// One sort field of a snapshot (`SortList/Sort`).
@@ -18,6 +20,8 @@ pub struct SortField {
     pub id: u32,
     pub name: String,
     pub descending: bool,
+    /// « Tri selon liste de valeurs »: its id and name.
+    pub list: Option<(u32, String)>,
 }
 
 /// A Snapshot Link (§2.3.2).
@@ -38,6 +42,10 @@ pub struct Snapshot {
     pub toolbar: bool,
     /// Empty: unsorted, no `SortList` (🔸).
     pub sort: Vec<SortField>,
+    /// `BlanksLast`: the empty records last in ascending order.
+    pub blank_last: bool,
+    /// `Maintain`: the records are kept sorted.
+    pub keep: bool,
 }
 
 /// Ids, consecutive increasing runs as `a-b`, one per line (§2.3.2).
@@ -145,20 +153,30 @@ impl Snapshot {
         );
         s += "<Mode value=\"browseMode\"></Mode>";
         if !self.sort.is_empty() {
-            s += "<SortList BlanksLast=\"False\" Maintain=\"True\" value=\"True\">";
+            s += &format!(
+                "<SortList BlanksLast=\"{}\" Maintain=\"{}\" value=\"True\">",
+                tf(self.blank_last),
+                tf(self.keep)
+            );
             for f in &self.sort {
-                let ty = if f.descending {
-                    "Descending"
-                } else {
-                    "Ascending"
+                // SCR-D9 R14: a value list's order, whatever the direction.
+                let ty = match (&f.list, f.descending) {
+                    (Some(_), _) => "Custom",
+                    (None, true) => "Descending",
+                    (None, false) => "Ascending",
                 };
                 s += &format!(
-                    "<Sort type=\"{ty}\"><PrimaryField><Field tableId=\"{}\" table=\"{}\" id=\"{}\" name=\"{}\"></Field></PrimaryField></Sort>",
+                    "<Sort type=\"{ty}\"><PrimaryField><Field tableId=\"{}\" table=\"{}\" id=\"{}\" name=\"{}\"></Field></PrimaryField>",
                     f.table_id,
                     esc(&f.table),
                     f.id,
                     esc(&f.name)
                 );
+                if let Some((id, name)) = &f.list {
+                    let name = esc(name);
+                    s += &format!("<ValueList id=\"{id}\" name=\"{name}\"></ValueList>");
+                }
+                s += "</Sort>";
             }
             s += "</SortList>";
         }
@@ -185,13 +203,15 @@ impl Snapshot {
             let el = rest.split("<Sort ").next().unwrap_or_default();
             let el = el.split("</Sort>").next().unwrap_or_default();
             let f = |n: &str| attr(el, "Field", n).unwrap_or_default();
+            let ty = attr(&format!("<{el}"), "Sort", "type").unwrap_or_default();
+            let list = |n: &str| attr(el, "ValueList", n).unwrap_or_default();
             sort.push(SortField {
                 table_id: f("tableId").parse().unwrap_or(0),
                 table: f("table"),
                 id: f("id").parse().unwrap_or(0),
                 name: f("name"),
-                descending: attr(&format!("<{el}"), "Sort", "type").as_deref()
-                    == Some("Descending"),
+                descending: ty == "Descending",
+                list: (ty == "Custom").then(|| (list("id").parse().unwrap_or(0), list("name"))),
             });
         }
         Some(Self {
@@ -203,25 +223,55 @@ impl Snapshot {
             selected: num("SelectedRow", "id").unwrap_or(0),
             toolbar: attr(s, "StatusToolbar", "visible").as_deref() != Some("False"),
             sort,
+            blank_last: attr(s, "SortList", "BlanksLast").as_deref() == Some("True"),
+            // (Absent, it is true: SCR-D9 R14.)
+            keep: attr(s, "SortList", "Maintain").as_deref() != Some("False"),
         })
     }
 
-    /// The local file of the first `filewin:` / `filemac:` path.
-    pub fn local_path(&self) -> Option<std::path::PathBuf> {
+    /// The local file of the first `filewin:` / `filemac:` path
+    /// ([`local`]). BaseCraft 0.1.6 or earlier left out a share's second
+    /// slash (`filewin:/server/share/…`) and a Mac's disk, and wrote
+    /// `filewin:` on every system.
+    pub fn local_path(&self) -> Option<PathBuf> {
         self.paths.iter().find_map(|p| {
-            let rest = p
-                .strip_prefix("filewin:/")
-                .or_else(|| p.strip_prefix("filemac:"))?;
-            Some(std::path::PathBuf::from(rest))
+            let rest = match p.strip_prefix("filemac:") {
+                Some(_) if cfg!(windows) => return None,
+                Some(rest) => rest,
+                None => p.strip_prefix("filewin:")?,
+            };
+            let bare = rest.trim_start_matches('/');
+            if bare.get(1..2) == Some(":") {
+                Some(bare.into())
+            } else if cfg!(windows) {
+                // Else a name would be searched on the network.
+                let share = bare.contains('/');
+                share.then(|| format!("\\\\{}", bare.replace('/', "\\")).into())
+            } else {
+                let p = PathBuf::from(format!("/{bare}"));
+                (!bare.is_empty()).then(|| fmstore::runtime::on_disk(p))
+            }
         })
     }
 }
 
+/// The local path of a snapshot (§2.3.2) of the file at `path`, as
+/// [`calc::functions::fm_path`] gives it: `filewin:/C:/x/R4.fmp12`, and
+/// `filewin://server/share/R4.fmp12` (IO-06 §2.1). `None` when the file has
+/// no path, or one that cannot be written as text on a line.
+pub fn local(path: &str) -> Option<String> {
+    let lost = |c| matches!(c, '\n' | '\r' | '\u{fffd}');
+    let usable = path.starts_with('/') && !path.contains(lost);
+    let windows = cfg!(windows) || path.get(2..3) == Some(":");
+    let scheme = if windows { "filewin" } else { "filemac" };
+    usable.then(|| format!("{scheme}:{path}"))
+}
+
 /// The step's file: the window's file, layout, toolbar state and the
-/// records `ids` of base table `table`.
-pub fn fmpsl(w: &Window, table: u32, ids: &[u32]) -> String {
+/// records `ids` of base table `table`. `None`: [`local`].
+pub fn fmpsl(w: &Window, table: u32, ids: &[u32]) -> Option<String> {
     // The local path, then one `fmnet:` path per address of the machine.
-    let local = w.host.file_path.replacen("file:/", "filewin:/", 1);
+    let local = local(w.host.file_path.strip_prefix("file:")?)?;
     let file = local.rsplit('/').next().unwrap_or_default().to_string();
     let mut paths = vec![local];
     for ip in calc::functions::ip_addresses().lines().map(str::trim) {
@@ -229,7 +279,7 @@ pub fn fmpsl(w: &Window, table: u32, ids: &[u32]) -> String {
             paths.push(format!("fmnet:/{ip}/{file}"));
         }
     }
-    Snapshot {
+    let s = Snapshot {
         paths,
         base_table: table,
         rows: ids.to_vec(),
@@ -241,8 +291,10 @@ pub fn fmpsl(w: &Window, table: u32, ids: &[u32]) -> String {
         selected: 0,
         toolbar: w.toolbar,
         sort: Vec::new(),
-    }
-    .write()
+        blank_last: false,
+        keep: true,
+    };
+    Some(s.write())
 }
 
 #[cfg(test)]
@@ -319,7 +371,10 @@ mod tests {
                 id: 173,
                 name: "kU0".into(),
                 descending: false,
+                list: None,
             }],
+            blank_last: false,
+            keep: true,
         };
         let text = s.write();
         assert_eq!(
@@ -331,5 +386,48 @@ mod tests {
             s.local_path().unwrap(),
             std::path::PathBuf::from("C:/x/R4.fmp12")
         );
+    }
+
+    /// A path and back: a drive, a share, a Mac's disk, and the links
+    /// BaseCraft wrote before; no path, no link.
+    #[test]
+    fn paths_round_trip() {
+        let back = |p: String| {
+            let text = Snapshot {
+                paths: vec![p],
+                base_table: 129,
+                rows: vec![1],
+                layout: 1,
+                view: "form".into(),
+                selected: 1,
+                toolbar: true,
+                sort: Vec::new(),
+                blank_last: false,
+                keep: true,
+            }
+            .write();
+            let p = Snapshot::parse(&text).unwrap().local_path();
+            p.map(|p| p.to_string_lossy().replace('\\', "/"))
+        };
+        let drive = local("/C:/x & y/R4.fmp12").unwrap();
+        assert_eq!(drive, "filewin:/C:/x & y/R4.fmp12");
+        assert_eq!(back(drive).unwrap(), "C:/x & y/R4.fmp12");
+        if cfg!(windows) {
+            let share = local("//server/share/R4.fmp12").unwrap();
+            assert_eq!(share, "filewin://server/share/R4.fmp12");
+            for p in [share, "filewin:/server/share/R4.fmp12".into()] {
+                assert_eq!(back(p).unwrap(), "//server/share/R4.fmp12");
+            }
+            assert_eq!(back("filewin:/R4.fmp12".into()), None);
+        } else {
+            let p = local("/home/x/R4.fmp12").unwrap();
+            assert_eq!(p, "filemac:/home/x/R4.fmp12");
+            for p in [p, "filewin:/home/x/R4.fmp12".into()] {
+                assert_eq!(back(p).unwrap(), "/home/x/R4.fmp12");
+            }
+        }
+        for lost in ["", "R4.fmp12", "/x/a\nb.fmp12", "/x/\u{fffd}.fmp12"] {
+            assert_eq!(local(lost), None, "{lost:?}");
+        }
     }
 }

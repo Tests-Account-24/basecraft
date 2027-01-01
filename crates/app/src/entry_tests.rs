@@ -5719,6 +5719,81 @@ fn a_self_joins_field_in_preview_and_find_mode() {
     assert_eq!(shown(&mut h).0, ["B1"]);
 }
 
+/// Table view: a column of another occurrence of the layout's own table
+/// shows the related record's value and takes no typing; the own column's
+/// typing goes to the record of its row.
+#[test]
+fn a_self_joins_column_in_table_view() {
+    let app = |own: bool| {
+        let mut app = no_portal(bills(2, 0, 1));
+        let i = app.layout;
+        let d = app.doc.as_mut().unwrap();
+        let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+        let id = |n: &str| b.field_by_name(n).unwrap().id;
+        let (t, nom, ville) = (b.id, id("Nom"), id("Ville"));
+        let bto = d.db.occurrences.iter().find(|o| o.name == "Bills");
+        let bto = bto.unwrap().id;
+        let next = d.db.add_occurrence(&mut d.file, t, "Next").unwrap();
+        let rel = RelationshipSpec::equal(bto, ville, next, nom);
+        d.db.add_relationship(&mut d.file, &rel).unwrap();
+        d.db.set_values(t, 0, &[(ville, "B2".into())]);
+        let l = &mut d.layouts[i];
+        l.objects[1].field = Some((u64::from(next), u64::from(nom), 1));
+        let kept: &[u64] = if own { &[100, 101] } else { &[101] };
+        l.objects.retain(|o| kept.contains(&o.id));
+        l.tab_order.retain(|o| kept.contains(o));
+        app
+    };
+    let inputs = |h: &Harness<'_, App>, v: &str| {
+        let all = h.query_all_by_role(Role::TextInput);
+        all.filter(|n| n.accesskit_node().value().as_deref() == Some(v))
+            .count()
+    };
+    let mut h = as_table(app(true));
+    assert_eq!((painted(&h, "B1"), painted(&h, "B2")), (1, 2));
+    assert_eq!((inputs(&h, "B1"), inputs(&h, "B2")), (1, 1));
+    click_cell(&mut h, Role::TextInput, "B1");
+    retype(&mut h, "X");
+    assert!(h.state_mut().commit_record());
+    assert_eq!(values(&h, "Bills", "Nom"), ["X", "B2"]);
+    // Alone, it is not taken for the record's own field.
+    let mut h = as_table(app(false));
+    assert_eq!((painted(&h, "B1"), painted(&h, "B2")), (0, 1));
+    assert_eq!(inputs(&h, "B2"), 0);
+    let at = painted_at(&h, "B2").unwrap() + egui::vec2(4.0, 4.0);
+    press(&mut h, at);
+    h.run_steps(3);
+    typed(&mut h, "Z");
+    assert!(h.state_mut().commit_record());
+    assert_eq!(values(&h, "Bills", "Nom"), ["B1", "B2"]);
+}
+
+/// A column's total is the exact sum, as a summary field's.
+#[test]
+fn a_columns_total_is_exact() {
+    let mut app = no_portal(bills(2, 0, 1));
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let b = d.db.tables.iter().find(|t| t.name == "Bills").unwrap();
+    let (t, id) = (b.id, b.field_by_name("Id").unwrap().id);
+    for (r, v) in [(0, "0.1"), (1, "0.2")] {
+        d.db.set_values(t, r, &[(id, v.into())]);
+    }
+    d.layouts[i].objects[1].field.as_mut().unwrap().1 = u64::from(id);
+    let mut h = as_table(app);
+    h.get_by_label("Id").click_secondary();
+    h.run_steps(2);
+    h.get_by_label(views::tv("Show Total")).click();
+    h.run_steps(3);
+    let total = format!("{} ", views::tv("Total"));
+    let all = h.query_all_by_label_contains(&total);
+    // (The toolbar has « Total » too.)
+    let total = all.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    let total = total.unwrap().accesskit_node();
+    let total = total.value().or_else(|| total.label()).unwrap();
+    assert!(total.ends_with(" .3") || total.ends_with(" 0.3"), "{total}");
+}
+
 /// Two new lines committed together are checked with the numbers each will
 /// get: the second one's is taken, so nothing is saved, and the next commit
 /// tries others.

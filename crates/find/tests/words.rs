@@ -249,3 +249,45 @@ fn operators_that_are_text() {
         assert_eq!(hits(&texts, c).unwrap_or_default(), want, "{c}");
     }
 }
+
+/// The one character `…` is a range sign, as `...`, except in quotes, after
+/// a backslash and in a literal find; day names are taken in both of the
+/// application's languages.
+#[test]
+fn ellipsis_and_english_days() {
+    let mut t = MemTable::new(fmlocale::fr_fr());
+    for (f, ty) in [
+        ("n", FieldType::Number),
+        ("d", FieldType::Date),
+        ("w", FieldType::Text),
+    ] {
+        t.add_field(f, ty, Language::English);
+    }
+    // (1 June 2026 is a Monday.)
+    for (id, n, d, w) in [
+        (1, "1", "01/06/2026", "apple"),
+        (2, "5", "02/06/2026", "melon"),
+        (3, "9", "03/06/2026", "Fin…"),
+    ] {
+        t.add_record(id, &[("n", n), ("d", d), ("w", w)]);
+    }
+    for (f, c, want) in [
+        ("n", "1…5", &[1, 2][..]),
+        ("n", "5…", &[2, 3]),
+        ("n", "…5", &[1, 2]),
+        ("d", "02/06/2026…03/06/2026", &[2, 3]),
+        ("w", "a…g", &[1, 3]),
+        ("w", "==Fin…", &[3]),
+        ("w", "\"Fin…\"", &[3]),
+        ("w", "Fin\\…", &[3]),
+        ("d", "Tuesday", &[2]),
+        ("d", "mardi", &[2]),
+    ] {
+        let r = Request {
+            omit: false,
+            criteria: vec![(f.into(), c.into())],
+        };
+        let got = find(&t, &[r], Scope::New, 1).unwrap_or_default();
+        assert_eq!(got, want, "{f}: {c}");
+    }
+}

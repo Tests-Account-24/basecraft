@@ -601,6 +601,7 @@ fn exporting_refused_covers_copy_all_and_snapshot() {
     for (on, code) in [(true, 0), (false, engine::PRIVILEGES)] {
         let mut h = super::datafiles::host(if on { "exp-on" } else { "exp-off" });
         h.h.db.access = access(|s| s.set_flag(security::flag::EXPORT, on));
+        h.h.win.host.file_path = "file:/C:/x/People.fmp12".into();
         let mut e = Engine::new(Vec::new());
         let mut go = |id| {
             let s = super::steps::rawp(id, &[], 0, 1);

@@ -1945,6 +1945,7 @@ impl App {
         }
         let n = found.len();
         self.win.last_find = reqs;
+        self.win.last_find_to = o.0;
         self.found.insert(o, found);
         self.sorted.insert(o, false);
         self.current.insert(o, 0);
