@@ -3340,8 +3340,8 @@ pub fn append_tab_order(
 
 /// The objects of layout `id` (LAY-02).
 pub fn read_objects(file: &[u8], id: u32) -> Result<LayoutObjects, ScriptError> {
-    let m = items(file)?;
-    objects_of(&m, &entry_path(id)?)
+    let e = entry_path(id)?;
+    objects_of(&crate::tables::items_under(file, &e)?, &e)
 }
 
 /// An object decoded from its record alone, without node parts (text,

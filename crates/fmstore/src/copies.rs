@@ -37,7 +37,7 @@
 //!   « Ouverture automatique » and « Créer un courrier » are not modelled
 //!   (no windows of other files, no mail).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::containers::{ContainerError, Disk, embed_external};
@@ -49,9 +49,9 @@ use crate::runtime::{COMMAND_INVALID, FILE_MISSING, FileSystem};
 use crate::scripts::{Part, SAVE_A_COPY_AS, Step};
 use crate::stream::Key;
 use crate::tables::{
-    OCCURRENCES, TABLES, base, items, key_number, read_cat, read_catalog, remove_under,
+    Catalog, OCCURRENCES, TABLES, base, items, key_number, read_cat, read_catalog,
 };
-use crate::tree::{ItemKey, ItemKind, build_items};
+use crate::tree::{ItemKey, ItemKind, build_items, scan_items_if};
 use crate::update::{Layout, UpdateError};
 
 /// The kind of copy, the step's parameter (§2.1).
@@ -142,7 +142,14 @@ pub fn save_copy(file: &[u8], kind: CopyKind) -> Result<Vec<u8>, UpdateError> {
         CopyKind::Copy | CopyKind::SelfContained => plain_copy(file),
         CopyKind::Compacted => compact(file, items(file)?),
         CopyKind::Clone => {
-            let mut m = items(file)?;
+            // The records are not read at all: they may be most of the file.
+            let cats = (
+                read_catalog(file, &TABLES)?,
+                read_catalog(file, &OCCURRENCES)?,
+            );
+            let gone = not_in_clone(&cats.0, &cats.1);
+            let kept = scan_items_if(file, |k| !is_under(&gone, k))?;
+            let mut m = kept.into_iter().collect();
             clone_items(&mut m);
             compact(file, m)
         }
@@ -238,32 +245,42 @@ fn compact(file: &[u8], m: BTreeMap<ItemKey, Vec<u8>>) -> Result<Vec<u8>, Update
     Ok(build_items(h, &items, Layout::default())?)
 }
 
-/// §2.5: removes the data from the items `m`: per table the records
-/// (`t/05`), indexes (`t/01`), record set (`t/0D`) and record counter
-/// (`t` key `00`); per occurrence keys `07`, `84`, `85`; `02/5D` and
-/// `02` key `0D`; and clears byte 7 of every field definition.
+/// The keys of the entries of a catalog.
+fn keys(c: &Catalog) -> BTreeSet<Key> {
+    let ids = c.entries.keys();
+    ids.filter_map(|&id| key_number(id)).collect()
+}
+
+/// §2.5: what a clone leaves out, each with all that is under it: per table
+/// the records (`t/05`), indexes (`t/01`), record set (`t/0D`) and record
+/// counter (`t` key `00`); per occurrence keys `07`, `84`, `85`; `02/5D` and
+/// `02` key `0D`.
+fn not_in_clone(tables: &Catalog, occs: &Catalog) -> BTreeSet<[Key; 2]> {
+    let mut gone = BTreeSet::from([0x5D, 0x0D].map(|sub| [vec![0x02], vec![sub]]));
+    for (cat, subs) in [
+        (tables, &[0x05, 0x01, 0x0D, 0x00][..]),
+        (occs, &[0x07, 0x84, 0x85]),
+    ] {
+        for k in keys(cat) {
+            gone.extend(subs.iter().map(|&sub| [k.clone(), vec![sub]]));
+        }
+    }
+    gone
+}
+
+fn is_under(gone: &BTreeSet<[Key; 2]>, k: &ItemKey) -> bool {
+    let top = k.full.first_chunk::<2>();
+    top.is_some_and(|t| gone.contains(t))
+}
+
+/// §2.5: removes the data from the items `m` ([`not_in_clone`]), and clears
+/// byte 7 of every field definition.
 pub fn clone_items(m: &mut BTreeMap<ItemKey, Vec<u8>>) {
-    let keys = |cat: &[u8; 2]| -> Vec<Key> {
-        read_cat(m, &base(cat))
-            .entries
-            .keys()
-            .filter_map(|&id| key_number(id))
-            .collect()
-    };
-    let (tables, occs) = (keys(&TABLES), keys(&OCCURRENCES));
+    let cat = read_cat(m, &base(&TABLES));
+    let gone = not_in_clone(&cat, &read_cat(m, &base(&OCCURRENCES)));
+    let tables = keys(&cat);
     let k = |b: u8| vec![b];
-    for t in &tables {
-        for sub in [0x05, 0x01, 0x0D, 0x00] {
-            remove_under(m, &[t.clone(), k(sub)]);
-        }
-    }
-    for o in &occs {
-        for sub in [0x07, 0x84, 0x85] {
-            remove_under(m, &[o.clone(), k(sub)]);
-        }
-    }
-    remove_under(m, &[k(0x02), k(0x5D)]);
-    remove_under(m, &[k(0x02), k(0x0D)]);
+    m.retain(|key, _| !is_under(&gone, key));
     for (key, v) in m.iter_mut() {
         let f = &key.full;
         let def = key.kind == ItemKind::Value

@@ -578,11 +578,20 @@ pub fn scan(file: &[u8]) -> Result<Vec<(FullKey, Vec<u8>)>, FileError> {
 
 /// [`scan`] with the node markers (STO-03c §2.1).
 pub fn scan_items(file: &[u8]) -> Result<Vec<Item>, FileError> {
+    scan_items_if(file, |_| true)
+}
+
+/// The items of [`scan_items`] that `keep` wants: the others take no room.
+pub(crate) fn scan_items_if(
+    file: &[u8],
+    keep: impl Fn(&ItemKey) -> bool,
+) -> Result<Vec<Item>, FileError> {
     let mut out = Vec::new();
     let mut budget = Budget::new(file.len());
     for page in Leaves::from(file, &ItemKey::marker(Vec::new()), &mut IndexPages::new())? {
         let page = page?;
-        let items = leaf_items(&page)?;
+        let mut items = leaf_items(&page)?;
+        items.retain(|(k, _)| keep(k));
         budget.take(page.number(), items.iter().map(|(k, _)| &k.full[..]))?;
         out.extend(items);
     }

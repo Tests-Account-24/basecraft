@@ -1739,11 +1739,19 @@ fn chart_of(m: &Items, layout: u32, object: Object) -> Result<Chart, ChartError>
     })
 }
 
+/// The items of layout `layout` only, and its objects: every layout with a
+/// chart is read this way when a file is opened.
+fn layout_of(file: &[u8], layout: u32) -> Result<(Items, Vec<Object>), ChartError> {
+    let e = layouts::entry_path(layout)?;
+    let m = crate::tables::items_under(file, &e).map_err(TableError::from)?;
+    let objects = layouts::objects_of(&m, &e)?.objects;
+    Ok((m, objects))
+}
+
 /// Every chart of layout `layout`, in stored order.
 pub fn read_charts(file: &[u8], layout: u32) -> Result<Vec<Chart>, ChartError> {
-    let m = items(file).map_err(TableError::from)?;
-    let objs = layouts::read_objects(file, layout)?;
-    objs.objects
+    let (m, objects) = layout_of(file, layout)?;
+    objects
         .into_iter()
         .filter(|o| o.typed() == Some(Typed::Chart))
         .map(|o| chart_of(&m, layout, o))
@@ -1752,9 +1760,8 @@ pub fn read_charts(file: &[u8], layout: u32) -> Result<Vec<Chart>, ChartError> {
 
 /// Chart `object` of layout `layout`.
 pub fn read_chart(file: &[u8], layout: u32, object: u32) -> Result<Chart, ChartError> {
-    let m = items(file).map_err(TableError::from)?;
-    let o = layouts::read_objects(file, layout)?
-        .objects
+    let (m, objects) = layout_of(file, layout)?;
+    let o = objects
         .into_iter()
         .find(|o| o.id == object)
         .ok_or(ChartError::NotAChart(object))?;

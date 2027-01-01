@@ -120,6 +120,8 @@ All notable changes to BaseCraft are listed here. The format follows
 - On a Mac and on Linux, a file renamed in its folder while it is open is saved under its new name, as FileMaker does. BaseCraft shows the old name until the file is closed. Thank you to [@rhaksw](https://github.com/rhaksw) (#159).
 - BaseCraft no longer replaces a file that another program, such as FileMaker, has open: it says so and keeps the changes as unsaved. This concerned encrypted files and files saved whole. Save a Copy As does not check this yet. Thank you to [@rhaksw](https://github.com/rhaksw) (#160).
 - A file that another program has open is not opened, and a read-only file refuses what is typed, each with a message, as in FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#160).
+- On a Mac and on Linux, a file moved to another folder while it is open is saved where it is now, as FileMaker does. New container files kept outside go beside it; FileMaker leaves them in the old folder, where they are not found again. A file put in the Trash is not followed. Thank you to [@rhaksw](https://github.com/rhaksw) (#161).
+- Large files with charts open much faster and take much less memory, and a clone is saved without reading the records first. Thank you to [@GuenterBorg](https://github.com/GuenterBorg) for finding both (#2).
 - Functions: a variable that is given an error holds `?` and the error, instead of keeping its old value. If and Case take the text `?` as true.
 - TextEncode and TextDecode have all the characters of Shift_JIS, Big5, EUC-KR and GB18030.
 - JSONValueExists and JSONValueCount find decimals and large whole numbers.
