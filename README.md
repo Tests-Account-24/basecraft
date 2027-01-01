@@ -30,6 +30,10 @@
   <a href="#documentation">Documentation</a>
 </p>
 
+<p align="center">
+  <img src="assets/screenshots/browse.png" width="820" alt="BaseCraft in Browse mode: a customer's record and the list of their orders">
+</p>
+
 > [!WARNING]
 > **This is an early test version: open copies of your files, never the originals.**
 > Use version 0.1.6 or later. Earlier versions have faults that can damage a file or lose data.
@@ -58,6 +62,10 @@
 | ⚙️ **Automate** | Scripts, triggers, a debugger and the Data Viewer |
 | 🔄 **Exchange** | Import and export Excel, CSV, XML and FileMaker files; print and save as PDF |
 | 🤖 **Drive it from outside** | A JSON command line, and an MCP server for AI agents |
+
+<p align="center">
+  <img src="assets/screenshots/layout.png" width="820" alt="The same page in Layout mode: the fields, the page and the Inspector">
+</p>
 
 It runs on Windows, macOS, Linux, and [in the browser](#web-version). A feature
 may be there without behaving like FileMaker in every detail:
