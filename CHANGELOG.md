@@ -117,6 +117,9 @@ All notable changes to BaseCraft are listed here. The format follows
 - Execute FileMaker Data API: running totals and subtotals follow the sort of the request.
 - Older files: the script and layout that open with the file are no longer ignored. Thank you to [@GuenterBorg](https://github.com/GuenterBorg).
 - A file renamed, moved or deleted while it is open: BaseCraft says so and asks for a name at the next save, instead of writing a new file at the old place. Thank you to [@rhaksw](https://github.com/rhaksw) (#154).
+- On a Mac and on Linux, a file renamed in its folder while it is open is saved under its new name, as FileMaker does. BaseCraft shows the old name until the file is closed. Thank you to [@rhaksw](https://github.com/rhaksw) (#159).
+- BaseCraft no longer replaces a file that another program, such as FileMaker, has open: it says so and keeps the changes as unsaved. This concerned encrypted files and files saved whole. Save a Copy As does not check this yet. Thank you to [@rhaksw](https://github.com/rhaksw) (#160).
+- A file that another program has open is not opened, and a read-only file refuses what is typed, each with a message, as in FileMaker. Thank you to [@rhaksw](https://github.com/rhaksw) (#160).
 - Functions: a variable that is given an error holds `?` and the error, instead of keeping its old value. If and Case take the text `?` as true.
 - TextEncode and TextDecode have all the characters of Shift_JIS, Big5, EUC-KR and GB18030.
 - JSONValueExists and JSONValueCount find decimals and large whole numbers.
