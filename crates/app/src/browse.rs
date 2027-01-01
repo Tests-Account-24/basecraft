@@ -131,13 +131,20 @@ type Key = (u32, SortOrder);
 /// and « Conserver l'ordre de tri » (applied again after a commit).
 #[derive(Clone, Default)]
 pub struct Kept {
-    keys: Vec<Key>,
-    blank_last: bool,
+    pub(crate) keys: Vec<Key>,
+    pub(crate) blank_last: bool,
     pub(crate) keep: bool,
 }
 
+impl Kept {
+    /// Whether the order of a found set is this one.
+    pub(crate) fn is(&self, sort: &[(u32, engine::Order)]) -> bool {
+        orders(&self.keys) == sort
+    }
+}
+
 /// The fields and directions of `keys`: a value list's order is ascending.
-fn orders(keys: &[Key]) -> Vec<(u32, engine::Order)> {
+pub(crate) fn orders(keys: &[Key]) -> Vec<(u32, engine::Order)> {
     let by = |o: &SortOrder| match o {
         SortOrder::Descending => engine::Order::Descending,
         _ => engine::Order::Ascending,
@@ -194,6 +201,23 @@ fn order_icon(p: &egui::Painter, r: egui::Rect, kind: usize) {
     }
 }
 
+/// The `n` rows of a list, each `h` high, scrolled in `list`.
+fn list_rows(
+    ui: &mut egui::Ui,
+    (list, salt): (egui::Rect, &str),
+    (n, h): (usize, f32),
+    mut row: impl FnMut(&egui::Ui, usize, egui::Rect),
+) {
+    crate::wpf::scrolled(ui, list, salt, |ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        for i in 0..n {
+            let size = egui::vec2(ui.available_width(), h);
+            let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            row(ui, i, r);
+        }
+    });
+}
+
 /// « liste », the word the sheets name lists by.
 fn list_word() -> &'static str {
     if i18n::french() { "liste" } else { "list" }
@@ -227,18 +251,21 @@ pub struct RequestEdit {
 pub struct FindsManager {
     order: sf::ManagerOrder,
     pub(crate) sel: Option<u32>,
-    /// Deleted with *Supprimer*, written on OK.
-    deleted: Vec<u32>,
-    /// Made with *Nouveau…* and *Dupliquer*: *Annuler* removes them.
-    created: Vec<u32>,
+    /// The file's finds as the dialog opened on them, and as changed in it:
+    /// written on OK.
+    was: Node,
+    pub(crate) now: Node,
 }
+
+/// [`sf::node`].
+type Node = fmstore::tables::Items;
 
 #[derive(Default)]
 pub struct Dialogs {
     pub sort: Option<SortDialog>,
     /// Go to Record's number; whether it was selected on opening; what
     /// it goes to (APP-13 §2.2: the same « Numéro » dialog).
-    goto: Option<(String, bool, GoTo)>,
+    pub(crate) goto: Option<(String, bool, GoTo)>,
     /// APP-13 §2.2: « La valeur doit être comprise entre 1 et N inclus. »
     /// over the dialog, with N.
     goto_range: Option<usize>,
@@ -326,7 +353,7 @@ pub(crate) fn sort_body(
     if rel {
         // VIS-43: greyed, without a frame.
         wpf::text(ui, o, 17.0, 47.0, cur, rgb(0x6D6D6D));
-    } else if let Some(v) = wpf::combo(ui, r, "sort_source", cur, true, &items) {
+    } else if let Some(v) = wpf::combo_look(ui, r, "sort_source", cur, true, &items, true) {
         st.table_fields = v;
         st.pick = None;
     }
@@ -643,7 +670,12 @@ impl App {
     /// *Enregistrer la recherche active…*: the name proposed is the
     /// find's recent-find label (FND-08 §2.3).
     pub(crate) fn ask_save_find(&mut self) {
-        let reqs = self.stored(&self.app_requests());
+        // Out of Find mode, the last find's, maybe of another layout.
+        let to = match self.win.last_find_to {
+            to if to != 0 && self.mode() != crate::Mode::Find => to,
+            _ => self.layout_occurrence(),
+        };
+        let reqs = self.stored(to, &self.app_requests());
         let label = sf::criteria_label(&sf::normalize(&reqs));
         // VIS-53: with no find yet, FileMaker proposes a generic name.
         let label = if label.is_empty() {
@@ -676,15 +708,22 @@ impl App {
     }
 
     /// Changes the finds stored in the open file; `None` when the file
-    /// refuses the change.
+    /// refuses the change. `save`: the file is then to be written. (FND-D3
+    /// R9: a find performed waits for another change.)
     fn edit_finds<T>(
         &mut self,
+        save: bool,
         f: impl FnOnce(&mut Vec<u8>) -> Result<T, fmstore::update::UpdateError>,
     ) -> Option<T> {
+        let hosted = self.hosted();
         let d = self.doc.as_mut()?;
         let mut b = d.file.bytes().to_vec();
         let out = f(&mut b).ok()?;
-        d.file = d.file.replaced(b).ok()?;
+        if b != d.file.bytes() {
+            d.file = d.file.replaced(b).ok()?;
+            self.dirty |= save && !hosted && !d.db.access.read_only;
+            *self.m5.finds_cache.borrow_mut() = None;
+        }
         Some(out)
     }
 
@@ -696,10 +735,22 @@ impl App {
             .map_or(0, |l| l.table_occurrence as u32)
     }
 
-    /// The app's requests as stored ones: a criterion's occurrence is the
-    /// layout's, or the related one of its key ([`engine::related_key`]).
-    fn stored(&self, reqs: &[engine::Request]) -> Vec<StoredRequest> {
-        let occ = self.layout_occurrence();
+    /// Occurrence `to` as the file's criteria name it: the layout's as
+    /// [`Self::layout_occurrence`], else a reference.
+    fn stored_occurrence(&self, to: u32) -> u32 {
+        let lay = self.layout_occurrence();
+        if to & 0xFFF == lay & 0xFFF {
+            lay
+        } else {
+            0x104000 | to
+        }
+    }
+
+    /// The requests of a find made on occurrence `to` as stored ones: a
+    /// criterion's occurrence is `to`, or the related one of its key
+    /// ([`engine::related_key`]).
+    fn stored(&self, to: u32, reqs: &[engine::Request]) -> Vec<StoredRequest> {
+        let occ = self.stored_occurrence(to);
         reqs.iter()
             .map(|r| StoredRequest {
                 omit: r.omit,
@@ -708,7 +759,11 @@ impl App {
                     .iter()
                     .map(|(k, text)| {
                         let to = k >> 16;
-                        let occurrence = if to == 0 { occ } else { 0x104000 | to };
+                        let occurrence = if to == 0 {
+                            occ
+                        } else {
+                            self.stored_occurrence(to)
+                        };
                         let field = k & 0xFFFF;
                         (
                             fmstore::scripts::FieldRef { occurrence, field },
@@ -726,7 +781,7 @@ impl App {
         reqs.iter()
             .map(|r| {
                 let c = r.criteria.iter().map(|(f, text)| {
-                    let key = if f.occurrence == occ {
+                    let key = if f.occurrence & 0xFFF == occ & 0xFFF {
                         f.field
                     } else {
                         engine::related_key(f.occurrence & 0xFFF, f.field)
@@ -749,22 +804,23 @@ impl App {
             .collect()
     }
 
-    /// FND-08 §2.2: a find performed with `reqs` that found `found`
-    /// records joins the recent finds at the top (an identical one moves
+    /// FND-08 §2.2: a find performed on occurrence `to` with `reqs` that
+    /// found `found` records joins the recent finds at the top (an identical one moves
     /// there); saved find `saved` moves there itself.
     pub(crate) fn remember_find(
         &mut self,
         saved: Option<u32>,
+        to: u32,
         reqs: &[engine::Request],
         found: usize,
     ) {
-        let stored = self.stored(reqs);
+        let stored = self.stored(to, reqs);
         if saved.is_none() && sf::normalize(&stored).is_empty() {
             return;
         }
         let n = u32::try_from(found).unwrap_or(u32::MAX);
         let lay = fmstore::update::Layout::default();
-        let id = self.edit_finds(|b| match saved {
+        let id = self.edit_finds(false, |b| match saved {
             Some(id) => sf::run_saved_find(b, id, n, lay).map(|_| id),
             None => sf::record_find(b, &stored, n, lay),
         });
@@ -840,15 +896,22 @@ impl App {
 
     /// *Modifier les recherches enregistrées…* and step 149.
     pub(crate) fn open_finds_manager(&mut self) {
-        self.m5.finds_manager = Some(FindsManager::default());
+        let d = self.doc.as_ref();
+        let now = d.and_then(|d| sf::node(d.file.bytes()).ok());
+        let now = now.unwrap_or_default();
+        self.m5.finds_manager = Some(FindsManager {
+            was: now.clone(),
+            now,
+            ..FindsManager::default()
+        });
     }
 
     /// Saves the current find under `name` (tests).
     #[cfg(test)]
     pub fn save_find(&mut self, name: &str) {
-        let reqs = self.stored(&self.app_requests());
+        let reqs = self.stored(self.layout_occurrence(), &self.app_requests());
         let lay = fmstore::update::Layout::default();
-        self.edit_finds(|b| sf::save_find(b, &reqs, 0, name, lay));
+        self.edit_finds(true, |b| sf::save_find(b, &reqs, 0, name, lay));
     }
 
     /// View › View as Form / List / Table.
@@ -1124,7 +1187,7 @@ impl App {
             d.db.table(tb)
                 .map(|x| x.fields.iter().map(|f| (f.id, f.name.clone())).collect())
                 .unwrap_or_default();
-        let greyed = summary_fields(d.db.table(tb).map(|x| x.fields.as_slice()));
+        let mut greyed = summary_fields(d.db.table(tb).map(|x| x.fields.as_slice()));
         // « Modèle actif »: the layout's fields, local ones first, each
         // group by name; related ones as Occurrence::Field.
         let lay = d.layouts.get(self.layout);
@@ -1144,7 +1207,11 @@ impl App {
                         .and_then(|t| t.fields.iter().find(|x| x.id == f));
                 occ.zip(field).map(|(oc, fl)| {
                     let name = format!("{}::{}", oc.name, fl.name);
-                    (engine::related_key(to, f), name)
+                    let key = engine::related_key(to, f);
+                    if fl.kind == fmp12::schema::FieldKind::Summary {
+                        greyed.push(key);
+                    }
+                    (key, name)
                 })
             };
             if let Some(i) = item
@@ -1176,7 +1243,17 @@ impl App {
                 .iter()
                 .chain(&on_layout)
                 .find(|f| f.0 == k)
-                .map_or(String::new(), |f| f.1.clone())
+                .map_or_else(
+                    // A related field the layout shown does not have.
+                    || match k >> 16 {
+                        0 => String::new(),
+                        occurrence => self.criterion_name(fmstore::scripts::FieldRef {
+                            occurrence,
+                            field: k & 0xFFFF,
+                        }),
+                    },
+                    |f| f.1.clone(),
+                )
         };
         // None: still open; Some(None): cancel; Some(Some(keys)): sort.
         let mut done: Option<Option<Vec<Key>>> = None;
@@ -1255,9 +1332,11 @@ impl App {
                 wpf::select_all(ui, label);
                 selected = true;
             }
+            let was = n.clone();
             let r = wpf::text_box(ui, at(o, [135.0, 44.0, 55.0, 22.0]), &mut n, label, true);
-            if to != GoTo::Record {
-                n.retain(|c| c.is_ascii_digit());
+            // Only digits are taken: else the number stays.
+            if !n.bytes().all(|c| c.is_ascii_digit()) {
+                n = was;
             }
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 done = Some(true);
@@ -1400,18 +1479,16 @@ pouvez également modifier les critères qui seront enregistrés.",
                 let found = u32::try_from(found).unwrap_or(u32::MAX);
                 let name = name.trim().to_string();
                 let lay = fmstore::update::Layout::default();
-                // ponytail: written at once; the manager's *Annuler* does
-                // not undo it.
-                match self.m5.save_id.take() {
-                    Some(id) => {
-                        self.edit_finds(|b| sf::update_saved_find(b, id, &reqs, &name, lay));
+                // Over the manager, its *OK* writes it.
+                match (self.m5.save_id.take(), &mut self.m5.finds_manager) {
+                    (Some(id), Some(m)) => {
+                        sf::update_in(&mut m.now, id, &reqs, &name);
                     }
-                    None => {
-                        let id = self.edit_finds(|b| sf::save_find(b, &reqs, found, &name, lay));
-                        if let Some(m) = &mut self.m5.finds_manager {
-                            m.created.extend(id);
-                            m.sel = id;
-                        }
+                    (None, Some(m)) => {
+                        m.sel = Some(sf::save_in(&mut m.now, &reqs, found, &name));
+                    }
+                    (_, None) => {
+                        self.edit_finds(true, |b| sf::save_find(b, &reqs, found, &name, lay));
                     }
                 }
             }
@@ -1479,28 +1556,36 @@ pouvez également modifier les critères qui seront enregistrés.",
                 p.rect_filled(at(o, [12.0, 61.0, 576.0, 1.0]), 0.0, rgb(0xF2F2F2));
                 wpf::text(ui, o, 17.0, 45.0, t("Action"), INK);
                 wpf::text(ui, o, 217.0, 45.0, t("Criteria"), INK);
-                let mut y = 62.0;
-                for (i, (action, crit)) in rows.iter().enumerate() {
-                    if y + 20.0 > 270.0 {
-                        break;
-                    }
-                    let rr = at(o, [12.0, y, 576.0, 20.0]);
-                    if e.sel == Some(i) {
-                        ui.painter().rect_filled(rr, 0.0, rgb(0xCCE8FF));
-                    }
-                    let hits = [
-                        wpf::row(ui, rr, ("find_requests", i)),
-                        wpf::cell(ui, at(o, [17.0, y + 3.0, 0.0, 15.0]), 190.0, action, INK),
-                        wpf::cell(ui, at(o, [217.0, y + 3.0, 0.0, 15.0]), 366.0, crit, INK),
-                    ];
-                    if hits.iter().any(|h| h.clicked()) {
-                        e.sel = Some(i);
-                    }
-                    if hits.iter().any(|h| h.double_clicked()) {
-                        open = Some(Some(i));
-                    }
-                    y += 20.0;
-                }
+                let inside = at(o, [12.0, 62.0, 576.0, 208.0]);
+                list_rows(
+                    ui,
+                    (inside, "find_requests"),
+                    (rows.len(), 20.0),
+                    |ui, i, rr| {
+                        let (action, crit) = &rows[i];
+                        let (o, y) = (rr.min - egui::vec2(12.0, 0.0), 0.0);
+                        if e.sel == Some(i) {
+                            ui.painter().rect_filled(rr, 0.0, rgb(0xCCE8FF));
+                        }
+                        let hits = [
+                            wpf::row(ui, rr, ("find_requests", i)),
+                            wpf::cell(ui, at(o, [17.0, y + 3.0, 0.0, 15.0]), 190.0, action, INK),
+                            wpf::cell(
+                                ui,
+                                at(o, [217.0, y + 3.0, 0.0, 15.0]),
+                                rr.width() - 210.0,
+                                crit,
+                                INK,
+                            ),
+                        ];
+                        if hits.iter().any(|h| h.clicked()) {
+                            e.sel = Some(i);
+                        }
+                        if hits.iter().any(|h| h.double_clicked()) {
+                            open = Some(Some(i));
+                        }
+                    },
+                );
                 let b = |x: f32, w: f32| at(o, [x, 286.0, w, 22.0]);
                 let sel = e.sel.filter(|&i| i < e.reqs.len());
                 if wpf::button(ui, b(11.0, 90.0), t("New…"), true, false).clicked() {
@@ -1587,15 +1672,6 @@ pouvez également modifier les critères qui seront enregistrés.",
             .iter()
             .map(|(f, x)| (self.criterion_name(*f), x.clone()))
             .collect();
-        // The layout's occurrence as `stored` writes it, else a reference.
-        let lay = self.layout_occurrence();
-        let stored_occ = |to: u32| {
-            if to == lay & 0xFFF {
-                lay
-            } else {
-                0x104000 | to
-            }
-        };
         let mut done = None;
         let title = t("Edit Find Request");
         wpf::dialog_no_close(ctx, "edit_find_request", title, [620.0, 470.0], |ui| {
@@ -1625,29 +1701,37 @@ pouvez également modifier les critères qui seront enregistrés.",
             p.rect_filled(at(o, [12.0, 145.0, 596.0, 1.0]), 0.0, rgb(0xF2F2F2));
             wpf::text(ui, o, 17.0, 129.0, t("Field"), INK);
             wpf::text(ui, o, 267.0, 129.0, t("Criteria"), INK);
-            let mut y = 146.0;
-            for (i, (name, text)) in crits.iter().enumerate() {
-                if y + 20.0 > 274.0 {
-                    break;
-                }
-                let rr = at(o, [12.0, y, 596.0, 20.0]);
-                if r.sel == Some(i) {
-                    ui.painter().rect_filled(rr, 0.0, rgb(0xCCE8FF));
-                }
-                let hits = [
-                    wpf::row(ui, rr, ("find_request_crit", i)),
-                    wpf::cell(ui, at(o, [17.0, y + 3.0, 0.0, 15.0]), 240.0, name, INK),
-                    wpf::cell(ui, at(o, [267.0, y + 3.0, 0.0, 15.0]), 336.0, text, INK),
-                ];
-                if hits.iter().any(|h| h.clicked()) {
-                    r.sel = Some(i);
-                    let (f, x) = &r.req.criteria[i];
-                    r.occ = f.occurrence & 0xFFF;
-                    r.field = Some(f.field);
-                    r.text = x.clone();
-                }
-                y += 20.0;
-            }
+            let inside = at(o, [12.0, 146.0, 596.0, 128.0]);
+            list_rows(
+                ui,
+                (inside, "find_criteria"),
+                (crits.len(), 20.0),
+                |ui, i, rr| {
+                    let (name, text) = &crits[i];
+                    let (o, y) = (rr.min - egui::vec2(12.0, 0.0), 0.0);
+                    if r.sel == Some(i) {
+                        ui.painter().rect_filled(rr, 0.0, rgb(0xCCE8FF));
+                    }
+                    let hits = [
+                        wpf::row(ui, rr, ("find_request_crit", i)),
+                        wpf::cell(ui, at(o, [17.0, y + 3.0, 0.0, 15.0]), 240.0, name, INK),
+                        wpf::cell(
+                            ui,
+                            at(o, [267.0, y + 3.0, 0.0, 15.0]),
+                            rr.width() - 260.0,
+                            text,
+                            INK,
+                        ),
+                    ];
+                    if hits.iter().any(|h| h.clicked()) {
+                        r.sel = Some(i);
+                        let (f, x) = &r.req.criteria[i];
+                        r.occ = f.occurrence & 0xFFF;
+                        r.field = Some(f.field);
+                        r.text = x.clone();
+                    }
+                },
+            );
             // *Rechercher des enregistrements quand :* an occurrence and
             // its fields.
             wpf::text(ui, o, 11.0, 286.0, t("Find records when:"), INK);
@@ -1674,24 +1758,29 @@ pouvez également modifier les critères qui seront enregistrés.",
             let fl = at(o, [11.0, 330.0, 250.0, 130.0]);
             wpf::list_box(ui, fl, rgb(0xABADB3));
             crate::chrome::region(ui, fl, &format!("{} {}", list_word(), t("Fields")));
-            let mut y = 331.0;
-            for (id, name) in &fields {
-                if y + 18.0 > 459.0 {
-                    break;
-                }
-                let rr = at(o, [12.0, y, 248.0, 18.0]);
+            let inside = at(o, [12.0, 331.0, 248.0, 128.0]);
+            // (Of the occurrence, whose list starts at its top.)
+            let salt = format!("find_fields {}", r.occ);
+            list_rows(ui, (inside, &salt), (fields.len(), 18.0), |ui, i, rr| {
+                let (id, name) = &fields[i];
+                let (o, y) = (rr.min - egui::vec2(12.0, 0.0), 0.0);
                 if r.field == Some(*id) {
                     ui.painter().rect_filled(rr, 0.0, rgb(0xCCE8FF));
                 }
                 let hits = [
                     wpf::row(ui, rr, ("find_request_field", *id)),
-                    wpf::cell(ui, at(o, [16.0, y + 2.0, 0.0, 15.0]), 240.0, name, INK),
+                    wpf::cell(
+                        ui,
+                        at(o, [16.0, y + 2.0, 0.0, 15.0]),
+                        rr.width() - 8.0,
+                        name,
+                        INK,
+                    ),
                 ];
                 if hits.iter().any(|h| h.clicked()) {
                     r.field = Some(*id);
                 }
-                y += 18.0;
-            }
+            });
             // *Valeur n° :*, *Critères :*, *Insérer un opérateur*.
             wpf::text(ui, o, 280.0, 308.0, t("Repetition:"), INK);
             let mut rep = "1".to_string();
@@ -1738,7 +1827,7 @@ pouvez également modifier les critères qui seront enregistrés.",
             let given = r.field.is_some() && !r.text.is_empty();
             let crit = (
                 fmstore::scripts::FieldRef {
-                    occurrence: stored_occ(r.occ),
+                    occurrence: self.stored_occurrence(r.occ),
                     field: r.field.unwrap_or_default(),
                 },
                 r.text.clone(),
@@ -1780,8 +1869,8 @@ pouvez également modifier les critères qui seront enregistrés.",
     /// « Modifier les recherches enregistrées »: *Afficher par :*, the
     /// list (*Nom*, *Critères de requête de recherche (récapitulatif)*),
     /// *Nouveau…* and *Modifier…* (the save dialog, empty or on the
-    /// selected find), *Dupliquer*, *Supprimer* (written on OK), *OK* and
-    /// *Annuler*. 🔸 A copy is named « <name> Copie », as elsewhere
+    /// selected find), *Dupliquer*, *Supprimer*, *OK*, which writes them,
+    /// and *Annuler*. 🔸 A copy is named « <name> Copie », as elsewhere
     /// (SCH-08 §2.9). ponytail: *tri personnalisé* keeps creation order
     /// (no dragging).
     fn finds_manager_ui(&mut self, ctx: &egui::Context) {
@@ -1793,7 +1882,8 @@ pouvez également modifier les critères qui seront enregistrés.",
         let rows = self
             .doc
             .as_ref()
-            .and_then(|d| sf::manager(d.file.bytes(), &m.order).ok())
+            .and_then(|d| sf::file_names(d.file.bytes()).ok())
+            .map(|names| sf::manager_rows(&sf::finds_of(&m.now), &m.order, &names))
             .unwrap_or_default();
         let mut done = None;
         let mut edit = None;
@@ -1858,12 +1948,10 @@ recherche enregistrée ou en modifier les critères de recherche.",
                 t("Find Request Criteria (Summary)"),
                 INK,
             );
-            let mut y = 151.0;
-            for r in rows.iter().filter(|r| !m.deleted.contains(&r.id)) {
-                if y + 20.0 > 312.0 {
-                    break;
-                }
-                let rr = at(o, [12.0, y, 644.0, 20.0]);
+            let inside = at(o, [12.0, 151.0, 644.0, 161.0]);
+            list_rows(ui, (inside, "finds"), (rows.len(), 20.0), |ui, i, rr| {
+                let r = &rows[i];
+                let (o, y) = (rr.min - egui::vec2(12.0, 0.0), 0.0);
                 if m.sel == Some(r.id) {
                     ui.painter().rect_filled(rr, 0.0, rgb(0xCCE8FF));
                 }
@@ -1873,7 +1961,7 @@ recherche enregistrée ou en modifier les critères de recherche.",
                     wpf::cell(
                         ui,
                         at(o, [217.0, y + 3.0, 0.0, 15.0]),
-                        430.0,
+                        rr.width() - 214.0,
                         &r.summary,
                         INK,
                     ),
@@ -1881,11 +1969,10 @@ recherche enregistrée ou en modifier les critères de recherche.",
                 if hits.iter().any(|h| h.clicked()) {
                     m.sel = Some(r.id);
                 }
-                y += 20.0;
-            }
+            });
             let b = |x: f32, y: f32, w: f32| at(o, [x, y, w, 22.0]);
             new = wpf::button(ui, b(11.0, 346.0, 105.0), t("New…"), true, true).clicked();
-            let sel = m.sel.filter(|s| !m.deleted.contains(s));
+            let sel = m.sel.filter(|s| rows.iter().any(|r| r.id == *s));
             if wpf::button(ui, b(121.0, 346.0, 105.0), t("Edit…"), sel.is_some(), false).clicked()
             {
                 edit = sel;
@@ -1902,8 +1989,9 @@ recherche enregistrée ou en modifier les critères de recherche.",
                 false,
             )
             .clicked()
+                && let Some(id) = sel
             {
-                m.deleted.extend(sel);
+                sf::delete_in(&mut m.now, id);
             }
             if wpf::button(ui, b(503.0, 344.0, 75.0), t("OK"), true, false).clicked() {
                 done = Some(true);
@@ -1912,7 +2000,8 @@ recherche enregistrée ou en modifier les critères de recherche.",
                 done = Some(false);
             }
         });
-        if let Some(f) = edit.and_then(|id| self.finds().finds.remove(&id)) {
+        let find = |m: &FindsManager, id| sf::finds_of(&m.now).finds.remove(&id);
+        if let Some(f) = edit.and_then(|id| find(&m, id)) {
             self.m5.save_name = f.name;
             self.m5.save_selected = false;
             self.m5.save_reqs = f.requests;
@@ -1924,8 +2013,7 @@ recherche enregistrée ou en modifier les critères de recherche.",
             self.m5.save_reqs = Vec::new();
             self.m5.save_id = None;
         }
-        let lay = fmstore::update::Layout::default();
-        if let Some(f) = duplicate.and_then(|id| self.finds().finds.remove(&id)) {
+        if let Some(f) = duplicate.and_then(|id| find(&m, id)) {
             let suffix = if i18n::french() { "Copie" } else { "Copy" };
             let base = format!("{} {suffix}", f.name.unwrap_or_default());
             let taken = |n: &str| rows.iter().any(|r| r.name == n);
@@ -1934,20 +2022,15 @@ recherche enregistrée ou en modifier les critères de recherche.",
                 .find(|n| !taken(n))
                 .unwrap_or_default();
             let found = f.found.unwrap_or(0);
-            let id = self.edit_finds(|b| sf::save_find(b, &f.requests, found, &name, lay));
-            m.created.extend(id);
-            m.sel = id.or(m.sel);
+            m.sel = Some(sf::save_in(&mut m.now, &f.requests, found, &name));
         }
-        let gone = match done {
-            None => {
-                self.m5.finds_manager = Some(m);
-                return;
+        match done {
+            None => self.m5.finds_manager = Some(m),
+            Some(true) if m.now != m.was => {
+                let lay = fmstore::update::Layout::default();
+                self.edit_finds(true, |b| sf::write_changes(b, &m.was, &m.now, lay));
             }
-            Some(true) => m.deleted,
-            Some(false) => m.created,
-        };
-        for id in gone {
-            self.edit_finds(|b| sf::delete_saved_find(b, id, lay));
+            Some(_) => {}
         }
     }
 

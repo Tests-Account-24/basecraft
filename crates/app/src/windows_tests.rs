@@ -1207,3 +1207,54 @@ fn a_custom_revert_error_shows_its_message() {
     h.run_steps(3);
     assert_eq!(global(&h, "$$after"), "5002");
 }
+
+/// A script's find, made on another layout than the one left in front, is
+/// kept as a find on that layout's table; Saved Finds and Modify Last Find
+/// have it (FND-08).
+#[test]
+fn a_scripts_find_keeps_its_own_table() {
+    use fmp12::scripts::{FieldRef, FindRequest, LayoutDest};
+    let mut h = harness_for(shop_app());
+    h.run_steps(3);
+    let d = h.state().doc.as_ref().unwrap();
+    let c = d.db.tables.iter().find(|t| t.name == "Clients").unwrap();
+    let name = c.field_by_name("Name").unwrap().id;
+    let to = d.db.occurrences.iter().find(|o| o.name == "Clients");
+    let to = to.unwrap().id;
+    let go = |name: &str| {
+        let mut s = Step::new(id::GO_TO_LAYOUT);
+        s.params = StepParams::GoToLayout {
+            dest: LayoutDest::Layout(d.layouts.iter().find(|l| l.name == name).unwrap().id),
+            animation: 0,
+        };
+        s
+    };
+    let mut find = Step::new(id::PERFORM_FIND);
+    let field = FieldRef {
+        to,
+        field: name,
+        repetition: 1,
+    };
+    find.params = StepParams::Find {
+        pause: false,
+        restore: true,
+        requests: vec![FindRequest {
+            omit: false,
+            criteria: vec![(field, "Ada".into())],
+        }],
+    };
+    let steps = vec![go("Clients"), find, go("Invoices")];
+    run(&mut h, steps);
+    let app = h.state_mut();
+    let d = app.doc.as_ref().unwrap();
+    assert_eq!(d.layouts[app.layout].name, "Invoices");
+    let f = fmstore::savedfinds::read_finds(d.file.bytes()).unwrap();
+    let (at, text) = &f.finds[&f.recent[0]].requests[0].criteria[0];
+    assert_eq!((at.occurrence & 0xFFF, at.field), (to, name));
+    assert_eq!(text, "Ada");
+    assert_eq!(app.win.last_find_to, to);
+    // Saved from the Invoices layout, it is still a find on Clients.
+    app.ask_save_find();
+    let at = app.m5.save_reqs[0].criteria[0].0;
+    assert_eq!((at.occurrence & 0xFFF, at.field), (to, name));
+}

@@ -5136,17 +5136,159 @@ fn saved_find_request_editor() {
     assert!(h.state().m5.find_requests.is_none());
     h.get_by_label(browse::t("Save")).click();
     h.run_steps(3);
-    let d = h.state().doc.as_ref().unwrap();
-    let f = fmstore::savedfinds::read_finds(d.file.bytes()).unwrap();
+    h.get_by_label("People::Name: [ a* ]");
+    let saved = |h: &Harness<'_, App>| {
+        let d = h.state().doc.as_ref().unwrap();
+        fmstore::savedfinds::read_finds(d.file.bytes()).unwrap()
+    };
+    // Cancel would drop it: the file has it at *OK*.
+    let before = saved(&h);
+    assert_eq!(
+        before.saved().next().unwrap().requests[0].criteria[0].1,
+        "a"
+    );
+    h.get_all_by_label(browse::t("OK")).last().unwrap().click();
+    h.run_steps(3);
+    let f = saved(&h);
     let saved: Vec<_> = f.saved().collect();
     assert_eq!(saved.len(), 1, "edited in place, not copied");
     assert_eq!(saved[0].name.as_deref(), Some("SF1"));
     assert_eq!(saved[0].requests[0].criteria[0].1, "a*");
-    h.get_by_label("People::Name: [ a* ]");
 }
 
-/// FND-08 §2.3: the manager's *Dupliquer* and *Nouveau…*; *Annuler*
-/// removes what they made, *OK* keeps it.
+/// A find saved from the menu goes to the file on the disk though nothing
+/// else changes; a find performed does not write the file by itself.
+#[test]
+fn a_saved_find_is_written_to_the_disk() {
+    let dir = std::env::temp_dir().join(format!("bc_savedfind_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("People.fmp12");
+    let bytes = saved_bytes(people_app().doc.as_ref().unwrap(), None).unwrap();
+    std::fs::write(&p, bytes).unwrap();
+    let mut app = App::default();
+    app.open_path(&p);
+    let d = app.doc.as_ref().unwrap();
+    app.layout = d.layouts.iter().position(|l| l.name == "People").unwrap();
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    find_name(&mut h, "ada");
+    assert!(!h.state().dirty, "the find alone");
+    saved_finds_menu(&mut h);
+    let save = fr_en("Enregistrer la recherche active…", "Save Current Find…");
+    h.get_by_label(save).click();
+    h.run_steps(3);
+    h.get_by_label(browse::t("Save")).click();
+    h.run_steps(3);
+    h.state_mut().flush();
+    assert!(!h.state().dirty && h.state().error.is_none());
+    drop(h);
+    let finds = fmstore::savedfinds::read_finds(&std::fs::read(&p).unwrap()).unwrap();
+    let names: Vec<_> = finds.saved().filter_map(|f| f.name.clone()).collect();
+    assert_eq!(names, ["ada"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The manager's list scrolls to its last find; *OK* with nothing changed
+/// leaves the file as it is.
+#[test]
+fn a_long_list_of_saved_finds_scrolls() {
+    let mut h = harness_for(people_app());
+    h.run_steps(3);
+    let name = people_field(&h, "Name");
+    for i in 10..40 {
+        let app = h.state_mut();
+        app.enter_find();
+        app.request = [(name, format!("a{i}"))].into_iter().collect();
+        app.save_find(&format!("Find {i}"));
+        app.browse_mode();
+    }
+    h.state_mut().dirty = false;
+    let bytes = |h: &Harness<'_, App>| h.state().doc.as_ref().unwrap().file.bytes().to_vec();
+    let before = bytes(&h);
+    h.state_mut().open_finds_manager();
+    h.run_steps(3);
+    let first = h.get_by_label("Find 10").rect().center();
+    h.hover_at(first);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(20);
+    let last = h.get_by_label("Find 39").rect().center();
+    assert!(last.y > first.y && last.y < first.y + 161.0, "{last:?}");
+    h.get_by_label("Find 39").click();
+    h.run_steps(2);
+    assert!(h.state().m5.finds_manager.as_ref().unwrap().sel.is_some());
+    h.get_all_by_label(browse::t("OK")).last().unwrap().click();
+    h.run_steps(3);
+    assert!(h.state().m5.finds_manager.is_none());
+    assert!(!h.state().dirty && bytes(&h) == before);
+}
+
+/// Go to Record…'s number: a letter typed in it changes nothing.
+#[test]
+fn go_to_record_takes_digits_only() {
+    let mut h = harness_for(people_app());
+    h.run_steps(3);
+    h.state_mut().m5.goto = Some(("3".into(), false, browse::GoTo::Record));
+    h.run_steps(3);
+    for (typed, want) in [("x", "3"), ("2", "2")] {
+        text_input(&h, browse::t("Go to record")).focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(2);
+        assert_eq!(h.state().m5.goto.as_ref().unwrap().0, want);
+    }
+}
+
+/// The Sort dialog names a related field the layout does not have, and a
+/// related summary field of the layout is no field to sort by.
+#[test]
+fn related_fields_in_the_sort_dialog() {
+    use fmp12::schema::SummaryOp;
+    use fmp12::schema_edit::FieldSpec;
+    let mut app = shop_app();
+    let i = app.layout;
+    let d = app.doc.as_mut().unwrap();
+    let c = d.db.tables.iter().find(|t| t.name == "Clients").unwrap();
+    let (c, id, name) = (
+        c.id,
+        c.field_by_name("Id").unwrap().id,
+        c.field_by_name("Name").unwrap().id,
+    );
+    let cto = d.db.occurrences.iter().find(|o| o.name == "Clients");
+    let cto = cto.unwrap().id;
+    let all = FieldSpec::summary("All", SummaryOp::Count, id);
+    let all = d.db.add_field(&mut d.file, c, &all).unwrap();
+    d.layouts[i].objects.last_mut().unwrap().field = Some((u64::from(cto), u64::from(all), 1));
+    let o = app.occ().unwrap();
+    let key = engine::related_key(cto, name);
+    let keys = vec![(key, fmp12::scripts::SortOrder::Ascending)];
+    let kept = browse::Kept {
+        keys,
+        ..Default::default()
+    };
+    app.kept_sorts.insert(o, kept);
+    let mut h = harness_for(app);
+    h.run_steps(3);
+    h.state_mut().open_sort(false);
+    h.run_steps(3);
+    h.get_by_label("Clients::Name");
+    h.get_all_by_label("Clients::All").last().unwrap().click();
+    h.run_steps(2);
+    h.get_by_label(browse::t("Move")).click();
+    h.run_steps(2);
+    let order = &h.state().m5.sort.as_ref().unwrap().order;
+    assert!(!order.iter().any(|k| k.0 & 0xFFFF == all), "{order:?}");
+}
+
+/// FND-08 §2.3: the manager's *Dupliquer* and *Nouveau…*; *Annuler* drops
+/// what they made, *OK* writes it.
 #[test]
 fn saved_finds_new_and_duplicate() {
     let mut h = harness_for(people_app());
@@ -5171,9 +5313,13 @@ fn saved_finds_new_and_duplicate() {
     );
     h.get_by_label(browse::t("Save")).click();
     h.run_steps(2);
+    // As the manager has them, else the file's.
     let saved = |h: &Harness<'_, App>| -> Vec<(String, String)> {
         let d = h.state().doc.as_ref().unwrap();
-        let f = fmstore::savedfinds::read_finds(d.file.bytes()).unwrap();
+        let f = match &h.state().m5.finds_manager {
+            Some(m) => fmstore::savedfinds::finds_of(&m.now),
+            None => fmstore::savedfinds::read_finds(d.file.bytes()).unwrap(),
+        };
         f.saved()
             .map(|s| {
                 let c = s.requests[0].criteria[0].1.clone();

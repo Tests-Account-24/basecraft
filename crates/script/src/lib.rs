@@ -201,6 +201,8 @@ pub struct Window {
     pub portal_record: Option<PortalRecord>,
     /// Requests of the last find (Modify Last Find, Constrain/Extend).
     pub last_find: Vec<Request>,
+    /// The occurrence it was made on (FND-08 §2.4); 0: none yet.
+    pub last_find_to: u32,
     /// Layout object given the focus by Go to Object (`Get (
     /// ActiveLayoutObjectName )`); cleared when a field is entered otherwise.
     pub object: String,
@@ -585,6 +587,7 @@ impl Default for Window {
             portal_row: 0,
             portal_record: None,
             last_find: Vec::new(),
+            last_find_to: 0,
             object: String::new(),
             host: HostInfo::default(),
             z: 0,

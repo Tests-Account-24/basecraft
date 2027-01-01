@@ -963,7 +963,9 @@ impl Engine {
                     .iter()
                     .filter_map(|&r| Some(t.records.get(r)?.id))
                     .collect();
+                // 🔸 The code when the file has no path to write.
                 let xml = crate::snapshot::fmpsl(&w, table, &ids);
+                let xml = xml.ok_or(crate::files::FILE_WRITE)?;
                 let name = format!("{}.fmpsl", w.host.file_name);
                 match self.paths(frame, s).into_iter().next() {
                     Some(path) => {
@@ -1962,11 +1964,13 @@ impl Engine {
         hits: engine::Found,
         reqs: Vec<Request>,
     ) -> Result<Flow, u32> {
+        let (_, to, _) = Self::context(host);
         let w = host.window();
         w.mode = Mode::Browse;
         w.requests.clear();
         if !reqs.is_empty() {
             w.last_find = reqs;
+            w.last_find_to = to;
         }
         let hits = match hits {
             Ok(h) => h,

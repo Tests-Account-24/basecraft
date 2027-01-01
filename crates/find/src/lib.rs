@@ -521,7 +521,8 @@ fn split_op(s: &str) -> Option<(Op, &str)> {
     .find_map(|(p, op)| s.strip_prefix(p).map(|r| (op, r.trim())))
 }
 
-/// `a...b`, `a..b`, and the open forms `..b`, `a...`. In a text field, a
+/// `a...b`, `a..b`, and the open forms `..b`, `a...`; also with the one
+/// character `…` the operators' menu inserts (APP-10 §2.7). In a text field, a
 /// range sign between quotes or after `\` is text (FND-D1 R4, R7a).
 fn split_range(s: &str, text: bool) -> Option<(&str, &str)> {
     let mut quoted = false;
@@ -536,11 +537,13 @@ fn split_range(s: &str, text: bool) -> Option<(&str, &str)> {
                 from += 1 + dots.max(after.chars().next().map_or(0, char::len_utf8));
                 continue;
             }
-            '.' if !quoted && rest.starts_with("..") => {
-                let sign = if rest.starts_with("...") { 3 } else { 2 };
-                return Some((s[..from].trim(), rest[sign..].trim()));
+            _ if quoted => {}
+            _ => {
+                let sign = ["...", "..", "\u{2026}"].into_iter();
+                if let Some(after) = sign.into_iter().find_map(|x| rest.strip_prefix(x)) {
+                    return Some((s[..from].trim(), after.trim()));
+                }
             }
-            _ => {}
         }
         from += c.len_utf8();
     }
@@ -1456,9 +1459,9 @@ impl Env {
         })
     }
 
-    /// A day name (FND-02 §2.3): the locale's or the French application's,
-    /// in any case. 1 = Sunday.
-    /// ponytail: abbreviations and other languages are 🔸.
+    /// A day name (FND-02 §2.3): the locale's or the application's, French
+    /// or English, in any case. 1 = Sunday.
+    /// ponytail: abbreviations are 🔸.
     fn weekday(&self, s: &str) -> Option<i64> {
         let s = s.to_lowercase();
         let i = self
@@ -1467,6 +1470,7 @@ impl Env {
             .iter()
             .map(String::as_str)
             .chain(cal15::DAYS_FR)
+            .chain(cal15::DAYS_EN)
             .position(|n| n.to_lowercase() == s)?;
         Some(i as i64 % 7 + 1)
     }

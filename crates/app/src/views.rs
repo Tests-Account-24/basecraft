@@ -354,13 +354,13 @@ fn column_object(layout: &Layout, f: Option<u32>) -> Option<usize> {
     first(f).or_else(|| first(None))
 }
 
-/// Whether a layout's object shows `field` (occurrence, field) of its table.
+/// Whether a layout's object shows `field` (occurrence, field): another
+/// occurrence of the same table shows another record's.
 fn shows(d: &Doc, field: (u32, u32)) -> impl Fn(&LayoutObject) -> bool {
-    // (Two tables' fields can have the same id.)
-    let of = |(to, f): (u32, u32)| (d.db.table_of(to).map(|x| x.id), f);
     move |o| {
-        let own = |x: (u64, u64, u64)| of(((x.0 & 0xFFF) as u32, x.1 as u32));
-        o.field.is_some_and(|x| own(x) == of(field))
+        let to = o.field.map(|x| (x.0 & 0xFFF) as u32);
+        to.is_some_and(|to| d.db.same_record(field.0, to))
+            && o.field.is_some_and(|x| x.1 as u32 == field.1)
     }
 }
 
@@ -392,13 +392,16 @@ fn column_list<'a>(
     matches!(o.display, 1..=4).then_some((o, o.value_list?))
 }
 
-/// The portals' fields of other tables than `t`: (occurrence, field,
-/// title), and the widths of their columns.
-fn related_columns(d: &Doc, t: u32, layout: &Layout) -> (Vec<(u32, u32, String)>, Vec<f32>) {
+/// The form's fields of other occurrences than the layout's, those of its
+/// own table too: (occurrence, field, title), and the widths of their
+/// columns.
+fn related_columns(d: &Doc, layout: &Layout) -> (Vec<(u32, u32, String)>, Vec<f32>) {
     let mut related: Vec<(u32, u32, String)> = Vec::new();
     let mut widths = Vec::new();
     for (to, f) in table_fields(d, layout) {
-        let Some(rt) = d.db.table_of(to).filter(|x| x.id != t) else {
+        let own =
+            d.db.same_record((layout.table_occurrence & 0xFFF) as u32, to);
+        let Some(rt) = d.db.table_of(to).filter(|_| !own) else {
             continue;
         };
         let Some(field) = rt.fields.iter().find(|x| x.id == f) else {
@@ -492,7 +495,10 @@ impl App {
         };
         let added = self.views.added.get(&layout.id);
         let added = added.map_or(&[][..], Vec::as_slice);
-        let own = |to| d.db.table_of(to).is_some_and(|x| x.id == t);
+        // A field of another occurrence of this table is another record's.
+        let lto = (layout.table_occurrence & 0xFFF) as u32;
+        let table = |to| d.db.table_of(to).is_some_and(|x| x.id == t);
+        let own = |to| d.db.same_record(lto, to) && table(to);
         let hidden = |f| column(layout, f).is_some_and(|c| c.hidden);
         let here = |f| !self.views.hidden.contains(&(layout.id, f));
         let mut rows: Vec<(u32, bool)> = Vec::new();
@@ -760,7 +766,7 @@ impl App {
             let to = (layout.table_occurrence & 0xFFF) as u32;
             ((to, f, title), self.views.width(d, layout, f))
         });
-        let (related, widths) = related_columns(d, t, layout);
+        let (related, widths) = related_columns(d, layout);
         let theme = theme::of_layout(&d.db.themes, layout);
         for ((to, f, title), width) in own.chain(related.into_iter().zip(widths)) {
             let like = column_object(layout, Some(f)).and_then(|i| layout.objects.get(i));
@@ -1053,7 +1059,7 @@ impl App {
             (family, egui::FontId::new(size, ff), size)
         };
         let layout_to = (layout.table_occurrence & 0xFFF) as u32;
-        let (related, rel_widths) = related_columns(d, t, layout);
+        let (related, rel_widths) = related_columns(d, layout);
         let hides = |to: u32, f: u32| concealed(d, layout, (to, f));
         let hidden: Vec<bool> = cols.iter().map(|f| hides(layout_to, *f)).collect();
         let rel_hidden: Vec<bool> = related.iter().map(|r| hides(r.0, r.1)).collect();
@@ -1794,11 +1800,13 @@ impl App {
                     let values = found.iter().filter_map(seen);
                     let total = if num {
                         let number = |v: calc::Value| match v.plain() {
-                            calc::Value::Number(n) => Some(n.to_f64()),
+                            calc::Value::Number(n) => Some(n),
                             _ => None,
                         };
-                        let sum: f64 = values.filter_map(number).sum();
-                        sum.to_string()
+                        let all: Vec<_> = values.filter_map(number).collect();
+                        // (Out of range, as a summary field.)
+                        calc::num::sum(&all)
+                            .map_or("?".into(), |n| d.db.plain_text(&calc::Value::Number(n)))
                     } else {
                         values
                             .filter(|v| !v.to_text().is_empty())

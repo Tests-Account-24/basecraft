@@ -1970,9 +1970,10 @@ impl App {
         self.settle_parked();
         self.settle_lines();
         // FND-08: the script's Perform Finds join the recent finds (🔸
-        // §5; fmstore's runtime records them too), on the layout now front.
-        for (reqs, n) in finds {
-            self.remember_find(None, &reqs, n);
+        // §5; fmstore's runtime records them too), each on the occurrence
+        // it was made on.
+        for (to, reqs, n) in finds {
+            self.remember_find(None, to, &reqs, n);
         }
         // Only changes of data or accounts need saving; a sort or a find
         // does not.
@@ -3124,8 +3125,10 @@ impl App {
             return;
         }
         let reqs = self.requests_now();
+        // (A trigger of the find can go to another layout.)
+        let to = self.layout_occurrence();
         if let Some(n) = self.find_combined(None) {
-            self.remember_find(saved, &reqs, n);
+            self.remember_find(saved, to, &reqs, n);
         }
     }
 
@@ -5247,8 +5250,8 @@ struct AppHost<'a> {
     /// Data file steps: the file's folder and the writes the user agreed to.
     disk: script::files::Disk,
     /// Perform Find steps that found records, for the recent finds
-    /// (FND-08): requests and found count.
-    finds: Vec<(Vec<engine::Request>, usize)>,
+    /// (FND-08): occurrence, requests and found count.
+    finds: Vec<(u32, Vec<engine::Request>, usize)>,
     /// The file's script triggers, fired by steps (`None` in a triggered
     /// script).
     triggers: Option<&'a fmp12::triggers::Triggers>,
@@ -5464,8 +5467,8 @@ impl script::Host for AppHost<'_> {
     fn background_requests(&self) -> bool {
         true
     }
-    fn find_performed(&mut self, _to: u32, requests: &[engine::Request], found: usize) {
-        self.finds.push((requests.to_vec(), found));
+    fn find_performed(&mut self, to: u32, requests: &[engine::Request], found: usize) {
+        self.finds.push((to, requests.to_vec(), found));
     }
     fn trigger(
         &mut self,

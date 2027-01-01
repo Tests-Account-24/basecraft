@@ -293,7 +293,7 @@ impl Catalog {
     }
 }
 
-pub(crate) type Items = BTreeMap<ItemKey, Vec<u8>>;
+pub type Items = BTreeMap<ItemKey, Vec<u8>>;
 
 pub(crate) fn path(segs: &[&[u8]]) -> FullKey {
     segs.iter().map(|s| s.to_vec()).collect()

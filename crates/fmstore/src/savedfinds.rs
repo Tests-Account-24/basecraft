@@ -129,7 +129,7 @@ pub fn parse_criterion_key(k: &[u8]) -> Option<FieldRef> {
 
 /// Reads node `02/5d/10` of `file`.
 pub fn read_finds(file: &[u8]) -> Result<Finds, FileError> {
-    Ok(finds_of(&items_under(file, &base())?))
+    Ok(finds_of(&node(file)?))
 }
 
 /// The values exactly `depth` keys below `p`.
@@ -143,7 +143,31 @@ fn under<'a>(
         .filter(move |(k, _)| k.full.len() == p.len() + depth && k.full.starts_with(p))
 }
 
-fn finds_of(m: &Items) -> Finds {
+/// Node `02/5d/10` of `file`, for [`finds_of`], [`save_in`],
+/// [`update_in`] and [`delete_in`]; [`write_changes`] puts them back.
+pub fn node(file: &[u8]) -> Result<Items, FileError> {
+    items_under(file, &base())
+}
+
+/// The manager's *OK*: what changed from `was` to `now` changes in `file`,
+/// whose other finds, those made meanwhile too, stay.
+/// ponytail: two finds added at once on both sides get the same id, and the
+/// manager's wins; give it a new one if that is ever seen.
+pub fn write_changes(
+    file: &mut Vec<u8>,
+    was: &Items,
+    now: &Items,
+    layout: Layout,
+) -> Result<(), UpdateError> {
+    edit(file, layout, |m| {
+        m.retain(|k, _| now.contains_key(k) || !was.contains_key(k));
+        let new = now.iter().filter(|(k, v)| was.get(*k) != Some(*v));
+        m.extend(new.map(|(k, v)| (k.clone(), v.clone())));
+    })
+}
+
+/// The finds of a [`node`].
+pub fn finds_of(m: &Items) -> Finds {
     let mut out = Finds {
         last_id: get(m, at(&[&[ENTRIES], &[0]])).and_then(|v| parse_id_value(v)),
         ..Finds::default()
@@ -319,10 +343,12 @@ fn edit<T>(
     layout: Layout,
     f: impl FnOnce(&mut Items) -> T,
 ) -> Result<T, UpdateError> {
-    let before = items_under(file, &base())?;
+    let before = node(file)?;
     let mut m = before.clone();
     let out = f(&mut m);
-    commit(file, &before, &m, layout)?;
+    if m != before {
+        commit(file, &before, &m, layout)?;
+    }
     Ok(out)
 }
 
@@ -365,21 +391,25 @@ pub fn save_find(
     name: &str,
     layout: Layout,
 ) -> Result<u32, UpdateError> {
-    edit(file, layout, |m| {
-        let id = add_entry(m, &normalize(requests), found);
-        put(
-            m,
-            at(&[&[NAMES], &key_number(id).unwrap_or_default()]),
-            encode_text(name),
-        );
-        id
-    })
+    edit(file, layout, |m| save_in(m, requests, found, name))
+}
+
+/// [`save_find`] on `m`.
+pub fn save_in(m: &mut Items, requests: &[StoredRequest], found: u32, name: &str) -> u32 {
+    let id = add_entry(m, &normalize(requests), found);
+    set_name(m, id, name);
+    id
+}
+
+fn set_name(m: &mut Items, id: u32, name: &str) {
+    let key = at(&[&[NAMES], &key_number(id).unwrap_or_default()]);
+    put(m, key, encode_text(name));
 }
 
 /// *Enregistrer* after the manager's *Modifier…* (§2.3.1; 🔸 how FileMaker
 /// stores a changed find is not observed): saved find `id` keeps its id,
-/// gets `name`, and its requests are rewritten as a new entry's.
-/// `false` when `id` is not a saved find.
+/// gets `name`, and its requests, when they changed, are rewritten as a
+/// new entry's. `false` when `id` is not a saved find.
 pub fn update_saved_find(
     file: &mut Vec<u8>,
     id: u32,
@@ -387,36 +417,43 @@ pub fn update_saved_find(
     name: &str,
     layout: Layout,
 ) -> Result<bool, UpdateError> {
-    edit(file, layout, |m| {
-        if finds_of(m).finds.get(&id).is_none_or(|e| e.name.is_none()) {
-            return false;
-        }
-        write_requests(m, id, &normalize(requests));
-        put(
-            m,
-            at(&[&[NAMES], &key_number(id).unwrap_or_default()]),
-            encode_text(name),
-        );
-        true
-    })
+    edit(file, layout, |m| update_in(m, id, requests, name))
+}
+
+/// [`update_saved_find`] on `m`.
+pub fn update_in(m: &mut Items, id: u32, requests: &[StoredRequest], name: &str) -> bool {
+    let Some(was) = finds_of(m).finds.remove(&id).filter(|e| e.name.is_some()) else {
+        return false;
+    };
+    let requests = normalize(requests);
+    if normalize(&was.requests) != requests {
+        write_requests(m, id, &requests);
+    }
+    if was.name.as_deref() != Some(name) {
+        set_name(m, id, name);
+    }
+    true
 }
 
 /// *Supprimer* in the manager (🔸 not observed): the name `03/<id>`
 /// goes, and the entry too unless it is in the recent order (it stays a
 /// recent find). `false` when `id` is not a saved find.
 pub fn delete_saved_find(file: &mut Vec<u8>, id: u32, layout: Layout) -> Result<bool, UpdateError> {
-    edit(file, layout, |m| {
-        let f = finds_of(m);
-        if f.finds.get(&id).is_none_or(|e| e.name.is_none()) {
-            return false;
-        }
-        let name = at(&[&[NAMES], &key_number(id).unwrap_or_default()]);
-        m.remove(&ItemKey::value(name));
-        if !f.recent.contains(&id) {
-            crate::tables::remove_under(m, &entry(id));
-        }
-        true
-    })
+    edit(file, layout, |m| delete_in(m, id))
+}
+
+/// [`delete_saved_find`] on `m`.
+pub fn delete_in(m: &mut Items, id: u32) -> bool {
+    let f = finds_of(m);
+    if f.finds.get(&id).is_none_or(|e| e.name.is_none()) {
+        return false;
+    }
+    let name = at(&[&[NAMES], &key_number(id).unwrap_or_default()]);
+    m.remove(&ItemKey::value(name));
+    if !f.recent.contains(&id) {
+        crate::tables::remove_under(m, &entry(id));
+    }
+    true
 }
 
 /// The criteria label (§2.2): ` ET ` within a request, `; OU ` between

@@ -1596,6 +1596,11 @@ fn scr24_save_records_as_snapshot_link() {
     let x = std::fs::read_to_string(dir.join("s2.fmpsl")).unwrap();
     assert!(x.contains("rowCount=\"1\""), "{x}");
     assert!(x.contains("<![CDATA[3]]>"), "{x}");
+    // A file without a path gets no link.
+    h.h.win.host.file_path = String::new();
+    let s = st(152, 0, 2, Some("file:s3.fmpsl"), None, &[]);
+    assert_eq!(run(&mut e, &mut h, s), crate::files::FILE_WRITE);
+    assert!(!dir.join("s3.fmpsl").exists());
 }
 
 /// Import Records [No dialog; Update matching records; Add remaining]
