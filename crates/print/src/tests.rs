@@ -5122,6 +5122,12 @@ fn a_number_too_long_for_its_field() {
     let (out, _) = print_records(&db, &[0]);
     let texts: Vec<String> = blocks(&out).into_iter().map(|b| b.0).collect();
     let times = |s: &str| texts.iter().filter(|t| *t == s).count();
-    let seen = ["12345678", "?", "1234", "5678"].map(times);
-    assert_eq!(seen, [1; 4], "{texts:?}");
+    assert_eq!(["12345678", "?"].map(times), [1; 2], "{texts:?}");
+    // (How many digits a line takes depends on the system's font.)
+    let lines = texts.iter().filter(|t| *t != "12345678" && *t != "?");
+    let digits: Vec<usize> = lines.map(String::len).collect();
+    assert!(
+        digits.len() > 1 && digits.iter().sum::<usize>() == 8,
+        "{texts:?}"
+    );
 }
