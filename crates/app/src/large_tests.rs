@@ -780,6 +780,49 @@ fn a_cell_has_its_fields_format() {
     assert!(!all.iter().any(|x| x == "123.00"));
 }
 
+/// A form shows a number wider than its field as "?" too, and the whole
+/// number while it is entered (FileMaker Pro 26.0.1). A text is broken.
+#[test]
+fn a_number_too_wide_for_its_field() {
+    let (mut app, i) = big(1, 0);
+    let long = "1".repeat(40);
+    place(&mut app, (i.big.1, i.name), 0.0);
+    // (As typed: shortened, as in General format, it may fit.)
+    let mut typed = fmp12::formats::Format::new_default();
+    typed.fmt.number.style = fmp12::formats::NumberStyle::AsEntered;
+    place(&mut app, (i.big.1, i.amount), 110.0).format = Some(typed);
+    let db = &mut app.doc.as_mut().unwrap().db;
+    let both = [i.name, i.amount].map(|f| (f, long.clone()));
+    db.set_values(i.big.0, 0, &both);
+    let mut h = shown_as(app, View::Form);
+    h.run_steps(3);
+    let marks = |h: &Harness<'_, App>| -> Vec<egui::Pos2> {
+        let all = seen(h).into_iter();
+        all.filter(|t| t.0 == "?").map(|t| t.1).collect()
+    };
+    let [at] = marks(&h)[..] else {
+        panic!("{:?}", seen(&h))
+    };
+    let click = |h: &mut Harness<'_, App>, pos| {
+        h.event(egui::Event::PointerMoved(pos));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            });
+            h.run_steps(2);
+        }
+    };
+    click(&mut h, at);
+    assert!(marks(&h).is_empty());
+    assert!(seen(&h).iter().any(|t| t.0 == long), "{:?}", seen(&h));
+    // Into the other field.
+    click(&mut h, at - egui::vec2(110.0, 0.0));
+    assert_eq!(marks(&h).len(), 1);
+}
+
 /// A printed table's cells look like their fields, its titles like the first
 /// one. On a Mac the layout's Table View Properties may take their colours,
 /// make large type smaller and move the texts away from the lines.
